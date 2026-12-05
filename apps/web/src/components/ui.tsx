@@ -10,23 +10,24 @@ export function Logo({ size = 18 }: { size?: number }) {
     <svg width={size} height={size} viewBox="10 10.5 44 40" aria-hidden>
       <defs>
         <linearGradient id={`${id}l`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#d8d0ff" />
-          <stop offset="1" stopColor="#8f7cf5" />
+          <stop offset="0" stopColor="#a99bff" />
+          <stop offset="1" stopColor="#5b3fe0" />
         </linearGradient>
         <linearGradient id={`${id}r`} x1="1" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#a6f0ff" />
-          <stop offset="1" stopColor="#6aa8f5" />
+          <stop offset="0" stopColor="#5fdcff" />
+          <stop offset="1" stopColor="#2a7ae6" />
         </linearGradient>
         <linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#7d5ce0" />
-          <stop offset="1" stopColor="#e070c0" />
+          <stop offset="0" stopColor="#4a2bbf" />
+          <stop offset="1" stopColor="#d93f9c" />
         </linearGradient>
       </defs>
       <g strokeLinejoin="round">
         <path d="M32 12L11.5 48 32 37z" fill={`url(#${id}l)`} />
         <path d="M32 12L52.5 48 32 37z" fill={`url(#${id}r)`} />
         <path d="M11.5 48h41L32 37z" fill={`url(#${id}b)`} />
-        <path d="M32 12L11.5 48h41z M32 12v25M11.5 48L32 37l20.5 11" fill="none" stroke="var(--logo-edge)" strokeWidth="1" />
+        <path d="M32 12v25M11.5 48L32 37l20.5 11" fill="none" stroke="#fff" strokeOpacity=".7" strokeWidth=".8" />
+        <path d="M32 12L11.5 48h41z" fill="none" stroke="#2a1a73" strokeOpacity=".35" strokeWidth=".7" />
       </g>
     </svg>
   );
