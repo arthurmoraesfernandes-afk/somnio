@@ -358,6 +358,8 @@ rpc.on((event, data: any) => {
       dropSessions([data.id]);
       break;
     case "sessions.invalidated":
+      // A big rescan may bring anything back: only what it names as removed stays marked.
+      removedIds.clear();
       dropSessions(data.removed ?? []);
       void reloadList(true);
       break;

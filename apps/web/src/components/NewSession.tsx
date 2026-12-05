@@ -9,9 +9,10 @@ import { vendorOf, type ModelRow } from "../vendors";
 import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
 
+/** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
 const probeCache: Record<string, AgentProbe> = {};
-/** The profile and global environment each probe answered for: after an edit the agent is probed again. */
-const probeSig: Record<string, string> = {};
+const probing = new Set<string>();
+const probeKey = (a: AgentProfile, env: Record<string, string> | undefined) => JSON.stringify([a, env ?? {}]);
 /**
  * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
  * the whole profile, so an edited profile is asked again; an empty or failed answer is not kept.
@@ -60,22 +61,25 @@ export function NewSession() {
   useEffect(() => {
     if (!connected) return;
     for (const a of agents) {
-      const sig = JSON.stringify([a, settings?.env ?? {}]);
-      if (probeCache[a.id] && probeSig[a.id] === sig) continue;
+      const sig = probeKey(a, settings?.env);
+      if (probeCache[sig] || probing.has(sig)) continue;
+      probing.add(sig);
       // A failed probe (e.g. a dropped connection) stays uncached, so the next render retries it.
-      rpc.call("agents.probe", { id: a.id }).then(
-        (p) => {
-          probeCache[a.id] = p;
-          probeSig[a.id] = sig;
-          setProbes({ ...probeCache });
-        },
-        () => undefined
-      );
+      rpc
+        .call("agents.probe", { id: a.id })
+        .then(
+          (p) => {
+            probeCache[sig] = p;
+            setProbes({ ...probeCache });
+          },
+          () => undefined
+        )
+        .finally(() => probing.delete(sig));
     }
   }, [JSON.stringify(agents), connected, JSON.stringify(settings?.env ?? {})]);
 
   // A probe counts only for the profile it answered for.
-  const probeOf = (a: AgentProfile) => (probeSig[a.id] === JSON.stringify([a, settings?.env ?? {}]) ? probes[a.id] : undefined);
+  const probeOf = (a: AgentProfile) => probes[probeKey(a, settings?.env)];
   const installed = (id: string) => {
     const a = agents.find((x) => x.id === id);
     return !a || probeOf(a)?.ok !== false;

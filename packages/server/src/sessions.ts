@@ -1399,9 +1399,13 @@ export class SessionManager extends EventEmitter {
   probeHider(agentId: string): (nativeId: string) => void {
     // Resolved when the probe starts, from the settings the CLI runs with (not the memo, which an
     // edit since the last ownership pass may have left pointing at another store).
-    const own = new Set(this.computeStores(agentId));
-    const ids = new Set([agentId, ...this.store.agents().filter((a) => own.size && this.computeStores(a.id).some((p) => own.has(p))).map((a) => a.id)]);
-    return (nativeId) => this.hideProbe(ids, nativeId);
+    const scope = () => {
+      const own = new Set(this.computeStores(agentId));
+      return this.store.agents().filter((a) => own.size && this.computeStores(a.id).some((p) => own.has(p))).map((a) => a.id);
+    };
+    const before = scope();
+    // Looked up again once the CLI answered too: a probe that created the store finds its sharers then.
+    return (nativeId) => this.hideProbe(new Set([agentId, ...before, ...scope()]), nativeId);
   }
 
   private hideProbe(ids: Set<string>, nativeId: string): void {
