@@ -4,23 +4,30 @@ import { createPortal } from "react-dom";
 
 import { originLabel, type AgentProfile, type SessionOrigin, type SessionStatus } from "@somnio/protocol";
 
-export function Moon({ size = 18 }: { size?: number }) {
+export function Logo({ size = 18 }: { size?: number }) {
   const id = `somnio${useId().replace(/[^\w-]/g, "")}`;
   return (
-    <svg width={size} height={size} viewBox="12 14.5 40 40" aria-hidden>
+    <svg width={size} height={size} viewBox="10 10.5 44 40" aria-hidden>
       <defs>
-        <linearGradient id={`${id}c`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="var(--mark-a)" />
-          <stop offset=".5" stopColor="var(--mark-b)" />
-          <stop offset="1" stopColor="var(--mark-c)" />
+        <linearGradient id={`${id}l`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#e4deff" stopOpacity=".9" />
+          <stop offset="1" stopColor="#8f7cf5" stopOpacity=".7" />
         </linearGradient>
-        <mask id={`${id}m`}>
-          <rect x="0" y="0" width="64" height="64" fill="#fff" />
-          <circle cx="32" cy="31" r="16.5" fill="#000" />
-        </mask>
+        <linearGradient id={`${id}r`} x1="1" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#b4f3ff" stopOpacity=".86" />
+          <stop offset="1" stopColor="#6aa8f5" stopOpacity=".62" />
+        </linearGradient>
+        <linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#7d5ce0" stopOpacity=".78" />
+          <stop offset="1" stopColor="#e070c0" stopOpacity=".78" />
+        </linearGradient>
       </defs>
-      <circle cx="32" cy="36" r="18" fill={`url(#${id}c)`} mask={`url(#${id}m)`} />
-      <path d="M32 15l2.6 8.4 8.4 2.6-8.4 2.6L32 37l-2.6-8.4-8.4-2.6 8.4-2.6z" fill="var(--mark-star)" />
+      <g strokeLinejoin="round">
+        <path d="M32 12L11.5 48 32 37z" fill={`url(#${id}l)`} />
+        <path d="M32 12L52.5 48 32 37z" fill={`url(#${id}r)`} />
+        <path d="M11.5 48h41L32 37z" fill={`url(#${id}b)`} />
+        <path d="M32 12L11.5 48h41z M32 12v25M11.5 48L32 37l20.5 11" fill="none" stroke="var(--logo-edge)" strokeWidth="1" />
+      </g>
     </svg>
   );
 }
@@ -36,7 +43,7 @@ const ORIGIN_ICON: Record<SessionOrigin, LucideIcon | null> = {
 };
 
 export function OriginIcon({ origin, size = 13, detail }: { origin: SessionOrigin; size?: number; detail?: string }) {
-  if (origin === "somnio") return <span className="origin-glyph" title={originLabel(origin)} aria-label={originLabel(origin)}><Moon size={size} /></span>;
+  if (origin === "somnio") return <span className="origin-glyph" title={originLabel(origin)} aria-label={originLabel(origin)}><Logo size={size} /></span>;
   const Icon = ORIGIN_ICON[origin] ?? CircleHelp;
   const label = detail ? `${originLabel(origin)} · ${detail}` : originLabel(origin);
   return (

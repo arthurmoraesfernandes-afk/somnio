@@ -6,7 +6,7 @@ import type { SessionOrigin, SessionSummary } from "@somnio/protocol";
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, openSession, setView, toggleSidebar, useStore } from "../store";
-import { AgentMark, IconButton, Moon, OriginIcon, StatusDot, relTime } from "./ui";
+import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, relTime } from "./ui";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -88,7 +88,7 @@ export function Sidebar() {
     <aside className="sidebar">
       <div className="sb-top">
         <button className="brand" onClick={() => setView({ kind: "new" })} title="Somnio" aria-label="Somnio">
-          <Moon size={20} />
+          <Logo size={20} />
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />

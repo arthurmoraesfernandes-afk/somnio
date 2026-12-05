@@ -6,7 +6,7 @@ import { EMPTY_OPTIONS, type AgentProbe, type DirEntry } from "@somnio/protocol"
 import { rpc } from "../rpc";
 import { openSession, toast, toggleSidebar, useStore } from "../store";
 import { Composer, type ComposerValues } from "./Composer";
-import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
+import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
 
@@ -62,7 +62,7 @@ export function NewSession() {
       )}
       <div className="new-center">
         <div className="hero">
-          <Moon size={44} />
+          <Logo size={44} />
         </div>
         <div className="agent-row" role="radiogroup">
           {sorted.map((a) => (
