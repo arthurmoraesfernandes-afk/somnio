@@ -153,15 +153,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return agents;
     },
     "agents.probe": ({ id }) => probe(id),
-    "agents.models": async ({ id }) => {
+    "agents.models": async ({ id, cwd: folder }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
       const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
       const env = buildEnv(store.settings().env, agent.env);
-      const cwd = store.settings().defaultCwd || os.homedir();
+      const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
       const [live, catalog] = await Promise.all([
-        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, (nativeId) => manager.hideProbe(nativeId))) : [],
+        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, (nativeId) => manager.hideProbe(agent.id, nativeId))) : [],
         agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));

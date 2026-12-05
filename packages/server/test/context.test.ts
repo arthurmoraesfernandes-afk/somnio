@@ -39,7 +39,7 @@ describe("context estimate", () => {
     const less = estimateContext(items, { context: { used: 100 } });
     expect(less.max).toBeUndefined();
     expect(less.categories.every((c) => c.kind === "used")).toBe(true);
-    expect(less.categories.reduce((n, c) => n + c.tokens, 0)).toBeGreaterThanOrEqual(95);
+    expect(less.categories.reduce((n, c) => n + c.tokens, 0)).toBe(100);
   });
 
   it("knows common windows and leaves unknown models without one", () => {
@@ -109,6 +109,9 @@ describe("subagents of one session", () => {
     fs.writeFileSync(path.join(dir, "s0.jsonl"), rec({ type: "user", sessionId: "s0", uuid: "u", entrypoint: "cli", message: { role: "user", content: "parent" } }) + "\n");
     for (const n of ["agent-1", "agent-2"])
       fs.writeFileSync(path.join(dir, "s0", "subagents", `${n}.jsonl`), rec({ type: "user", sessionId: "s0", uuid: n, isSidechain: true, message: { role: "user", content: `task ${n}` } }) + "\n");
+    // A subagent whose parent transcript is gone.
+    fs.mkdirSync(path.join(dir, "gone", "subagents"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "gone", "subagents", "agent-9.jsonl"), rec({ type: "user", sessionId: "gone", uuid: "o", isSidechain: true, message: { role: "user", content: "orphan task" } }) + "\n");
     const store = tempStore();
     store.saveSettings({ scanHistory: true });
     store.saveAgent({ ...store.agent("claude")!, historyDir: root });
@@ -118,7 +121,9 @@ describe("subagents of one session", () => {
     const page = mgr.page({ parentId: "h:claude:s0", subagents: false, archived: true });
     expect(page.sessions.map((s) => s.id).sort()).toEqual(["h:claude:s0:agent-1", "h:claude:s0:agent-2"]);
     expect(page.total).toBe(2);
-    expect(mgr.page({ subagents: false }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
+    // Subagents stay out of the list, except one nothing else reaches; a search finds a session through its subagent.
+    expect(mgr.page({ subagents: false }).sessions.map((s) => s.id).sort()).toEqual(["h:claude:gone:agent-9", "h:claude:s0"]);
+    expect(mgr.page({ subagents: false, query: "task agent-2" }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
     expect(mgr.page({ parentId: "h:claude:s0:agent-1" }).sessions).toEqual([]);
   });
 });

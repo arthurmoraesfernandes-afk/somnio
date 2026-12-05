@@ -583,13 +583,21 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
 
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
 export async function loadChildren(id: string): Promise<void> {
-  const res = await rpc.call("sessions.page", { parentId: id, limit: 500 });
+  const found: SessionSummary[] = [];
+  let after: string | undefined;
+  // Every page, bounded: a runaway session can't stall the view.
+  for (let n = 0; n < 20; n++) {
+    const res = await rpc.call("sessions.page", { parentId: id, limit: 500, after });
+    found.push(...res.sessions);
+    if (!res.next) break;
+    after = res.next;
+  }
   const sessions = { ...state.sessions };
-  for (const s of res.sessions) sessions[s.id] = s;
-  const known = new Set(res.sessions.map((s) => s.id));
-  // Anything an event added meanwhile stays.
-  const extra = (state.children[id] ?? []).filter((c) => !known.has(c) && sessions[c]);
-  const ids = [...extra, ...res.sessions.map((s) => s.id)];
+  for (const s of found) sessions[s.id] = s;
+  const known = new Set(found.map((s) => s.id));
+  // Anything an event added meanwhile stays, while it is still this session's subagent.
+  const extra = (state.children[id] ?? []).filter((c) => !known.has(c) && sessions[c]?.parentId === id);
+  const ids = [...extra, ...found.map((s) => s.id)];
   ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
   set({ sessions, children: { ...state.children, [id]: ids } });
 }

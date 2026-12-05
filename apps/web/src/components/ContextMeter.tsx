@@ -62,7 +62,11 @@ export function Donut({ fraction, size = 18, stroke = 3, segments }: { fraction:
 /** The session's context meter; clicking it shows what fills the window. */
 export function ContextMeter({ sessionId }: { sessionId: string }) {
   const reported = useStore((s) => s.sessions[sessionId]?.context);
-  const itemCount = useStore((s) => s.transcripts[sessionId]?.items.length ?? 0);
+  // What the estimate depends on: the transcript as it stands once a turn settles (streaming text
+  // changes nothing until then), so a refresh walks the transcript once per turn, not per chunk.
+  const busy = useStore((s) => ["running", "starting", "awaiting"].includes(s.sessions[sessionId]?.status ?? ""));
+  const items = useStore((s) => s.transcripts[sessionId]?.items);
+  const settled = busy ? "busy" : `${items?.length ?? 0}:${items?.[items.length - 1]?.id ?? ""}`;
   const [usage, setUsage] = useState<ContextUsage | null>(null);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -75,15 +79,17 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
         (u) => live && setUsage(u),
         () => undefined
       );
-    }, usage ? 1500 : 0);
+    }, usage ? 800 : 0);
     return () => {
       live = false;
       clearTimeout(t);
     };
-  }, [sessionId, reported?.used, reported?.max, open ? itemCount : Math.floor(itemCount / 20)]);
+  }, [sessionId, reported?.used, reported?.max, settled, open]);
 
-  const used = reported?.used ?? usage?.used ?? 0;
-  const max = reported?.max ?? usage?.max;
+  // Totals and rows come from one snapshot; a newer reported total shows until the next one lands.
+  const fresh = usage && (!reported || (usage.used === reported.used && usage.max === reported.max));
+  const used = fresh ? usage.used : reported?.used ?? usage?.used ?? 0;
+  const max = fresh ? usage.max : reported?.max ?? usage?.max;
   if (!usage && !reported) return null;
   const fraction = max ? used / max : 0;
   const pct = max ? Math.round(fraction * 100) : undefined;

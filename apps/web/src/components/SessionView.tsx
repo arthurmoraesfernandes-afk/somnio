@@ -135,7 +135,7 @@ export function SessionView({ id }: { id: string }) {
             onMode={(mode) => act(rpc.call("sessions.setMode", { id, mode }))}
             onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}
             onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
-            loadModels={() => rpc.call("agents.models", { id: summary.agentId })}
+            loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
           />
         </div>
       )}
@@ -146,16 +146,17 @@ export function SessionView({ id }: { id: string }) {
 /** The session's subagents, beside the window controls. Hidden while it has none. */
 function SubagentsButton({ id }: { id: string }) {
   const ids = useStore((s) => s.children[id]);
+  const connected = useStore((s) => s.connected);
   const sessions = useStore((s) => s.sessions);
   const agents = useStore((s) => s.agents);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    void loadChildren(id).catch(() => undefined);
-  }, [id]);
+    if (connected) void loadChildren(id).catch(() => undefined);
+  }, [id, connected]);
 
-  const list = (ids ?? []).map((c) => sessions[c]).filter((s): s is NonNullable<typeof s> => !!s);
+  const list = (ids ?? []).map((c) => sessions[c]).filter((s): s is NonNullable<typeof s> => !!s && s.parentId === id);
   if (!list.length) return null;
   const running = list.filter((s) => s.status === "running" || s.status === "starting" || s.status === "awaiting").length;
   return (

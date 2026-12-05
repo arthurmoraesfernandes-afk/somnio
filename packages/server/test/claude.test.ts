@@ -75,6 +75,28 @@ describe("Claude mapper", () => {
     expect(items.filter((i) => i.type === "thinking")).toHaveLength(1);
   });
 
+  it("matches final blocks to streamed items one to one, by kind", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    const ev = (event: any) => m.handle({ type: "stream_event", parent_tool_use_id: null, event });
+    ev({ type: "message_start", message: { id: "m2" } });
+    ev({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Same" } });
+    ev({ type: "content_block_delta", index: 1, delta: { type: "thinking_delta", thinking: "t" } });
+    ev({ type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "Sa" } });
+    // One message per block: repeated text and a block whose stream was cut short.
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text: "Same" }] } });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text: "Same" }] } });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text: "Same too" }] } });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text: "Extra" }] } });
+    const texts = sessions.get("root")!.items.filter((i) => i.type === "assistant").map((i: any) => [i.id, i.text]);
+    expect(texts).toEqual([
+      ["m2:0", "Same"],
+      ["m2:2", "Same too"],
+      ["m2:0:final", "Extra"],
+    ]);
+    expect(sessions.get("root")!.items.find((i) => i.type === "thinking")).toMatchObject({ id: "m2:1", text: "t" });
+  });
+
   it("turns CLI-style args into SDK flags", () => {
     expect(argsToFlagMap(["--add-dir", "/x", "--verbose", "--max-turns=3"])).toEqual({ "add-dir": "/x", verbose: null, "max-turns": "3" });
   });

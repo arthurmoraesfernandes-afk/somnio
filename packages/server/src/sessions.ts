@@ -183,7 +183,7 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
 }
 
 /** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime). */
-const HISTORY_CACHE_VERSION = 2;
+const HISTORY_CACHE_VERSION = 3;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
@@ -264,7 +264,17 @@ export class SessionManager extends EventEmitter {
     const keep = new Set<string>();
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
-      if (!sessionMatches(s, query)) continue;
+      if (!sessionMatches(s, query)) {
+        // Subagents are left out of the list, but one whose parent is unknown is listed on its own
+        // (nothing else would reach it), and a search finds the session whose subagent matches.
+        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined })) continue;
+        let top: SessionSummary | undefined = s;
+        for (let depth = 0; top?.kind === "subagent" && top.parentId && depth < 32; depth++) top = byId.get(top.parentId);
+        if (!top) {
+          if (!s.parentId || !byId.has(s.parentId)) keep.add(s.id);
+        } else if (query.query && top.kind !== "subagent" && sessionMatches(top, { ...query, query: undefined }) && !(!q.automated && isAutomated(top) && !top.live)) keep.add(top.id);
+        continue;
+      }
       // A parent's own subagents are listed flat, without the parent.
       if (q.parentId !== undefined) {
         keep.add(s.id);
@@ -1379,16 +1389,20 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * A session a CLI created only to answer a model list: never listed. Every agent's alias is
-   * hidden, since profiles that share a CLI (OpenCode and OpenRouter) read the same history.
+   * A session a CLI created only to answer a model list: never listed. Hidden for the probing
+   * profile and the profiles that run the same CLI (OpenCode and OpenRouter share one history).
+   * Probes are rare (model lists are cached for hours), so the history walk stays cheap.
    */
-  hideProbe(nativeId: string): void {
+  hideProbe(agentId: string, nativeId: string): void {
+    const cmd = (id: string) => this.store.agent(id)?.command.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+    const own = cmd(agentId);
+    const ids = new Set([agentId, ...this.store.agents().filter((a) => own && cmd(a.id) === own).map((a) => a.id)]);
     try {
-      this.store.hideHistory(this.store.agents().map((a) => `n:${a.id}:${nativeId}`));
+      this.store.hideHistory([...ids].map((id) => `n:${id}:${nativeId}`));
     } catch {
       /* best effort: at worst an empty session stays listed */
     }
-    for (const h of this.history.values()) if (h.nativeId === nativeId && h.kind === "top") this.emitEvent("session.removed", { id: h.id });
+    for (const h of this.history.values()) if (h.nativeId === nativeId && h.kind === "top" && ids.has(h.agentId)) this.emitEvent("session.removed", { id: h.id });
   }
 
   /** What fills a session's context: the live agent's own breakdown when it has one, else an estimate from the transcript. */

@@ -94,8 +94,16 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
   if (reported !== undefined && reported >= 0) {
     used = reported;
     if (counted > reported && counted > 0) {
+      // Scaled down to the total, remainders handed out largest first so the rows sum exactly.
       const f = reported / counted;
-      for (const r of rows) r.tokens = Math.round(r.tokens * f);
+      const exact = rows.map((r) => r.tokens * f);
+      rows.forEach((r, i) => (r.tokens = Math.floor(exact[i]!)));
+      let left = reported - rows.reduce((n, r) => n + r.tokens, 0);
+      for (const i of exact.map((x, i) => [x - Math.floor(x), i] as const).sort((a, b) => b[0] - a[0]).map(([, i]) => i)) {
+        if (left <= 0) break;
+        rows[i]!.tokens++;
+        left--;
+      }
     } else if (reported > counted) rows.unshift({ id: "system", name: "System", tokens: reported - counted, kind: "used" });
   }
   const max = summary.context?.max ?? modelWindow(summary.model);

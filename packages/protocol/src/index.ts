@@ -365,7 +365,8 @@ export interface RpcMethods {
   "agents.save": { params: AgentProfile; result: AgentProfile[] };
   "agents.delete": { params: { id: string }; result: AgentProfile[] };
   "agents.probe": { params: { id: string }; result: AgentProbe };
-  "agents.models": { params: { id: string }; result: ChoiceOption[] };
+  /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
+  "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };

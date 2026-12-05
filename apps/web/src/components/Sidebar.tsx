@@ -39,10 +39,12 @@ export function Sidebar() {
     return () => clearTimeout(t);
   }, [query]);
 
-  // Top-level sessions only: subagents open from their session's own button. Rows edited since
-  // loading (archived, say) drop out.
+  // Top-level sessions: subagents open from their session's own button, and the server only lists
+  // one whose parent is unknown. The server applies the search (a session can match through its
+  // subagents); rows edited since loading (archived, say) drop out.
   const visible = useMemo(() => {
-    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && s.kind !== "subagent" && sessionMatches(s, q));
+    const rest = { ...q, query: undefined, subagents: undefined };
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && sessionMatches(s, rest) && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
     return rows.sort((x, y) => Number(!!y.pinned) - Number(!!x.pinned) || y.updatedAt - x.updatedAt || (x.id < y.id ? -1 : 1));
   }, [sessions, list.ids, q]);
   const sentinel = useRef<HTMLDivElement>(null);

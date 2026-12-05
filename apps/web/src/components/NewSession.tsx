@@ -1,7 +1,7 @@
 import { ArrowUp, ChevronLeft, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type ChoiceOption, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { openSession, toast, toggleSidebar, useStore } from "../store";
@@ -10,8 +10,13 @@ import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
-/** Each agent's models, asked once per page (the server keeps its own short cache too). */
+/**
+ * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
+ * the whole profile, so an edited profile is asked again; an empty or failed answer is not kept.
+ */
 const modelCache: Record<string, ChoiceOption[]> = {};
+const asking = new Set<string>();
+const modelKey = (a: AgentProfile, cwd: string) => JSON.stringify([a, cwd]);
 
 export function NewSession() {
   const allAgents = useStore((s) => s.agents);
@@ -27,7 +32,7 @@ export function NewSession() {
   const [folderOpen, setFolderOpen] = useState(false);
   const folderRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
-  const [models, setModels] = useState<Record<string, ChoiceOption[]>>(modelCache);
+  const [, setModelsRev] = useState(0);
   const [modelsPending, setModelsPending] = useState(0);
   /** A model picked from another agent's list, applied once that agent is selected. */
   const pendingModel = useRef<string | undefined>(undefined);
@@ -65,30 +70,34 @@ export function NewSession() {
 
   // Every installed agent's models, for the picker: what this machine can run, grouped by maker.
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !cwd) return;
     for (const a of agents) {
-      if (modelCache[a.id] || probes[a.id]?.ok !== true) continue;
-      modelCache[a.id] = [];
+      const key = modelKey(a, cwd);
+      if (modelCache[key] || asking.has(key) || probes[a.id]?.ok !== true) continue;
+      asking.add(key);
       setModelsPending((n) => n + 1);
       rpc
-        .call("agents.models", { id: a.id })
+        .call("agents.models", { id: a.id, cwd })
         .then(
-          (list) => (modelCache[a.id] = list),
-          () => delete modelCache[a.id]
+          (list) => {
+            if (list.length) modelCache[key] = list;
+          },
+          () => undefined
         )
         .finally(() => {
-          setModels({ ...modelCache });
+          asking.delete(key);
+          setModelsRev((n) => n + 1);
           setModelsPending((n) => n - 1);
         });
     }
-  }, [agents.map((a) => a.id).join(","), connected, probes]);
+  }, [JSON.stringify(agents), connected, probes, cwd]);
 
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];
     const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
-    for (const a of order) for (const m of models[a.id] ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    for (const a of order) for (const m of modelCache[modelKey(a, cwd)] ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
     return rows;
-  }, [models, agent?.id, sorted.map((a) => a.id).join(",")]);
+  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd]);
 
   return (
     <div className="new-session">
@@ -156,7 +165,7 @@ export function NewSession() {
             onMode={(mode) => setValues({ ...values, mode: mode || undefined })}
             onEffort={(effort) => setValues({ ...values, effort: effort || undefined })}
             onEnv={(env) => setValues({ ...values, env })}
-            loadModels={() => rpc.call("agents.models", { id: agent.id })}
+            loadModels={() => rpc.call("agents.models", { id: agent.id, cwd: cwd || undefined })}
           />
         )}
       </div>

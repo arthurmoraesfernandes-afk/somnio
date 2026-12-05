@@ -41,12 +41,14 @@ export function ModelPicker({
     }
     return out;
   }, [groups, vendor, text, agentId]);
-  const custom = q.trim() && !rows.some((r) => r.model.id === q.trim() && r.agentId === agentId) ? q.trim() : "";
-  const pick = (i: number) => {
-    if (i < shown.length) onPick(shown[i]!.agentId, shown[i]!.model.id);
-    else if (custom) onPick(agentId, custom);
-  };
+  // A typed id is offered unless the list on screen already holds it for this agent.
+  const custom = q.trim() && !shown.some((r) => r.model.id === q.trim() && r.agentId === agentId) ? q.trim() : "";
   const total = shown.length + (custom ? 1 : 0);
+  const at = Math.max(0, Math.min(hi, total - 1));
+  const pick = (i: number) => {
+    if (i >= 0 && i < shown.length) onPick(shown[i]!.agentId, shown[i]!.model.id);
+    else if (i === shown.length && custom) onPick(agentId, custom);
+  };
 
   return (
     <div className="model-picker">
@@ -83,9 +85,9 @@ export function ModelPicker({
             setHi(0);
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") setHi((h) => Math.min(h + 1, total - 1));
-            else if (e.key === "ArrowUp") setHi((h) => Math.max(h - 1, 0));
-            else if (e.key === "Enter") pick(hi);
+            if (e.key === "ArrowDown") setHi(Math.max(0, Math.min(at + 1, total - 1)));
+            else if (e.key === "ArrowUp") setHi(Math.max(at - 1, 0));
+            else if (e.key === "Enter") pick(at);
             else return;
             e.preventDefault();
           }}
@@ -97,7 +99,7 @@ export function ModelPicker({
               type="button"
               role="option"
               aria-selected={r.model.id === (value ?? "")}
-              className={`picker-row ${r.model.id === (value ?? "") ? "selected" : ""} ${i === hi ? "hi" : ""}`}
+              className={`picker-row ${r.model.id === (value ?? "") ? "selected" : ""} ${i === at ? "hi" : ""}`}
               onMouseEnter={() => setHi(i)}
               onClick={() => pick(i)}
               title={r.model.description ? `${r.model.id}\n${r.model.description}` : r.model.id}
@@ -109,7 +111,7 @@ export function ModelPicker({
             </button>
           ))}
           {custom && (
-            <button type="button" className={`picker-row ${hi === shown.length ? "hi" : ""}`} onMouseEnter={() => setHi(shown.length)} onClick={() => pick(shown.length)}>
+            <button type="button" className={`picker-row ${at === shown.length ? "hi" : ""}`} onMouseEnter={() => setHi(shown.length)} onClick={() => pick(shown.length)}>
               <span className="plus">+</span>
               <span className="picker-label">{custom}</span>
               {showAgent && <AgentMark agent={agents.find((a) => a.id === agentId)} id={agentId} size={14} />}

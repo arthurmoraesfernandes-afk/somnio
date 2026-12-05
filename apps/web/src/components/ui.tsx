@@ -91,14 +91,22 @@ export function IconButton({ icon: Icon, label, onClick, active, disabled, size 
 export function Popover({ anchor, open, onClose, children, placement = "top", width }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; room?: number }>({ left: 0 });
+  const [vw, setVw] = useState(() => window.innerWidth);
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => setVw(window.innerWidth + window.innerHeight / 1e6);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [open]);
+  const fit = width ? Math.min(width, window.innerWidth - 16) : undefined;
   useLayoutEffect(() => {
     if (!open || !anchor) return;
     const r = anchor.getBoundingClientRect();
-    const w = width ?? 280;
+    const w = fit ?? 280;
     const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
     // room: the height that fits between the anchor and the window edge.
     setPos(placement === "top" ? { left, bottom: window.innerHeight - r.top + 6, room: r.top - 14 } : { left, top: r.bottom + 6, room: window.innerHeight - r.bottom - 14 });
-  }, [open, anchor, placement, width]);
+  }, [open, anchor, placement, fit, vw]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -115,7 +123,7 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
   }, [open, anchor, onClose]);
   if (!open) return null;
   return createPortal(
-    <div ref={ref} className="popover" style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width, maxHeight: pos.room ? `min(460px, ${pos.room}px)` : undefined, ["--pop-room" as string]: pos.room ? `${pos.room}px` : undefined }}>
+    <div ref={ref} className="popover" style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: fit, maxHeight: pos.room ? `min(460px, ${pos.room}px)` : undefined, ["--pop-room" as string]: pos.room ? `${pos.room}px` : undefined }}>
       {children}
     </div>,
     document.body
