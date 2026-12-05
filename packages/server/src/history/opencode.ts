@@ -104,7 +104,8 @@ export const opencodeHistory: HistoryReader = {
       const extra: any[] = [];
       for (const r of visible) {
         let cur = r;
-        for (let depth = 0; cur.parent_id && depth < 16 && !seen.has(String(cur.parent_id)); depth++) {
+        // Stops at a listed or missing ancestor; `seen` also ends any cycle.
+        while (cur.parent_id && !seen.has(String(cur.parent_id))) {
           const parent = parentOf.get(cur.parent_id);
           if (!parent) break;
           seen.add(String(parent.id));

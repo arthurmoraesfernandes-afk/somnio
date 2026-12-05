@@ -45,7 +45,6 @@ function storeKey(file: string): string {
     key = path.resolve(file);
   }
   key = `store=${process.platform === "win32" ? key.toLowerCase() : key}`;
-  if (storeKeys.size > 4096) storeKeys.clear();
   storeKeys.set(file, key);
   return key;
 }
@@ -245,7 +244,9 @@ export class SessionManager extends EventEmitter {
   }
 
   private nativeTaken(): Set<string> {
+    // Recomputed per ownership pass, so a retargeted link or edited profile is seen on the next refresh.
     this.storeMemo.clear();
+    storeKeys.clear();
     const taken = new Set<string>();
     for (const s of this.sessions.values()) {
       if (s.ephemeral || !s.summary.nativeId) continue;
