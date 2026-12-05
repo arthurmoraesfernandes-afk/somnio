@@ -27,7 +27,7 @@ async function withDb<T>(file: string, fn: (db: Db) => T): Promise<T> {
   const { DatabaseSync } = (await import("node:sqlite")) as any;
   for (let attempt = 0; attempt < 2; attempt++) {
     const live = (await exists(`${file}-wal`)) && (await exists(`${file}-shm`));
-    const db: Db = live ? new DatabaseSync(file, { readOnly: true, timeout: 250 }) : new DatabaseSync(new URL(`${pathToFileURL(file).href}?immutable=1`), { readOnly: true });
+    const db: Db = live ? new DatabaseSync(file, { readOnly: true, timeout: 50 }) : new DatabaseSync(new URL(`${pathToFileURL(file).href}?immutable=1`), { readOnly: true });
     let result: T;
     try {
       result = fn(db);
@@ -73,7 +73,7 @@ const titles = new Map<string, Map<string, { updated: number; title: string }>>(
 export const opencodeHistory: HistoryReader = {
   async files(root) {
     // OPENCODE_DB (or a history folder setting) can name the database file itself.
-    if (/\.(db|sqlite3?)$/i.test(root) && (await fsp.stat(root).then((st) => st.isFile(), () => false))) return [{ path: root }];
+    if (await fsp.stat(root).then((st) => st.isFile(), () => false)) return [{ path: root }];
     return (await listDir(root)).filter((f) => f.isFile() && /^opencode.*\.db$/.test(f.name)).map((f) => ({ path: path.join(root, f.name) }));
   },
 
@@ -89,10 +89,13 @@ export const opencodeHistory: HistoryReader = {
       const col = (name: string) => (have.has(name) ? `s.${name}` : `NULL`) + ` AS ${name}`;
       const archived = have.has("time_archived") ? "s.time_archived IS NOT NULL" : "0";
       const select = `SELECT s.id AS id, ${["parent_id", "directory", "title", "version", "model", "time_created", "time_updated"].map(col).join(", ")}, ${archived} AS archived FROM session s`;
-      const rows = db.prepare(`${select} ORDER BY ${have.has("time_updated") ? "s.time_updated" : "s.rowid"} DESC LIMIT ${MAX_SESSIONS}`).all();
+      // Archived sessions are filtered in SQL, so they never take a place in the bounded listing.
+      const order = have.has("time_updated") ? "s.time_updated" : "s.rowid";
+      const rows = db.prepare(`${select} WHERE NOT (${archived}) ORDER BY ${order} DESC LIMIT ${MAX_SESSIONS}`).all();
       const byId = new Map(rows.map((r) => [String(r.id), r]));
-      // A child whose ancestor is archived goes with it; one whose parent fell past the limit is fetched.
+      // A child whose ancestor is archived goes with it; an ancestor past the limit is listed with its child.
       const parentOf = db.prepare(`${select} WHERE s.id = ?`);
+      const extra: any[] = [];
       const hidden = (r: any, depth = 0): boolean => {
         if (r.archived) return true;
         if (!r.parent_id || depth > 16) return false;
@@ -101,9 +104,12 @@ export const opencodeHistory: HistoryReader = {
           parent = parentOf.get(r.parent_id);
           if (!parent) return false;
           byId.set(String(parent.id), parent);
+          if (!parent.archived) extra.push(parent);
         }
         return hidden(parent, depth + 1);
       };
+      const visible = rows.filter((r) => !hidden(r));
+      const listed = [...visible, ...extra.filter((p) => !hidden(p))];
       const exact = db.prepare(
         `SELECT (SELECT COUNT(*) FROM message WHERE session_id = ?1) AS messages, (SELECT MAX(time_updated) FROM message WHERE session_id = ?1) AS last_message,
            (SELECT COUNT(*) FROM part WHERE session_id = ?1) AS parts, (SELECT MAX(time_updated) FROM part WHERE session_id = ?1) AS last_part`
@@ -111,8 +117,7 @@ export const opencodeHistory: HistoryReader = {
       const known = titles.get(file) ?? new Map();
       const kept = new Map<string, { updated: number; title: string }>();
       const out: HistoryEntry[] = [];
-      for (const [i, r] of rows.entries()) {
-        if (hidden(r)) continue;
+      for (const [i, r] of listed.entries()) {
         const id = String(r.id);
         const updated = Number(r.time_updated) || 0;
         let title = r.title as string | null;
@@ -122,8 +127,9 @@ export const opencodeHistory: HistoryReader = {
           kept.set(id, { updated, title: derived });
           title = derived;
         }
-        // Recent sessions (the only ones likely to change) get a revision that sees any message or
-        // part change, deletions included; older ones change their session row when resumed.
+        // The most recently updated sessions (the only ones a CLI is likely still changing) get a
+        // revision that sees any message or part change, deletions included. Older ones change
+        // their session row when OpenCode touches them again (a resume, a revert).
         const x = i < EXACT_REVS ? exact.get(id) : null;
         const updatedAt = Math.max(updated, Number(x?.last_message) || 0, Number(x?.last_part) || 0);
         out.push({

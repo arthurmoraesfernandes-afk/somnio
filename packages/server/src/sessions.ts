@@ -193,11 +193,38 @@ export class SessionManager extends EventEmitter {
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  /** The history store a profile's CLI writes: its history root (a profile running a CLI with a reader shares that CLI's). */
+  private storeOf(agentId: string): string | null {
+    const memo = this.storeMemo.get(agentId);
+    if (memo !== undefined) return memo;
+    const store = this.computeStore(agentId);
+    this.storeMemo.set(agentId, store);
+    return store;
+  }
+  /** Reset whenever ownership is recomputed, so profile edits are picked up. */
+  private storeMemo = new Map<string, string | null>();
+
+  private computeStore(agentId: string): string | null {
+    const agent = this.store.agent(agentId);
+    if (!agent) return null;
+    const cli = path.basename(agent.command || "").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+    const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : READERS[cli] ? cli : null);
+    if (!format || !READERS[format]) return null;
+    const env = buildEnv(this.store.settings().env, agent.env);
+    return `store=${agent.historyDir || historyRoot(format as any, env)}`;
+  }
+
   private nativeTaken(): Set<string> {
+    this.storeMemo.clear();
     const taken = new Set<string>();
-    // By native id alone as well: profiles that share one store (OpenCode and OpenRouter both run
-    // opencode) see each other's sessions, and one Somnio owns is not listed again under the other.
-    for (const s of this.sessions.values()) if (!s.ephemeral && s.summary.nativeId) taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`).add(`*:${s.summary.nativeId}:${s.summary.kind}`);
+    // By store as well: profiles running the same CLI (OpenCode and OpenRouter both run opencode)
+    // share its store, and a session Somnio owns is not listed again under the other profile.
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || !s.summary.nativeId) continue;
+      taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
+      const store = this.storeOf(s.summary.agentId);
+      if (store) taken.add(`${store}:${s.summary.nativeId}:${s.summary.kind}`);
+    }
     return taken;
   }
 
@@ -205,7 +232,7 @@ export class SessionManager extends EventEmitter {
   private listable(h: HistoryEntry, taken: Set<string>): boolean {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
-    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || taken.has(`*:${h.nativeId}:top`))) return false;
+    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || taken.has(`${this.storeOf(h.agentId)}:${h.nativeId}:top`))) return false;
     return !this.hiddenEntry(h);
   }
 

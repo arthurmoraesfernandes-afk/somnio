@@ -21,7 +21,7 @@
     "smoke:live": "node scripts/live-smoke.mjs"
   },
   "engines": {
-    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+    "node": "^22.16.0 || ^24.0.0 || >=26.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

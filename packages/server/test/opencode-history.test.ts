@@ -95,6 +95,8 @@ describe("OpenCode history", () => {
       expect(failed.map((e) => e.nativeId).sort()).toEqual(again.map((e) => e.nativeId).sort());
       // A database named directly (OPENCODE_DB) is read as the root itself.
       expect(await opencodeHistory.files(path.join(old, "opencode.db"))).toEqual([{ path: path.join(old, "opencode.db") }]);
+      fs.copyFileSync(path.join(old, "opencode.db"), path.join(old, "history"));
+      expect(await opencodeHistory.files(path.join(old, "history"))).toEqual([{ path: path.join(old, "history") }]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
