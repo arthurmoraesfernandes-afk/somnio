@@ -261,6 +261,9 @@ export class SessionManager extends EventEmitter {
   /** A top-level history entry that a different managed record (this profile's, or a store-sharing one's) owns. */
   private claimed(h: HistoryEntry): boolean {
     if (h.kind !== "top" || !h.nativeId) return false;
+    // Fresh store identities for each check: a profile or link may have changed since the last pass.
+    this.storeMemo.clear();
+    storeKeys.clear();
     for (const s of this.sessions.values()) {
       if (s.ephemeral || s.summary.id === h.id || s.summary.kind !== "top" || s.summary.nativeId !== h.nativeId) continue;
       if (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) return true;
