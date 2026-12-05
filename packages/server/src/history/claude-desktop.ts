@@ -44,16 +44,6 @@ interface Record_ {
 /** Parsed index files by path, re-read only when their mtime or size changes. */
 const cache = new Map<string, { mtimeMs: number; size: number; rec: Record_ | null }>();
 
-/** True when following parents from `r` comes back to it (a broken index): it is listed top-level. */
-function cyclic(r: Record_, byId: Map<string, Record_>): boolean {
-  const seen = new Set<string>([r.id]);
-  for (let p = r.parent, d = 0; p && d < 64; p = byId.get(p)?.detached ? undefined : byId.get(p)?.parent, d++) {
-    if (seen.has(p)) return true;
-    seen.add(p);
-  }
-  return false;
-}
-
 function parse(text: string, file: string): Record_ | null {
   let j: any;
   try {
@@ -136,20 +126,22 @@ export async function readDesktopIndex(root: string): Promise<DesktopIndex> {
     if (r.title) for (const c of clis) titles.set(c, r.title);
     if (!r.parent || r.detached) continue;
     const parentCli = byId.get(r.parent)?.cli;
-    if (!parentCli || cyclic(r, byId)) continue;
+    if (!parentCli) continue;
     for (const c of clis) if (c !== parentCli) links.set(c, { parentCli });
   }
-  // Prior CLI ids can still close a loop between transcripts: links on a cycle are dropped.
-  for (const start of [...links.keys()]) {
-    const seen = new Set<string>([start]);
-    for (let p = links.get(start)?.parentCli; p; p = links.get(p)?.parentCli) {
-      if (p === start) {
-        links.delete(start);
-        break;
-      }
-      if (seen.has(p)) break;
-      seen.add(p);
+  // Prior CLI ids can still close a loop between transcripts: every link on a cycle is dropped (one pass).
+  const state = new Map<string, 1 | 2>();
+  for (const start of links.keys()) {
+    if (state.has(start)) continue;
+    const path: string[] = [];
+    let p: string | undefined = start;
+    while (p && !state.has(p)) {
+      state.set(p, 1);
+      path.push(p);
+      p = links.get(p)?.parentCli;
     }
+    if (p && state.get(p) === 1) for (const c of path.slice(path.indexOf(p))) links.delete(c);
+    for (const c of path) state.set(c, 2);
   }
   return { links, titles };
 }

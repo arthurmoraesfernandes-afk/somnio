@@ -69,11 +69,12 @@ process.stdin.on("data", (d) => {
   buf += d;
   let i;
   while ((i = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, i).trim();
+    const raw = buf.slice(0, i);
     buf = buf.slice(i + 1);
     // The tail of a frame that was too large is dropped up to its newline.
     if (skipping) { skipping = false; continue; }
-    if (line.length > MAX) continue;
+    if (raw.length > MAX) continue;
+    const line = raw.trim();
     if (line) void forward(line);
   }
   if (buf.length > MAX) { buf = ""; skipping = true; }

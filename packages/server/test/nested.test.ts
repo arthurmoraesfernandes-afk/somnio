@@ -134,6 +134,9 @@ describe("nested sessions and messaging", () => {
     fs.writeFileSync(path.join(org, "local_p.json"), JSON.stringify({ sessionId: "local_p", cliSessionId: "sess-1", title: "Parent" }));
     fs.writeFileSync(path.join(org, "local_c.json"), JSON.stringify({ sessionId: "local_c", cliSessionId: "sess-2", spawnedFrom: { sessionId: "local_p", title: "x" } }));
     fs.writeFileSync(path.join(org, "local_d.json"), JSON.stringify({ sessionId: "local_d", cliSessionId: "sess-3", spawnedFrom: { sessionId: "local_p" }, lineageDetached: true, title: "Renamed in Desktop" }));
+    // A broken index whose links loop is listed flat instead of vanishing.
+    fs.writeFileSync(path.join(org, "local_x.json"), JSON.stringify({ sessionId: "local_x", cliSessionId: "loop-a", spawnedFrom: { sessionId: "local_y" } }));
+    fs.writeFileSync(path.join(org, "local_y.json"), JSON.stringify({ sessionId: "local_y", cliSessionId: "loop-b", priorCliSessionIds: ["loop-c"], spawnedFrom: { sessionId: "local_x" } }));
     store.saveSettings({ scanHistory: true, env: { SOMNIO_CLAUDE_DESKTOP_DIR: desktop } });
     // Only this profile reads history: nothing on the machine running the tests is scanned.
     for (const a of store.agents()) store.saveAgent({ ...a, enabled: false });

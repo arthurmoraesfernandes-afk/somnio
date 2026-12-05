@@ -998,7 +998,10 @@ export class SessionManager extends EventEmitter {
     if (!this.owns(s, gen)) return;
     this.upsertItem(s, { type: "notice", id: `err-${Date.now()}`, level: "error", text: errorText(e), at: Date.now() });
     s.turnError = errorText(e);
+    const was = s.summary.status;
     this.patch(s, { status: s.driver && s.summary.live ? "idle" : "error" });
+    // No working -> stopped transition (a first prompt refused before it ran): report it here.
+    if (s.summary.nestedUnder && s.summary.wakeParent && !["starting", "running", "awaiting"].includes(was)) this.noteTurnEnd(s, "error");
     s.turnError = undefined;
   }
 
@@ -1160,7 +1163,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; onReject?: () => void } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -1191,7 +1194,10 @@ export class SessionManager extends EventEmitter {
     }
     this.upsertItem(s, item);
     this.patch(s, { status: "running" });
-    driver.send(extra.wire ?? text, images).catch((e) => this.fail(s, e, gen));
+    driver.send(extra.wire ?? text, images).catch((e) => {
+      extra.onReject?.();
+      this.fail(s, e, gen);
+    });
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
@@ -1508,6 +1514,8 @@ export class SessionManager extends EventEmitter {
     for (let i = child.items.length - 1; i >= 0; i--) {
       const it = child.items[i]!;
       if (it.type === "user") break;
+      // The vendor itself reported the turn as failed.
+      if (it.type === "result" && it.isError && !ended) ended = "error";
       if (it.type === "assistant" && it.text.trim()) {
         last = it.text.trim();
         break;
@@ -1544,7 +1552,8 @@ export class SessionManager extends EventEmitter {
     const first = this.sessions.get(notes[0]!.sessionId);
     const from: MessageSender = { sessionId: notes[0]!.sessionId, agentId: first?.summary.agentId ?? "", title: first?.summary.title ?? "", kind: "event" };
     try {
-      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true });
+      // A turn the vendor refuses hands the reports back for the next idle turn.
+      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: () => (parent.notes ??= []).unshift(...notes) });
     } catch {
       parent.notes.unshift(...notes);
     }
