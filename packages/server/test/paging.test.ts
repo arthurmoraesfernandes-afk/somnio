@@ -167,6 +167,32 @@ describe("session list paging", () => {
     expect(seen).toEqual([]);
   });
 
+  it("counts an SDK run that presents itself as the desktop app as automated", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const rec = (o: object, sid = "job") => JSON.stringify({ sessionId: sid, cwd: "/p", entrypoint: "claude-desktop", timestamp: iso(5), ...o });
+      fs.writeFileSync(
+        path.join(dir, "job.jsonl"),
+        [
+          JSON.stringify({ type: "session-owner", sessionId: "job" }),
+          rec({ type: "user", uuid: "u", turnOrigin: "sdk", message: { role: "user", content: "You are distilling a raw record" } }),
+        ].join("\n") + "\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, "chat.jsonl"),
+        [
+          rec({ type: "user", uuid: "m", isMeta: true, turnOrigin: "human", message: { role: "user", content: "meta" } }, "chat"),
+          rec({ type: "user", uuid: "v", turnOrigin: "human", message: { role: "user", content: [{ type: "text", text: "<system-reminder>ctx</system-reminder>" }, { type: "text", text: "Fix the build" }] } }, "chat"),
+        ].join("\n") + "\n",
+      );
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    const byNative = Object.fromEntries(m.list().map((s) => [s.nativeId, s]));
+    expect(byNative.job).toMatchObject({ origin: "sdk", originDetail: "claude-desktop · sdk" });
+    expect(byNative.chat).toMatchObject({ origin: "desktop", title: "Fix the build" });
+    expect(m.page({}).sessions.map((s) => s.nativeId)).not.toContain("job");
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);

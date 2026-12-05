@@ -180,8 +180,8 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
   return undefined;
 }
 
-/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime). */
-const HISTORY_CACHE_VERSION = 2;
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app). */
+const HISTORY_CACHE_VERSION = 3;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
