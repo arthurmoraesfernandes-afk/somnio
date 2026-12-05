@@ -437,7 +437,11 @@ export class SessionManager extends EventEmitter {
 
   /** History scanning was turned off: drop what is shown now, even rows a running scan published. */
   hideHistory(): void {
-    const removed = [...this.history.keys()];
+    // A history id a managed record now owns (pinned, renamed, resumed) stays.
+    const removed = [...this.history.keys()].filter((id) => {
+      const own = this.sessions.get(id);
+      return !(own && !own.ephemeral);
+    });
     this.history = new Map();
     this.listMemo = null;
     if (removed.length) this.emitEvent("sessions.invalidated", { removed });

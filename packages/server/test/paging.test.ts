@@ -198,17 +198,27 @@ describe("session list paging", () => {
   });
 
   it("turning history off drops rows a running first scan already published", async () => {
-    const root = history(5, () => "claude-desktop");
-    const m = manager(root);
+    const m = manager(history(5, () => "claude-desktop"));
     m.progressInterval = 0;
-    let dropped: string[] | undefined;
+    let scanDone = false;
+    let removed: string[] | undefined;
+    let listAfterHide: unknown[] | undefined;
+    let hid = false;
     m.on("event", (event: string, data: any) => {
-      if (event !== "sessions.invalidated" || dropped || !m.list().length) return;
+      if (event !== "sessions.invalidated") return;
+      if (hid && !removed) removed = data.removed;
+      if (hid || !m.list().length) return;
+      hid = true;
       (m as any).store.saveSettings({ scanHistory: false });
       m.hideHistory();
-      dropped = data.removed;
+      listAfterHide = m.list();
+      expect(scanDone).toBe(false);
     });
     await m.refreshHistory();
+    scanDone = true;
+    expect(hid).toBe(true);
+    expect(listAfterHide).toEqual([]);
+    expect(removed!.length).toBeGreaterThan(0);
     expect(m.list()).toEqual([]);
   });
 
