@@ -108,6 +108,8 @@ interface Session {
   inbox?: InboxMessage[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
+  /** Bumped with every new report, so a refused batch is held only when nothing newer arrived. */
+  noteRev?: number;
   /** Why the last turn failed (a refused send), for the report to the parent. */
   turnError?: string;
   /** Turn-end reports of nested sessions, waiting until none of them is working and this one is idle. */
@@ -1531,6 +1533,7 @@ export class SessionManager extends EventEmitter {
     (parent.notes ??= []).push({ sessionId: child.summary.id, text });
     if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
     parent.holdNotes = false;
+    parent.noteRev = (parent.noteRev ?? 0) + 1;
     queueMicrotask(() => this.wake(parent));
   }
 
@@ -1549,6 +1552,7 @@ export class SessionManager extends EventEmitter {
     if (parent.driver.signingIn?.() || parent.driver.refuseSend?.()) return;
     if (this.workingChildren(parent).length) return;
     const notes = parent.notes.splice(0);
+    const rev = parent.noteRev;
     const linked = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === parent.summary.id && !x.removed);
     const roster = linked.map((x) => `${x.summary.title} = ${x.summary.id} (${this.agentName(x.summary.agentId)}, ${x.summary.status})`).join("; ");
     const body = notes.map((n) => n.text).join("\n\n");
@@ -1560,7 +1564,7 @@ export class SessionManager extends EventEmitter {
       this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: () => {
           (parent.notes ??= []).unshift(...notes);
           // Not retried on the idle this failure causes: the next report or user message retries.
-          parent.holdNotes = true;
+          parent.holdNotes = parent.noteRev === rev;
         },
       });
     } catch {
