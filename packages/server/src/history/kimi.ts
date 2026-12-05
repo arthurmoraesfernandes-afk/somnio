@@ -53,6 +53,20 @@ const textOf = (input: unknown): string =>
     .map((p: any) => p.text)
     .join("\n");
 
+const SKILL_PART = "skill activation";
+const isSkillPart = (p: unknown) => isObj(p) && p.type === "text" && isObj(p.meta) && p.meta.source === SKILL_PART;
+
+/** Drop skill bodies bundled into a typed prompt (Kimi's stripBundledSkillBlocks). */
+function withoutBundledSkills(input: unknown, origin: any): unknown[] {
+  const parts = Array.isArray(input) ? input : [];
+  const bundled = isObj(origin) && origin.kind === "user" && Array.isArray(origin.skillActivations) ? origin.skillActivations.length : 0;
+  if (parts.some(isSkillPart)) return parts.filter((p) => !isSkillPart(p));
+  if (!bundled) return parts;
+  // Older records carry no part markers: the first unmarked text parts are the skill bodies.
+  let left = bundled;
+  return parts.filter((p) => !(left > 0 && isObj(p) && p.type === "text" && (p.meta as any)?.source === undefined && left--));
+}
+
 /** Input the user gave: a typed prompt, or a slash command they ran (Kimi's undo-anchor rule). */
 function userOrigin(origin: unknown): boolean {
   if (origin === undefined) return true;
@@ -68,12 +82,23 @@ function isAnchor(r: any): boolean {
   return !(r.trigger === undefined && typeof r.promptId !== "string" && (!Array.isArray(r.input) || r.input.length === 0));
 }
 
-/** A slash command as the user typed it; its input holds the expanded skill or command body. */
-function slashText(origin: any): string {
+/**
+ * A slash command as the user typed it: its first input part holds the expanded skill or command
+ * body, and anything after it is the caller's own text (Kimi's userSlashSkillPromptText).
+ */
+function slashText(r: any): string {
+  const origin = r.origin;
   if (!isObj(origin) || origin.trigger !== "user-slash") return "";
-  const args = str(origin.skillArgs) ?? str(origin.commandArgs);
-  const name = origin.kind === "skill_activation" ? str(origin.skillName) : origin.kind === "plugin_command" && str(origin.commandName) ? [str(origin.pluginId), origin.commandName].filter(Boolean).join(":") : undefined;
-  return name ? `/${name}${args ? ` ${args}` : ""}` : "";
+  const skill = origin.kind === "skill_activation" ? str(origin.skillName) : undefined;
+  const plugin = origin.kind === "plugin_command" && str(origin.commandName) ? [str(origin.pluginId), origin.commandName].filter(Boolean).join(":") : undefined;
+  const name = skill ? (origin.skillSource === "builtin" ? skill : `skill:${skill}`) : plugin;
+  if (!name) return "";
+  const args = (str(origin.skillArgs) ?? str(origin.commandArgs) ?? "").trim();
+  const command = args ? `/${name} ${args}` : `/${name}`;
+  const parts = Array.isArray(r.input) ? r.input : [];
+  const caller = textOf(isObj(parts[0]) && parts[0].type === "text" ? parts.slice(1) : parts).trim();
+  if (!caller) return command;
+  return caller.startsWith("/") ? caller : `${command} ${caller}`;
 }
 
 /** A prompt or steering message the user gave (main agent), or the task a subagent was given. */
@@ -84,7 +109,7 @@ function promptText(r: any, subagent: boolean): string {
     return textOf(r.input).replace(/^\s*(?:<git-context\b[^>]*\/>|<git-context\b[^>]*>[\s\S]*?<\/git-context>)\s*/, "");
   }
   if (!userOrigin(r.origin)) return "";
-  return slashText(r.origin) || textOf(r.input);
+  return slashText(r) || textOf(withoutBundledSkills(r.input, r.origin));
 }
 
 function layout(file: string) {

@@ -71,7 +71,7 @@ describe("Kimi Code history", () => {
       expect(entries.find((e) => e.id.endsWith(":agent-1"))).toMatchObject({ parentId: "h:kimi:session_s1:agent-0", title: "Untitled" });
 
       const items = await kimiHistory.load(top);
-      expect(items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["Fix the login bug", "thinking", "tool", "assistant", "second try", "also check signup", "/review auth"]);
+      expect(items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["Fix the login bug", "thinking", "tool", "assistant", "second try", "also check signup", "/skill:review auth"]);
       expect(items[2]).toMatchObject({ id: "c1", name: "Bash", status: "error", output: "1 failed" });
       expect(await kimiHistory.load(sub)).toMatchObject([{ type: "user", text: "Find the callers" }, { type: "assistant", text: "Two callers." }]);
     } finally {
@@ -89,6 +89,12 @@ describe("Kimi Code history", () => {
     // Only generated subagent tasks lose a leading git-context block.
     expect(kimiItems([prompt("<git-context>x</git-context> keep")]).map((i: any) => i.text)).toEqual(["<git-context>x</git-context> keep"]);
     expect(kimiItems([{ type: "turn.prompt", input: [{ type: "text", text: "/x" }], origin: { kind: "plugin_command", pluginId: "gh", commandName: "pr", commandArgs: "12", trigger: "user-slash" } }]).map((i: any) => i.text)).toEqual(["/gh:pr 12"]);
+    // A builtin skill with caller text after the generated body.
+    expect(kimiItems([{ type: "turn.prompt", input: [{ type: "text", text: "<body>" }, { type: "text", text: "focus on auth" }], origin: { kind: "skill_activation", skillName: "init", skillSource: "builtin", trigger: "user-slash" } }]).map((i: any) => i.text)).toEqual(["/init focus on auth"]);
+    // Skills bundled into a typed prompt (TUI): marked parts, and older unmarked records.
+    const bundled = (input: object[]) => kimiItems([{ type: "turn.prompt", input, origin: { kind: "user", skillActivations: [{ activationId: "a1", skillName: "review" }] } }]).map((i: any) => i.text);
+    expect(bundled([{ type: "text", text: "<skill body>", meta: { source: "skill activation", activationId: "a1" } }, { type: "text", text: "check the diff" }])).toEqual(["check the diff"]);
+    expect(bundled([{ type: "text", text: "<skill body>" }, { type: "text", text: "check the diff" }])).toEqual(["check the diff"]);
     let deep: any = { text: "x" };
     for (let i = 0; i < 20_000; i++) deep = { type: "content", content: deep };
     const items = kimiItems([
