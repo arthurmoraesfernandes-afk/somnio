@@ -92,14 +92,19 @@ async function tagCommit() {
   let ref;
   try {
     ref = (await api("GET", `/git/ref/tags/${tag}`)).object;
-  } catch {
-    return null;
+  } catch (e) {
+    if (/: 404 /.test(e.message)) return null;
+    throw e;
   }
   while (ref.type === "tag") ref = (await api("GET", `/git/tags/${ref.sha}`)).object;
   const cmp = await api("GET", `/compare/${ref.sha}...main`);
   if (cmp.status !== "ahead" && cmp.status !== "identical") throw new Error(`${tag} (${ref.sha}) is not on ${owner}/${repo} main`);
   return ref.sha;
 }
+
+/** The draft records the commit its assets were built from, so every OS uploads from the same one. */
+const PIN = /somnio-build:\s*([0-9a-f]{40})/;
+const pinOf = (release) => PIN.exec(release.body ?? "")?.[1] ?? null;
 
 /** SHA-512 (base64) and size of a release asset, streamed. */
 async function assetDigest(asset) {
@@ -117,15 +122,20 @@ async function assetDigest(asset) {
 
 if (flag("--finalize")) {
   const allow = new Set((flag("--allow-missing")?.split("=")[1] ?? "").split(",").filter(Boolean));
-  if (!(await tagCommit())) throw new Error(`tag ${tag} is not on ${owner}/${repo}`);
+  const commit = await tagCommit();
+  if (!commit) throw new Error(`tag ${tag} is not on ${owner}/${repo}`);
   const release = await findRelease();
   if (!release) throw new Error(`no release for ${tag}`);
   if (!release.draft) {
     console.log(`${tag} is already published`);
     process.exit(0);
   }
+  if (pinOf(release) !== commit) throw new Error(`draft was built from ${pinOf(release) ?? "an unrecorded commit"}, tag is at ${commit}`);
   const assets = new Map(release.assets.map((a) => [a.name, a]));
   const problems = [];
+  const included = Object.entries(ASSETS).filter(([os]) => !allow.has(os));
+  const known = new Set(included.flatMap(([, a]) => [a.manifest, ...a.files]));
+  for (const name of assets.keys()) if (!known.has(name)) problems.push(`unexpected asset ${name}`);
   let complete = 0;
   for (const [os, { manifest, files, updates }] of Object.entries(ASSETS)) {
     const mine = [manifest, ...files];
@@ -152,10 +162,14 @@ if (flag("--finalize")) {
       problems.push(`${os}: ${manifest} is not YAML: ${e.message}`);
       continue;
     }
-    if (info?.version !== version) problems.push(`${os}: ${manifest} is for ${info?.version}, not ${version}`);
-    const listed = (info?.files ?? []).map((f) => f.url);
+    if (!Array.isArray(info?.files) || !info.files.every((f) => f && typeof f.url === "string" && typeof f.sha512 === "string" && Number.isInteger(f.size))) {
+      problems.push(`${os}: ${manifest} has no well-formed files list`);
+      continue;
+    }
+    if (info.version !== version) problems.push(`${os}: ${manifest} is for ${info.version}, not ${version}`);
+    const listed = info.files.map((f) => f.url);
     if (JSON.stringify([...listed].sort()) !== JSON.stringify([...updates].sort())) problems.push(`${os}: ${manifest} lists [${listed.join(", ")}], expected [${updates.join(", ")}]`);
-    for (const entry of info?.files ?? []) {
+    for (const entry of info.files) {
       const a = assets.get(entry.url);
       if (!a) continue;
       process.stdout.write(`checking ${entry.url}... `);
@@ -167,7 +181,7 @@ if (flag("--finalize")) {
   }
   if (!complete) problems.push("no OS is complete");
   if (problems.length) throw new Error(`not publishing ${tag}:\n  ${problems.join("\n  ")}`);
-  if (!(await tagCommit())) throw new Error(`tag ${tag} disappeared`);
+  if ((await tagCommit()) !== commit) throw new Error(`tag ${tag} moved during verification`);
   await api("PATCH", `/releases/${release.id}`, { draft: false, make_latest: "true" });
   console.log(`published ${release.html_url}`);
   process.exit(0);
@@ -208,11 +222,18 @@ if (process.platform === "darwin") {
 node(path.join(desktop, "scripts/verify-package.mjs"), ["--release"], { env: buildEnv });
 
 // Upload: create the draft pinned to the tag's commit, then replace assets only while it is a draft.
-release ??= await api("POST", "/releases", { tag_name: tag, target_commitish: commit, name: `Somnio ${version}`, draft: true, generate_release_notes: true });
+release ??= await api("POST", "/releases", { tag_name: tag, target_commitish: commit, name: `Somnio ${version}`, draft: true, body: `<!-- somnio-build: ${commit} -->` });
+if (!pinOf(release)) {
+  // A draft from elsewhere: pin it only while it holds nothing that could come from another commit.
+  if (release.assets.length) throw new Error(`draft ${tag} has assets but no recorded build commit; delete them or the draft`);
+  release = await api("PATCH", `/releases/${release.id}`, { body: `${release.body ?? ""}\n<!-- somnio-build: ${commit} -->`.trim() });
+}
+if (pinOf(release) !== commit) throw new Error(`draft ${tag} was built from ${pinOf(release)}, but the tag is now at ${commit}`);
 const { manifest, files } = ASSETS[thisOs];
 for (const name of [...files, manifest]) {
   const current = await api("GET", `/releases/${release.id}`);
   if (!current.draft) throw new Error(`${tag} was published during the upload; stopping`);
+  if (pinOf(current) !== commit) throw new Error(`draft ${tag} was re-pinned during the upload; stopping`);
   const existing = current.assets.find((a) => a.name === name);
   if (existing) await api("DELETE", `/releases/assets/${existing.id}`);
   const data = fs.readFileSync(path.join(releaseDir, name));
