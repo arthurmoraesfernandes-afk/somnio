@@ -526,7 +526,8 @@ export class SessionManager extends EventEmitter {
       for (const k of [...this.historyCache.keys()]) if (!seenFiles.has(k)) this.historyCache.delete(k);
       this.saveCache();
     }
-    this.history = next;
+    // History was turned off while this scan ran: its result is not shown.
+    this.history = this.store.settings().scanHistory ? next : new Map();
     this.listMemo = null;
     // Clients paged a partial list: its totals and cursors are stale whatever the final diff is.
     if (publishedPartial) this.emitEvent("sessions.invalidated", { removed: [] });
@@ -537,7 +538,7 @@ export class SessionManager extends EventEmitter {
     // even when the entry itself did not change.
     const shown = new Map<string, string | undefined>();
     const owners = this.ownersByNative();
-    for (const [id, h] of next) {
+    for (const [id, h] of this.history) {
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
       if (!this.listable(h, taken)) continue;
       const summary = this.historySummary(h, owners);

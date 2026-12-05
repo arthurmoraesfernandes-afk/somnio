@@ -193,6 +193,8 @@ describe("session list paging", () => {
     expect(byNative.job).toMatchObject({ origin: "sdk", originDetail: "claude-desktop · sdk" });
     expect(byNative.chat).toMatchObject({ origin: "desktop", title: "Fix the build" });
     expect(m.page({}).sessions.map((s) => s.nativeId)).not.toContain("job");
+    // The transcript keeps the prompt that followed the injected reminder.
+    expect((await m.open(byNative.chat!.id)).items.some((i) => i.type === "user" && i.text === "Fix the build")).toBe(true);
   });
 
   it("matches the same way on client and server", () => {
