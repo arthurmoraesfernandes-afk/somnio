@@ -205,8 +205,8 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
   return undefined;
 }
 
-/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime). */
-const HISTORY_CACHE_VERSION = 2;
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app). */
+const HISTORY_CACHE_VERSION = 3;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
@@ -253,6 +253,8 @@ export class SessionManager extends EventEmitter {
   }
 
   private listMemo: SessionSummary[] | null = null;
+  /** How often a first scan publishes what it has so far (ms). */
+  progressInterval = 1500;
   private emitEvent: Emit = (event, data) => {
     if (event === "session.summary" || event === "session.removed") this.listMemo = null;
     this.emit("event", event, data);
@@ -466,6 +468,18 @@ export class SessionManager extends EventEmitter {
     };
   }
 
+  /** History scanning was turned off: drop what is shown now, even rows a running scan published. */
+  hideHistory(): void {
+    // A history id a managed record now owns (pinned, renamed, resumed) stays.
+    const removed = [...this.history.keys()].filter((id) => {
+      const own = this.sessions.get(id);
+      return !(own && !own.ephemeral);
+    });
+    this.history = new Map();
+    this.listMemo = null;
+    if (removed.length) this.emitEvent("sessions.invalidated", { removed });
+  }
+
   /** Scan every enabled agent's on-disk history. Concurrent calls share one scan. Returns what changed. */
   refreshHistory(): Promise<{ changed: SessionSummary[]; removed: string[] }> {
     this.historyScan ??= this.doScan().finally(() => {
@@ -504,6 +518,21 @@ export class SessionManager extends EventEmitter {
     const settings = this.store.settings();
     const before = this.history;
     const next = new Map<string, HistoryEntry>();
+    // The first scan of a run publishes what it has every so often (newest files come first), so a
+    // cold cache doesn't leave the list empty for minutes. Later scans swap in their result at once.
+    const progressive = before.size === 0;
+    const partial = new Map<string, HistoryEntry>();
+    let lastPublish = Date.now();
+    let publishedPartial = false;
+    const publish = () => {
+      lastPublish = Date.now();
+      // History was turned off meanwhile: nothing more is shown from this scan.
+      if (!this.store.settings().scanHistory) return;
+      publishedPartial = true;
+      this.history = new Map(partial);
+      this.listMemo = null;
+      this.emitEvent("sessions.invalidated", { removed: [] });
+    };
     if (settings.scanHistory) {
       this.loadCache();
       const seenRoots = new Set<string>();
@@ -523,7 +552,7 @@ export class SessionManager extends EventEmitter {
           // Cached summaries are keyed by path; the agent id is re-applied in case the profile changed.
           // Claude Desktop's own index says which of its sessions nest under which (read once per scan).
           const links = format === "claude" ? await (desktop ??= readDesktopIndex(path.join(claudeDesktopDir(env), "claude-code-sessions")).catch(() => undefined)) : undefined;
-          for (const e of await scanHistory(reader, root, agent.id, this.historyCache, 48, seenFiles)) {
+          const fix = (e: HistoryEntry): HistoryEntry => {
             let fixed = e.agentId === agent.id ? e : { ...e, agentId: agent.id, id: e.id.replace(/^h:[^:]+:/, `h:${agent.id}:`), parentId: e.parentId?.replace(/^h:[^:]+:/, `h:${agent.id}:`) };
             if (links && fixed.kind === "top") {
               const link = links.links.get(fixed.nativeId);
@@ -531,6 +560,19 @@ export class SessionManager extends EventEmitter {
               // Overlaid on a copy: cached summaries stay as read from the transcript.
               if (link || title) fixed = { ...fixed, ...(link ? { nestedUnder: `h:${agent.id}:${link.parentCli}` } : {}), ...(title ? { title } : {}) };
             }
+            return fixed;
+          };
+          const onFile = progressive
+            ? (es: HistoryEntry[]) => {
+                for (const e of es) {
+                  const fixed = fix(e);
+                  partial.set(fixed.id, fixed);
+                }
+                if (Date.now() - lastPublish >= this.progressInterval) publish();
+              }
+            : undefined;
+          for (const e of await scanHistory(reader, root, agent.id, this.historyCache, 48, seenFiles, onFile)) {
+            const fixed = fix(e);
             next.set(fixed.id, fixed);
           }
         } catch (e) {
@@ -540,8 +582,11 @@ export class SessionManager extends EventEmitter {
       for (const k of [...this.historyCache.keys()]) if (!seenFiles.has(k)) this.historyCache.delete(k);
       this.saveCache();
     }
-    this.history = next;
+    // History was turned off while this scan ran: its result is not shown.
+    this.history = this.store.settings().scanHistory ? next : new Map();
     this.listMemo = null;
+    // Clients paged a partial list: its totals and cursors are stale whatever the final diff is.
+    if (publishedPartial) this.emitEvent("sessions.invalidated", { removed: [] });
     const changed: SessionSummary[] = [];
     const removed: string[] = [];
     const taken = this.nativeTaken();
@@ -549,7 +594,7 @@ export class SessionManager extends EventEmitter {
     // even when the entry itself did not change.
     const shown = new Map<string, string | undefined>();
     const owners = this.ownersByNative();
-    for (const [id, h] of next) {
+    for (const [id, h] of this.history) {
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
       if (!this.listable(h, taken)) continue;
       const summary = this.historySummary(h, owners);
