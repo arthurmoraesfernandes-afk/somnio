@@ -34,6 +34,7 @@ rl.on("line", async (line) => {
       notify("item/completed", { threadId: "sub-1", turnId: "st", item: { type: "agentMessage", id: "sa1", text: "sub says hi" } });
       notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "a1", delta: "Hello " });
       notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "a1", delta: `${params.model ?? ""}/${params.effort ?? ""}` });
+      notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: tid, tokenUsage: { total: { totalTokens: 9000 }, last: { totalTokens: 4321 }, modelContextWindow: 272000 } });
       notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
       return;
     }

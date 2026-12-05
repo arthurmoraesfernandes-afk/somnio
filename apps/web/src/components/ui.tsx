@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 
 import { originLabel, type AgentProfile, type SessionOrigin, type SessionStatus } from "@somnio/protocol";
 
+import { agentLogo, VENDORS } from "../vendors";
+
 export function Moon({ size = 18 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
@@ -40,8 +42,22 @@ export function OriginIcon({ origin, size = 13, detail }: { origin: SessionOrigi
   );
 }
 
+/** A brand logo: colour logos as images, one-colour logos drawn in the current text colour. */
+export function Logo({ src, mono, size = 16, title }: { src: string; mono?: boolean; size?: number; title?: string }) {
+  if (mono) return <span className="logo mono" role="img" aria-label={title} title={title} style={{ width: size, height: size, WebkitMaskImage: `url("${src}")`, maskImage: `url("${src}")` }} />;
+  return <img className="logo" src={src} alt={title ?? ""} title={title} width={size} height={size} draggable={false} />;
+}
+
+export function VendorLogo({ vendor, size = 16 }: { vendor: string; size?: number }) {
+  const v = VENDORS[vendor] ?? VENDORS.other!;
+  if (!v.logo) return <span className="logo none" title={v.name} style={{ width: size, height: size }} />;
+  return <Logo src={v.logo} mono={v.mono} size={size} title={v.name} />;
+}
+
 export function AgentMark({ agent, size = 18, id }: { agent?: AgentProfile; size?: number; id?: string }) {
   const name = agent?.name ?? id ?? "?";
+  const logo = agentLogo(agent, id);
+  if (logo) return <span className="agent-mark logo-mark" title={name} aria-label={name} style={{ width: size, height: size }}><Logo src={logo.src} mono={logo.mono} size={size} /></span>;
   const color = agent?.color ?? "var(--muted)";
   const glyph = agent?.glyph || autoGlyph(name);
   return (
@@ -74,13 +90,14 @@ export function IconButton({ icon: Icon, label, onClick, active, disabled, size 
 /** Anchored popover rendered in a portal; closes on outside click or Escape. */
 export function Popover({ anchor, open, onClose, children, placement = "top", width }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: 0 });
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; room?: number }>({ left: 0 });
   useLayoutEffect(() => {
     if (!open || !anchor) return;
     const r = anchor.getBoundingClientRect();
     const w = width ?? 280;
     const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
-    setPos(placement === "top" ? { left, bottom: window.innerHeight - r.top + 6 } : { left, top: r.bottom + 6 });
+    // room: the height that fits between the anchor and the window edge.
+    setPos(placement === "top" ? { left, bottom: window.innerHeight - r.top + 6, room: r.top - 14 } : { left, top: r.bottom + 6, room: window.innerHeight - r.bottom - 14 });
   }, [open, anchor, placement, width]);
   useEffect(() => {
     if (!open) return;
@@ -98,7 +115,7 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
   }, [open, anchor, onClose]);
   if (!open) return null;
   return createPortal(
-    <div ref={ref} className="popover" style={{ ...pos, width }}>
+    <div ref={ref} className="popover" style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width, maxHeight: pos.room ? `min(460px, ${pos.room}px)` : undefined, ["--pop-room" as string]: pos.room ? `${pos.room}px` : undefined }}>
       {children}
     </div>,
     document.body

@@ -1,7 +1,7 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { isAutomated, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -9,27 +9,6 @@ import { act, loadMoreSessions, openSession, setListQuery, setView, toggleSideba
 import { AgentMark, IconButton, Moon, OriginIcon, StatusDot, relTime } from "./ui";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
-
-interface Node {
-  s: SessionSummary;
-  children: Node[];
-}
-
-function buildTree(list: SessionSummary[]): Node[] {
-  const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [] }]));
-  const roots: Node[] = [];
-  for (const n of nodes.values()) {
-    const parent = n.s.parentId ? nodes.get(n.s.parentId) : undefined;
-    if (parent) parent.children.push(n);
-    else roots.push(n);
-  }
-  const sort = (a: Node[]) => {
-    a.sort((x, y) => Number(!!y.s.pinned) - Number(!!x.s.pinned) || y.s.updatedAt - x.s.updatedAt || (x.s.id < y.s.id ? -1 : 1));
-    a.forEach((n) => sort(n.children));
-  };
-  sort(roots);
-  return roots;
-}
 
 /** Re-render every minute so relative times stay right. */
 function useMinuteTick(): void {
@@ -60,25 +39,12 @@ export function Sidebar() {
     return () => clearTimeout(t);
   }, [query]);
 
+  // Top-level sessions only: subagents open from their session's own button. Rows edited since
+  // loading (archived, say) drop out.
   const visible = useMemo(() => {
-    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s);
-    // As on the server: a branch under a hidden automated run is hidden with it.
-    const hidden = (s: SessionSummary): boolean => {
-      for (let p = s.parentId, d = 0; p && d < 32; p = sessions[p]?.parentId, d++) {
-        const a = sessions[p];
-        if (a && !q.automated && isAutomated(a) && !a.live) return true;
-      }
-      return false;
-    };
-    // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
-    const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
-    for (const id of [...keep]) {
-      for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
-    }
-    return rows.filter((s) => keep.has(s.id));
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && s.kind !== "subagent" && sessionMatches(s, q));
+    return rows.sort((x, y) => Number(!!y.pinned) - Number(!!x.pinned) || y.updatedAt - x.updatedAt || (x.id < y.id ? -1 : 1));
   }, [sessions, list.ids, q]);
-
-  const tree = useMemo(() => buildTree(visible), [visible]);
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = sentinel.current;
@@ -140,8 +106,8 @@ export function Sidebar() {
         </div>
       )}
       <nav className="sb-list" aria-label="Sessions">
-        {tree.map((n) => (
-          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} />
+        {visible.map((s) => (
+          <Row key={s.id} s={s} selectedId={selectedId} />
         ))}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
@@ -167,15 +133,10 @@ export function Sidebar() {
   );
 }
 
-function containsSelected(n: Node, id: string | null): boolean {
-  return !!id && n.children.some((c) => c.s.id === id || containsSelected(c, id));
-}
-
-function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedId: string | null }) {
-  const agents = useStore((s) => s.agents);
-  const { s, children } = node;
-  const [open, setOpen] = useState(false);
-  const expanded = open || containsSelected(node, selectedId);
+function Row({ s, selectedId }: { s: SessionSummary; selectedId: string | null }) {
+  const agents = useStore((st) => st.agents);
+  // A subagent being viewed keeps its session highlighted.
+  const viewingChild = useStore((st) => !!selectedId && selectedId !== s.id && isDescendant(st.sessions, selectedId, s.id));
   const agent = agents.find((a) => a.id === s.agentId);
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
@@ -183,30 +144,15 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
   return (
     <>
       <div
-        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.kind === "subagent" ? "sub" : ""} ${s.live ? "live" : ""}`}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        className={`sb-row ${s.id === selectedId || viewingChild ? "selected" : ""} ${s.live ? "live" : ""}`}
         onClick={() => openSession(s.id)}
         onDoubleClick={() => setRenaming(true)}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => e.key === "Enter" && openSession(s.id)}
       >
-        {children.length > 0 ? (
-          <button
-            className={`caret ${expanded ? "open" : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(!expanded);
-            }}
-            aria-label={expanded ? "Collapse" : "Expand"}
-          >
-            <ChevronRight size={12} />
-          </button>
-        ) : (
-          <span className="caret-space" />
-        )}
         <span className="sb-mark">
-          {s.kind === "subagent" ? <span className="sub-line" /> : <AgentMark agent={agent} id={s.agentId} size={16} />}
+          <AgentMark agent={agent} id={s.agentId} size={16} />
           <StatusDot status={s.status} />
         </span>
         {renaming ? (
@@ -227,7 +173,6 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
         ) : (
           <span className={`sb-title ${active ? "busy" : ""}`}>{s.title || "…"}</span>
         )}
-        {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}
         <span className="sb-meta">
           {s.origin !== "somnio" && <OriginIcon origin={s.origin} detail={s.originDetail} size={12} />}
@@ -239,7 +184,11 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => act(rpc.call("sessions.delete", { id: s.id }))} />}
         </span>
       </div>
-      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} />)}
     </>
   );
+}
+
+function isDescendant(sessions: Record<string, SessionSummary>, id: string, ancestor: string): boolean {
+  for (let p = sessions[id]?.parentId, d = 0; p && d < 32; p = sessions[p]?.parentId, d++) if (p === ancestor) return true;
+  return false;
 }

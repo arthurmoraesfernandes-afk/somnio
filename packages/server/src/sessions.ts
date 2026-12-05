@@ -8,6 +8,7 @@ import {
   isAutomated,
   sessionMatches,
   type AgentProfile,
+  type ContextUsage,
   type CreateSessionParams,
   type Draft,
   type ImageAttachment,
@@ -25,6 +26,7 @@ import {
 } from "@somnio/protocol";
 
 import { cachedCatalog, fetchCatalog, mergeModels } from "./catalog.js";
+import { estimateContext } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
@@ -263,6 +265,11 @@ export class SessionManager extends EventEmitter {
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
       if (!sessionMatches(s, query)) continue;
+      // A parent's own subagents are listed flat, without the parent.
+      if (q.parentId !== undefined) {
+        keep.add(s.id);
+        continue;
+      }
       // A match keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
       const chain: string[] = [];
       let hidden = false;
@@ -1369,6 +1376,34 @@ export class SessionManager extends EventEmitter {
     } finally {
       this.deleting.delete(id);
     }
+  }
+
+  /**
+   * A session a CLI created only to answer a model list: never listed. Every agent's alias is
+   * hidden, since profiles that share a CLI (OpenCode and OpenRouter) read the same history.
+   */
+  hideProbe(nativeId: string): void {
+    try {
+      this.store.hideHistory(this.store.agents().map((a) => `n:${a.id}:${nativeId}`));
+    } catch {
+      /* best effort: at worst an empty session stays listed */
+    }
+    for (const h of this.history.values()) if (h.nativeId === nativeId && h.kind === "top") this.emitEvent("session.removed", { id: h.id });
+  }
+
+  /** What fills a session's context: the live agent's own breakdown when it has one, else an estimate from the transcript. */
+  async context(id: string): Promise<ContextUsage | null> {
+    const s = await this.load(id);
+    const driver = s.summary.live ? s.driver : undefined;
+    if (driver?.contextUsage) {
+      let timer: NodeJS.Timeout | undefined;
+      const usage = await Promise.race([
+        driver.contextUsage().catch(() => undefined),
+        new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 10_000))),
+      ]).finally(() => clearTimeout(timer));
+      if (usage) return usage;
+    }
+    return estimateContext(s.items, s.summary);
   }
 
   logs(id: string): string[] {

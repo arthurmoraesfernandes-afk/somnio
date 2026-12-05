@@ -1,11 +1,13 @@
-import { ArrowUp, Braces, Cpu, File, Folder, Gauge, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Braces, File, Folder, Gauge, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
+import type { AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
 import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, useStore, type ComposerDraft } from "../store";
 import { rpc } from "../rpc";
-import { Picker, Popover, type PickItem } from "./ui";
+import { prettyModel, vendorOf, type ModelRow } from "../vendors";
+import { ModelPicker } from "./ModelPicker";
+import { AgentMark, Picker, Popover, VendorLogo, type PickItem } from "./ui";
 
 /** Known modes per driver, shown before a live session reports its own list. Free text is always accepted. */
 export const DRIVER_MODES: Record<string, ChoiceOption[]> = {
@@ -46,6 +48,12 @@ interface Props {
   /** Folder the agent works in; enables @-mentions of its files. */
   cwd?: string;
   driver: string;
+  /** Agent the session runs (typed model ids go to it). */
+  agentId: string;
+  agents: AgentProfile[];
+  /** Models from every agent (a new session): picking one of another agent switches to it. */
+  catalog?: ModelRow[];
+  catalogLoading?: boolean;
   options: SessionOptions;
   values: ComposerValues;
   running: boolean;
@@ -53,13 +61,15 @@ interface Props {
   autoFocus?: boolean;
   /** Extra chips on the left (agent and folder pickers for a new session). */
   leading?: ReactNode;
+  /** Extra controls before the send button (the context meter). */
+  trailing?: ReactNode;
   /**
    * May return a promise. The input is cleared when `clear` is called (once the message is safely
    * queued) or when the promise settles successfully; if it rejects after clearing, it is put back.
    */
   onSend: (text: string, images: ImageAttachment[], clear: () => ComposerDraft | void) => void | Promise<unknown>;
   onStop?: () => void;
-  onModel: (v: string) => void;
+  onModel: (v: string, agentId?: string) => void;
   onMode: (v: string) => void;
   onEffort: (v: string) => void;
   onEnv: (env: Record<string, string>) => void;
@@ -82,6 +92,7 @@ export function Composer(p: Props) {
   const [menu, setMenu] = useState<null | "model" | "mode" | "effort" | "env">(null);
   const [cmdIndex, setCmdIndex] = useState(0);
   const [lazyModels, setLazyModels] = useState<ChoiceOption[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -225,13 +236,18 @@ export function Composer(p: Props) {
   const openMenu = async (m: typeof menu) => {
     setMenu(menu === m ? null : m);
     if (m === "model" && !p.options.models.length && !lazyModels.length && p.loadModels) {
+      setLoadingModels(true);
       const list = await p.loadModels().catch(() => []);
       setLazyModels(list);
+      setLoadingModels(false);
     }
   };
 
   const toItems = (list: ChoiceOption[]): PickItem[] => list.map((x) => ({ id: x.id, label: x.label, hint: x.description }));
   const envCount = Object.keys(p.values.env ?? {}).length;
+  const modelRows: ModelRow[] = useMemo(() => p.catalog ?? models.map((m) => ({ agentId: p.agentId, model: m, vendor: vendorOf(m, p.agentId) })), [p.catalog, models, p.agentId]);
+  const modelOption = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === p.values.model)?.model ?? models.find((m) => m.id === p.values.model)) || (p.values.model ? { id: p.values.model, label: prettyModel(p.values.model) } : undefined);
+  const agent = p.agents.find((a) => a.id === p.agentId);
 
   return (
     <div
@@ -365,25 +381,26 @@ export function Composer(p: Props) {
           <Paperclip size={14} />
         </button>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
-        <button ref={(el) => void (anchors.current.mode = el)} className={`chip mode-${p.values.mode ?? "default"}`} title="Mode (Shift+Tab)" onClick={() => openMenu("mode")}>
-          <Shield size={14} />
-          {labelOf(modes, p.values.mode) && <span>{labelOf(modes, p.values.mode)}</span>}
-        </button>
-        <button ref={(el) => void (anchors.current.model = el)} className="chip" title="Model" onClick={() => openMenu("model")}>
-          <Cpu size={14} />
-          {p.values.model && <span>{labelOf(models, p.values.model)}</span>}
+        <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={p.values.model || "Model"} onClick={() => openMenu("model")}>
+          {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
+          <span>{modelOption?.label ?? "default"}</span>
         </button>
         {(efforts.length > 0 || p.values.effort) && (
-          <button ref={(el) => void (anchors.current.effort = el)} className="chip" title="Effort" onClick={() => openMenu("effort")}>
+          <button ref={(el) => void (anchors.current.effort = el)} className="chip value" aria-label="Effort" title="Effort" onClick={() => openMenu("effort")}>
             <Gauge size={14} />
-            {p.values.effort && <span>{p.values.effort}</span>}
+            <span>{labelOf(efforts, p.values.effort) ?? "default"}</span>
           </button>
         )}
+        <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${p.values.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
+          <Shield size={14} />
+          <span>{labelOf(modes, p.values.mode) ?? "default"}</span>
+        </button>
         <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
           <Braces size={14} />
           {envCount > 0 && <span className="count">{envCount}</span>}
         </button>
         <div className="grow" />
+        {p.trailing}
         {p.running ? (
           <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={p.onStop}>
             <Square size={13} fill="currentColor" />
@@ -403,8 +420,16 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
         <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={300}>
-        <Picker items={[{ id: "", label: "—" }, ...toItems(models)]} value={p.values.model ?? ""} onPick={(v) => (p.onModel(v), setMenu(null))} />
+      <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={modelRows.length > 12 ? 440 : 360}>
+        <ModelPicker
+          rows={modelRows}
+          agents={p.agents}
+          agentId={p.agentId}
+          value={p.values.model}
+          showAgent={!!p.catalog}
+          loading={p.catalog ? p.catalogLoading : loadingModels}
+          onPick={(agentId, v) => (p.onModel(v, agentId), setMenu(null))}
+        />
       </Popover>
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />

@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
-import { fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedModels, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { searchFiles } from "./files.js";
@@ -159,8 +159,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
       const env = buildEnv(store.settings().env, agent.env);
+      const cwd = store.settings().defaultCwd || os.homedir();
       const [live, catalog] = await Promise.all([
-        d?.listModels ? d.listModels(agent, env, store.settings().defaultCwd || os.homedir()).catch(() => []) : [],
+        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, (nativeId) => manager.hideProbe(nativeId))) : [],
         agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
@@ -223,6 +224,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
+    "sessions.context": ({ id }) => manager.context(id),
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());

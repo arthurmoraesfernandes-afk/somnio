@@ -51,6 +51,7 @@ describe("ACP driver", () => {
     expect(items.find((i) => i.type === "tool")).toMatchObject({ status: "done", output: "wrote with fake-small env=agent" });
     expect(items.find((i) => i.type === "permission")).toMatchObject({ resolution: "Allow" });
     expect(items.find((i) => i.type === "plan")).toBeTruthy();
+    expect((await opened()).summary.context).toEqual({ used: 1234, max: 100000 });
   });
 
   it("answers an interactive sign-in through its own input, never through chat", async () => {

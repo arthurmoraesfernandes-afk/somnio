@@ -1,14 +1,17 @@
 import { ArrowUp, ChevronLeft, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, type AgentProbe, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { openSession, toast, toggleSidebar, useStore } from "../store";
+import { vendorOf, type ModelRow } from "../vendors";
 import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
+/** Each agent's models, asked once per page (the server keeps its own short cache too). */
+const modelCache: Record<string, ChoiceOption[]> = {};
 
 export function NewSession() {
   const allAgents = useStore((s) => s.agents);
@@ -24,6 +27,10 @@ export function NewSession() {
   const [folderOpen, setFolderOpen] = useState(false);
   const folderRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  const [models, setModels] = useState<Record<string, ChoiceOption[]>>(modelCache);
+  const [modelsPending, setModelsPending] = useState(0);
+  /** A model picked from another agent's list, applied once that agent is selected. */
+  const pendingModel = useRef<string | undefined>(undefined);
 
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
@@ -32,7 +39,10 @@ export function NewSession() {
   }, [settings, home, cwd]);
 
   useEffect(() => {
-    if (agent) setValues((v) => ({ ...v, model: agent.defaultModel || undefined, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
+    if (!agent) return;
+    const model = pendingModel.current ?? (agent.defaultModel || undefined);
+    pendingModel.current = undefined;
+    setValues((v) => ({ ...v, model, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
   }, [agent?.id]);
 
   useEffect(() => {
@@ -52,6 +62,33 @@ export function NewSession() {
 
   const installed = (id: string) => probes[id]?.ok !== false;
   const sorted = [...agents].sort((a, b) => Number(installed(b.id)) - Number(installed(a.id)));
+
+  // Every installed agent's models, for the picker: what this machine can run, grouped by maker.
+  useEffect(() => {
+    if (!connected) return;
+    for (const a of agents) {
+      if (modelCache[a.id] || probes[a.id]?.ok !== true) continue;
+      modelCache[a.id] = [];
+      setModelsPending((n) => n + 1);
+      rpc
+        .call("agents.models", { id: a.id })
+        .then(
+          (list) => (modelCache[a.id] = list),
+          () => delete modelCache[a.id]
+        )
+        .finally(() => {
+          setModels({ ...modelCache });
+          setModelsPending((n) => n - 1);
+        });
+    }
+  }, [agents.map((a) => a.id).join(","), connected, probes]);
+
+  const catalog = useMemo(() => {
+    const rows: ModelRow[] = [];
+    const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
+    for (const a of order) for (const m of models[a.id] ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    return rows;
+  }, [models, agent?.id, sorted.map((a) => a.id).join(",")]);
 
   return (
     <div className="new-session">
@@ -83,6 +120,10 @@ export function NewSession() {
             draftKey="new"
             cwd={cwd || undefined}
             driver={agent.driver}
+            agentId={agent.id}
+            agents={allAgents}
+            catalog={catalog}
+            catalogLoading={modelsPending > 0}
             options={EMPTY_OPTIONS}
             values={values}
             running={false}
@@ -106,7 +147,12 @@ export function NewSession() {
                 setBusy(false);
               }
             }}
-            onModel={(model) => setValues({ ...values, model: model || undefined })}
+            onModel={(model, from) => {
+              if (from && from !== agent.id) {
+                pendingModel.current = model || undefined;
+                setAgentId(from);
+              } else setValues({ ...values, model: model || undefined });
+            }}
             onMode={(mode) => setValues({ ...values, mode: mode || undefined })}
             onEffort={(effort) => setValues({ ...values, effort: effort || undefined })}
             onEnv={(env) => setValues({ ...values, env })}
