@@ -73,4 +73,32 @@ describe("Qwen Code history", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("re-reads a subagent when only its metadata changes, and tolerates odd fields", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-qw-"));
+    try {
+      const sdir = path.join(root, "-p", "subagents", "s1");
+      fs.mkdirSync(sdir, { recursive: true });
+      const file = path.join(sdir, "agent-c.jsonl");
+      const meta = path.join(sdir, "agent-c.meta.json");
+      fs.writeFileSync(file, line({ sessionId: "s1", uuid: "1", parentUuid: null, type: "user", isSidechain: true, timestamp: { toString: null }, message: { parts: [{ text: "go" }] } }));
+      fs.writeFileSync(meta, JSON.stringify({ agentId: "c", parentAgentId: "aa" }));
+      const old = new Date("2026-01-01T00:00:00Z");
+      fs.utimesSync(meta, old, old);
+      const cache = new Map();
+      expect((await scanHistory(qwenHistory, root, "qwen", cache))[0]).toMatchObject({ parentId: "h:qwen:s1:aa", title: "go" });
+      fs.writeFileSync(meta, JSON.stringify({ agentId: "c", parentAgentId: "bb" }));
+      const older = new Date("2026-01-01T00:00:01Z");
+      fs.utimesSync(meta, older, older);
+      expect((await scanHistory(qwenHistory, root, "qwen", cache))[0]).toMatchObject({ parentId: "h:qwen:s1:bb" });
+
+      const items = qwenItems([
+        { uuid: "a", type: "assistant", timestamp: { toString: null }, message: { parts: [{ functionCall: { id: "t", name: "x", args: {} } }] } },
+        { uuid: "b", parentUuid: "a", type: "tool_result", toolCallResult: { callId: "t", status: "constructor" }, message: { parts: [{ functionResponse: { id: "t", response: { output: "ok" } } }] } },
+      ]);
+      expect(items).toMatchObject([{ type: "tool", status: "done", output: "ok" }]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -28,8 +28,10 @@ const SIDE_SUBTYPES = new Set([
   "managed_session_snapshot_base_v1",
 ]);
 
+const HEAD = 64 * 1024;
 const isObj = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const time = (v: unknown): number | undefined => (typeof v === "string" ? Date.parse(v) || undefined : undefined);
 const partsOf = (r: any): Record<string, any>[] => (Array.isArray(r?.message?.parts) ? r.message.parts.filter(isObj) : []);
 const isText = (p: Record<string, any>) => typeof p.text === "string" && p.text !== "" && !p.thought;
 const isConversation = (r: any) => !(r.type === "system" && typeof r.subtype === "string" && SIDE_SUBTYPES.has(r.subtype));
@@ -110,7 +112,7 @@ export const qwenHistory: HistoryReader = {
 
   async summarize({ path: file }, agentId): Promise<HistoryEntry | null> {
     const stat = await fsp.stat(file);
-    const head = (await readHeadLines(file, 64 * 1024)).map(parseJson).filter(isObj);
+    const head = (await readHeadLines(file, HEAD)).map(parseJson).filter(isObj);
     const tail = (await readTailLines(file, stat.size, 32 * 1024)).map(parseJson).filter(isObj);
     const all = [...head, ...tail];
     const sub = inSubagents(file);
@@ -129,7 +131,7 @@ export const qwenHistory: HistoryReader = {
     // A sub-session created through create_sub_session names its parent session.
     const parentSession = str(sys("parent_session")?.parentSessionId);
     const prompt = head.map((r) => userText(r, sub) || launchText(r)).find(Boolean) ?? "";
-    const stamp = (rs: any[]) => [...rs].reverse().find((r) => Date.parse(r.timestamp ?? ""))?.timestamp;
+    const lastTime = (rs: any[]) => [...rs].reverse().map((r) => time(r.timestamp)).find(Boolean);
     const lastModel = (rs: any[]) => str([...rs].reverse().find((r) => r.type === "assistant" && str(r.model))?.model);
     const parentAgent = str(meta?.parentAgentId);
     const parentId = sub ? (parentAgent ? `h:${agentId}:${session}:${parentAgent}` : `h:${agentId}:${session}`) : parentSession ? `h:${agentId}:${parentSession}` : undefined;
@@ -144,8 +146,9 @@ export const qwenHistory: HistoryReader = {
       originDetail: ["qwen", version, source].filter(Boolean).join(" "),
       kind: parentId ? "subagent" : "top",
       parentId,
-      createdAt: Date.parse(head.find((r) => Date.parse(r.timestamp ?? ""))?.timestamp ?? "") || stat.birthtimeMs,
-      updatedAt: Date.parse(stamp(tail) ?? stamp(head) ?? "") || stat.mtimeMs,
+      createdAt: head.map((r) => time(r.timestamp)).find(Boolean) ?? stat.birthtimeMs,
+      // The head only stands in for the latest activity when it covers the whole file.
+      updatedAt: lastTime(tail) ?? (stat.size <= HEAD ? lastTime(head) : undefined) ?? stat.mtimeMs,
       model: lastModel(tail) ?? lastModel(head),
       path: file,
     };
@@ -173,14 +176,18 @@ function activeBranch(records: any[]): any[] {
   return chain.reverse();
 }
 
-const TOOL_STATUS: Record<string, ToolStatus> = { success: "done", error: "error", cancelled: "error" };
+const TOOL_STATUS = new Map<string, ToolStatus>([
+  ["success", "done"],
+  ["error", "error"],
+  ["cancelled", "error"],
+]);
 
 /** Transcript items for one Qwen session. Subagent files mark every record isSidechain, inputs included. */
 export function qwenItems(all: any[], subagent = false): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const tools = new Map<string, number>();
   for (const r of activeBranch(all)) {
-    const at = Date.parse(r.timestamp ?? "") || undefined;
+    const at = time(r.timestamp);
     const parts = partsOf(r);
     if (r.type === "user") {
       const text = userText(r, subagent);
@@ -213,7 +220,7 @@ export function qwenItems(all: any[], subagent = false): TranscriptItem[] {
         const response = isObj(res.response) ? res.response : undefined;
         const out = response?.error ?? response?.output ?? res.response;
         tool.output = typeof out === "string" ? out : toolOutputText(out);
-        tool.status = TOOL_STATUS[str(result.status) ?? ""] ?? (response?.error ? "error" : "done");
+        tool.status = TOOL_STATUS.get(str(result.status) ?? "") ?? (response?.error ? "error" : "done");
       }
     }
   }
