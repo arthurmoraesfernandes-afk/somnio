@@ -155,6 +155,8 @@ describe("session list paging", () => {
     await m.refreshHistory();
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]!.length).toBeLessThan(5);
+    // The scan ends with one more invalidation, so clients re-page the full list.
+    expect(seen[seen.length - 1]).toHaveLength(5);
     expect(m.list()).toHaveLength(5);
     // One file at a time, the order is exactly newest file first.
     const order: string[] = [];

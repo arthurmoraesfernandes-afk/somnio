@@ -43,9 +43,6 @@ export function claudeAutomated(records: any[]): boolean {
 
 /** Turn command wrapper markup into what the user typed. */
 function displayUserText(text: string): string | null {
-  // Reminders injected ahead of the prompt are not what the user typed.
-  text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-  if (!text) return null;
   const cmd = text.match(/<command-name>([^<]*)<\/command-name>/);
   if (cmd) {
     const args = text.match(/<command-args>([^<]*)<\/command-args>/)?.[1] ?? "";
@@ -58,7 +55,8 @@ function displayUserText(text: string): string | null {
 
 function isTitleCandidate(rec: any): string | null {
   if (rec?.type !== "user" || rec.isMeta || rec.isCompactSummary) return null;
-  const t = userText(rec.message?.content);
+  // Reminders injected ahead of the prompt are not what the user typed (titles only; transcripts keep the text).
+  const t = userText(rec.message?.content)?.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
   if (!t) return null;
   const shown = displayUserText(t);
   if (!shown || shown.startsWith("/")) return null;

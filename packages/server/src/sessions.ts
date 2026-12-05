@@ -478,8 +478,12 @@ export class SessionManager extends EventEmitter {
     const progressive = before.size === 0;
     const partial = new Map<string, HistoryEntry>();
     let lastPublish = Date.now();
+    let publishedPartial = false;
     const publish = () => {
       lastPublish = Date.now();
+      // History was turned off meanwhile: nothing more is shown from this scan.
+      if (!this.store.settings().scanHistory) return;
+      publishedPartial = true;
       this.history = new Map(partial);
       this.listMemo = null;
       this.emitEvent("sessions.invalidated", { removed: [] });
@@ -524,6 +528,8 @@ export class SessionManager extends EventEmitter {
     }
     this.history = next;
     this.listMemo = null;
+    // Clients paged a partial list: its totals and cursors are stale whatever the final diff is.
+    if (publishedPartial) this.emitEvent("sessions.invalidated", { removed: [] });
     const changed: SessionSummary[] = [];
     const removed: string[] = [];
     const taken = this.nativeTaken();
