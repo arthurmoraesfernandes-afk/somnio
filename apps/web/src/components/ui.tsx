@@ -10,16 +10,16 @@ export function Logo({ size = 18 }: { size?: number }) {
     <svg width={size} height={size} viewBox="10 10.5 44 40" aria-hidden>
       <defs>
         <linearGradient id={`${id}l`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#e4deff" stopOpacity=".9" />
-          <stop offset="1" stopColor="#8f7cf5" stopOpacity=".7" />
+          <stop offset="0" stopColor="#d8d0ff" />
+          <stop offset="1" stopColor="#8f7cf5" />
         </linearGradient>
         <linearGradient id={`${id}r`} x1="1" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#b4f3ff" stopOpacity=".86" />
-          <stop offset="1" stopColor="#6aa8f5" stopOpacity=".62" />
+          <stop offset="0" stopColor="#a6f0ff" />
+          <stop offset="1" stopColor="#6aa8f5" />
         </linearGradient>
         <linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#7d5ce0" stopOpacity=".78" />
-          <stop offset="1" stopColor="#e070c0" stopOpacity=".78" />
+          <stop offset="0" stopColor="#7d5ce0" />
+          <stop offset="1" stopColor="#e070c0" />
         </linearGradient>
       </defs>
       <g strokeLinejoin="round">
