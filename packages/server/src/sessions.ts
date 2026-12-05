@@ -1563,6 +1563,7 @@ export class SessionManager extends EventEmitter {
       // A turn the vendor refuses hands the reports back for the next idle turn.
       this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: () => {
           (parent.notes ??= []).unshift(...notes);
+          if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
           // Not retried on the idle this failure causes: the next report or user message retries.
           parent.holdNotes = parent.noteRev === rev;
         },

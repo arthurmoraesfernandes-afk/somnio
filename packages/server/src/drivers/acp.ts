@@ -718,8 +718,8 @@ class AcpSession implements DriverSession {
     this.mapper.breakStream();
     if (this.cancelling || stop === "cancelled") this.mapper.cancelOpenTools();
     if (failure && isAuthError(failure)) {
-      // Refused before the agent took the prompt (sign-in needed): the caller still owns it.
-      this.ctx.patchSummary({ status: peer.isClosed ? "closed" : "idle" });
+      // Refused before the agent took the prompt (sign-in needed): the caller still owns it, and the
+      // manager records the failure and the resulting state.
       throw failure;
     }
     if (failure) {
