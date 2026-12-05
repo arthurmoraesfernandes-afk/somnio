@@ -5,13 +5,17 @@
 //   node apps/desktop/scripts/release.mjs --finalize    # check every OS's assets, then publish
 //
 // Builds never talk to GitHub (`--publish never`); only verified files are uploaded, with one token,
-// to one draft release, and a published release is never modified. Needs GH_TOKEN (or a signed-in
+// to one draft release, and a published release is never modified. Run one step at a time: GitHub
+// has no conditional upload, so uploads and --finalize must not overlap. Needs GH_TOKEN (or a signed-in
 // GitHub CLI) with write access. `--finalize --allow-missing=mac` publishes without an OS's assets
 // (that OS then gets no update).
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import yaml from "js-yaml";
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(desktop, "../..");
@@ -23,14 +27,23 @@ const tag = `v${version}`;
 const args = process.argv.slice(2);
 const flag = (name) => args.find((a) => a === name || a.startsWith(`${name}=`));
 
-/** Expected assets per OS, keyed by the update manifest that lists the updatable ones. */
+/** Expected assets per OS: its update manifest, every file, and exactly what the manifest lists. */
 const ASSETS = {
-  win: { manifest: "latest.yml", files: [`Somnio-Setup-${version}.exe`, `Somnio-Setup-${version}.exe.blockmap`] },
+  win: {
+    manifest: "latest.yml",
+    files: [`Somnio-Setup-${version}.exe`, `Somnio-Setup-${version}.exe.blockmap`],
+    updates: [`Somnio-Setup-${version}.exe`],
+  },
   mac: {
     manifest: "latest-mac.yml",
     files: ["arm64", "x64"].flatMap((a) => [`Somnio-${version}-mac-${a}.dmg`, `Somnio-${version}-mac-${a}.zip`, `Somnio-${version}-mac-${a}.zip.blockmap`]),
+    updates: ["arm64", "x64"].map((a) => `Somnio-${version}-mac-${a}.zip`),
   },
-  linux: { manifest: "latest-linux.yml", files: [`Somnio-${version}-linux-x86_64.AppImage`, `Somnio-${version}-linux-amd64.deb`] },
+  linux: {
+    manifest: "latest-linux.yml",
+    files: [`Somnio-${version}-linux-x86_64.AppImage`, `Somnio-${version}-linux-amd64.deb`],
+    updates: [`Somnio-${version}-linux-x86_64.AppImage`],
+  },
 };
 const thisOs = { win32: "win", darwin: "mac", linux: "linux" }[process.platform];
 
@@ -71,45 +84,90 @@ async function findRelease() {
   }
 }
 
-/** The commit the remote tag points at (peeled for annotated tags). */
-function remoteTagCommit() {
-  const lines = out("git", ["-C", root, "ls-remote", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`]).split("\n").filter(Boolean);
-  const peeled = lines.find((l) => l.endsWith("^{}")) ?? lines[0];
-  return peeled?.split(/\s+/)[0] ?? null;
+/**
+ * The commit `tag` points at in the repository receiving the release (annotated tags peeled),
+ * which must also be reachable from that repository's main.
+ */
+async function tagCommit() {
+  let ref;
+  try {
+    ref = (await api("GET", `/git/ref/tags/${tag}`)).object;
+  } catch {
+    return null;
+  }
+  while (ref.type === "tag") ref = (await api("GET", `/git/tags/${ref.sha}`)).object;
+  const cmp = await api("GET", `/compare/${ref.sha}...main`);
+  if (cmp.status !== "ahead" && cmp.status !== "identical") throw new Error(`${tag} (${ref.sha}) is not on ${owner}/${repo} main`);
+  return ref.sha;
 }
 
-/** Names listed under `files:` in an electron-builder update manifest. */
-const manifestFiles = (text) => [...text.matchAll(/^\s*-\s*url:\s*(\S+)\s*$/gm)].map((m) => m[1]);
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** SHA-512 (base64) and size of a release asset, streamed. */
+async function assetDigest(asset) {
+  const res = await fetch(asset.url, { headers: { authorization: `Bearer ${auth}`, accept: "application/octet-stream", "user-agent": "somnio-release" } });
+  if (!res.ok) throw new Error(`download ${asset.name}: ${res.status}`);
+  const hash = createHash("sha512");
+  let size = 0;
+  for await (const chunk of res.body) {
+    hash.update(chunk);
+    size += chunk.length;
+  }
+  return { sha512: hash.digest("base64"), size };
+}
+
 
 if (flag("--finalize")) {
   const allow = new Set((flag("--allow-missing")?.split("=")[1] ?? "").split(",").filter(Boolean));
-  const commit = remoteTagCommit();
-  if (!commit) throw new Error(`tag ${tag} is not on origin`);
+  if (!(await tagCommit())) throw new Error(`tag ${tag} is not on ${owner}/${repo}`);
   const release = await findRelease();
   if (!release) throw new Error(`no release for ${tag}`);
   if (!release.draft) {
     console.log(`${tag} is already published`);
     process.exit(0);
   }
-  if (release.target_commitish !== commit) throw new Error(`draft targets ${release.target_commitish}, tag is at ${commit}`);
   const assets = new Map(release.assets.map((a) => [a.name, a]));
   const problems = [];
-  for (const [os, { manifest, files }] of Object.entries(ASSETS)) {
-    if (allow.has(os)) continue;
-    for (const f of [manifest, ...files]) if (!assets.has(f)) problems.push(`${os}: missing ${f}`);
+  let complete = 0;
+  for (const [os, { manifest, files, updates }] of Object.entries(ASSETS)) {
+    const mine = [manifest, ...files];
+    if (allow.has(os)) {
+      // Leaving an OS out is only safe when nothing of it is on the draft.
+      for (const f of mine) if (assets.has(f)) problems.push(`${os}: --allow-missing, but ${f} is on the draft`);
+      continue;
+    }
+    for (const f of mine) {
+      const a = assets.get(f);
+      if (!a) problems.push(`${os}: missing ${f}`);
+      else if (a.state !== "uploaded" || a.size === 0) problems.push(`${os}: ${f} is ${a.state}, ${a.size} bytes`);
+    }
     if (!assets.has(manifest)) continue;
     const res = await fetch(assets.get(manifest).url, { headers: { authorization: `Bearer ${auth}`, accept: "application/octet-stream", "user-agent": "somnio-release" } });
-    const text = await res.text();
-    if (!new RegExp(`^version:\\s*${escapeRe(version)}\\s*$`, "m").test(text)) problems.push(`${os}: ${manifest} is not for ${version}`);
-    for (const name of manifestFiles(text)) {
-      const size = Number(new RegExp(`url:\\s*${escapeRe(name)}\\s*\\n(?:\\s+\\w+:.*\\n)*?\\s+size:\\s*(\\d+)`).exec(text)?.[1]);
-      const asset = assets.get(name);
-      if (!asset) problems.push(`${os}: ${manifest} lists ${name}, which is not uploaded`);
-      else if (size && asset.size !== size) problems.push(`${os}: ${name} is ${asset.size} bytes, manifest says ${size}`);
+    if (!res.ok) {
+      problems.push(`${os}: download ${manifest}: ${res.status}`);
+      continue;
     }
+    let info;
+    try {
+      info = yaml.load(await res.text());
+    } catch (e) {
+      problems.push(`${os}: ${manifest} is not YAML: ${e.message}`);
+      continue;
+    }
+    if (info?.version !== version) problems.push(`${os}: ${manifest} is for ${info?.version}, not ${version}`);
+    const listed = (info?.files ?? []).map((f) => f.url);
+    if (JSON.stringify([...listed].sort()) !== JSON.stringify([...updates].sort())) problems.push(`${os}: ${manifest} lists [${listed.join(", ")}], expected [${updates.join(", ")}]`);
+    for (const entry of info?.files ?? []) {
+      const a = assets.get(entry.url);
+      if (!a) continue;
+      process.stdout.write(`checking ${entry.url}... `);
+      const got = await assetDigest(a);
+      console.log("done");
+      if (got.size !== entry.size || got.sha512 !== entry.sha512) problems.push(`${os}: ${entry.url} does not match ${manifest} (size ${got.size}/${entry.size}, sha512 ${got.sha512 === entry.sha512 ? "ok" : "differs"})`);
+    }
+    if (!problems.some((p) => p.startsWith(`${os}:`))) complete++;
   }
+  if (!complete) problems.push("no OS is complete");
   if (problems.length) throw new Error(`not publishing ${tag}:\n  ${problems.join("\n  ")}`);
+  if (!(await tagCommit())) throw new Error(`tag ${tag} disappeared`);
   await api("PATCH", `/releases/${release.id}`, { draft: false, make_latest: "true" });
   console.log(`published ${release.html_url}`);
   process.exit(0);
@@ -117,15 +175,14 @@ if (flag("--finalize")) {
 
 // --- build, verify and upload this OS's installers ---
 if (process.platform !== "darwin" && process.arch !== "x64") throw new Error(`${process.platform} releases are built on x64 hosts (this is ${process.arch})`);
-const commit = remoteTagCommit();
-if (!commit) throw new Error(`push the tag first: git tag ${tag} && git push origin ${tag}`);
+const commit = await tagCommit();
+if (!commit) throw new Error(`push the tag to ${owner}/${repo} first: git tag ${tag} && git push origin ${tag}`);
 if (!flag("--force")) {
   if (out("git", ["-C", root, "status", "--porcelain"])) throw new Error("working tree is not clean (--force overrides)");
   if (out("git", ["-C", root, "rev-parse", "HEAD"]) !== commit) throw new Error(`HEAD is not ${tag} (${commit}); check out the tag (--force overrides)`);
 }
 let release = await findRelease();
 if (release && !release.draft) throw new Error(`${tag} is already published; bump the version`);
-if (release && release.target_commitish !== commit) throw new Error(`draft ${tag} targets ${release.target_commitish}, not ${commit}`);
 
 // Builds get no GitHub credentials and never publish.
 const buildEnv = { ...process.env };
@@ -148,7 +205,7 @@ if (process.platform === "darwin") {
 } else {
   builder("--win", "--x64");
 }
-node(path.join(desktop, "scripts/verify-package.mjs"), ["--release"]);
+node(path.join(desktop, "scripts/verify-package.mjs"), ["--release"], { env: buildEnv });
 
 // Upload: create the draft pinned to the tag's commit, then replace assets only while it is a draft.
 release ??= await api("POST", "/releases", { tag_name: tag, target_commitish: commit, name: `Somnio ${version}`, draft: true, generate_release_notes: true });
