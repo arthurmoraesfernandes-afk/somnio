@@ -20,7 +20,7 @@ export const BUILTIN_AGENTS: AgentProfile[] = [
   { id: "copilot", glyph: "Co", name: "GitHub Copilot", driver: "acp", command: "copilot", args: ["--acp"], env: {}, enabled: true, color: "#6e7681", builtin: true },
   { id: "qwen", glyph: "Qw", name: "Qwen Code", driver: "acp", command: "qwen", args: ["--acp"], env: {}, enabled: true, color: "#615ced", historyFormat: "qwen", builtin: true },
   { id: "cursor", glyph: "Cu", name: "Cursor Agent", driver: "acp", command: "cursor-agent", args: ["acp"], env: {}, enabled: true, color: "#9ca3af", builtin: true },
-  { id: "kimi", glyph: "Km", name: "Kimi Code", driver: "acp", command: "kimi", args: ["acp"], env: {}, enabled: true, color: "#1783ff", builtin: true },
+  { id: "kimi", glyph: "Km", name: "Kimi Code", driver: "acp", command: "kimi", args: ["acp"], env: {}, enabled: true, color: "#1783ff", historyFormat: "kimi", builtin: true },
   { id: "kiro", glyph: "Ki", name: "Kiro CLI", driver: "acp", command: "kiro-cli", args: ["acp"], env: {}, enabled: true, color: "#7c3aed", builtin: true },
   { id: "goose", glyph: "Go", name: "goose", driver: "acp", command: "goose", args: ["acp"], env: {}, enabled: true, color: "#111827", builtin: true },
 ];
@@ -43,7 +43,7 @@ export function defaultDataDir(): string {
 }
 
 /** Default on-disk history roots, honouring each CLI's own override variable. */
-export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" | "qwen", env: Record<string, string | undefined>): string {
+export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi", env: Record<string, string | undefined>): string {
   const home = os.homedir();
   switch (format) {
     case "claude":
@@ -57,6 +57,9 @@ export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" |
       const base = env.QWEN_RUNTIME_DIR || env.QWEN_HOME || path.join(home, ".qwen");
       return path.join(base.replace(/^~(?=$|[\\/])/, home), "projects");
     }
+    case "kimi":
+      // Kimi Code's home: KIMI_CODE_HOME, else ~/.kimi-code.
+      return path.join(env.KIMI_CODE_HOME || path.join(home, ".kimi-code"), "sessions");
     case "opencode":
       // OpenCode follows XDG on every OS (Windows included): ~/.local/share/opencode.
     {
