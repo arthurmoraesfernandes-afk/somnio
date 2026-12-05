@@ -45,6 +45,7 @@ const url = process.env.SOMNIO_MCP_URL;
 const token = process.env.SOMNIO_MCP_TOKEN;
 const MAX = 8 * 1024 * 1024;
 let buf = "";
+let skipping = false;
 const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 const fail = (id, message) => { if (id !== undefined && id !== null) out({ jsonrpc: "2.0", id, error: { code: -32000, message } }); };
 async function forward(line) {
@@ -70,9 +71,12 @@ process.stdin.on("data", (d) => {
   while ((i = buf.indexOf("\\n")) >= 0) {
     const line = buf.slice(0, i).trim();
     buf = buf.slice(i + 1);
+    // The tail of a frame that was too large is dropped up to its newline.
+    if (skipping) { skipping = false; continue; }
+    if (line.length > MAX) continue;
     if (line) void forward(line);
   }
-  if (buf.length > MAX) buf = "";
+  if (buf.length > MAX) { buf = ""; skipping = true; }
 });
 `;
 
@@ -135,14 +139,18 @@ export class McpServer {
       res.writeHead(405, { allow: "POST, DELETE" }).end();
       return;
     }
-    let body = "";
+    const chunks: Buffer[] = [];
+    let size = 0;
     for await (const chunk of req) {
-      body += chunk;
-      if (body.length > 8 * 1024 * 1024) {
+      size += (chunk as Buffer).length;
+      if (size > 8 * 1024 * 1024) {
         res.writeHead(413).end();
         return;
       }
+      chunks.push(chunk as Buffer);
     }
+    // Decoded once, so a character split across chunks stays whole.
+    const body = Buffer.concat(chunks).toString("utf8");
     let msg: any;
     try {
       msg = JSON.parse(body);

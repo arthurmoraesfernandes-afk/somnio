@@ -76,18 +76,22 @@ function parse(text: string, file: string): Record_ | null {
 
 /** At most this many index files per scan (Claude Desktop keeps one per session). */
 const FILE_LIMIT = 20000;
+/** And at most this many folders walked (the index is <account>/<org>/). */
+const DIR_LIMIT = 2000;
 
-async function list(dir: string, depth: number, out: string[]): Promise<void> {
-  if (depth > 3 || out.length >= FILE_LIMIT) return;
+async function list(dir: string, depth: number, out: string[], dirs = { n: 0 }): Promise<void> {
+  if (depth > 3 || out.length >= FILE_LIMIT || ++dirs.n > DIR_LIMIT) return;
   let entries: import("node:fs").Dirent[];
   try {
     entries = await fsp.readdir(dir, { withFileTypes: true });
   } catch {
     return;
   }
+  // Sorted, so which files fall under the limit does not depend on the file system's order.
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const e of entries) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) await list(p, depth + 1, out);
+    if (e.isDirectory()) await list(p, depth + 1, out, dirs);
     else if (e.isFile() && /^local_.*\.json$/.test(e.name) && out.length < FILE_LIMIT) out.push(p);
   }
 }
@@ -134,6 +138,18 @@ export async function readDesktopIndex(root: string): Promise<DesktopIndex> {
     const parentCli = byId.get(r.parent)?.cli;
     if (!parentCli || cyclic(r, byId)) continue;
     for (const c of clis) if (c !== parentCli) links.set(c, { parentCli });
+  }
+  // Prior CLI ids can still close a loop between transcripts: links on a cycle are dropped.
+  for (const start of [...links.keys()]) {
+    const seen = new Set<string>([start]);
+    for (let p = links.get(start)?.parentCli; p; p = links.get(p)?.parentCli) {
+      if (p === start) {
+        links.delete(start);
+        break;
+      }
+      if (seen.has(p)) break;
+      seen.add(p);
+    }
   }
   return { links, titles };
 }
