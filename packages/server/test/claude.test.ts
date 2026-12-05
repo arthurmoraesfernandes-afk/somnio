@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+
+import { ClaudeMapper } from "../src/drivers/claude.js";
+import type { Sink } from "../src/drivers/types.js";
+import { argsToFlagMap } from "../src/drivers/types.js";
+import type { TranscriptItem } from "@somnio/protocol";
+
+function fakeCtx() {
+  const sessions = new Map<string, { items: TranscriptItem[]; summary: any }>();
+  const make = (id: string): Sink => {
+    sessions.set(id, { items: [], summary: {} });
+    const s = sessions.get(id)!;
+    return {
+      sessionId: id,
+      upsert: (item) => {
+        const i = s.items.findIndex((x) => x.id === item.id);
+        if (i >= 0) s.items[i] = item;
+        else s.items.push(item);
+      },
+      appendText: (itemId, kind, text) => {
+        const cur = s.items.find((x) => x.id === itemId) as any;
+        if (cur) cur.text = (cur.text ?? "") + text;
+        else s.items.push({ type: kind as "assistant", id: itemId, text });
+      },
+      patchSummary: (p) => Object.assign(s.summary, p),
+      getItem: (id2) => s.items.find((x) => x.id === id2),
+    };
+  };
+  const root = make("root");
+  const ctx = { ...root, sessionId: "root", setOptions: () => undefined, child: (key: string) => (sessions.has(`root~${key}`) ? { ...make(`root~${key}`) } : make(`root~${key}`)) };
+  // keep child sinks stable
+  const childSinks = new Map<string, Sink>();
+  ctx.child = (key: string) => {
+    if (!childSinks.has(key)) childSinks.set(key, make(`root~${key}`));
+    return childSinks.get(key)!;
+  };
+  return { ctx, sessions };
+}
+
+describe("Claude mapper", () => {
+  it("streams text, routes subagent messages to a child session, and closes it on result", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.handle({ type: "system", subtype: "init", session_id: "native-1", model: "claude-opus-5-5", permissionMode: "default", slash_commands: ["compact"] });
+    expect(sessions.get("root")!.summary).toMatchObject({ nativeId: "native-1", model: "claude-opus-5-5", mode: "default" });
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "msg1" } } });
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } } });
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } } });
+    expect(sessions.get("root")!.items[0]).toMatchObject({ id: "msg1:0", text: "Hello" });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "msg1", content: [{ type: "text", text: "Hello" }, { type: "tool_use", id: "tu1", name: "Task", input: { description: "Explore", prompt: "look around" } }] } });
+    const tool = sessions.get("root")!.items.find((i) => i.type === "tool") as any;
+    expect(tool).toMatchObject({ kind: "agent", childSessionId: "root~tu1", status: "running" });
+    m.handle({ type: "assistant", parent_tool_use_id: "tu1", message: { id: "msg2", content: [{ type: "text", text: "child text" }] } });
+    const child = sessions.get("root~tu1")!;
+    expect(child.items.map((i) => i.type)).toEqual(["user", "assistant"]);
+    m.handle({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "done!" }] } });
+    expect(sessions.get("root")!.items.find((i) => i.type === "tool")).toMatchObject({ status: "done", output: "done!" });
+    expect(child.summary.status).toBe("closed");
+    m.handle({ type: "result", subtype: "success", uuid: "r1", total_cost_usd: 0.01, duration_ms: 1000, num_turns: 2, is_error: false });
+    expect(sessions.get("root")!.summary.status).toBe("idle");
+  });
+
+  it("turns CLI-style args into SDK flags", () => {
+    expect(argsToFlagMap(["--add-dir", "/x", "--verbose", "--max-turns=3"])).toEqual({ "add-dir": "/x", verbose: null, "max-turns": "3" });
+  });
+});

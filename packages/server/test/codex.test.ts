@@ -1,0 +1,48 @@
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { codexModeToPolicy, presetFor } from "../src/drivers/codex.js";
+import { SessionManager } from "../src/sessions.js";
+import { fixtures, tempStore, waitFor } from "./helpers.js";
+
+let mgr: SessionManager | undefined;
+afterEach(async () => {
+  await mgr?.shutdown();
+  mgr = undefined;
+});
+
+describe("Codex driver", () => {
+  it("runs a turn with approvals, streaming, subagent threads and live settings", async () => {
+    const store = tempStore();
+    store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
+    mgr = new SessionManager(store);
+    const s = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access" });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    // Models and skills load asynchronously after the thread starts.
+    await waitFor(async () => (await mgr!.open(s.id)).options.models.length > 0);
+    const o = await mgr.open(s.id);
+    expect(o.summary.nativeId).toBe("thread-1");
+    expect(o.options.models[0]?.id).toBe("gpt-fake");
+    expect(o.options.efforts.map((e) => e.id)).toEqual(["low", "high"]);
+    await mgr.setEffort(s.id, "high");
+    await mgr.setModel(s.id, "gpt-other");
+    await mgr.send(s.id, "hi");
+    const perm = (await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "permission"))) as any;
+    mgr.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "acceptForSession" });
+    await waitFor(async () => (await mgr!.open(s.id)).items.some((i) => i.type === "result"));
+    const items = (await mgr.open(s.id)).items;
+    expect(items.find((i) => i.type === "tool")).toMatchObject({ status: "done", output: "decision=acceptForSession sandbox=dangerFullAccess approval=never" });
+    expect(items.find((i) => i.type === "assistant")).toMatchObject({ text: "Hello gpt-other/high" });
+    const children = mgr.list().filter((x) => x.parentId === s.id);
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({ kind: "subagent", nativeId: "sub-1" });
+    expect((await mgr.open(children[0]!.id)).items[0]).toMatchObject({ type: "assistant", text: "sub says hi" });
+  });
+
+  it("maps presets both ways and accepts free text", () => {
+    expect(codexModeToPolicy("full-access")).toEqual({ approval: "never", sandbox: "danger-full-access" });
+    expect(codexModeToPolicy("on-request:read-only")).toEqual({ approval: "on-request", sandbox: "read-only" });
+    expect(presetFor("on-request", "workspace-write")).toBe("auto");
+    expect(presetFor("never", "read-only")).toBe("never:read-only");
+  });
+});

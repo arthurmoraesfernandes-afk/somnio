@@ -1,0 +1,2 @@
+{"timestamp":"2026-08-03T17:00:00.000Z","type":"session_meta","payload":{"id":"desk-thread-1","cwd":"C:/Example","originator":"Codex Desktop","cli_version":"0.170.0","source":"appServer"}}
+{"timestamp":"2026-08-03T17:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"From the desktop app."}}

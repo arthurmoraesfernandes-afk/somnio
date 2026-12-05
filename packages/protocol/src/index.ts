@@ -1,0 +1,428 @@
+/**
+ * Somnio wire protocol: the types shared by the server, the web UI and the desktop shell.
+ *
+ * Transport: one WebSocket carrying JSON-RPC-like frames.
+ *   client -> server  { id, method, params }
+ *   server -> client  { id, result } | { id, error }
+ *   server -> client  { event, data }   (unsolicited pushes)
+ */
+
+// ---------------------------------------------------------------------------
+// Agents (a configured vendor CLI)
+// ---------------------------------------------------------------------------
+
+/** How Somnio talks to an agent CLI. */
+export type DriverKind = "claude" | "codex" | "acp";
+
+export interface AgentProfile {
+  /** Stable id, e.g. "claude", "codex", "gemini", or a user-chosen slug. */
+  id: string;
+  name: string;
+  driver: DriverKind;
+  /** Executable to run. A bare name is looked up on PATH. */
+  command: string;
+  /** Extra arguments always passed to the executable. */
+  args: string[];
+  /** Environment variables layered on top of the global ones. */
+  env: Record<string, string>;
+  enabled: boolean;
+  /** Model used for new sessions; empty means the CLI's own default. */
+  defaultModel?: string;
+  /** Permission/approval mode used for new sessions; empty means the CLI default. */
+  defaultMode?: string;
+  /** Reasoning effort used for new sessions, where the CLI supports it. */
+  defaultEffort?: string;
+  /** Accent colour for the agent's sessions in the UI. */
+  color?: string;
+  /** One or two characters drawn in the agent's mark. */
+  glyph?: string;
+  /** Extra models to always offer in the picker (merged with the live list). */
+  extraModels?: string[];
+  /**
+   * A live model catalog to merge into the picker: an OpenAI-style `GET /models` URL that answers
+   * `{ data: [{ id, name?, description? }] }` (for example https://openrouter.ai/api/v1/models).
+   */
+  modelsUrl?: string;
+  /** Prefix that turns a catalog id into the id the CLI expects (for example "openrouter/"). */
+  modelPrefix?: string;
+  /** Where this agent keeps its on-disk session history (overrides the default). */
+  historyDir?: string;
+  /** Which on-disk history format to read, when it differs from the driver default. */
+  historyFormat?: HistoryFormat;
+  /** True for profiles Somnio ships with; they can be edited but are re-created if deleted. */
+  builtin?: boolean;
+}
+
+export type HistoryFormat = "claude" | "codex" | "gemini" | "none";
+
+export interface AgentProbe {
+  agentId: string;
+  ok: boolean;
+  /** Resolved absolute path of the executable, if found. */
+  resolvedPath?: string;
+  version?: string;
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+/**
+ * Where a session was started.
+ * - somnio:  started from this app
+ * - cli:     the vendor's terminal CLI
+ * - desktop: a vendor's desktop app (for example Claude Desktop or Codex Desktop)
+ * - ide:     an editor extension (VS Code, JetBrains, Zed...)
+ * - sdk:     a script or another tool using the vendor's SDK / headless mode
+ * - cloud:   a vendor's hosted/remote session
+ */
+export type SessionOrigin = "somnio" | "cli" | "desktop" | "ide" | "sdk" | "cloud" | "unknown";
+
+/** Top-level conversation, or a subagent spawned by another session. */
+export type SessionKind = "top" | "subagent";
+
+export type SessionStatus =
+  | "starting"
+  | "idle"
+  | "running"
+  | "awaiting" // waiting on the user (permission or question)
+  | "error"
+  | "closed"
+  | "history"; // read from disk, not attached to a live process
+
+export interface SessionSummary {
+  /** Somnio id (stable across restarts). */
+  id: string;
+  agentId: string;
+  /** The vendor's own session/thread id, when known. */
+  nativeId?: string;
+  title: string;
+  cwd: string;
+  origin: SessionOrigin;
+  /** Raw vendor marker the origin was derived from (entrypoint, originator, source). */
+  originDetail?: string;
+  kind: SessionKind;
+  /** Parent Somnio session id for subagents. */
+  parentId?: string;
+  createdAt: number;
+  updatedAt: number;
+  status: SessionStatus;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  /** True when a live process is attached and can take input. */
+  live: boolean;
+  /** Session-specific env overrides (applied when the process starts). */
+  env?: Record<string, string>;
+  /** Number of transcript items (cheap size hint for history sessions). */
+  itemCount?: number;
+  error?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  /** Path of the on-disk transcript for history sessions. */
+  historyPath?: string;
+}
+
+export interface ChoiceOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+/** What the live process says it supports right now. Everything is advisory, never a gate. */
+export interface SessionOptions {
+  models: ChoiceOption[];
+  modes: ChoiceOption[];
+  efforts: ChoiceOption[];
+  commands: SlashCommand[];
+  /** Extra vendor-specific knobs (ACP config options, Codex sandbox...). */
+  config: ConfigOption[];
+}
+
+export interface ConfigOption {
+  id: string;
+  label: string;
+  value: string;
+  options: ChoiceOption[];
+  description?: string;
+}
+
+export interface SlashCommand {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Transcript
+// ---------------------------------------------------------------------------
+
+export type ToolStatus = "pending" | "running" | "done" | "error";
+
+/** Unsent composer input. */
+export interface Draft {
+  /** Set by the server for a handed-back prompt, so a client merges each one once. */
+  id?: string;
+  text: string;
+  images?: ImageAttachment[];
+}
+
+export interface ImageAttachment {
+  mediaType: string;
+  /** Base64 data without the data: prefix. */
+  data: string;
+  name?: string;
+}
+
+export type TranscriptItem =
+  | { type: "user"; id: string; text: string; images?: ImageAttachment[]; at?: number }
+  | { type: "assistant"; id: string; text: string; at?: number; parentToolId?: string }
+  | { type: "thinking"; id: string; text: string; at?: number; parentToolId?: string }
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      title: string;
+      /** Normalised kind for rendering: read, edit, execute, search, fetch, agent, think, other. */
+      kind?: string;
+      input?: unknown;
+      output?: string;
+      status: ToolStatus;
+      /** For nested tool calls inside a subagent card. */
+      parentToolId?: string;
+      /** Child session id when this tool spawned a subagent. */
+      childSessionId?: string;
+      locations?: string[];
+      diff?: { path: string; oldText?: string; newText: string }[];
+      at?: number;
+    }
+  | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
+  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number }
+  /** An agent's own sign-in (e.g. a device code). Its output is cleared once the attempt ends. */
+  | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
+  | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
+  | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
+  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; durationMs?: number; turns?: number; at?: number };
+
+export interface PlanEntry {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+  priority?: string;
+}
+
+export interface PermissionOption {
+  id: string;
+  label: string;
+  /** Hint for styling: allow_once, allow_always, reject_once, reject_always, other. */
+  kind: string;
+}
+
+export interface PermissionRequest {
+  requestId: string;
+  title: string;
+  /** Tool name or action kind. */
+  toolName?: string;
+  /** Human-readable detail: the command, the file path, the diff... */
+  detail?: string;
+  input?: unknown;
+  options: PermissionOption[];
+  /** Whether a free-text reply (for example a deny reason) is accepted. */
+  allowsMessage?: boolean;
+}
+
+export interface QuestionRequest {
+  requestId: string;
+  title?: string;
+  questions: Question[];
+}
+
+export interface Question {
+  id: string;
+  header?: string;
+  question: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
+  /** True when free text is allowed in place of (or in addition to) the options. */
+  allowsText?: boolean;
+}
+
+export type UserResponse =
+  | { kind: "permission"; optionId: string; message?: string }
+  | { kind: "question"; answers: Record<string, string> }
+  | { kind: "cancel" };
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+export interface AppSettings {
+  /** Environment variables applied to every agent process. */
+  env: Record<string, string>;
+  defaultCwd: string;
+  defaultAgentId: string;
+  theme: "system" | "light" | "dark";
+  /** Recently used working directories. */
+  recentCwds: string[];
+  /** Read on-disk history of CLI/desktop/IDE sessions. */
+  scanHistory: boolean;
+  /** Show subagent sessions in the sidebar. */
+  showSubagents: boolean;
+}
+
+export interface ServerInfo {
+  version: string;
+  platform: string;
+  home: string;
+  dataDir: string;
+  pid: number;
+  /** Generated once per data folder: identifies the backend whatever URL serves it. */
+  instanceId: string;
+}
+
+// ---------------------------------------------------------------------------
+// RPC
+// ---------------------------------------------------------------------------
+
+export interface CreateSessionParams {
+  agentId: string;
+  cwd: string;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  env?: Record<string, string>;
+  /** Optional first message, sent as soon as the session is ready. */
+  prompt?: string;
+  images?: ImageAttachment[];
+  title?: string;
+}
+
+/** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
+export interface RegistryAgent {
+  id: string;
+  name: string;
+  description?: string;
+  website?: string;
+  icon?: string;
+  /** Suggested launch command, when the registry offers an npx/uvx/binary distribution. */
+  command?: string;
+  args?: string[];
+}
+
+/** What a harness file shapes in its CLI. */
+export type HarnessKind = "instructions" | "settings" | "mcp" | "skill" | "command" | "agent" | "rule";
+export type HarnessScope = "user" | "project";
+export type HarnessFormat = "markdown" | "json" | "toml" | "yaml" | "text";
+
+/** A vendor harness file (or a folder of items such as skills), read and written as the CLI keeps it. */
+export interface HarnessEntry {
+  path: string;
+  /** Agents that read this file (AGENTS.md is shared by several). */
+  agentIds: string[];
+  kind: HarnessKind;
+  scope: HarnessScope;
+  exists: boolean;
+  format: HarnessFormat;
+  /** File name, or the item name inside a folder. */
+  name: string;
+  /** For folders: the item pattern ("SKILL.md" means <name>/SKILL.md, otherwise the file extension). */
+  folder?: string;
+  /** For items inside a folder: the folder's path. */
+  parent?: string;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface RpcMethods {
+  "server.info": { params: void; result: ServerInfo };
+  "agents.list": { params: void; result: AgentProfile[] };
+  "agents.save": { params: AgentProfile; result: AgentProfile[] };
+  "agents.delete": { params: { id: string }; result: AgentProfile[] };
+  "agents.probe": { params: { id: string }; result: AgentProbe };
+  "agents.models": { params: { id: string }; result: ChoiceOption[] };
+  "settings.get": { params: void; result: AppSettings };
+  "settings.save": { params: Partial<AppSettings>; result: AppSettings };
+  "sessions.list": { params: void; result: SessionSummary[] };
+  "sessions.refreshHistory": { params: void; result: SessionSummary[] };
+  "sessions.create": { params: CreateSessionParams; result: SessionSummary };
+  "sessions.open": {
+    params: { id: string };
+    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft };
+  };
+  "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
+  "sessions.fork": { params: { id: string }; result: SessionSummary };
+  /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
+  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
+  "sessions.interrupt": { params: { id: string }; result: void };
+  "sessions.setModel": { params: { id: string; model: string }; result: void };
+  "sessions.setMode": { params: { id: string; mode: string }; result: void };
+  "sessions.setEffort": { params: { id: string; effort: string }; result: void };
+  "sessions.setConfig": { params: { id: string; configId: string; value: string }; result: void };
+  "sessions.setEnv": { params: { id: string; env: Record<string, string> }; result: SessionSummary };
+  "sessions.respond": { params: { id: string; requestId: string; response: UserResponse }; result: void };
+  /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
+  "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
+  "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean }; result: SessionSummary };
+  "sessions.close": { params: { id: string }; result: void };
+  "sessions.delete": { params: { id: string }; result: void };
+  "sessions.logs": { params: { id: string }; result: string[] };
+  "agents.registry": { params: void; result: RegistryAgent[] };
+  "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
+  "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };
+  "harness.write": { params: { path: string; content: string; cwd?: string; /** The revision the edit was based on ("absent" for a new file). */ rev: string }; result: { rev: string } };
+  /** Create an item in a folder entry (a skill, command, agent or rule) from the CLI's template. */
+  "harness.create": { params: { folder: string; name: string; cwd?: string }; result: { path: string } };
+  "harness.delete": { params: { path: string; cwd?: string; rev: string }; result: void };
+  "fs.list": { params: { path: string }; result: { path: string; parent: string | null; entries: DirEntry[] } };
+  /** Paths under a folder (relative, folders end with "/") ranked against a query, for @-mentions. */
+  "files.search": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+}
+
+export type RpcMethod = keyof RpcMethods;
+export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
+export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
+
+export interface ServerEvents {
+  "session.summary": SessionSummary;
+  "session.removed": { id: string };
+  "session.item": { sessionId: string; item: TranscriptItem };
+  "session.delta": { sessionId: string; itemId: string; kind: "assistant" | "thinking" | "tool-output"; text: string; parentToolId?: string };
+  "session.options": { sessionId: string; options: SessionOptions };
+  /** A prompt that was never sent (its session failed to start or was stopped first), handed back to the composer. */
+  "session.draft": { sessionId: string; draft: Draft };
+  "agents.changed": AgentProfile[];
+  "settings.changed": AppSettings;
+}
+
+export type ServerEvent = keyof ServerEvents;
+
+export type ClientFrame = { id: number; method: RpcMethod; params?: unknown };
+export type ServerFrame =
+  | { id: number; result?: unknown; error?: { message: string; code?: string } }
+  | { event: ServerEvent; data: unknown };
+
+export const EMPTY_OPTIONS: SessionOptions = { models: [], modes: [], efforts: [], commands: [], config: [] };
+
+/** Human label for an origin. */
+export function originLabel(origin: SessionOrigin): string {
+  switch (origin) {
+    case "somnio":
+      return "Somnio";
+    case "cli":
+      return "CLI";
+    case "desktop":
+      return "Desktop";
+    case "ide":
+      return "IDE";
+    case "sdk":
+      return "SDK";
+    case "cloud":
+      return "Cloud";
+    default:
+      return "Unknown";
+  }
+}

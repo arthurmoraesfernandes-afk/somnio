@@ -1,0 +1,56 @@
+import os from "node:os";
+import path from "node:path";
+
+import type { AgentProfile, AppSettings } from "@somnio/protocol";
+
+/**
+ * Agents Somnio knows out of the box. Every one of them is a plain profile the user can edit:
+ * command, args, env, default model and mode. Nothing here is a permission gate.
+ * Commands for ACP agents follow the official ACP registry (agentclientprotocol.com/registry).
+ */
+export const BUILTIN_AGENTS: AgentProfile[] = [
+  { id: "claude", glyph: "Cl", name: "Claude Code", driver: "claude", command: "claude", args: [], env: {}, enabled: true, color: "#d97757", historyFormat: "claude", builtin: true },
+  { id: "codex", glyph: "Cx", name: "Codex", driver: "codex", command: "codex", args: [], env: {}, enabled: true, color: "#10a37f", historyFormat: "codex", builtin: true },
+  { id: "gemini", glyph: "Ge", name: "Gemini CLI", driver: "acp", command: "gemini", args: ["--acp"], env: {}, enabled: true, color: "#4285f4", historyFormat: "gemini", builtin: true },
+  { id: "opencode", glyph: "Oc", name: "OpenCode", driver: "acp", command: "opencode", args: ["acp"], env: {}, enabled: true, color: "#f5a623", builtin: true },
+  // OpenRouter runs through OpenCode (any OpenRouter model, with OpenCode's own tools and permissions),
+  // limited to its OpenRouter provider; OpenCode reads OPENROUTER_API_KEY. The picker adds the live catalog.
+  { id: "openrouter", glyph: "Or", name: "OpenRouter", driver: "acp", command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"] }) }, enabled: true, color: "#6467f2", defaultModel: "openrouter/openrouter/auto", modelsUrl: "https://openrouter.ai/api/v1/models", modelPrefix: "openrouter/", builtin: true },
+  { id: "grok", glyph: "Gk", name: "Grok Build", driver: "acp", command: "grok", args: ["agent", "stdio"], env: {}, enabled: true, color: "#8b5cf6", builtin: true },
+  { id: "copilot", glyph: "Co", name: "GitHub Copilot", driver: "acp", command: "copilot", args: ["--acp"], env: {}, enabled: true, color: "#6e7681", builtin: true },
+  { id: "qwen", glyph: "Qw", name: "Qwen Code", driver: "acp", command: "qwen", args: ["--acp"], env: {}, enabled: true, color: "#615ced", builtin: true },
+  { id: "cursor", glyph: "Cu", name: "Cursor Agent", driver: "acp", command: "cursor-agent", args: ["acp"], env: {}, enabled: true, color: "#9ca3af", builtin: true },
+  { id: "kimi", glyph: "Km", name: "Kimi Code", driver: "acp", command: "kimi", args: ["acp"], env: {}, enabled: true, color: "#1783ff", builtin: true },
+  { id: "kiro", glyph: "Ki", name: "Kiro CLI", driver: "acp", command: "kiro-cli", args: ["acp"], env: {}, enabled: true, color: "#7c3aed", builtin: true },
+  { id: "goose", glyph: "Go", name: "goose", driver: "acp", command: "goose", args: ["acp"], env: {}, enabled: true, color: "#111827", builtin: true },
+];
+
+export function defaultSettings(): AppSettings {
+  return {
+    env: {},
+    defaultCwd: os.homedir(),
+    defaultAgentId: "claude",
+    theme: "system",
+    recentCwds: [],
+    scanHistory: true,
+    showSubagents: true,
+  };
+}
+
+export function defaultDataDir(): string {
+  if (process.env.SOMNIO_HOME) return path.resolve(process.env.SOMNIO_HOME);
+  return path.join(os.homedir(), ".somnio");
+}
+
+/** Default on-disk history roots, honouring each CLI's own override variable. */
+export function historyRoot(format: "claude" | "codex" | "gemini", env: Record<string, string | undefined>): string {
+  const home = os.homedir();
+  switch (format) {
+    case "claude":
+      return path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects");
+    case "codex":
+      return path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions");
+    case "gemini":
+      return path.join(env.GEMINI_CLI_HOME ? path.join(env.GEMINI_CLI_HOME, ".gemini") : path.join(home, ".gemini"), "tmp");
+  }
+}

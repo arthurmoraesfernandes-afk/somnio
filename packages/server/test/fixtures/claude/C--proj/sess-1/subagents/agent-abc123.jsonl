@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"sess-1","uuid":"s1","isSidechain":true,"entrypoint":"claude-desktop","cwd":"C:\\proj","timestamp":"2026-11-01T10:00:06.000Z","message":{"role":"user","content":"Find them"}}
+{"type":"assistant","sessionId":"sess-1","uuid":"s2","isSidechain":true,"timestamp":"2026-11-01T10:00:10.000Z","message":{"id":"msg_s","role":"assistant","content":[{"type":"text","text":"Found parser.ts"}]}}

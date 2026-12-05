@@ -1,0 +1,391 @@
+import { useSyncExternalStore } from "react";
+
+import { EMPTY_OPTIONS, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+
+import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
+import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
+
+/** Composer input. */
+export type ComposerDraft = Draft;
+
+export type View = { kind: "new" } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" };
+
+export interface Transcript {
+  items: TranscriptItem[];
+  index: Map<string, number>;
+  loading: boolean;
+  /** The last load failed; it is retried on reconnect or when the session is opened again. */
+  failed?: boolean;
+}
+
+export interface State {
+  connected: boolean;
+  agents: AgentProfile[];
+  settings: AppSettings | null;
+  sessions: Record<string, SessionSummary>;
+  transcripts: Record<string, Transcript>;
+  options: Record<string, SessionOptions>;
+  /** Composer input per session ("new" for the new-session composer). Survives navigation. */
+  drafts: Record<string, ComposerDraft>;
+  view: View;
+  sidebarOpen: boolean;
+  toast: { id: number; text: string } | null;
+  home: string;
+  /** Instance id of the backend that supplied the sessions shown. */
+  backend: string | null;
+}
+
+let state: State = {
+  connected: false,
+  agents: [],
+  settings: null,
+  sessions: {},
+  transcripts: {},
+  options: {},
+  drafts: {},
+  view: { kind: "new" },
+  sidebarOpen: localStorage.getItem("somnio-sidebar") !== "0",
+  toast: null,
+  home: "",
+  backend: null,
+};
+
+const listeners = new Set<() => void>();
+function set(patch: Partial<State> | ((s: State) => Partial<State>)): void {
+  const p = typeof patch === "function" ? patch(state) : patch;
+  state = { ...state, ...p };
+  listeners.forEach((l) => l());
+}
+
+export function getState(): State {
+  return state;
+}
+
+export function useStore<T>(selector: (s: State) => T): T {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => selector(state)
+  );
+}
+
+let toastSeq = 0;
+export function toast(text: string): void {
+  const id = ++toastSeq;
+  set({ toast: { id, text } });
+  setTimeout(() => {
+    if (state.toast?.id === id) set({ toast: null });
+  }, 4000);
+}
+
+/** Run an RPC and surface failures as a toast. */
+export async function act<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p;
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e));
+    return undefined;
+  }
+}
+
+/** Bumped whenever a composer's text changes, so a finished submission can tell whether it was edited since. */
+const textRevs = new Map<string, number>();
+export function textRev(key: string): number {
+  return textRevs.get(key) ?? 0;
+}
+
+export function setDraft(key: string, draft: ComposerDraft): void {
+  if ((state.drafts[key]?.text ?? "") !== (draft.text ?? "")) textRevs.set(key, textRev(key) + 1);
+  const drafts = { ...state.drafts };
+  if (!draft.text && !draft.images?.length) delete drafts[key];
+  else drafts[key] = draft;
+  set({ drafts });
+}
+
+/** Draft ids already merged into a composer, so a draft handed back twice (event, open, reconnect) lands once. */
+const mergedDrafts = new Set<string>();
+
+/** Put unsent input back, ahead of anything typed since. A draft with an id is merged at most once. */
+export function restoreDraft(key: string, back: ComposerDraft): void {
+  if (back.id) {
+    if (mergedDrafts.has(back.id)) return;
+    mergedDrafts.add(back.id);
+  }
+  const cur = state.drafts[key];
+  const text = cur?.text ? (back.text ? `${back.text}\n${cur.text}` : cur.text) : back.text;
+  setDraft(key, { text: text ?? "", images: [...(back.images ?? []), ...(cur?.images ?? [])] });
+}
+
+/** Outbox records this page is delivering right now (backend + client id); released when delivery stops. */
+const delivering = new Set<string>();
+const deliveryKey = (e: OutboxEntry) => `${e.backend}\n${e.clientId}`;
+let lastSeq = 0;
+function nextSeq(): number {
+  lastSeq = Math.max(lastSeq + 1, Date.now() * 1000);
+  return lastSeq;
+}
+
+/** Per delivery: what to hand back to its composer if it is refused after a same-page deferral. */
+const handBack = new Map<string, ComposerDraft>();
+
+/** Composer keys with a submission being queued, and the token of the submission holding each. */
+const queueing = new Map<string, number>();
+let queueSeq = 0;
+
+/** Claim a composer key for one submission; null while another submission of that key is being queued. */
+export function claimSubmit(key: string): number | null {
+  if (queueing.has(key)) return null;
+  const token = ++queueSeq;
+  queueing.set(key, token);
+  return token;
+}
+
+export function releaseSubmit(key: string, token: number): void {
+  if (queueing.get(key) === token) queueing.delete(key);
+}
+
+/**
+ * Send a chat message. A retry after a dropped connection (or a reload) reuses the same client id,
+ * so the server acknowledges it instead of running it twice.
+ */
+export async function sendMessage(id: string, text: string, images?: ImageAttachment[], onQueued?: () => ComposerDraft | void): Promise<void> {
+  // Queued for the backend that supplied this session, never whichever one answers next.
+  const backend = state.backend;
+  if (!backend) throw new Error("Not connected");
+  const clientId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const entry: OutboxEntry = { backend, seq: nextSeq(), sessionId: id, clientId, text, images: images?.length ? images : undefined };
+  if (tooLarge(entry)) throw new Error("Attachments are too large to send");
+  delivering.add(deliveryKey(entry));
+  try {
+    // Committed before anything is sent or the input is cleared: if it can't be kept, nothing is sent.
+    await outboxAdd(entry);
+  } catch (e) {
+    delivering.delete(deliveryKey(entry));
+    throw e;
+  }
+  const removed = onQueued?.();
+  // What the composer took away, so a later rejection (after a deferral) hands back exactly that.
+  if (removed) handBack.set(deliveryKey(entry), removed);
+  return deliver(entry, false).catch((err) => {
+    // Refused right away: the composer hands back its own snapshot. Deferred: kept for the replay.
+    if (!(err instanceof ElsewhereError)) handBack.delete(deliveryKey(entry));
+    throw err;
+  });
+}
+
+/** The message stays queued for its own backend; it is retried when that backend is connected again. */
+export class ElsewhereError extends Error {}
+
+/**
+ * Once a frame may have reached the server, the message is retried until the server answers
+ * definitively. Every attempt names the backend it was queued for, and any other backend refuses it.
+ */
+async function deliver(e: OutboxEntry, ambiguous: boolean): Promise<void> {
+  try {
+    let failure: unknown;
+    for (;;) {
+      try {
+        await rpc.call("sessions.send", { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend });
+        break;
+      } catch (err) {
+        if (err instanceof RpcError && err.code === "wrong_backend") throw new ElsewhereError("Waiting for its server");
+        if (err instanceof DisconnectedError) ambiguous = true;
+        else if (!(ambiguous && err instanceof OfflineError)) {
+          failure = err;
+          break;
+        }
+        await rpc.whenConnected(Infinity);
+      }
+    }
+    // The record is cleared before a refused message is handed back, so no later page replays it.
+    // If it can't be cleared it stays queued, and is not also handed back (that would send it twice).
+    if (!(await outboxRemove(e))) throw new ElsewhereError("Could not clear a sent message from local storage");
+    if (failure === undefined) handBack.delete(deliveryKey(e));
+    if (failure !== undefined) throw failure;
+  } finally {
+    delivering.delete(deliveryKey(e));
+  }
+}
+
+/**
+ * Retry messages left unanswered for this backend (by an earlier page, or deferred while another was
+ * connected): in enqueue order, one at a time per session. A refused one goes back to its composer.
+ */
+async function replayOutbox(backend: string): Promise<void> {
+  let rows: OutboxEntry[] | null = null;
+  for (let attempt = 0; !rows; attempt++) {
+    try {
+      rows = await outboxList(backend);
+    } catch (err) {
+      if (attempt >= 3) return toast("Could not read unsent messages from local storage");
+      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    }
+  }
+  const bySession = new Map<string, OutboxEntry[]>();
+  for (const e of rows) {
+    if (delivering.has(deliveryKey(e))) continue;
+    delivering.add(deliveryKey(e));
+    bySession.set(e.sessionId, [...(bySession.get(e.sessionId) ?? []), e]);
+  }
+  await Promise.all(
+    [...bySession.entries()].map(([sessionId, queue]) => {
+      // One drain per session across replay batches: a later batch waits for the earlier one.
+      const k = `${backend}\n${sessionId}`;
+      const run = (drains.get(k) ?? Promise.resolve()).then(async () => {
+        for (const e of queue) await replayOne(e);
+      });
+      drains.set(k, run);
+      return run.finally(() => {
+        if (drains.get(k) === run) drains.delete(k);
+      });
+    })
+  );
+}
+
+const drains = new Map<string, Promise<void>>();
+
+async function replayOne(e: OutboxEntry): Promise<void> {
+  const handBackNow = () => {
+    const back = handBack.get(deliveryKey(e)) ?? { text: e.text, images: e.images };
+    handBack.delete(deliveryKey(e));
+    if (back.text || back.images?.length) restoreDraft(e.sessionId, { ...back, id: `outbox-${e.clientId}` });
+  };
+  try {
+    if (tooLarge(e)) {
+      delivering.delete(deliveryKey(e));
+      if (await outboxRemove(e)) handBackNow();
+      return toast("Attachments are too large to send");
+    }
+    await deliver(e, true);
+  } catch (err) {
+    if (!(err instanceof ElsewhereError)) handBackNow();
+    toast(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function upsertItem(sessionId: string, item: TranscriptItem): void {
+  const t = state.transcripts[sessionId];
+  if (!t) return;
+  const items = t.items.slice();
+  const index = new Map(t.index);
+  const i = index.get(item.id);
+  if (i === undefined) {
+    index.set(item.id, items.length);
+    items.push(item);
+  } else items[i] = item;
+  set({ transcripts: { ...state.transcripts, [sessionId]: { ...t, items, index } } });
+}
+
+function applyDelta(sessionId: string, itemId: string, kind: string, text: string): void {
+  const t = state.transcripts[sessionId];
+  if (!t) return;
+  const i = t.index.get(itemId);
+  if (i === undefined) return;
+  const items = t.items.slice();
+  const cur = items[i]!;
+  if (kind === "tool-output" && cur.type === "tool") items[i] = { ...cur, output: (cur.output ?? "") + text };
+  else if ((cur.type === "assistant" || cur.type === "thinking") && kind !== "tool-output") items[i] = { ...cur, text: cur.text + text };
+  set({ transcripts: { ...state.transcripts, [sessionId]: { ...t, items } } });
+}
+
+rpc.on((event, data: any) => {
+  switch (event) {
+    case "session.summary":
+      set({ sessions: { ...state.sessions, [data.id]: data } });
+      break;
+    case "session.removed": {
+      const sessions = { ...state.sessions };
+      delete sessions[data.id];
+      set({ sessions, view: state.view.kind === "session" && state.view.id === data.id ? { kind: "new" } : state.view });
+      break;
+    }
+    case "session.item":
+      upsertItem(data.sessionId, data.item);
+      break;
+    case "session.delta":
+      applyDelta(data.sessionId, data.itemId, data.kind, data.text);
+      break;
+    case "session.options":
+      set({ options: { ...state.options, [data.sessionId]: data.options } });
+      break;
+    case "session.draft":
+      restoreDraft(data.sessionId, data.draft);
+      break;
+    case "agents.changed":
+      set({ agents: data });
+      break;
+    case "settings.changed":
+      set({ settings: data });
+      break;
+  }
+});
+
+async function bootstrap(): Promise<void> {
+  const [info, agents, settings, sessions] = await Promise.all([rpc.call("server.info"), rpc.call("agents.list"), rpc.call("settings.get"), rpc.call("sessions.list")]);
+  setOutboxScope(info.instanceId);
+  const backend = outboxScope()!;
+  set({ backend, home: info.home, agents, settings, sessions: Object.fromEntries(sessions.map((s) => [s.id, s])), connected: true });
+  const v = state.view;
+  if (v.kind === "session") void openSession(v.id, true);
+  void replayOutbox(backend);
+}
+
+rpc.onStatus((connected) => {
+  if (connected) void bootstrap().catch((e) => toast(String(e)));
+  else {
+    setOutboxScope(null);
+    set({ connected: false });
+  }
+});
+
+export async function openSession(id: string, force = false): Promise<void> {
+  set({ view: { kind: "session", id } });
+  history.replaceState(null, "", `#${encodeURIComponent(id)}`);
+  const have = state.transcripts[id];
+  if (have && !have.failed && !force) return; // loaded, or a load is already in flight
+  set({ transcripts: { ...state.transcripts, [id]: have && !have.failed ? have : { items: [], index: new Map(), loading: true } } });
+  let res: RpcResult<"sessions.open">;
+  try {
+    res = await rpc.call("sessions.open", { id });
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e));
+    // Marked failed (not removed), so the view doesn't loop; reconnect or reopening retries.
+    const t = state.transcripts[id];
+    if (t?.loading) set({ transcripts: { ...state.transcripts, [id]: { ...t, loading: false, failed: true } } });
+    return;
+  }
+  // Events reach the socket in order: anything that arrived before this reply is already in the
+  // snapshot, and later events apply on top of it, so the snapshot replaces what was there.
+  const items = res.items;
+  set({
+    sessions: { ...state.sessions, [id]: res.summary },
+    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false } },
+    options: { ...state.options, [id]: res.options ?? EMPTY_OPTIONS },
+  });
+  if (res.draft) restoreDraft(id, res.draft);
+}
+
+export function setView(view: View): void {
+  set({ view });
+  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" ? `#${view.kind}` : "#");
+}
+
+export function toggleSidebar(): void {
+  const open = !state.sidebarOpen;
+  localStorage.setItem("somnio-sidebar", open ? "1" : "0");
+  set({ sidebarOpen: open });
+}
+
+export function agentById(id: string): AgentProfile | undefined {
+  return state.agents.find((a) => a.id === id);
+}
+
+// Restore the view from the URL hash.
+{
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h === "settings") state.view = { kind: "settings" };
+  else if (h === "harness") state.view = { kind: "harness" };
+  else if (h) state.view = { kind: "session", id: h };
+}

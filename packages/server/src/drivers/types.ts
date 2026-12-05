@@ -1,0 +1,141 @@
+import type {
+  AgentProfile,
+  ChoiceOption,
+  ImageAttachment,
+  PermissionRequest,
+  QuestionRequest,
+  SessionOptions,
+  SessionSummary,
+  TranscriptItem,
+  UserResponse,
+} from "@somnio/protocol";
+
+/** Where a driver writes transcript output for one session (top-level or child). */
+export interface Sink {
+  readonly sessionId: string;
+  upsert(item: TranscriptItem): void;
+  /** Append streamed text; creates the item when it does not exist yet. */
+  appendText(itemId: string, kind: "assistant" | "thinking" | "tool-output", text: string, parentToolId?: string): void;
+  patchSummary(patch: Partial<SessionSummary>): void;
+  getItem(itemId: string): TranscriptItem | undefined;
+}
+
+export interface ChildInfo {
+  title: string;
+  /** Tool call in the parent that spawned this child. */
+  parentToolId?: string;
+  nativeId?: string;
+  model?: string;
+}
+
+export interface DriverContext extends Sink {
+  readonly profile: AgentProfile;
+  readonly cwd: string;
+  /** Fully layered environment for the agent process. */
+  readonly env: Record<string, string>;
+  readonly model?: string;
+  readonly mode?: string;
+  readonly effort?: string;
+  /** Vendor session id to resume, if any. */
+  readonly resumeNativeId?: string;
+  /** Fork instead of continuing when resuming (where the vendor supports it). */
+  readonly fork?: boolean;
+  /** True when the session already shows its conversation, so a vendor replay of it would duplicate it. */
+  readonly hasTranscript?: boolean;
+  setOptions(patch: Partial<SessionOptions>): void;
+  /** Get (or create) the child session for a subagent. Stable per key. */
+  child(key: string, info: ChildInfo): Sink;
+  /** Show a permission or question card and wait for the user's answer. */
+  ask(request: { kind: "permission"; request: PermissionRequest } | { kind: "question"; request: QuestionRequest }, sink?: Sink): Promise<UserResponse>;
+  log(message: string): void;
+  /** Cancel every request this driver asked that is still open (e.g. its process was replaced). */
+  retireRequests?(): void;
+}
+
+export interface DriverSession {
+  start(): Promise<void>;
+  /** True from the start of the agent's own sign-in until the reconnect after it has finished. */
+  signingIn?(): boolean;
+  /** Write a line to the active sign-in. Rejects if attemptId is not the active attempt or the write fails. */
+  signInInput?(attemptId: string, text: string): Promise<void>;
+  /**
+   * Why a prompt can't be accepted right now (not ready, a turn already running), or undefined.
+   * Checked before the user item is recorded, in the same tick as send().
+   */
+  refuseSend?(): string | undefined;
+  send(text: string, images?: ImageAttachment[]): Promise<void>;
+  interrupt(): Promise<void>;
+  /** Setters resolve "published" when the driver already published the agent's resulting state. */
+  setModel(model: string): Promise<Published>;
+  setMode(mode: string): Promise<Published>;
+  setEffort(effort: string): Promise<Published>;
+  setConfig(configId: string, value: string): Promise<Published>;
+  close(): Promise<void>;
+}
+
+export interface Driver {
+  create(ctx: DriverContext): DriverSession;
+  /** Models the CLI offers without a live session (best effort). */
+  listModels?(profile: AgentProfile, env: Record<string, string>, cwd: string): Promise<ChoiceOption[]>;
+}
+
+/** Async queue usable as an AsyncIterable input stream. */
+export class AsyncQueue<T> implements AsyncIterable<T> {
+  private items: T[] = [];
+  private waiters: ((r: IteratorResult<T>) => void)[] = [];
+  private done = false;
+
+  push(item: T): void {
+    if (this.done) return;
+    const w = this.waiters.shift();
+    if (w) w({ value: item, done: false });
+    else this.items.push(item);
+  }
+
+  end(): void {
+    this.done = true;
+    for (const w of this.waiters.splice(0)) w({ value: undefined as never, done: true });
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return {
+      next: () => {
+        if (this.items.length) return Promise.resolve({ value: this.items.shift()!, done: false });
+        if (this.done) return Promise.resolve({ value: undefined as never, done: true });
+        return new Promise((resolve) => this.waiters.push(resolve));
+      },
+      return: () => {
+        this.end();
+        return Promise.resolve({ value: undefined as never, done: true });
+      },
+    };
+  }
+}
+
+/** Turn ["--flag", "value", "--switch"] into { flag: "value", switch: null } for SDKs that want a map. */
+export function argsToFlagMap(args: string[]): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith("-")) continue;
+    const name = a.replace(/^-+/, "");
+    const eq = name.indexOf("=");
+    if (eq >= 0) {
+      out[name.slice(0, eq)] = name.slice(eq + 1);
+      continue;
+    }
+    const next = args[i + 1];
+    if (next !== undefined && !next.startsWith("-")) {
+      out[name] = next;
+      i++;
+    } else out[name] = null;
+  }
+  return out;
+}
+
+export function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return typeof e === "string" ? e : JSON.stringify(e);
+}
+
+export type Published = "published" | void;

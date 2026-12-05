@@ -1,0 +1,446 @@
+import { ArrowUp, Braces, Cpu, File, Folder, Gauge, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import type { ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
+
+import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, useStore, type ComposerDraft } from "../store";
+import { rpc } from "../rpc";
+import { Picker, Popover, type PickItem } from "./ui";
+
+/** Known modes per driver, shown before a live session reports its own list. Free text is always accepted. */
+export const DRIVER_MODES: Record<string, ChoiceOption[]> = {
+  claude: [
+    { id: "default", label: "Ask" },
+    { id: "acceptEdits", label: "Accept edits" },
+    { id: "plan", label: "Plan" },
+    { id: "auto", label: "Auto" },
+    { id: "dontAsk", label: "Don't ask" },
+    { id: "bypassPermissions", label: "Bypass" },
+  ],
+  codex: [
+    { id: "read-only", label: "Read only" },
+    { id: "auto", label: "Auto" },
+    { id: "untrusted", label: "Untrusted" },
+    { id: "never-sandboxed", label: "Never ask" },
+    { id: "full-access", label: "Full access" },
+  ],
+  acp: [],
+};
+
+export const DRIVER_EFFORTS: Record<string, ChoiceOption[]> = {
+  claude: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })),
+  codex: ["minimal", "low", "medium", "high", "xhigh"].map((id) => ({ id, label: id })),
+  acp: [],
+};
+
+export interface ComposerValues {
+  model?: string;
+  mode?: string;
+  effort?: string;
+  env?: Record<string, string>;
+}
+
+interface Props {
+  /** Where the input is kept (a session id, or "new"), so it survives navigation and failed sends. */
+  draftKey: string;
+  /** Folder the agent works in; enables @-mentions of its files. */
+  cwd?: string;
+  driver: string;
+  options: SessionOptions;
+  values: ComposerValues;
+  running: boolean;
+  disabled?: boolean;
+  autoFocus?: boolean;
+  /** Extra chips on the left (agent and folder pickers for a new session). */
+  leading?: ReactNode;
+  /**
+   * May return a promise. The input is cleared when `clear` is called (once the message is safely
+   * queued) or when the promise settles successfully; if it rejects after clearing, it is put back.
+   */
+  onSend: (text: string, images: ImageAttachment[], clear: () => ComposerDraft | void) => void | Promise<unknown>;
+  onStop?: () => void;
+  onModel: (v: string) => void;
+  onMode: (v: string) => void;
+  onEffort: (v: string) => void;
+  onEnv: (env: Record<string, string>) => void;
+  loadModels?: () => Promise<ChoiceOption[]>;
+}
+
+function labelOf(list: ChoiceOption[], id?: string): string | undefined {
+  if (!id) return undefined;
+  return list.find((x) => x.id === id)?.label ?? id;
+}
+
+const NO_IMAGES: ImageAttachment[] = [];
+
+export function Composer(p: Props) {
+  const draft = useStore((s) => s.drafts[p.draftKey]);
+  const text = draft?.text ?? "";
+  const images = draft?.images ?? NO_IMAGES;
+  const setText = (t: string) => setDraft(p.draftKey, { text: t, images });
+  const setImages = (next: ImageAttachment[]) => setDraft(p.draftKey, { text, images: next });
+  const [menu, setMenu] = useState<null | "model" | "mode" | "effort" | "env">(null);
+  const [cmdIndex, setCmdIndex] = useState(0);
+  const [lazyModels, setLazyModels] = useState<ChoiceOption[]>([]);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
+  const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
+  const models = p.options.models.length ? p.options.models : lazyModels;
+
+  useEffect(() => {
+    if (p.autoFocus) taRef.current?.focus();
+  }, [p.autoFocus]);
+
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 320) + "px";
+  }, [text]);
+
+  const cmdQuery = /^\/(\S*)$/.exec(text)?.[1];
+  const commands: SlashCommand[] = useMemo(() => {
+    if (cmdQuery === undefined) return [];
+    return p.options.commands.filter((c) => c.name.replace(/^\//, "").toLowerCase().startsWith(cmdQuery.toLowerCase())).slice(0, 12);
+  }, [cmdQuery, p.options.commands]);
+
+  // @-mentions: the token around the caret, matched against the working folder's files. A token is
+  // `@path` or `@"path with spaces"` (the closing quote is optional while typing).
+  const [sel, setSel] = useState({ start: 0, end: 0 });
+  const [composing, setComposing] = useState(false);
+  const [found, setFound] = useState<{ key: string; paths: string[] }>({ key: "", paths: [] });
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [dismissed, setDismissed] = useState<number | null>(null);
+  const mention = useMemo(() => {
+    if (!p.cwd) return null;
+    const m = /(^|\s)@("[^"]*|[^\s@"]*)$/.exec(text.slice(0, sel.start));
+    if (!m) return null;
+    const quoted = m[2]!.startsWith('"');
+    const start = sel.start - m[2]!.length - 1;
+    // The rest of the token after the caret (or the selection) is replaced too.
+    const rest = text.slice(Math.max(sel.start, sel.end));
+    const tail = quoted ? /^[^"]*"?/.exec(rest)![0] : /^[^\s@"]*/.exec(rest)![0];
+    return { start, end: Math.max(sel.start, sel.end) + tail.length, query: quoted ? m[2]!.slice(1) : m[2]! };
+  }, [text, sel, p.cwd]);
+  const mentionKey = mention ? `${p.cwd}\n${mention.start}\n${mention.query}` : "";
+  // A dismissed list stays closed only while that same mention is being edited.
+  useEffect(() => {
+    if (dismissed !== null && dismissed !== mention?.start) setDismissed(null);
+  }, [mention?.start, dismissed]);
+  useEffect(() => {
+    if (!mention || !p.cwd) return;
+    let live = true;
+    const t = setTimeout(() => {
+      rpc.call("files.search", { cwd: p.cwd!, query: mention.query, limit: 12 }).then(
+        (paths) => live && (setFound({ key: mentionKey, paths }), setMentionIndex(0)),
+        () => live && setFound({ key: mentionKey, paths: [] })
+      );
+    }, 60);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [mentionKey]);
+  const mentions = mention && !composing && found.key === mentionKey && dismissed !== mention.start && !commands.length ? found.paths : [];
+  const insertMention = (rel: string) => {
+    if (!mention) return;
+    const before = text.slice(0, mention.start);
+    const dir = rel.endsWith("/");
+    // A folder keeps the token open to go deeper (the caret stays inside its closing quote); a file ends it.
+    const quoted = /\s/.test(rel);
+    const token = `@${quoted ? `"${rel}"` : rel}${dir ? "" : " "}`;
+    const after = text.slice(mention.end).replace(dir ? /^$/ : /^ /, "");
+    const pos = before.length + token.length - (dir && quoted ? 1 : 0);
+    pendingCaret.current = pos;
+    setText(before + token + after);
+    setSel({ start: pos, end: pos });
+  };
+  // The caret moves right after the inserted mention renders, before any further keystroke lands.
+  const pendingCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const pos = pendingCaret.current;
+    if (pos === null) return;
+    pendingCaret.current = null;
+    taRef.current?.focus();
+    taRef.current?.setSelectionRange(pos, pos);
+  }, [text]);
+
+  const send = () => {
+    const t = text.trim();
+    if ((!t && !images.length) || p.disabled) return;
+    const key = p.draftKey;
+    // One submission per composer key at a time, even across navigation and remounts.
+    const token = claimSubmit(key);
+    if (token === null) return;
+    const original = { text, images };
+    const rev = textRev(key);
+    let removed: ComposerDraft | null = null;
+    const clear = (): ComposerDraft | void => {
+      if (removed) return removed;
+      releaseSubmit(key, token);
+      // Only what was sent leaves the composer: text edited meanwhile stays whole, and attachments
+      // added meanwhile stay; the submitted attachments go.
+      const cur = getState().drafts[key];
+      const keepText = textRev(key) !== rev;
+      const curImages = cur?.images ?? [];
+      removed = { text: keepText ? "" : cur?.text ?? "", images: curImages.filter((img) => original.images.includes(img)) };
+      setDraft(key, { text: keepText ? cur?.text ?? "" : "", images: curImages.filter((img) => !original.images.includes(img)) });
+      return removed;
+    };
+    Promise.resolve()
+      .then(() => p.onSend(t, images, clear))
+      .then(clear, () => {
+        releaseSubmit(key, token);
+        // Put back exactly what clearing took (ahead of anything typed meanwhile), even if this view has been left.
+        const back = removed as ComposerDraft | null;
+        if (back && (back.text || back.images?.length)) restoreDraft(key, back);
+      });
+  };
+
+  const addFiles = async (files: FileList | File[]) => {
+    const out: ImageAttachment[] = [];
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) continue;
+      const buf = await f.arrayBuffer();
+      let bin = "";
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      out.push({ mediaType: f.type, data: btoa(bin), name: f.name });
+    }
+    if (out.length) {
+      const cur = getState().drafts[p.draftKey];
+      setDraft(p.draftKey, { text: cur?.text ?? "", images: [...(cur?.images ?? []), ...out] });
+    }
+  };
+
+  const cycleMode = () => {
+    if (!modes.length) return;
+    const i = modes.findIndex((m) => m.id === p.values.mode);
+    p.onMode(modes[(i + 1) % modes.length]!.id);
+  };
+
+  const openMenu = async (m: typeof menu) => {
+    setMenu(menu === m ? null : m);
+    if (m === "model" && !p.options.models.length && !lazyModels.length && p.loadModels) {
+      const list = await p.loadModels().catch(() => []);
+      setLazyModels(list);
+    }
+  };
+
+  const toItems = (list: ChoiceOption[]): PickItem[] => list.map((x) => ({ id: x.id, label: x.label, hint: x.description }));
+  const envCount = Object.keys(p.values.env ?? {}).length;
+
+  return (
+    <div
+      className={`composer ${p.running ? "running" : ""}`}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void addFiles(e.dataTransfer.files);
+      }}
+    >
+      {commands.length > 0 && (
+        <div className="cmd-menu">
+          {commands.map((c, i) => (
+            <button
+              key={c.name}
+              className={`cmd-row ${i === cmdIndex ? "hi" : ""}`}
+              onMouseEnter={() => setCmdIndex(i)}
+              onClick={() => {
+                setText(`/${c.name.replace(/^\//, "")} `);
+                taRef.current?.focus();
+              }}
+            >
+              <span className="cmd-name">/{c.name.replace(/^\//, "")}</span>
+              {c.argumentHint && <span className="cmd-hint">{c.argumentHint}</span>}
+              {c.description && <span className="cmd-desc">{c.description}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {mentions.length > 0 && (
+        <div className="cmd-menu" role="listbox">
+          {mentions.map((m, i) => {
+            const dir = m.endsWith("/");
+            const trimmed = dir ? m.slice(0, -1) : m;
+            const cut = trimmed.lastIndexOf("/") + 1;
+            return (
+              <button key={m} role="option" aria-selected={i === mentionIndex} className={`cmd-row mention-row ${i === mentionIndex ? "hi" : ""}`} onMouseEnter={() => setMentionIndex(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => insertMention(m)}>
+                {dir ? <Folder size={13} /> : <File size={13} />}
+                <span className="cmd-name">{trimmed.slice(cut)}</span>
+                {cut > 0 && <span className="cmd-desc">{trimmed.slice(0, cut - 1)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {images.length > 0 && (
+        <div className="attachments">
+          {images.map((img, i) => (
+            <div key={i} className="thumb">
+              <img src={`data:${img.mediaType};base64,${img.data}`} alt="" />
+              <button aria-label="Remove" onClick={() => setImages(images.filter((_, j) => j !== i))}>
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={taRef}
+        rows={1}
+        value={text}
+        placeholder=""
+        aria-label="Message"
+        onChange={(e) => {
+          setText(e.target.value);
+          setSel({ start: e.target.selectionStart ?? e.target.value.length, end: e.target.selectionEnd ?? e.target.value.length });
+          setCmdIndex(0);
+        }}
+        onSelect={(e) => setSel({ start: e.currentTarget.selectionStart ?? 0, end: e.currentTarget.selectionEnd ?? 0 })}
+        onCompositionStart={() => setComposing(true)}
+        onCompositionEnd={() => setComposing(false)}
+        onPaste={(e) => {
+          const files = Array.from(e.clipboardData.files);
+          if (files.some((f) => f.type.startsWith("image/"))) {
+            e.preventDefault();
+            void addFiles(files);
+          }
+        }}
+        onKeyDown={(e) => {
+          // Keys that drive an IME's own candidate list never reach the composer's shortcuts.
+          if (e.nativeEvent.isComposing || composing) return;
+          if (mentions.length) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setMentionIndex((i) => (e.key === "ArrowDown" ? Math.min(i + 1, mentions.length - 1) : Math.max(i - 1, 0)));
+              return;
+            }
+            if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey)) {
+              e.preventDefault();
+              const m = mentions[mentionIndex];
+              if (m) insertMention(m);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDismissed(mention!.start);
+              return;
+            }
+          }
+          if (commands.length) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setCmdIndex((i) => (e.key === "ArrowDown" ? Math.min(i + 1, commands.length - 1) : Math.max(i - 1, 0)));
+              return;
+            }
+            if (e.key === "Tab" || (e.key === "Enter" && !text.includes(" "))) {
+              e.preventDefault();
+              const c = commands[cmdIndex];
+              if (c) {
+                const full = `/${c.name.replace(/^\//, "")}`;
+                if (e.key === "Enter" && text === full) send();
+                else setText(full + " ");
+              }
+              return;
+            }
+          }
+          if (e.key === "Tab" && e.shiftKey) {
+            e.preventDefault();
+            cycleMode();
+          } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            send();
+          } else if (e.key === "Escape" && p.running) {
+            p.onStop?.();
+          }
+        }}
+      />
+      <div className="composer-bar">
+        {p.leading}
+        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
+          <Paperclip size={14} />
+        </button>
+        <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
+        <button ref={(el) => void (anchors.current.mode = el)} className={`chip mode-${p.values.mode ?? "default"}`} title="Mode (Shift+Tab)" onClick={() => openMenu("mode")}>
+          <Shield size={14} />
+          {labelOf(modes, p.values.mode) && <span>{labelOf(modes, p.values.mode)}</span>}
+        </button>
+        <button ref={(el) => void (anchors.current.model = el)} className="chip" title="Model" onClick={() => openMenu("model")}>
+          <Cpu size={14} />
+          {p.values.model && <span>{labelOf(models, p.values.model)}</span>}
+        </button>
+        {(efforts.length > 0 || p.values.effort) && (
+          <button ref={(el) => void (anchors.current.effort = el)} className="chip" title="Effort" onClick={() => openMenu("effort")}>
+            <Gauge size={14} />
+            {p.values.effort && <span>{p.values.effort}</span>}
+          </button>
+        )}
+        <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
+          <Braces size={14} />
+          {envCount > 0 && <span className="count">{envCount}</span>}
+        </button>
+        <div className="grow" />
+        {p.running ? (
+          <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={p.onStop}>
+            <Square size={13} fill="currentColor" />
+          </button>
+        ) : (
+          <button className="send" aria-label="Send" title="Send" disabled={(!text.trim() && !images.length) || p.disabled} onClick={send}>
+            <ArrowUp size={17} />
+          </button>
+        )}
+        {p.running && (text.trim() || images.length > 0) && (
+          <button className="send" aria-label="Send" title="Send" onClick={send}>
+            <ArrowUp size={17} />
+          </button>
+        )}
+      </div>
+
+      <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
+        <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
+      </Popover>
+      <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={300}>
+        <Picker items={[{ id: "", label: "—" }, ...toItems(models)]} value={p.values.model ?? ""} onPick={(v) => (p.onModel(v), setMenu(null))} />
+      </Popover>
+      <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
+        <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
+      </Popover>
+      <Popover anchor={anchors.current.env ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} />
+      </Popover>
+    </div>
+  );
+}
+
+/** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
+export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
+  const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value));
+  useEffect(() => setRows(Object.entries(value)), [JSON.stringify(value)]);
+  const commit = (next: [string, string][]) => {
+    setRows(next);
+    const obj: Record<string, string> = {};
+    for (const [k, v] of next) if (k.trim()) obj[k.trim()] = v;
+    onChange(obj);
+  };
+  return (
+    <div className={`env-editor ${compact ? "compact" : ""}`}>
+      {rows.map(([k, v], i) => (
+        <div key={i} className="env-row">
+          <input className="env-key" value={k} placeholder="KEY" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} onBlur={() => commit(rows)} />
+          <span className="eq">=</span>
+          <input className="env-val" value={v} placeholder="∅" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} onBlur={() => commit(rows)} />
+          <button className="icon-btn" aria-label="Remove" onClick={() => commit(rows.filter((_, j) => j !== i))}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      ))}
+      <button className="icon-btn add" aria-label="Add variable" title="Add variable" onClick={() => setRows([...rows, ["", ""]])}>
+        <Plus size={14} />
+      </button>
+    </div>
+  );
+}

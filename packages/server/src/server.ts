@@ -1,0 +1,334 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+import { WebSocketServer, type WebSocket } from "ws";
+
+import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+
+import { fetchCatalog, mergeModels } from "./catalog.js";
+import { defaultDataDir } from "./defaults.js";
+import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
+import { searchFiles } from "./files.js";
+import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
+import { SessionManager } from "./sessions.js";
+import { Store } from "./store.js";
+
+export const VERSION = "0.1.0";
+
+export interface ServerOptions {
+  port?: number;
+  /** When `port` is taken, listen on any free port instead of failing. */
+  portFallback?: boolean;
+  host?: string;
+  dataDir?: string;
+  /** Directory with the built web UI (index.html). */
+  webDir?: string;
+  /** Optional token required on the WebSocket URL (?token=). */
+  token?: string;
+}
+
+export interface RunningServer {
+  url: string;
+  port: number;
+  manager: SessionManager;
+  store: Store;
+  close(): Promise<void>;
+}
+
+type Handlers = { [M in RpcMethod]: (params: RpcMethods[M]["params"]) => Promise<RpcMethods[M]["result"]> | RpcMethods[M]["result"] };
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json",
+  ".woff2": "font/woff2",
+  ".map": "application/json",
+};
+
+let registryCache: { at: number; agents: RegistryAgent[] } | null = null;
+
+async function fetchRegistry(): Promise<RegistryAgent[]> {
+  if (registryCache && Date.now() - registryCache.at < 3600_000) return registryCache.agents;
+  const res = await fetch("https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json");
+  if (!res.ok) throw new Error(`Registry returned ${res.status}`);
+  const data: any = await res.json();
+  const agents: RegistryAgent[] = (data.agents ?? []).map((a: any) => {
+    const d = a.distribution ?? {};
+    let command: string | undefined;
+    let args: string[] | undefined;
+    if (d.npx?.package) {
+      command = "npx";
+      args = ["-y", d.npx.package, ...(d.npx.args ?? [])];
+    } else if (d.uvx?.package) {
+      command = "uvx";
+      args = [d.uvx.package, ...(d.uvx.args ?? [])];
+    } else if (d.binary) {
+      const target = Object.values(d.binary)[0] as any;
+      if (target?.cmd) {
+        command = path.basename(String(target.cmd)).replace(/^\.\//, "");
+        args = target.args ?? [];
+      }
+    }
+    return { id: a.id, name: a.name, description: a.description, website: a.website ?? a.repository, icon: a.icon, command, args };
+  });
+  registryCache = { at: Date.now(), agents };
+  return agents;
+}
+
+export async function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const store = new Store(dataDir);
+  const manager = new SessionManager(store);
+  const clients = new Set<WebSocket>();
+
+  const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
+    const frame = JSON.stringify({ event, data });
+    for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
+  };
+  manager.on("event", (event: ServerEvent, data: unknown) => broadcast(event, data as never));
+
+  /** A project folder must be an existing absolute directory; free text is fine otherwise. */
+  const projectDir = (cwd?: string): string | undefined => {
+    if (!cwd) return undefined;
+    if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) throw new Error("Not a folder");
+    const dir = path.resolve(cwd);
+    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Not a folder");
+    return dir;
+  };
+  const harnessAgents = () => store.agents().map((profile) => ({ profile, env: buildEnv(store.settings().env, profile.env) }));
+  const specs = (cwd?: string): Spec[] => {
+    const dir = projectDir(cwd);
+    return harnessAgents().flatMap(({ profile, env }) => harnessSpecs(profile, env, dir));
+  };
+  /** Every agent's harness for a folder (enabled or not: editing a CLI's files needs no live session). */
+  const harness = (cwd?: string): Promise<HarnessEntry[]> => {
+    // A folder that is gone or mistyped hides project files only; user files still list.
+    let dir: string | undefined;
+    try {
+      dir = projectDir(cwd);
+    } catch {
+      dir = undefined;
+    }
+    return listHarness(harnessAgents(), dir);
+  };
+  /** The harness API edits harness files only: a listed file, or an item directly inside a listed folder. */
+  const harnessTarget = (p: string, cwd?: string): HarnessTarget => {
+    const t = resolveTarget(specs(cwd), p);
+    if (!t) throw new Error("Not a harness file");
+    return t;
+  };
+
+  const probe = async (id: string): Promise<AgentProbe> => {
+    const agent = store.agent(id);
+    if (!agent) return { agentId: id, ok: false, error: "Unknown agent" };
+    const env = buildEnv(store.settings().env, agent.env);
+    const resolved = resolveCommand(agent.command, env);
+    if (!resolved) return { agentId: id, ok: false, error: `${agent.command} not found on PATH` };
+    try {
+      const version = await probeVersion(resolved, env);
+      return { agentId: id, ok: true, resolvedPath: resolved, version };
+    } catch (e: any) {
+      return { agentId: id, ok: true, resolvedPath: resolved, error: e?.message };
+    }
+  };
+
+  const handlers: Handlers = {
+    "server.info": () => ({ version: VERSION, platform: process.platform, home: os.homedir(), dataDir, pid: process.pid, instanceId: store.instanceId }),
+    "agents.list": () => store.agents(),
+    "agents.save": (p) => {
+      const agents = store.saveAgent(p);
+      broadcast("agents.changed", agents);
+      return agents;
+    },
+    "agents.delete": ({ id }) => {
+      const agents = store.deleteAgent(id);
+      broadcast("agents.changed", agents);
+      return agents;
+    },
+    "agents.probe": ({ id }) => probe(id),
+    "agents.models": async ({ id }) => {
+      const agent = store.agent(id);
+      if (!agent) throw new Error("Unknown agent");
+      const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
+      const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
+      const env = buildEnv(store.settings().env, agent.env);
+      const [live, catalog] = await Promise.all([
+        d?.listModels ? d.listModels(agent, env, store.settings().defaultCwd || os.homedir()).catch(() => []) : [],
+        agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
+      ]);
+      return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    },
+    "agents.registry": () => fetchRegistry(),
+    "harness.list": ({ cwd }) => harness(cwd),
+    "harness.read": ({ path: p, cwd }) => readHarness(harnessTarget(p, cwd).path),
+    "harness.write": async ({ path: p, content, cwd, rev }) => {
+      if (typeof rev !== "string") throw new Error("Revision required");
+      return { rev: await writeHarness(harnessTarget(p, cwd).path, String(content ?? ""), rev) };
+    },
+    "harness.create": async ({ folder, name, cwd }) => {
+      const spec = resolveFolder(specs(cwd), folder);
+      if (!spec?.folder) throw new Error("Not a harness folder");
+      const file = newItemPath(spec.path, spec.folder.ext, String(name ?? ""));
+      const t = resolveTarget([spec], file);
+      if (!t) throw new Error("Invalid name");
+      await createHarness(file, template(spec.kind, spec.folder.ext, String(name).trim()), t.itemDir);
+      return { path: file };
+    },
+    "harness.delete": async ({ path: p, cwd, rev }) => {
+      const t = harnessTarget(p, cwd);
+      if (!t.spec.folder) throw new Error("Only items inside a folder can be deleted here");
+      if (typeof rev !== "string") throw new Error("Revision required");
+      await deleteHarness(t, rev);
+    },
+    "settings.get": () => store.settings(),
+    "settings.save": (p) => {
+      const s = store.saveSettings(p);
+      broadcast("settings.changed", s);
+      if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
+      return s;
+    },
+    "sessions.list": () => manager.list(),
+    "sessions.refreshHistory": async () => {
+      broadcastChanges(await manager.refreshHistory());
+      return manager.list();
+    },
+    "sessions.create": (p) => manager.create(p),
+    "sessions.open": ({ id }) => manager.open(id),
+    "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
+    "sessions.fork": ({ id }) => manager.fork(id),
+    "sessions.send": ({ id, text, images, clientId, backend }) => {
+      // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
+      if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
+      return manager.send(id, text, images, clientId);
+    },
+    "sessions.interrupt": ({ id }) => manager.interrupt(id),
+    "sessions.setModel": ({ id, model }) => manager.setModel(id, model),
+    "sessions.setMode": ({ id, mode }) => manager.setMode(id, mode),
+    "sessions.setEffort": ({ id, effort }) => manager.setEffort(id, effort),
+    "sessions.setConfig": ({ id, configId, value }) => manager.setConfig(id, configId, value),
+    "sessions.setEnv": ({ id, env }) => manager.setEnv(id, env),
+    "sessions.respond": ({ id, requestId, response }) => manager.respond(id, requestId, response),
+    "sessions.signInInput": ({ id, attemptId, text }) => manager.signInInput(id, attemptId, text),
+    "sessions.update": ({ id, ...patch }) => manager.update(id, patch),
+    "sessions.close": ({ id }) => manager.close(id),
+    "sessions.delete": ({ id }) => manager.delete(id),
+    "sessions.logs": ({ id }) => manager.logs(id),
+    "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
+    "fs.list": async ({ path: p }) => {
+      const target = path.resolve(p || os.homedir());
+      const entries = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);
+      const parent = path.dirname(target);
+      return {
+        path: target,
+        parent: parent === target ? null : parent,
+        entries: entries
+          .filter((e) => !e.name.startsWith("."))
+          .map((e) => ({ name: e.name, path: path.join(target, e.name), isDir: e.isDirectory() }))
+          .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name)),
+      };
+    },
+  };
+
+  const broadcastChanges = ({ changed, removed }: { changed: unknown[]; removed: string[] }) => {
+    for (const s of changed) broadcast("session.summary", s as never);
+    for (const id of removed) broadcast("session.removed", { id });
+  };
+
+  const webDir = opts.webDir && fs.existsSync(path.join(opts.webDir, "index.html")) ? opts.webDir : undefined;
+  const httpServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, version: VERSION }));
+      return;
+    }
+    if (!webDir) {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("Somnio server is running. Build the web UI (npm run build) to serve it here.");
+      return;
+    }
+    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    let file = path.join(webDir, rel);
+    if (!file.startsWith(webDir) || !rel || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(webDir, "index.html");
+    res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": file.endsWith("index.html") ? "no-cache" : "max-age=31536000" });
+    fs.createReadStream(file).pipe(res);
+  });
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+  httpServer.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname !== "/ws" || (opts.token && url.searchParams.get("token") !== opts.token)) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  });
+
+  wss.on("connection", (ws) => {
+    clients.add(ws);
+    ws.on("close", () => clients.delete(ws));
+    ws.on("message", async (raw) => {
+      let frame: ClientFrame;
+      try {
+        frame = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      // Any valid JSON can arrive here: only a frame with an id and a string method is dispatched.
+      if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
+      const id = (frame as { id?: unknown }).id;
+      if (typeof id !== "number" && typeof id !== "string") return;
+      try {
+        const handler = typeof frame.method === "string" && Object.hasOwn(handlers, frame.method) ? (handlers[frame.method] as (p: unknown) => unknown) : undefined;
+        if (!handler) throw new Error(`Unknown method ${String(frame.method)}`);
+        const result = await handler(frame.params);
+        ws.send(JSON.stringify({ id: frame.id, result: result ?? null }));
+      } catch (e: any) {
+        ws.send(JSON.stringify({ id: frame.id, error: { message: e?.message ?? String(e), ...(typeof e?.code === "string" ? { code: e.code } : {}) } }));
+      }
+    });
+  });
+
+  const listen = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      httpServer.once("error", reject);
+      httpServer.listen(port, opts.host ?? "127.0.0.1", () => {
+        httpServer.off("error", reject);
+        resolve();
+      });
+    });
+  try {
+    await listen(opts.port ?? 0);
+  } catch (e: any) {
+    // A preferred port that is taken falls back to any free one.
+    if (!opts.portFallback || e?.code !== "EADDRINUSE") throw e;
+    await listen(0);
+  }
+  const port = (httpServer.address() as { port: number }).port;
+
+  const scan = () => void manager.refreshHistory().then(broadcastChanges, (e) => console.warn(`[somnio] history scan: ${e?.message ?? e}`));
+  scan();
+  const rescan = setInterval(scan, 60_000);
+  rescan.unref();
+
+  return {
+    url: `http://${opts.host && opts.host !== "0.0.0.0" ? opts.host : "127.0.0.1"}:${port}`,
+    port,
+    manager,
+    store,
+    async close() {
+      clearInterval(rescan);
+      await manager.shutdown();
+      for (const ws of clients) ws.close();
+      wss.close();
+      await new Promise<void>((r) => httpServer.close(() => r()));
+    },
+  };
+}

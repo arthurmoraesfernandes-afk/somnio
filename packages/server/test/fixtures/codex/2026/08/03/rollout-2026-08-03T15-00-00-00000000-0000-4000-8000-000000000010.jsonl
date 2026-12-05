@@ -1,0 +1,8 @@
+{"timestamp":"2026-08-03T15:00:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000010","cwd":"C:/Example/tool-calls","originator":"codex","cli_version":"0.146.0","schema":"placeholder"}}
+{"timestamp":"2026-08-03T15:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"List the files in the repo."}}
+{"timestamp":"2026-08-03T15:00:02.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Deciding whether to call the shell tool."}]}}
+{"timestamp":"2026-08-03T15:00:03.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"call-tool-calls-1","arguments":"{\"command\":[\"ls\",\"-la\"]}"}}
+{"timestamp":"2026-08-03T15:00:04.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call-tool-calls-1","output":"{\"stdout\":\"README.md and package.json\",\"exit_code\":0}"}}
+{"timestamp":"2026-08-03T15:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Redundant with agent_message; must never surface."}]}}
+{"timestamp":"2026-08-03T15:00:05.500Z","type":"response_item","payload":{"type":"future_payload","detail":"Novel response item for quarantine."}}
+{"timestamp":"2026-08-03T15:00:06.000Z","type":"event_msg","payload":{"type":"agent_message","phase":"final_answer","message":"Here are the repo files."}}

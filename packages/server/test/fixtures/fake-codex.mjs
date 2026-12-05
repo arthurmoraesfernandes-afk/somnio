@@ -1,0 +1,43 @@
+// A tiny Codex app-server used by tests (no jsonrpc field, like the real one).
+import { createInterface } from "node:readline";
+
+if (process.argv[2] !== "app-server") { console.log("codex-cli 0.0.0-fake"); process.exit(0); }
+const rl = createInterface({ input: process.stdin });
+let nextId = 5000;
+const waiting = new Map();
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+const notify = (method, params) => send({ method, params });
+const request = (method, params) => new Promise((r) => { const id = nextId++; waiting.set(id, r); send({ id, method, params }); });
+let turn = 0;
+
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && msg.method === undefined) { waiting.get(msg.id)?.(msg.result); waiting.delete(msg.id); return; }
+  const { id, method, params } = msg;
+  switch (method) {
+    case "initialize": return send({ id, result: { userAgent: "fake" } });
+    case "initialized": return;
+    case "model/list": return send({ id, result: { data: [{ id: "m1", model: "gpt-fake", displayName: "GPT Fake", description: "", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }] }], nextCursor: null } });
+    case "skills/list": return send({ id, result: { data: [] } });
+    case "thread/start":
+    case "thread/resume":
+      return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: null } });
+    case "turn/start": {
+      const tid = `turn-${++turn}`;
+      send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
+      notify("turn/started", { threadId: params.threadId, turn: { id: tid } });
+      notify("item/started", { threadId: params.threadId, turnId: tid, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/", status: "inProgress" } });
+      const approval = await request("item/commandExecution/requestApproval", { threadId: params.threadId, turnId: tid, itemId: "c1", command: "ls", cwd: "/" });
+      notify("item/commandExecution/outputDelta", { threadId: params.threadId, turnId: tid, itemId: "c1", delta: `decision=${typeof approval.decision === "string" ? approval.decision : "amend"} sandbox=${params.sandboxPolicy?.type} approval=${params.approvalPolicy}` });
+      notify("item/completed", { threadId: params.threadId, turnId: tid, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/", status: "completed", aggregatedOutput: null } });
+      notify("thread/started", { thread: { id: "sub-1", parentThreadId: params.threadId, preview: "helper" } });
+      notify("item/completed", { threadId: "sub-1", turnId: "st", item: { type: "agentMessage", id: "sa1", text: "sub says hi" } });
+      notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "a1", delta: "Hello " });
+      notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "a1", delta: `${params.model ?? ""}/${params.effort ?? ""}` });
+      notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
+      return;
+    }
+    case "turn/interrupt": return send({ id, result: {} });
+    default: if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
+  }
+});

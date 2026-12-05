@@ -1,0 +1,100 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { app, BrowserWindow, Menu, nativeTheme, shell } from "electron";
+
+import { startServer, type RunningServer } from "@somnio/server";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DESKTOP_PORT = 47317;
+const token = randomBytes(24).toString("hex");
+let server: RunningServer | null = null;
+let win: BrowserWindow | null = null;
+
+/** GUI apps on macOS/Linux start with a minimal PATH; pick up the login shell's so vendor CLIs resolve. */
+async function adoptShellPath(): Promise<void> {
+  if (process.platform === "win32") return;
+  const { execFile } = await import("node:child_process");
+  const sh = process.env.SHELL || "/bin/zsh";
+  await new Promise<void>((resolve) => {
+    execFile(sh, ["-ilc", "printf %s \"$PATH\""], { timeout: 4000 }, (err, stdout) => {
+      if (!err && stdout.trim()) process.env.PATH = stdout.trim();
+      resolve();
+    });
+  });
+}
+
+function webDir(): string {
+  const packaged = path.join(process.resourcesPath ?? "", "web");
+  if (app.isPackaged && fs.existsSync(packaged)) return packaged;
+  return path.resolve(here, "../../web/dist");
+}
+
+async function createWindow(): Promise<void> {
+  if (!server) return;
+  win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 720,
+    minHeight: 480,
+    show: false,
+    title: "Somnio",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1d1c1a" : "#faf9f6",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    titleBarOverlay: process.platform === "darwin" ? undefined : { color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#ecebe7" : "#1f1d1a", height: 40 },
+    trafficLightPosition: { x: 14, y: 16 },
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  win.once("ready-to-show", () => win?.show());
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (e, url) => {
+    if (!url.startsWith(server!.url)) {
+      e.preventDefault();
+      void shell.openExternal(url);
+    }
+  });
+  nativeTheme.on("updated", () => {
+    if (process.platform !== "darwin") win?.setTitleBarOverlay({ color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#ecebe7" : "#1f1d1a", height: 40 });
+  });
+  await win.loadURL(`${server.url}/?token=${token}`);
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    await adoptShellPath();
+    // A fixed port keeps the UI's origin, and with it the page's storage (the unsent-message
+    // outbox), the same across launches; a taken port falls back to any free one.
+    server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token });
+    await createWindow();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+    });
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+
+  let quitting = false;
+  app.on("before-quit", (e) => {
+    if (quitting || !server) return;
+    e.preventDefault();
+    quitting = true;
+    void server.close().finally(() => app.quit());
+  });
+}

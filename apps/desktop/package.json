@@ -1,0 +1,27 @@
+{
+  "name": "@somnio/desktop",
+  "productName": "Somnio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Somnio desktop shell",
+  "license": "MIT",
+  "author": "Somnio contributors",
+  "type": "module",
+  "main": "dist/main.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "electron .",
+    "package": "electron-builder --config electron-builder.json",
+    "package:dir": "electron-builder --config electron-builder.json --dir"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337"
+  },
+  "devDependencies": {
+    "@somnio/server": "0.1.0",
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.10",
+    "tar": "^8.1.3"
+  }
+}

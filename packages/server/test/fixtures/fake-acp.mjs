@@ -1,0 +1,112 @@
+// A tiny ACP agent used by tests: echoes prompts, asks permission before a "tool", supports modes and models.
+import fs from "node:fs";
+import { createInterface } from "node:readline";
+
+// Terminal sign-in: with FAKE_ACP_LOGIN_FILE set, the agent needs a login until that file exists,
+// and `--login` runs a device-code style sign-in that creates it.
+const loginFile = process.env.FAKE_ACP_LOGIN_FILE;
+if (process.argv.includes("--login")) {
+  process.stdout.write("Open https://example.com/device and enter ABCD-1234\n");
+  const finish = () => { fs.writeFileSync(loginFile, "ok"); process.exit(0); };
+  if (process.env.FAKE_ACP_LOGIN_ASK) {
+    // Interactive variant: wait for an answer on stdin; "never" keeps waiting.
+    process.stdout.write("Continue? [y/n]\n");
+    createInterface({ input: process.stdin }).on("line", (l) => { if (l.trim() === "y") finish(); });
+  } else setTimeout(finish, 50);
+}
+const needsLogin = () => loginFile && !fs.existsSync(loginFile);
+
+// FAKE_ACP_GRANDCHILD: start a long-lived grandchild and write its pid there (process-group teardown).
+if (process.env.FAKE_ACP_GRANDCHILD && !process.argv.includes("--login")) {
+  const { spawn } = await import("node:child_process");
+  const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  fs.writeFileSync(process.env.FAKE_ACP_GRANDCHILD, String(g.pid));
+}
+const caps = { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_ACP_FORK ? { sessionCapabilities: { fork: {} } } : {}) };
+let cancelTurn = null;
+
+const rl = createInterface({ input: process.stdin });
+let nextId = 1000;
+const waiting = new Map();
+let mode = "ask";
+let model = "fake-small";
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+const request = (method, params) => new Promise((resolve) => { const id = nextId++; waiting.set(id, resolve); send({ id, method, params }); });
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+
+rl.on("line", async (line) => {
+  if (process.argv.includes("--login")) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && msg.method === undefined) { waiting.get(msg.id)?.(msg.result ?? msg.error); waiting.delete(msg.id); return; }
+  const { id, method, params } = msg;
+  switch (method) {
+    case "initialize":
+      if (process.env.FAKE_ACP_HANG_INIT) return; // never answers
+      return send({ id, result: { protocolVersion: 1, agentCapabilities: caps, authMethods: needsLogin() ? [{ id: "login", name: "Log in", type: "terminal", args: ["--login"] }] : [] } });
+    case "session/new":
+    case "session/load": {
+      if (needsLogin()) return send({ id, error: { code: -32000, message: "Authentication required" } });
+      const sessionId = params.sessionId ?? "fake-session-1";
+      if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
+      update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
+      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
+    }
+    case "session/fork":
+      return send({ id, result: { sessionId: `${params.sessionId}-fork` } });
+    case "session/set_mode":
+      if (process.env.FAKE_ACP_EXIT_IN_SET_MODE) process.exit(3);
+      if (process.env.FAKE_ACP_SLOW_SET_MODE) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_SET_MODE)));
+      mode = params.modeId; update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: mode });
+      return send({ id, result: {} });
+    case "session/set_model":
+      model = params.modelId; return send({ id, result: {} });
+    case "session/prompt": {
+      const sid = params.sessionId;
+      const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
+      if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
+      if (text === "crash") {
+        void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
+        setTimeout(() => process.exit(4), 100);
+        return;
+      }
+      if (text === "hang") {
+        // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
+        update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
+        await new Promise((r) => (cancelTurn = r));
+        const late = await request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t6", title: "Late", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `late=${late?.outcome?.outcome}` } });
+        return send({ id, result: { stopReason: "cancelled" } });
+      }
+      if (text.startsWith("term:")) {
+        // Runs a terminal that prints multibyte output under a byte limit and echoes what came back.
+        const limit = Number(text.slice(5));
+        const t = await request("terminal/create", { sessionId: sid, command: process.execPath, args: ["-e", "process.stdout.write('é'.repeat(10))"], outputByteLimit: limit });
+        await request("terminal/wait_for_exit", { sessionId: sid, terminalId: t.terminalId });
+        const out = await request("terminal/output", { sessionId: sid, terminalId: t.terminalId });
+        await request("terminal/release", { sessionId: sid, terminalId: t.terminalId });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(out) } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      if (text.includes("tool")) {
+        update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write hello.txt", kind: "edit", status: "pending", rawInput: { path: "hello.txt" } });
+        let allowed = mode === "yolo";
+        if (!allowed) {
+          const res = await request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t1", title: "Write hello.txt", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }] });
+          allowed = res?.outcome?.optionId === "allow";
+        }
+        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: allowed ? `wrote with ${model} env=${process.env.SOMNIO_TEST_VAR ?? ""}` : "denied" } }] });
+        update(sid, { sessionUpdate: "plan", entries: [{ content: "write file", status: "completed", priority: "high" }] });
+      }
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "session/cancel":
+      cancelTurn?.();
+      cancelTurn = null;
+      return;
+    default:
+      if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
+  }
+});
