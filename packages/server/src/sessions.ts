@@ -30,6 +30,7 @@ import { codexHistory } from "./history/codex.js";
 import { scanHistory, type CachedSummary, type HistoryEntry, type HistoryReader } from "./history/common.js";
 import { geminiHistory } from "./history/gemini.js";
 import { opencodeHistory } from "./history/opencode.js";
+import { grokHistory } from "./history/grok.js";
 import { kimiHistory } from "./history/kimi.js";
 import { qwenHistory } from "./history/qwen.js";
 import { buildEnv, resolveCommand } from "./proc.js";
@@ -52,7 +53,7 @@ function storeKey(file: string): string {
 }
 
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
-const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory };
+const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory, grok: grokHistory };
 
 interface Pending {
   /** Session showing the card (a subagent's own session, or the owner). */
@@ -418,7 +419,7 @@ export class SessionManager extends EventEmitter {
       const summary = this.historySummary(h, owners);
       shown.set(id, summary.parentId);
       const old = before.get(id);
-      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
+      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || old.model !== h.model || old.cwd !== h.cwd || old.origin !== h.origin || old.originDetail !== h.originDetail || old.kind !== h.kind || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
     }
     // Whatever clients were shown and no longer should be goes, unless a managed record owns that very id.
     for (const id of this.published.keys()) {
