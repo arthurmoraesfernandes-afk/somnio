@@ -204,7 +204,8 @@ export class SessionManager extends EventEmitter {
     const out: SessionSummary[] = [];
     for (const s of this.sessions.values()) if (!s.ephemeral) out.push(s.summary);
     const taken = this.nativeTaken();
-    for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h));
+    const owners = this.ownersByNative();
+    for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h, owners));
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -245,10 +246,8 @@ export class SessionManager extends EventEmitter {
     return !!h.path && this.storesOf(agentId).includes(storeKey(h.path));
   }
 
-  /** Managed top-level records by native id, built once per ownership pass. */
-  private ownerIndex: Map<string, Session[]> | null = null;
+  /** Managed top-level records by native id (built per listing pass, or per call outside one). */
   private ownersByNative(): Map<string, Session[]> {
-    if (this.ownerIndex) return this.ownerIndex;
     const index = new Map<string, Session[]>();
     for (const s of this.sessions.values()) {
       if (s.ephemeral || s.summary.kind !== "top" || !s.summary.nativeId) continue;
@@ -256,11 +255,20 @@ export class SessionManager extends EventEmitter {
       list.push(s);
       index.set(s.summary.nativeId, list);
     }
-    return (this.ownerIndex = index);
+    return index;
+  }
+
+  /** A top-level history entry that a different managed record (this profile's, or a store-sharing one's) owns. */
+  private claimed(h: HistoryEntry): boolean {
+    if (h.kind !== "top" || !h.nativeId) return false;
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || s.summary.id === h.id || s.summary.kind !== "top" || s.summary.nativeId !== h.nativeId) continue;
+      if (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) return true;
+    }
+    return false;
   }
 
   private nativeTaken(): Set<string> {
-    this.ownerIndex = null;
     // Recomputed per ownership pass, so a retargeted link or edited profile is seen on the next refresh.
     this.storeMemo.clear();
     storeKeys.clear();
@@ -299,10 +307,10 @@ export class SessionManager extends EventEmitter {
     return `${h.rev ?? ""}|${h.updatedAt}|${h.path}|${h.title}`;
   }
 
-  private historySummary(h: HistoryEntry): SessionSummary {
+  private historySummary(h: HistoryEntry, owners?: Map<string, Session[]>): SessionSummary {
     // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
     const parentNative = h.parentId?.replace(/^h:[^:]+:/, "");
-    const somnioTwin = parentNative ? this.ownersByNative().get(parentNative)?.find((s) => s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) : undefined;
+    const somnioTwin = parentNative ? (owners ?? this.ownersByNative()).get(parentNative)?.find((s) => s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) : undefined;
     return {
       id: h.id,
       agentId: h.agentId,
@@ -393,10 +401,11 @@ export class SessionManager extends EventEmitter {
     // What clients were last shown, so a change of ownership or of resolved parent is published
     // even when the entry itself did not change.
     const shown = new Map<string, string | undefined>();
+    const owners = this.ownersByNative();
     for (const [id, h] of next) {
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
       if (!this.listable(h, taken)) continue;
-      const summary = this.historySummary(h);
+      const summary = this.historySummary(h, owners);
       shown.set(id, summary.parentId);
       const old = before.get(id);
       if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
@@ -836,7 +845,7 @@ export class SessionManager extends EventEmitter {
     const h = this.history.get(id);
     const before = this.sessions.get(id);
     // An entry a managed record now owns (an alias of it) is not opened on its own.
-    if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && !this.listable(h, this.nativeTaken()))) {
+    if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && this.claimed(h))) {
       if (before && !before.ephemeral) return before;
       // A merely opened history record goes when its entry does (rescan, or the user deleted it).
       if (before) this.sessions.delete(id);
@@ -863,7 +872,7 @@ export class SessionManager extends EventEmitter {
     }
     const latest = this.history.get(id);
     // Also gone if a managed record claimed it while the transcript was read.
-    if (!latest || this.hiddenEntry(latest) || !this.listable(latest, this.nativeTaken())) {
+    if (!latest || this.hiddenEntry(latest) || this.claimed(latest)) {
       if (now) this.sessions.delete(id);
       throw new Error(`Unknown session ${id}`);
     }
@@ -898,7 +907,7 @@ export class SessionManager extends EventEmitter {
     if (s.ephemeral) {
       // Promotion re-checks visibility: a deleted (hidden) conversation is never brought back.
       const h = this.history.get(id);
-      if (this.deleting.has(id) || !h || this.hiddenEntry(h)) throw new Error(`Unknown session ${id}`);
+      if (this.deleting.has(id) || !h || this.hiddenEntry(h) || this.claimed(h)) throw new Error(`Unknown session ${id}`);
     }
     s.ephemeral = false;
     if (!(await this.ensureStarted(s, overrides))) throw new Error("Session closed");
@@ -1116,7 +1125,7 @@ export class SessionManager extends EventEmitter {
     let s = this.sessions.get(id);
     if (!s || s.ephemeral) {
       const h = this.history.get(id);
-      if (!h || this.hiddenEntry(h)) throw new Error(`Unknown session ${id}`);
+      if (!h || this.hiddenEntry(h) || this.claimed(h)) throw new Error(`Unknown session ${id}`);
       // Pinning or renaming a history session makes Somnio remember it.
       s = s ?? record(this.historySummary(h), [], { loaded: false });
       s.ephemeral = false;
