@@ -86,8 +86,8 @@ describe("Claude mapper", () => {
     // One message per block, a block whose stream was cut short, repeats, and a block never streamed.
     const final = (text: string) => m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text }] } });
     final("Same");
+    final("Same"); // sent again before the next block: lands where it was
     final("Same too");
-    final("Same"); // sent again: lands where it was
     final("Extra");
     final("Extra");
     const texts = sessions.get("root")!.items.filter((i) => i.type === "assistant").map((i: any) => [i.id, i.text]);

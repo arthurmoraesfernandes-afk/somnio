@@ -137,9 +137,10 @@ export class ClaudeMapper {
     const m = msg.message ?? {};
     const content: any[] = Array.isArray(m.content) ? m.content : [];
     const seen = m.id ? this.streamed.get(m.id) : undefined;
-    // Each final block takes one streamed item of its kind: an untaken one holding its text, else
-    // the first untaken one, else a taken one holding its text (the same block sent again). A block
-    // with nothing left gets its own id, kept per text so a repeat lands on it again.
+    // Each final block takes one streamed item of its kind: an untaken one holding its text, else a
+    // taken one holding it (the same block sent again), else the first untaken one. A block with
+    // nothing left gets its own id, kept per text and occurrence so a repeat lands on it again.
+    const occurrence = new Map<string, number>();
     const match = (kind: "assistant" | "thinking", text: string, fallback: string): string => {
       if (!seen) return fallback;
       const textOf = (sid: string) => {
@@ -147,12 +148,14 @@ export class ClaudeMapper {
         return it && (it.type === "assistant" || it.type === "thinking") ? it.text : undefined;
       };
       const free = seen[kind].filter((x) => !seen.claimed.has(x));
-      const sid = free.find((x) => textOf(x) === text) ?? free[0] ?? seen[kind].find((x) => textOf(x) === text);
+      const sid = free.find((x) => textOf(x) === text) ?? seen[kind].find((x) => seen.claimed.has(x) && textOf(x) === text) ?? free[0];
       if (sid) {
         seen.claimed.add(sid);
         return sid;
       }
-      const key = `${kind}\n${text}`;
+      const n = occurrence.get(`${kind}\n${text}`) ?? 0;
+      occurrence.set(`${kind}\n${text}`, n + 1);
+      const key = `${kind}\n${n}\n${text}`;
       let own = seen.extra.get(key);
       if (!own) seen.extra.set(key, (own = `${fallback.slice(0, fallback.lastIndexOf(":"))}:final:${seen.extra.size}`));
       return own;

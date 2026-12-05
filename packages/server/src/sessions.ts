@@ -272,7 +272,8 @@ export class SessionManager extends EventEmitter {
         let top: SessionSummary = s;
         for (let depth = 0; top.kind === "subagent" && top.parentId && byId.has(top.parentId) && depth < 32; depth++) top = byId.get(top.parentId)!;
         if (top.kind === "subagent") {
-          if (top === s || query.query) keep.add(top.id);
+          // A branch head found through a descendant passes the list filters itself.
+          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }) && !(!q.automated && isAutomated(top) && !top.live))) keep.add(top.id);
         } else if (query.query && sessionMatches(top, { ...query, query: undefined }) && !(!q.automated && isAutomated(top) && !top.live)) keep.add(top.id);
         continue;
       }
@@ -1396,8 +1397,9 @@ export class SessionManager extends EventEmitter {
    * environment and folder, cached for hours once the CLI answers.
    */
   hideProbe(agentId: string, nativeId: string): void {
-    const own = new Set(this.storesOf(agentId));
-    const ids = new Set([agentId, ...this.store.agents().filter((a) => own.size && this.storesOf(a.id).some((p) => own.has(p))).map((a) => a.id)]);
+    // Computed afresh: a profile edited since the last ownership pass may point at another store now.
+    const own = new Set(this.computeStores(agentId));
+    const ids = new Set([agentId, ...this.store.agents().filter((a) => own.size && this.computeStores(a.id).some((p) => own.has(p))).map((a) => a.id)]);
     try {
       this.store.hideHistory([...ids].map((id) => `n:${id}:${nativeId}`));
     } catch {

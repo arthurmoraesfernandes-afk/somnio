@@ -23,7 +23,7 @@ const cachedList = (key: string) => {
   return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
 };
 const asking = new Set<string>();
-const modelKey = (a: AgentProfile, cwd: string) => JSON.stringify([a, cwd]);
+const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined) => JSON.stringify([a, cwd, env ?? {}]);
 
 export function NewSession() {
   const allAgents = useStore((s) => s.agents);
@@ -74,15 +74,27 @@ export function NewSession() {
     }
   }, [JSON.stringify(agents), connected]);
 
-  const installed = (id: string) => probes[id]?.ok !== false;
+  // A probe counts only for the profile it answered for.
+  const probeOf = (a: AgentProfile) => (probeSig[a.id] === JSON.stringify(a) ? probes[a.id] : undefined);
+  const installed = (id: string) => {
+    const a = agents.find((x) => x.id === id);
+    return !a || probeOf(a)?.ok !== false;
+  };
+  const env = settings?.env;
+  // Expired lists are asked again when the picker list is rebuilt.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), MODEL_TTL);
+    return () => clearInterval(t);
+  }, []);
   const sorted = [...agents].sort((a, b) => Number(installed(b.id)) - Number(installed(a.id)));
 
   // Every installed agent's models, for the picker: what this machine can run, grouped by maker.
   useEffect(() => {
     if (!connected || !cwd) return;
     for (const a of agents) {
-      const key = modelKey(a, cwd);
-      if (cachedList(key) || asking.has(key) || probes[a.id]?.ok !== true) continue;
+      const key = modelKey(a, cwd, env);
+      if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
       rpc
@@ -99,14 +111,14 @@ export function NewSession() {
           setModelsPending((n) => n - 1);
         });
     }
-  }, [JSON.stringify(agents), connected, probes, cwd]);
+  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick]);
 
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];
     const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
-    for (const a of order) for (const m of modelCache[modelKey(a, cwd)]?.list ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    for (const a of order) for (const m of cachedList(modelKey(a, cwd, env)) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
     return rows;
-  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd]);
+  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
   return (
     <div className="new-session">
