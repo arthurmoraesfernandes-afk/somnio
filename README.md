@@ -83,7 +83,7 @@ Every session carries an **origin** and a **kind**:
   `source.subagent` on disk and `parentThreadId` live.
 
 History is imported from Claude Code, Codex, Gemini CLI, OpenCode, Qwen Code (whose `session_source`
-record sets the origin) and Kimi Code. Qwen and Kimi subagents nest under the agent that launched them.
+record sets the origin), Kimi Code and Grok Build. Qwen and Kimi subagents nest under the agent that launched them.
 
 Any history session can be opened read-only and resumed (or forked) into a live Somnio session.
 

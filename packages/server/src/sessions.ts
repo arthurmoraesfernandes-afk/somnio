@@ -30,6 +30,7 @@ import { codexHistory } from "./history/codex.js";
 import { scanHistory, type CachedSummary, type HistoryEntry, type HistoryReader } from "./history/common.js";
 import { geminiHistory } from "./history/gemini.js";
 import { opencodeHistory } from "./history/opencode.js";
+import { grokHistory } from "./history/grok.js";
 import { kimiHistory } from "./history/kimi.js";
 import { qwenHistory } from "./history/qwen.js";
 import { buildEnv, resolveCommand } from "./proc.js";
@@ -52,7 +53,7 @@ function storeKey(file: string): string {
 }
 
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
-const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory };
+const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory, grok: grokHistory };
 
 interface Pending {
   /** Session showing the card (a subagent's own session, or the owner). */
