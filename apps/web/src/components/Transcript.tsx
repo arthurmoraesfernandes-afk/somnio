@@ -405,8 +405,22 @@ export function Transcript({
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const inner = useRef<HTMLDivElement>(null);
-  // The row that was first, and where it sat, so a page added above can keep it in place.
-  const prev = useRef<{ first?: string; node?: Element | null; top: number }>({ top: 0 });
+  // The first row in view and where it sat on screen, so a page added above can keep it in place.
+  const prev = useRef<{ first?: string; node?: Element; top: number }>({ top: 0 });
+  const remember = () => {
+    const el = ref.current;
+    const rows = inner.current?.children;
+    if (!el || !rows?.length) return;
+    const edge = el.getBoundingClientRect().top;
+    let lo = 0;
+    let hi = rows.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid]!.getBoundingClientRect().bottom > edge) hi = mid;
+      else lo = mid + 1;
+    }
+    prev.current = { first: items[0]?.id, node: rows[lo], top: rows[lo]!.getBoundingClientRect().top };
+  };
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
@@ -416,10 +430,9 @@ export function Transcript({
     const first = items[0]?.id;
     const p = prev.current;
     if (stick.current) el.scrollTop = el.scrollHeight;
-    // Older items were added above: move by exactly how far the old first row was pushed down.
-    else if (p.first && first !== p.first && p.node?.isConnected) el.scrollTop += (p.node as HTMLElement).offsetTop - p.top;
-    const node = inner.current?.firstElementChild;
-    prev.current = { first, node, top: node ? (node as HTMLElement).offsetTop : 0 };
+    // Older items were added above: move by exactly how far the row in view was pushed down.
+    else if (p.first && first !== p.first && p.node?.isConnected) el.scrollTop += p.node.getBoundingClientRect().top - p.top;
+    remember();
     // Too short to scroll, so no scroll event will ever ask for more.
     if (more && el.scrollHeight <= el.clientHeight) onOlder?.(true);
   });
@@ -440,6 +453,7 @@ export function Transcript({
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        remember();
         if (more && el.scrollTop < 600) onOlder?.(false);
       }}
     >

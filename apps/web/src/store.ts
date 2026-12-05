@@ -385,9 +385,15 @@ function dropSessions(removed: string[]): void {
 function admits(s: SessionSummary): boolean {
   const l = state.list;
   if (!sessionMatches(s, l.query)) return false;
-  // A subagent joins only under a listed parent; otherwise it comes with its parent's page.
-  if (s.parentId) return l.ids.has(s.parentId);
-  if (l.next === undefined || s.live) return true;
+  // A subagent joins only under a listed parent; otherwise it comes with its parent's page, or (when
+  // its parent doesn't match a search) the server is asked for the branch.
+  if (s.parentId) {
+    if (l.ids.has(s.parentId)) return true;
+    if (l.query.query) scheduleReload();
+    return false;
+  }
+  // Pinned rows lead the first page, so a newly pinned row always belongs.
+  if (l.next === undefined || s.live || s.pinned) return true;
   let oldest = Infinity;
   for (const id of l.ids) {
     const r = state.sessions[id];
@@ -397,6 +403,17 @@ function admits(s: SessionSummary): boolean {
 }
 
 let listSeq = 0;
+let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleReload(): void {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => void reloadList(true), 1000);
+}
+
+/** Hiding automated runs also drops their origin from the filter, or the list would empty out. */
+function normalizeQuery(query: SessionQuery): SessionQuery {
+  return !query.automated && query.origins?.includes("sdk") ? { ...query, origins: query.origins.filter((o) => o !== "sdk") } : query;
+}
 
 /** Fetch list rows after a cursor; replaces the list when there is none. */
 async function fetchList(after: string | undefined, limit: number): Promise<void> {
@@ -415,7 +432,12 @@ async function fetchList(after: string | undefined, limit: number): Promise<void
   for (const s of res.sessions) sessions[s.id] = s;
   const ids = after === undefined ? new Set<string>() : new Set(state.list.ids);
   for (const s of res.sessions) ids.add(s.id);
-  const roots = (after === undefined ? 0 : state.list.roots) + res.sessions.filter((s) => !s.parentId || !ids.has(s.parentId)).length;
+  // Counted from the ids, so a row that moved between pages (pinned, say) isn't counted twice.
+  let roots = 0;
+  for (const id of ids) {
+    const p = sessions[id]?.parentId;
+    if (!p || !ids.has(p)) roots++;
+  }
   set({ sessions, list: { query, ids, next: res.next, total: res.total, loading: false, roots, origins: res.origins, agents: res.agents } });
 }
 
@@ -433,10 +455,7 @@ export function loadMoreSessions(): void {
 
 /** Change the list filters and load the first page for them. */
 export function setListQuery(patch: Partial<SessionQuery>): void {
-  const query = { ...state.list.query, ...patch };
-  // Hiding automated runs also drops their origin from the filter, or the list would empty out.
-  if (!query.automated && query.origins?.includes("sdk")) query.origins = query.origins.filter((o) => o !== "sdk");
-  set({ list: { ...state.list, query } });
+  set({ list: { ...state.list, query: normalizeQuery({ ...state.list.query, ...patch }) } });
   void reloadList();
 }
 
@@ -450,7 +469,7 @@ async function bootstrap(): Promise<void> {
     agents,
     settings,
     connected: true,
-    list: { ...state.list, query: { ...state.list.query, automated: !!settings.showAutomated, subagents: settings.showSubagents !== false } },
+    list: { ...state.list, query: normalizeQuery({ ...state.list.query, automated: !!settings.showAutomated, subagents: settings.showSubagents !== false }) },
   });
   await reloadList();
   const v = state.view;
@@ -508,26 +527,26 @@ export async function loadOlder(id: string, auto = false): Promise<void> {
   const cur = state.transcripts[id];
   if (!cur) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
-  if (res.stale) {
-    // The transcript was re-read and the anchor is gone: load it again, one page deeper.
-    set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false } } });
-    return openOlder(id, cur.items.length + TRANSCRIPT_PAGE);
-  }
+  // The transcript was re-read and the anchor is gone: load it again, one page deeper.
+  if (res.stale) return openOlder(id, cur.items.length + TRANSCRIPT_PAGE);
   // Anything already held (a live update raced the fetch) is not added twice.
   const older = res.items.filter((it) => !cur.index.has(it.id));
   const items = [...older, ...cur.items];
   set({ transcripts: { ...state.transcripts, [id]: { ...cur, items, index: new Map(items.map((it, i) => [it.id, i])), loadingOlder: false, olderFailed: false, more: res.more } } });
 }
 
+/** Reload a transcript deeper; loadingOlder stays set until it lands, so nothing overlaps it. */
 async function openOlder(id: string, limit: number): Promise<void> {
+  let res: RpcResult<"sessions.open"> | undefined;
   try {
-    const res = await rpc.call("sessions.open", { id, limit: Math.min(5000, limit) });
-    const cur = state.transcripts[id];
-    if (!cur) return;
-    set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, olderFailed: false } } });
+    res = await rpc.call("sessions.open", { id, limit: Math.min(5000, limit) });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e));
   }
+  const cur = state.transcripts[id];
+  if (!cur) return;
+  if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, loadingOlder: false, olderFailed: false } } });
 }
 
 export function setView(view: View): void {

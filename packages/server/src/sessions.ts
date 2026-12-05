@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  isAutomated,
   sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
@@ -259,10 +260,17 @@ export class SessionManager extends EventEmitter {
     }
     const byId = new Map(all.map((s) => [s.id, s]));
     const keep = new Set<string>();
+    const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
-      if (!sessionMatches(s, q)) continue;
-      // A match keeps its ancestors, so the tree stays intact.
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) keep.add(cur.id);
+      if (!sessionMatches(s, query)) continue;
+      // A match keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
+      const chain: string[] = [];
+      let hidden = false;
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) {
+        if (cur !== s && !q.automated && isAutomated(cur) && !cur.live) hidden = true;
+        chain.push(cur.id);
+      }
+      if (!hidden) for (const id of chain) keep.add(id);
     }
     const children = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];
@@ -922,16 +930,12 @@ export class SessionManager extends EventEmitter {
       const { returned: _r, ...d } = s.draft;
       draft = d;
     }
-    let start = limit && limit > 0 ? Math.max(0, s.items.length - Math.floor(limit)) : 0;
-    // A prompt still waiting for an answer is always in the first load, however far back it is.
-    for (let i = 0; i < start; i++) {
-      const it = s.items[i]!;
-      if ((it.type === "permission" && !it.resolution) || (it.type === "question" && !it.answers)) {
-        start = i;
-        break;
-      }
-    }
-    return { summary: s.summary, items: start ? s.items.slice(start) : s.items, options: s.options, draft, more: start > 0 || undefined };
+    const start = limit && limit > 0 ? Math.max(0, s.items.length - Math.floor(limit)) : 0;
+    if (!start) return { summary: s.summary, items: s.items, options: s.options, draft };
+    // A prompt still waiting for an answer is always in the first load, however far back it is:
+    // it leads the page (paging later skips it by id), so its controls are there to answer.
+    const waiting = s.items.slice(0, start).filter((it) => (it.type === "permission" && !it.resolution) || (it.type === "question" && !it.answers));
+    return { summary: s.summary, items: [...waiting, ...s.items.slice(start)], options: s.options, draft, more: true };
   }
 
   /** Items older than beforeId, newest last. An unknown anchor (the transcript was re-read) returns nothing. */

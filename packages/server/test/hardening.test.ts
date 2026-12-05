@@ -194,6 +194,7 @@ describe("lifecycle hardening", () => {
     const paged = await m.open(s.id, 1);
     expect(paged.items.some((i) => i.type === "permission" && !i.resolution)).toBe(true);
     expect(paged.items[0]!.type).toBe("permission");
+    expect(paged.items.length).toBeLessThanOrEqual(2);
   });
 
   it("only the owning session can answer a request, with one of its options", async () => {

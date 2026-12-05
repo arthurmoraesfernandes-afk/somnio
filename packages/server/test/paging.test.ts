@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { sessionMatches } from "@somnio/protocol";
 
+import { scanHistory } from "../src/history/common.js";
+import { codexHistory } from "../src/history/codex.js";
 import { SessionManager } from "../src/sessions.js";
 import { tempStore } from "./helpers.js";
 
@@ -110,6 +112,33 @@ describe("session list paging", () => {
     const s0 = m.list().find((s) => s.nativeId === "s0")!;
     expect(s0.updatedAt).toBe(Date.parse(iso(0)));
     expect(m.page({}).sessions[0]!.nativeId).toBe("s1");
+  });
+
+  it("takes Codex recency from the last record too", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cx-"));
+    const dir = path.join(root, "2026", "11", "01");
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, "rollout-x.jsonl");
+    const meta = { timestamp: iso(0), type: "session_meta", payload: { id: "cx-1", cwd: "/p", originator: "codex_cli_rs", timestamp: iso(0) } };
+    const msg = { timestamp: iso(9), type: "event_msg", payload: { type: "user_message", message: "hello" } };
+    fs.writeFileSync(f, JSON.stringify(meta) + "\n" + JSON.stringify(msg) + "\n");
+    const later = new Date(Date.UTC(2026, 11, 5));
+    fs.utimesSync(f, later, later);
+    const [e] = await scanHistory(codexHistory, root, "codex");
+    expect(e!.updatedAt).toBe(Date.parse(iso(9)));
+  });
+
+  it("does not reveal a hidden automated parent through a matching subagent", async () => {
+    const m = manager(
+      history(2, (i) => (i === 0 ? "sdk-cli" : "claude-desktop"), (dir) => {
+        fs.mkdirSync(path.join(dir, "s0", "subagents"), { recursive: true });
+        const r = JSON.stringify({ type: "user", sessionId: "s0", uuid: "x", isSidechain: true, cwd: "C:\\proj", timestamp: iso(1), message: { role: "user", content: "needle" } });
+        fs.writeFileSync(path.join(dir, "s0", "subagents", "agent-1.jsonl"), r + "\n");
+      }),
+    );
+    await m.refreshHistory();
+    expect(m.page({ query: "needle" }).sessions).toEqual([]);
+    expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
   it("matches the same way on client and server", () => {

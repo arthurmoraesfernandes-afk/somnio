@@ -111,7 +111,7 @@ export function Sidebar() {
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
         </div>
       )}
-      {(usedOrigins.length > 1 || usedAgents.length > 1) && (
+      {(usedOrigins.length > 1 || usedAgents.length > 1 || originFilter.size > 0 || agentFilter.size > 0) && (
         <div className="sb-filters">
           {usedOrigins.map((o) => (
             <button key={o} className={`chip-icon ${originFilter.has(o) ? "on" : ""}`} onClick={() => toggle(originFilter, o, (n) => setListQuery({ origins: [...n] }))}>
@@ -122,6 +122,11 @@ export function Sidebar() {
           {usedAgents.map((a) => (
             <button key={a.id} className={`chip-icon ${agentFilter.has(a.id) ? "on" : ""}`} onClick={() => toggle(agentFilter, a.id, (n) => setListQuery({ agents: [...n] }))}>
               <AgentMark agent={a} size={14} />
+            </button>
+          ))}
+          {[...agentFilter].filter((id) => !agents.some((a) => a.id === id)).map((id) => (
+            <button key={id} className="chip-icon on" onClick={() => toggle(agentFilter, id, (n) => setListQuery({ agents: [...n] }))}>
+              <AgentMark id={id} size={14} />
             </button>
           ))}
         </div>
