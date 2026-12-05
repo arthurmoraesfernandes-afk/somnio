@@ -360,7 +360,7 @@ rpc.on((event, data: any) => {
       dropSessions(data.removed ?? []);
       // Loads in flight start over; the subagent lists being shown are re-read.
       changes++;
-      for (const parent of Object.keys(state.children)) if (!childLoads.has(parent)) void loadChildren(parent).catch(() => undefined);
+      for (const parent of new Set([...Object.keys(state.children), ...childLoads])) void loadChildren(parent).catch(() => undefined);
       void reloadList(true);
       break;
     case "session.item":
@@ -392,6 +392,7 @@ rpc.on((event, data: any) => {
 let changes = 0;
 /** Parents whose subagents are being loaded. */
 const childLoads = new Set<string>();
+const childAgain = new Set<string>();
 
 function dropSessions(removed: string[]): void {
   if (!removed.length) return;
@@ -592,19 +593,25 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
 
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
 export async function loadChildren(id: string): Promise<void> {
-  // A removal or rescan while the pages load could leave an earlier page stale: read them again.
-  // Only a load nothing interrupted is kept; after ten tries it waits a moment and starts again.
+  // One load per parent: a request while one runs makes it read once more when it ends.
+  if (childLoads.has(id)) {
+    childAgain.add(id);
+    return;
+  }
   childLoads.add(id);
   try {
-    for (let attempt = 0; attempt < 10; attempt++) {
+    // Only a read that nothing interrupted (a removal or rescan) is kept. While the sessions keep
+    // changing it reads again, pausing after every ten tries, for a bounded number of tries.
+    for (let attempt = 1; attempt <= 40; attempt++) {
+      childAgain.delete(id);
       const ok = await loadChildrenOnce(id);
-      if (ok) return;
+      if (ok && !childAgain.has(id)) return;
+      if (attempt % 10 === 0) await new Promise((r) => setTimeout(r, 2000));
     }
   } finally {
     childLoads.delete(id);
+    childAgain.delete(id);
   }
-  // Still changing: try again shortly, so a change that interrupted the last try is not lost.
-  setTimeout(() => void loadChildren(id).catch(() => undefined), 2000);
 }
 
 async function loadChildrenOnce(id: string): Promise<boolean> {
