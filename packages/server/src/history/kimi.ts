@@ -60,12 +60,31 @@ function userOrigin(origin: unknown): boolean {
   return origin.kind === "user" || ((origin.kind === "skill_activation" || origin.kind === "plugin_command") && origin.trigger === "user-slash");
 }
 
+/** Kimi's undo-anchor rule (projectTurnUndo): continuations and empty legacy prompts don't count. */
+function isAnchor(r: any): boolean {
+  if (!userOrigin(r.origin)) return false;
+  if (r.type === "turn.steer") return true;
+  if (r.trigger === "continue") return false;
+  return !(r.trigger === undefined && typeof r.promptId !== "string" && (!Array.isArray(r.input) || r.input.length === 0));
+}
+
+/** A slash command as the user typed it; its input holds the expanded skill or command body. */
+function slashText(origin: any): string {
+  if (!isObj(origin) || origin.trigger !== "user-slash") return "";
+  const args = str(origin.skillArgs) ?? str(origin.commandArgs);
+  const name = origin.kind === "skill_activation" ? str(origin.skillName) : origin.kind === "plugin_command" && str(origin.commandName) ? [str(origin.pluginId), origin.commandName].filter(Boolean).join(":") : undefined;
+  return name ? `/${name}${args ? ` ${args}` : ""}` : "";
+}
+
 /** A prompt or steering message the user gave (main agent), or the task a subagent was given. */
 function promptText(r: any, subagent: boolean): string {
   if (!isObj(r) || (r.type !== "turn.prompt" && r.type !== "turn.steer")) return "";
-  if (!subagent && !userOrigin(r.origin)) return "";
-  // Subagent tasks open with a generated git-context block (self-closing, or paired in a repository).
-  return textOf(r.input).replace(/^\s*(?:<git-context\b[^>]*\/>|<git-context\b[^>]*>[\s\S]*?<\/git-context>)\s*/, "");
+  if (subagent) {
+    // Subagent tasks open with a generated git-context block (self-closing, or paired in a repository).
+    return textOf(r.input).replace(/^\s*(?:<git-context\b[^>]*\/>|<git-context\b[^>]*>[\s\S]*?<\/git-context>)\s*/, "");
+  }
+  if (!userOrigin(r.origin)) return "";
+  return slashText(r.origin) || textOf(r.input);
 }
 
 function layout(file: string) {
@@ -204,8 +223,7 @@ export function kimiItems(records: any[], subagent = false): TranscriptItem[] {
   for (const { r, line } of projected.chain) {
     const at = num(r.time);
     if (r.type === "turn.prompt" || r.type === "turn.steer") {
-      const anchor = userOrigin(r.origin) && r.trigger !== "continue";
-      if (anchor) anchors.push(items.length);
+      if (isAnchor(r)) anchors.push(items.length);
       const text = promptText(r, subagent);
       if (text) items.push({ type: "user", id: str(r.promptId) ?? str(r.messageId) ?? `turn:${line}`, text, at });
     } else if (r.type === "context.clear" || r.type === "context.apply_compaction") {

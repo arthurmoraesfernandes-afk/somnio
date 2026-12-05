@@ -43,7 +43,7 @@ describe("Kimi Code history", () => {
           loop({ type: "content.part", part: null }, 2000),
           { type: "turn.prompt", input: "nope", origin: { kind: "user" } },
           loop({ type: "tool.result", toolCallId: "missing", result: { output: "orphan" } }, 2100),
-          { type: "turn.prompt", input: [{ type: "text", text: "/review" }], origin: { kind: "skill_activation", trigger: "user-slash" }, promptId: "p4", time: 2200 },
+          { type: "turn.prompt", input: [{ type: "text", text: "<skill>expanded review instructions</skill>" }], origin: { kind: "skill_activation", skillName: "review", skillArgs: "auth", trigger: "user-slash" }, promptId: "p4", time: 2200 },
           { type: "turn.prompt", input: [{ type: "text", text: "auto" }], origin: { kind: "skill_activation", trigger: "model" }, time: 2300 }
         )
       );
@@ -71,7 +71,7 @@ describe("Kimi Code history", () => {
       expect(entries.find((e) => e.id.endsWith(":agent-1"))).toMatchObject({ parentId: "h:kimi:session_s1:agent-0", title: "Untitled" });
 
       const items = await kimiHistory.load(top);
-      expect(items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["Fix the login bug", "thinking", "tool", "assistant", "second try", "also check signup", "/review"]);
+      expect(items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["Fix the login bug", "thinking", "tool", "assistant", "second try", "also check signup", "/review auth"]);
       expect(items[2]).toMatchObject({ id: "c1", name: "Bash", status: "error", output: "1 failed" });
       expect(await kimiHistory.load(sub)).toMatchObject([{ type: "user", text: "Find the callers" }, { type: "assistant", text: "Two callers." }]);
     } finally {
@@ -84,6 +84,11 @@ describe("Kimi Code history", () => {
     const prompt = (text: string) => ({ type: "turn.prompt", input: [{ type: "text", text }], origin: { kind: "user" } });
     expect(kimiItems([prompt("a"), prompt("b"), { type: "context.undo", count: 1 }]).map((i: any) => i.text)).toEqual(["a"]);
     expect(kimiItems([prompt("a"), { type: "context.clear" }, prompt("b"), { type: "context.undo", count: 2 }]).map((i: any) => i.text)).toEqual(["a", "b"]);
+    // An empty legacy prompt is not an undo anchor.
+    expect(kimiItems([prompt("a"), prompt("b"), { type: "turn.prompt", input: [], origin: { kind: "user" } }, { type: "context.undo", count: 1 }]).map((i: any) => i.text)).toEqual(["a"]);
+    // Only generated subagent tasks lose a leading git-context block.
+    expect(kimiItems([prompt("<git-context>x</git-context> keep")]).map((i: any) => i.text)).toEqual(["<git-context>x</git-context> keep"]);
+    expect(kimiItems([{ type: "turn.prompt", input: [{ type: "text", text: "/x" }], origin: { kind: "plugin_command", pluginId: "gh", commandName: "pr", commandArgs: "12", trigger: "user-slash" } }]).map((i: any) => i.text)).toEqual(["/gh:pr 12"]);
     let deep: any = { text: "x" };
     for (let i = 0; i < 20_000; i++) deep = { type: "content", content: deep };
     const items = kimiItems([
