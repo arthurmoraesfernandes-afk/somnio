@@ -70,7 +70,7 @@ async function api(method, url, body, headers = {}) {
     headers: { authorization: `Bearer ${auth}`, accept: "application/vnd.github+json", "user-agent": "somnio-release", ...headers },
     body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${method} ${url}: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw Object.assign(new Error(`${method} ${url}: ${res.status} ${await res.text()}`), { status: res.status });
   return res.status === 204 ? null : res.json();
 }
 
@@ -93,7 +93,7 @@ async function tagCommit() {
   try {
     ref = (await api("GET", `/git/ref/tags/${tag}`)).object;
   } catch (e) {
-    if (/: 404 /.test(e.message)) return null;
+    if (e.status === 404) return null;
     throw e;
   }
   while (ref.type === "tag") ref = (await api("GET", `/git/tags/${ref.sha}`)).object;
@@ -103,8 +103,12 @@ async function tagCommit() {
 }
 
 /** The draft records the commit its assets were built from, so every OS uploads from the same one. */
-const PIN = /somnio-build:\s*([0-9a-f]{40})/;
-const pinOf = (release) => PIN.exec(release.body ?? "")?.[1] ?? null;
+function pinOf(release) {
+  const body = release.body ?? "";
+  const pins = [...body.matchAll(/<!-- somnio-build: ([0-9a-f]{40}) -->/g)];
+  if (pins.length > 1 || (pins.length === 0 && body.includes("somnio-build"))) throw new Error(`draft ${tag} has an ambiguous build pin`);
+  return pins[0]?.[1] ?? null;
+}
 
 /** SHA-512 (base64) and size of a release asset, streamed. */
 async function assetDigest(asset) {
@@ -191,10 +195,9 @@ if (flag("--finalize")) {
 if (process.platform !== "darwin" && process.arch !== "x64") throw new Error(`${process.platform} releases are built on x64 hosts (this is ${process.arch})`);
 const commit = await tagCommit();
 if (!commit) throw new Error(`push the tag to ${owner}/${repo} first: git tag ${tag} && git push origin ${tag}`);
-if (!flag("--force")) {
-  if (out("git", ["-C", root, "status", "--porcelain"])) throw new Error("working tree is not clean (--force overrides)");
-  if (out("git", ["-C", root, "rev-parse", "HEAD"]) !== commit) throw new Error(`HEAD is not ${tag} (${commit}); check out the tag (--force overrides)`);
-}
+// Uploads always come from a clean checkout of exactly the tagged commit.
+if (out("git", ["-C", root, "status", "--porcelain"])) throw new Error("working tree is not clean");
+if (out("git", ["-C", root, "rev-parse", "HEAD"]) !== commit) throw new Error(`HEAD is not ${tag} (${commit}); run git checkout ${tag}`);
 let release = await findRelease();
 if (release && !release.draft) throw new Error(`${tag} is already published; bump the version`);
 
