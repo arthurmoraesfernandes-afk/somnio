@@ -141,6 +141,32 @@ describe("session list paging", () => {
     expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
+  it("a first scan publishes partial results, newest files first", async () => {
+    const root = history(5, () => "claude-desktop");
+    // File times are the reverse of message order, to show the scan goes by file time.
+    for (let i = 0; i < 5; i++) {
+      const t = new Date(Date.UTC(2026, 11, 1, 0, 10 - i));
+      fs.utimesSync(path.join(root, "C--proj", `s${i}.jsonl`), t, t);
+    }
+    const m = manager(root);
+    m.progressInterval = 0;
+    const seen: string[][] = [];
+    m.on("event", (event: string) => event === "sessions.invalidated" && seen.push(m.list().map((s) => s.nativeId ?? "")));
+    await m.refreshHistory();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.length).toBeLessThan(5);
+    expect(m.list()).toHaveLength(5);
+    // One file at a time, the order is exactly newest file first.
+    const order: string[] = [];
+    const { claudeHistory } = await import("../src/history/claude.js");
+    await scanHistory(claudeHistory, root, "claude", new Map(), 1, undefined, (es) => order.push(es[0]!.nativeId));
+    expect(order).toEqual(["s0", "s1", "s2", "s3", "s4"]);
+    // A later scan swaps its result in at once.
+    seen.length = 0;
+    await m.refreshHistory();
+    expect(seen).toEqual([]);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);

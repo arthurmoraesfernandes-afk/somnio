@@ -226,6 +226,8 @@ export class SessionManager extends EventEmitter {
   }
 
   private listMemo: SessionSummary[] | null = null;
+  /** How often a first scan publishes what it has so far (ms). */
+  progressInterval = 1500;
   private emitEvent: Emit = (event, data) => {
     if (event === "session.summary" || event === "session.removed") this.listMemo = null;
     this.emit("event", event, data);
@@ -471,6 +473,17 @@ export class SessionManager extends EventEmitter {
     const settings = this.store.settings();
     const before = this.history;
     const next = new Map<string, HistoryEntry>();
+    // The first scan of a run publishes what it has every so often (newest files come first), so a
+    // cold cache doesn't leave the list empty for minutes. Later scans swap in their result at once.
+    const progressive = before.size === 0;
+    const partial = new Map<string, HistoryEntry>();
+    let lastPublish = Date.now();
+    const publish = () => {
+      lastPublish = Date.now();
+      this.history = new Map(partial);
+      this.listMemo = null;
+      this.emitEvent("sessions.invalidated", { removed: [] });
+    };
     if (settings.scanHistory) {
       this.loadCache();
       const seenRoots = new Set<string>();
@@ -487,8 +500,19 @@ export class SessionManager extends EventEmitter {
         seenRoots.add(root);
         try {
           // Cached summaries are keyed by path; the agent id is re-applied in case the profile changed.
-          for (const e of await scanHistory(reader, root, agent.id, this.historyCache, 48, seenFiles)) {
-            const fixed = e.agentId === agent.id ? e : { ...e, agentId: agent.id, id: e.id.replace(/^h:[^:]+:/, `h:${agent.id}:`), parentId: e.parentId?.replace(/^h:[^:]+:/, `h:${agent.id}:`) };
+          const fix = (e: HistoryEntry): HistoryEntry =>
+            e.agentId === agent.id ? e : { ...e, agentId: agent.id, id: e.id.replace(/^h:[^:]+:/, `h:${agent.id}:`), parentId: e.parentId?.replace(/^h:[^:]+:/, `h:${agent.id}:`) };
+          const onFile = progressive
+            ? (es: HistoryEntry[]) => {
+                for (const e of es) {
+                  const fixed = fix(e);
+                  partial.set(fixed.id, fixed);
+                }
+                if (Date.now() - lastPublish >= this.progressInterval) publish();
+              }
+            : undefined;
+          for (const e of await scanHistory(reader, root, agent.id, this.historyCache, 48, seenFiles, onFile)) {
+            const fixed = fix(e);
             next.set(fixed.id, fixed);
           }
         } catch (e) {
