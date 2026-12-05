@@ -399,8 +399,6 @@ export interface RpcMethods {
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
-  /** Send a message from one session to another, as Somnio's send_message tool does. */
-  "sessions.message": { params: { from: string; to: string; text: string }; result: { delivered: "sent" | "queued"; to: string } };
   "agents.registry": { params: void; result: RegistryAgent[] };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };

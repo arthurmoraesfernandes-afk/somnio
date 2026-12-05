@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
-import fs from "node:fs";
 import type http from "node:http";
-import path from "node:path";
 
 /**
  * Somnio's own MCP server, offered to every session Somnio starts, whatever the vendor. It is how
@@ -38,27 +36,32 @@ export interface McpEndpoint {
   stdio: { command: string; args: string[]; env: Record<string, string> };
 }
 
-/** Forwards stdio JSON-RPC lines to the HTTP endpoint. No dependencies: runs on any Node, or Electron as Node. */
-const BRIDGE = `"use strict";
+/**
+ * Forwards stdio JSON-RPC lines to the HTTP endpoint. Passed inline (`node -e`), so nothing on disk
+ * can be swapped for it. No dependencies: runs on any Node, or Electron as Node.
+ */
+export const BRIDGE = `"use strict";
 const url = process.env.SOMNIO_MCP_URL;
 const token = process.env.SOMNIO_MCP_TOKEN;
+const MAX = 8 * 1024 * 1024;
 let buf = "";
-let open = 0;
-let ended = false;
 const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
-const done = () => { if (ended && open === 0) process.exit(0); };
+const fail = (id, message) => { if (id !== undefined && id !== null) out({ jsonrpc: "2.0", id, error: { code: -32000, message } }); };
 async function forward(line) {
   let id;
   try { id = JSON.parse(line).id; } catch { return; }
-  open++;
   try {
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + token }, body: line });
     const text = (await res.text()).trim();
-    if (text) process.stdout.write(text.replace(/\\r?\\n/g, " ") + "\\n");
-    else if (!res.ok && id !== undefined && id !== null) out({ jsonrpc: "2.0", id, error: { code: -32000, message: "Somnio answered " + res.status } });
+    if (!text) { if (!res.ok) fail(id, "Somnio answered " + res.status); return; }
+    let msg;
+    try { msg = JSON.parse(text); } catch { return fail(id, "Somnio answered " + res.status); }
+    // Errors Somnio raises before it reads the request (an expired token) carry no id: answer the request itself.
+    if (msg && typeof msg === "object" && !Array.isArray(msg) && msg.error && (msg.id === null || msg.id === undefined)) msg.id = id;
+    if (msg && msg.id !== undefined && msg.id !== null) out(msg);
   } catch (e) {
-    if (id !== undefined && id !== null) out({ jsonrpc: "2.0", id, error: { code: -32000, message: "Somnio is not reachable: " + (e && e.message ? e.message : String(e)) } });
-  } finally { open--; done(); }
+    fail(id, "Somnio is not reachable: " + (e && e.message ? e.message : String(e)));
+  }
 }
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
@@ -69,37 +72,19 @@ process.stdin.on("data", (d) => {
     buf = buf.slice(i + 1);
     if (line) void forward(line);
   }
+  if (buf.length > MAX) buf = "";
 });
-process.stdin.on("end", () => { ended = true; done(); });
 `;
 
 export class McpServer {
   /** Bearer token -> calling session id. Tokens live as long as one driver run. */
   private tokens = new Map<string, string>();
-  private bridgePath?: string;
   url = "";
 
   constructor(
     private readonly host: McpHost,
-    private readonly dataDir: string,
     private readonly version: string,
   ) {}
-
-  /** Write the stdio bridge once per data folder (rewritten when it changed). */
-  private bridge(): string {
-    if (this.bridgePath) return this.bridgePath;
-    const file = path.join(this.dataDir, "mcp-bridge.cjs");
-    try {
-      if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== BRIDGE) {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        fs.writeFileSync(file, BRIDGE);
-      }
-    } catch {
-      /* the HTTP form still works */
-    }
-    this.bridgePath = file;
-    return file;
-  }
 
   /** A fresh endpoint for one driver run of a session; undefined until the HTTP server listens. */
   issue(sessionId: string): { endpoint: McpEndpoint; token: string } | undefined {
@@ -114,8 +99,9 @@ export class McpServer {
         headers: { Authorization: `Bearer ${token}` },
         stdio: {
           command: process.execPath,
-          args: [this.bridge()],
-          // ELECTRON_RUN_AS_NODE lets the desktop app's own binary run the bridge as plain Node.
+          args: ["-e", BRIDGE],
+          // ELECTRON_RUN_AS_NODE lets the desktop app's own binary run the bridge as plain Node
+          // (the desktop build keeps Electron's RunAsNode fuse at its default, enabled).
           env: { SOMNIO_MCP_URL: this.url, SOMNIO_MCP_TOKEN: token, ELECTRON_RUN_AS_NODE: "1" },
         },
       },
@@ -128,6 +114,11 @@ export class McpServer {
 
   /** Handle a request on MCP_PATH. */
   async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // Browsers send Origin: no web page may drive sessions through this endpoint.
+    if (req.headers.origin) {
+      res.writeHead(403).end();
+      return;
+    }
     const auth = req.headers.authorization ?? "";
     const callerId = this.tokens.get(auth.replace(/^Bearer\s+/i, ""));
     if (!callerId) {
@@ -160,14 +151,24 @@ export class McpServer {
       res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
       return;
     }
-    const batch = Array.isArray(msg);
-    const answers = (await Promise.all((batch ? msg : [msg]).map((m: any) => this.handle(callerId, m)))).filter((a) => a !== undefined);
-    if (!answers.length) {
+    // One message per POST (MCP dropped JSON-RPC batching).
+    if (Array.isArray(msg)) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Batches are not supported" } }));
+      return;
+    }
+    // The run may have ended while the body arrived.
+    if (this.tokens.get(auth.replace(/^Bearer\s+/i, "")) !== callerId) {
+      res.writeHead(401).end();
+      return;
+    }
+    const answer = await this.handle(callerId, msg);
+    if (answer === undefined) {
       res.writeHead(202).end();
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(batch ? answers : answers[0]));
+    res.end(JSON.stringify(answer));
   }
 
   /** One JSON-RPC message; undefined for notifications. Exported shape for tests. */

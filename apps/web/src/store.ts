@@ -401,7 +401,8 @@ function admits(s: SessionSummary): boolean {
   // A subagent joins only under a listed parent; otherwise it comes with its parent's page, or (when
   // its parent doesn't match a search) the server is asked for the branch.
   const up = listedUnder(s);
-  if (up) {
+  // A nested session whose host isn't loaded is listed on its own, as the server lists it.
+  if (up && (s.parentId || l.ids.has(up))) {
     if (l.ids.has(up)) return true;
     if (l.query.query || l.query.origins?.length || l.query.agents?.length) scheduleReload();
     return false;

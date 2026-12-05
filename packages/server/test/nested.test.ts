@@ -23,6 +23,7 @@ async function setup() {
   // Two different "vendors", both fakes: nesting and messaging cross agent boundaries.
   store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+  store.saveAgent({ id: "gamma", name: "Gamma", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
   store.flush();
   server = await startServer({ dataDir, port: 0 });
   return server.manager;
@@ -99,10 +100,19 @@ describe("nested sessions and messaging", () => {
     await expect(m.mcpHost.call(a.id, "start_session", { agent: "nobody", prompt: "x" })).rejects.toThrow(/Unknown agent/);
   });
 
+  it("gives Codex sessions the same tools through their thread config", async () => {
+    const m = await setup();
+    const c = await m.create({ agentId: "gamma", cwd: process.cwd(), prompt: "mcp-tools" });
+    await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text.includes("start_session"));
+    expect(lastAssistant((await m.open(c.id)).items)!.text.split(",")).toEqual(expect.arrayContaining(["send_message", "read_session", "list_sessions", "detach_session"]));
+  });
+
   it("refuses MCP calls without a live session token", async () => {
     await setup();
     const res = await fetch(`${server!.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer nope" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
     expect(res.status).toBe(401);
+    const page = await fetch(`${server!.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", origin: "https://example.com", authorization: "Bearer nope" }, body: "{}" });
+    expect(page.status).toBe(403);
   });
 
   it("starts a nested session from the app under any session, and unnests children of a deleted parent", async () => {
@@ -125,7 +135,9 @@ describe("nested sessions and messaging", () => {
     fs.writeFileSync(path.join(org, "local_c.json"), JSON.stringify({ sessionId: "local_c", cliSessionId: "sess-2", spawnedFrom: { sessionId: "local_p", title: "x" } }));
     fs.writeFileSync(path.join(org, "local_d.json"), JSON.stringify({ sessionId: "local_d", cliSessionId: "sess-3", spawnedFrom: { sessionId: "local_p" }, lineageDetached: true, title: "Renamed in Desktop" }));
     store.saveSettings({ scanHistory: true, env: { SOMNIO_CLAUDE_DESKTOP_DIR: desktop } });
-    store.saveAgent({ ...store.agent("claude")!, historyDir: path.join(fixtures, "claude") });
+    // Only this profile reads history: nothing on the machine running the tests is scanned.
+    for (const a of store.agents()) store.saveAgent({ ...a, enabled: false });
+    store.saveAgent({ ...store.agent("claude")!, enabled: true, historyDir: path.join(fixtures, "claude") });
     const m = new SessionManager(store);
     await m.refreshHistory();
     const byId = Object.fromEntries(m.list().map((s) => [s.id, s]));

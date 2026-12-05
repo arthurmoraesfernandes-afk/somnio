@@ -87,7 +87,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
-  const mcp = new McpServer(manager.mcpHost, dataDir, VERSION);
+  const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
   const clients = new Set<WebSocket>();
 
@@ -226,7 +226,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
-    "sessions.message": ({ from, to, text }) => manager.message(from, to, String(text ?? "")),
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());

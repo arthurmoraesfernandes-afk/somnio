@@ -82,7 +82,7 @@ export function NewSession({ under }: { under?: string } = {}) {
         </div>
         {agent && (
           <Composer
-            draftKey="new"
+            draftKey={under ? `new:${under}` : "new"}
             cwd={cwd || undefined}
             driver={agent.driver}
             options={EMPTY_OPTIONS}
@@ -107,7 +107,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             onSend={async (text, images) => {
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: host?.id });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));

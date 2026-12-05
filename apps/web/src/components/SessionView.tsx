@@ -64,7 +64,7 @@ export function SessionView({ id }: { id: string }) {
           </span>
         )}
         <div className="grow" />
-        {!isSub && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
+        {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
         {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
         {!isSub && summary.nativeId && <IconButton icon={GitFork} label="Fork" onClick={async () => {
           const s = await act(rpc.call("sessions.fork", { id }));
@@ -93,7 +93,6 @@ export function SessionView({ id }: { id: string }) {
             ["origin", [summary.origin, summary.originDetail].filter(Boolean).join(" · ")],
             ["cwd", summary.cwd],
             ["model", summary.model],
-            ["nested under", summary.nestedUnder],
             ["mode", summary.mode],
             ["file", summary.historyPath],
           ]
