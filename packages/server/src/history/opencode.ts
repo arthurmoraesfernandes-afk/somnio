@@ -92,35 +92,27 @@ export const opencodeHistory: HistoryReader = {
       const select = `SELECT s.id AS id, ${["parent_id", "directory", "title", "version", "model", "time_created", "time_updated"].map(col).join(", ")}, ${archived} AS archived FROM session s`;
       // Archived sessions are filtered in SQL, so they never take a place in the bounded listing.
       const order = have.has("time_updated") ? "s.time_updated" : "s.rowid";
-      const page = db.prepare(`${select} WHERE NOT (${archived}) ORDER BY ${order} DESC LIMIT ? OFFSET ?`);
-      const byId = new Map<string, any>();
-      // A child whose ancestor is archived goes with it; an ancestor past the limit is listed with its child.
+      // Archived sessions and everything spawned under them are left out in SQL (through the parent
+      // index), so hidden rows never take a place in the bounded listing.
+      const gone = have.has("parent_id")
+        ? `WITH RECURSIVE gone(id) AS (SELECT id FROM session s WHERE ${archived} UNION SELECT s.id FROM session s JOIN gone g ON s.parent_id = g.id) `
+        : `WITH gone(id) AS (SELECT id FROM session s WHERE ${archived}) `;
+      const visible = db.prepare(`${gone}${select} WHERE s.id NOT IN (SELECT id FROM gone) ORDER BY ${order} DESC LIMIT ${MAX_SESSIONS}`).all();
+      // A listed child's ancestors are listed too, even when older than the newest sessions.
       const parentOf = db.prepare(`${select} WHERE s.id = ?`);
-      const extra: any[] = [];
-      const hidden = (r: any, depth = 0): boolean => {
-        if (r.archived) return true;
-        if (!r.parent_id || depth > 16) return false;
-        let parent = byId.get(String(r.parent_id));
-        if (!parent) {
-          parent = parentOf.get(r.parent_id);
-          if (!parent) return false;
-          byId.set(String(parent.id), parent);
-          if (!parent.archived) extra.push(parent);
-        }
-        return hidden(parent, depth + 1);
-      };
-      // Pages until the listing is full, so hidden rows never take a visible session's place
-      // (bounded: at most four listings' worth of rows are read).
-      const visible: any[] = [];
-      for (let offset = 0; visible.length < MAX_SESSIONS && offset < MAX_SESSIONS * 4; offset += MAX_SESSIONS) {
-        const rows = page.all(MAX_SESSIONS, offset);
-        for (const r of rows) byId.set(String(r.id), r);
-        for (const r of rows) if (visible.length < MAX_SESSIONS && !hidden(r)) visible.push(r);
-        if (rows.length < MAX_SESSIONS) break;
-      }
-      // An ancestor fetched by id may also appear in a page: list it once.
       const seen = new Set(visible.map((r) => String(r.id)));
-      const listed = [...visible, ...extra.filter((p) => !seen.has(String(p.id)) && !hidden(p) && (seen.add(String(p.id)), true))];
+      const extra: any[] = [];
+      for (const r of visible) {
+        let cur = r;
+        for (let depth = 0; cur.parent_id && depth < 16 && !seen.has(String(cur.parent_id)); depth++) {
+          const parent = parentOf.get(cur.parent_id);
+          if (!parent) break;
+          seen.add(String(parent.id));
+          extra.push(parent);
+          cur = parent;
+        }
+      }
+      const listed = [...visible, ...extra];
       const exact = db.prepare(
         `SELECT (SELECT COUNT(*) FROM message WHERE session_id = ?1) AS messages, (SELECT MAX(time_updated) FROM message WHERE session_id = ?1) AS last_message,
            (SELECT COUNT(*) FROM part WHERE session_id = ?1) AS parts, (SELECT MAX(time_updated) FROM part WHERE session_id = ?1) AS last_part`

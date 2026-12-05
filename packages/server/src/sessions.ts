@@ -34,6 +34,22 @@ import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { firstLine } from "./toolinfo.js";
 
+/** One key per file whichever way it is named (links resolved, case folded on Windows). */
+const storeKeys = new Map<string, string>();
+function storeKey(file: string): string {
+  let key = storeKeys.get(file);
+  if (key) return key;
+  try {
+    key = fs.realpathSync.native(file);
+  } catch {
+    key = path.resolve(file);
+  }
+  key = `store=${process.platform === "win32" ? key.toLowerCase() : key}`;
+  if (storeKeys.size > 4096) storeKeys.clear();
+  storeKeys.set(file, key);
+  return key;
+}
+
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
 const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory };
 
@@ -193,45 +209,50 @@ export class SessionManager extends EventEmitter {
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  /** The history store a profile's CLI writes: its history root (a profile running a CLI with a reader shares that CLI's). */
-  private storeOf(agentId: string): string | null {
+  /**
+   * The databases a profile's CLI writes, for CLIs that keep every session in one shared store
+   * (OpenCode, which the OpenCode and OpenRouter profiles both run). Keyed by real file path.
+   */
+  private storesOf(agentId: string): string[] {
     const memo = this.storeMemo.get(agentId);
-    if (memo !== undefined) return memo;
-    const store = this.computeStore(agentId);
-    this.storeMemo.set(agentId, store);
-    return store;
+    if (memo) return memo;
+    const stores = this.computeStores(agentId);
+    this.storeMemo.set(agentId, stores);
+    return stores;
   }
   /** Reset whenever ownership is recomputed, so profile edits are picked up. */
-  private storeMemo = new Map<string, string | null>();
+  private storeMemo = new Map<string, string[]>();
 
-  private computeStore(agentId: string): string | null {
+  private computeStores(agentId: string): string[] {
     const agent = this.store.agent(agentId);
-    if (!agent) return null;
+    if (!agent) return [];
     const cli = path.basename(agent.command || "").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
-    const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : READERS[cli] ? cli : null);
-    if (!format || !READERS[format]) return null;
-    const env = buildEnv(this.store.settings().env, agent.env);
-    // One key per database whichever way it is named: a folder means its default file, links resolve.
-    let root = path.resolve(agent.historyDir || historyRoot(format as any, env));
+    const format = agent.historyFormat ?? (READERS[cli] ? cli : null);
+    if (!format || !READERS[format]?.summarizeAll) return [];
+    const root = path.resolve(agent.historyDir || historyRoot(format as any, buildEnv(this.store.settings().env, agent.env)));
     try {
-      if (format === "opencode" && fs.statSync(root).isDirectory()) root = path.join(root, "opencode.db");
-      root = fs.realpathSync.native(root);
+      // A folder holds the default database and per-channel ones (the reader's own file rule).
+      const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
+      return files.map(storeKey);
     } catch {
-      // Missing: compare as configured.
+      return [];
     }
-    return `store=${process.platform === "win32" ? root.toLowerCase() : root}`;
+  }
+
+  /** Whether a history entry comes from a store that another profile's Somnio record also writes. */
+  private sameStore(h: HistoryEntry, agentId: string): boolean {
+    return !!h.path && this.storesOf(agentId).includes(storeKey(h.path));
   }
 
   private nativeTaken(): Set<string> {
     this.storeMemo.clear();
     const taken = new Set<string>();
-    // By store as well: profiles running the same CLI (OpenCode and OpenRouter both run opencode)
-    // share its store, and a session Somnio owns is not listed again under the other profile.
     for (const s of this.sessions.values()) {
       if (s.ephemeral || !s.summary.nativeId) continue;
       taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
-      const store = this.storeOf(s.summary.agentId);
-      if (store) taken.add(`${store}:${s.summary.nativeId}:${s.summary.kind}`);
+      // By database as well: profiles running the same CLI share its store, and a session Somnio
+      // owns is not listed again under the other profile.
+      for (const store of this.storesOf(s.summary.agentId)) taken.add(`${store}:${s.summary.nativeId}:${s.summary.kind}`);
     }
     return taken;
   }
@@ -240,7 +261,7 @@ export class SessionManager extends EventEmitter {
   private listable(h: HistoryEntry, taken: Set<string>): boolean {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
-    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || taken.has(`${this.storeOf(h.agentId)}:${h.nativeId}:top`))) return false;
+    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || (!!h.path && taken.has(`${storeKey(h.path)}:${h.nativeId}:top`)))) return false;
     return !this.hiddenEntry(h);
   }
 
@@ -262,9 +283,8 @@ export class SessionManager extends EventEmitter {
 
   private historySummary(h: HistoryEntry): SessionSummary {
     // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
-    const store = this.storeOf(h.agentId);
     const somnioTwin = [...this.sessions.values()].find(
-      (s) => s.summary.kind === "top" && !s.ephemeral && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`) && (s.summary.agentId === h.agentId || (!!store && this.storeOf(s.summary.agentId) === store))
+      (s) => s.summary.kind === "top" && !s.ephemeral && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`) && (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId))
     );
     return {
       id: h.id,
