@@ -399,11 +399,14 @@ export function Transcript({
   running: boolean;
   active?: boolean;
   more?: boolean;
-  onOlder?: () => void;
+  /** auto: asked because the transcript is too short to scroll, not by the reader. */
+  onOlder?: (auto: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const prev = useRef<{ first?: string; height: number }>({ height: 0 });
+  const inner = useRef<HTMLDivElement>(null);
+  // The row that was first, and where it sat, so a page added above can keep it in place.
+  const prev = useRef<{ first?: string; node?: Element | null; top: number }>({ top: 0 });
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
@@ -411,12 +414,14 @@ export function Transcript({
     const el = ref.current;
     if (!el) return;
     const first = items[0]?.id;
+    const p = prev.current;
     if (stick.current) el.scrollTop = el.scrollHeight;
-    // Older items were added above: keep what the reader was looking at in place.
-    else if (prev.current.first && first !== prev.current.first && items.some((it) => it.id === prev.current.first)) el.scrollTop += el.scrollHeight - prev.current.height;
-    prev.current = { first, height: el.scrollHeight };
+    // Older items were added above: move by exactly how far the old first row was pushed down.
+    else if (p.first && first !== p.first && p.node?.isConnected) el.scrollTop += (p.node as HTMLElement).offsetTop - p.top;
+    const node = inner.current?.firstElementChild;
+    prev.current = { first, node, top: node ? (node as HTMLElement).offsetTop : 0 };
     // Too short to scroll, so no scroll event will ever ask for more.
-    if (more && el.scrollHeight <= el.clientHeight) onOlder?.();
+    if (more && el.scrollHeight <= el.clientHeight) onOlder?.(true);
   });
   // Plans render once, pinned where they were last updated.
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
@@ -435,11 +440,10 @@ export function Transcript({
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        prev.current.height = el.scrollHeight;
-        if (more && el.scrollTop < 600) onOlder?.();
+        if (more && el.scrollTop < 600) onOlder?.(false);
       }}
     >
-      <div className="transcript-inner">
+      <div className="transcript-inner" ref={inner}>
         {items.map((it, i) => (it.type === "plan" && i !== lastPlan ? null : <Item key={it.id} item={it} sessionId={sessionId} live={running && i === items.length - 1} streaming={active && i > startIndex} />))}
         {running && (
           <div className="working">

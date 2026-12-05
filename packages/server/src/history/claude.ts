@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
-import { cleanTitle, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
+import { cleanTitle, lastRecordTime, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /** Map Claude Code's `entrypoint` marker to a Somnio origin. */
 export function claudeOrigin(entrypoint: string | undefined): SessionOrigin {
@@ -102,7 +102,7 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     parentId: isSub && parent ? `h:${agentId}:${parent}` : undefined,
     createdAt: createdAt ?? stat.birthtimeMs ?? stat.mtimeMs,
     // The last message's time, not the file's: other tools touch transcripts in bulk without adding to them.
-    updatedAt: lastTimestamp(tail) ?? (stat.size <= 48 * 1024 ? lastTimestamp(head) : undefined) ?? stat.mtimeMs,
+    updatedAt: lastTimestamp(tail) ?? (stat.size <= 48 * 1024 ? lastTimestamp(head) : await lastRecordTime(file, stat.size)) ?? stat.mtimeMs,
     model,
     path: file,
   };

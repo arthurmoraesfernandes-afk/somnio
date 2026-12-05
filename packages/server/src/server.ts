@@ -241,7 +241,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   const broadcastChanges = ({ changed, removed }: { changed: unknown[]; removed: string[] }) => {
     // A first scan, or a big rescan, would flood every client with thousands of rows it never shows.
-    if (changed.length + removed.length > 100) return broadcast("sessions.invalidated", {});
+    // Removed ids still go out, so a client drops a session it has open.
+    if (changed.length + removed.length > 100) return broadcast("sessions.invalidated", { removed });
     for (const s of changed) broadcast("session.summary", s as never);
     for (const id of removed) broadcast("session.removed", { id });
   };

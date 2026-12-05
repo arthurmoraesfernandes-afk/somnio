@@ -24,7 +24,7 @@ function buildTree(list: SessionSummary[]): Node[] {
     else roots.push(n);
   }
   const sort = (a: Node[]) => {
-    a.sort((x, y) => Number(!!y.s.pinned) - Number(!!x.s.pinned) || y.s.updatedAt - x.s.updatedAt);
+    a.sort((x, y) => Number(!!y.s.pinned) - Number(!!x.s.pinned) || y.s.updatedAt - x.s.updatedAt || (x.s.id < y.s.id ? -1 : 1));
     a.forEach((n) => sort(n.children));
   };
   sort(roots);
@@ -80,8 +80,9 @@ export function Sidebar() {
     io.observe(el);
     return () => io.disconnect();
   }, [list.next, list.ids.size]);
-  const usedOrigins = useMemo(() => ORIGINS.filter((o) => list.origins.includes(o) && (o !== "sdk" || q.automated)), [list.origins, q.automated]);
-  const usedAgents = useMemo(() => agents.filter((a) => list.agents.includes(a.id)), [agents, list.agents]);
+  // A selected chip stays until cleared, even when its last row is gone.
+  const usedOrigins = useMemo(() => ORIGINS.filter((o) => q.origins?.includes(o) || (list.origins.includes(o) && (o !== "sdk" || q.automated))), [list.origins, q.automated, q.origins]);
+  const usedAgents = useMemo(() => agents.filter((a) => q.agents?.includes(a.id) || list.agents.includes(a.id)), [agents, list.agents, q.agents]);
   const originFilter = new Set(q.origins ?? []);
   const agentFilter = new Set(q.agents ?? []);
 

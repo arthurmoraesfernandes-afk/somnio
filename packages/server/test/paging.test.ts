@@ -45,10 +45,35 @@ describe("session list paging", () => {
     await m.refreshHistory();
     const p1 = m.page({ limit: 3 });
     expect(p1.sessions.map((s) => s.nativeId)).toEqual(["s6", "s5", "s4"]);
-    expect(p1).toMatchObject({ total: 7, next: 3, origins: ["desktop"], agents: ["claude"] });
-    const p3 = m.page({ offset: 6, limit: 3 });
+    expect(p1).toMatchObject({ total: 7, origins: ["desktop"], agents: ["claude"] });
+    const p2 = m.page({ after: p1.next, limit: 3 });
+    expect(p2.sessions.map((s) => s.nativeId)).toEqual(["s3", "s2", "s1"]);
+    const p3 = m.page({ after: p2.next, limit: 3 });
     expect(p3.sessions.map((s) => s.nativeId)).toEqual(["s0"]);
     expect(p3.next).toBeUndefined();
+  });
+
+  it("continues after the last row seen even when an earlier row leaves the list", async () => {
+    const m = manager(history(6, () => "claude-desktop"));
+    await m.refreshHistory();
+    const p1 = m.page({ limit: 3 });
+    await m.update("h:claude:s5", { archived: true });
+    expect(m.page({ after: p1.next, limit: 3 }).sessions.map((s) => s.nativeId)).toEqual(["s2", "s1", "s0"]);
+    expect(m.page({ after: "not json", limit: 1 }).sessions.map((s) => s.nativeId)).toEqual(["s4"]);
+  });
+
+  it("finds the last message time behind a final record larger than the tail window", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const big = JSON.stringify({ type: "user", sessionId: "big", uuid: "b", entrypoint: "cli", cwd: "/p", timestamp: iso(30), message: { role: "user", content: "x".repeat(200 * 1024) } });
+      const first = JSON.stringify({ type: "user", sessionId: "big", uuid: "a", entrypoint: "cli", cwd: "/p", timestamp: iso(20), message: { role: "user", content: "start" } });
+      const f = path.join(dir, "big.jsonl");
+      fs.writeFileSync(f, first + "\n" + big + "\n");
+      const later = new Date(Date.UTC(2026, 11, 5));
+      fs.utimesSync(f, later, later);
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    expect(m.list().find((s) => s.nativeId === "big")!.updatedAt).toBe(Date.parse(iso(30)));
   });
 
   it("hides automated runs unless asked, and keeps interactive CLI sessions", async () => {
@@ -115,7 +140,7 @@ describe("transcript paging", () => {
     expect(older).toEqual({ items: all.slice(5, 15), more: true });
     const oldest = await m.olderItems("h:claude:long", older.items[0]!.id, 10);
     expect(oldest).toEqual({ items: all.slice(0, 5), more: false });
-    expect(await m.olderItems("h:claude:long", "missing", 10)).toEqual({ items: [], more: false });
+    expect(await m.olderItems("h:claude:long", "missing", 10)).toEqual({ items: [], more: false, stale: true });
     expect((await m.open("h:claude:long", 100)).more).toBeUndefined();
   });
 });

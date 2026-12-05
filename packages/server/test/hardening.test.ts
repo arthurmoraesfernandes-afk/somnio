@@ -186,6 +186,16 @@ describe("lifecycle hardening", () => {
     expect((await m.open(s.id)).items.filter((i) => i.type === "user")).toHaveLength(1);
   });
 
+  it("a paged open still includes a prompt waiting for an answer", async () => {
+    const { m } = setup();
+    const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "use a tool" });
+    await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "permission"));
+    await m.update(s.id, { title: "x" });
+    const paged = await m.open(s.id, 1);
+    expect(paged.items.some((i) => i.type === "permission" && !i.resolution)).toBe(true);
+    expect(paged.items[0]!.type).toBe("permission");
+  });
+
   it("only the owning session can answer a request, with one of its options", async () => {
     const { m } = setup();
     const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "use a tool" });
