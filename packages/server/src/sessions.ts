@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
   type Draft,
@@ -14,6 +15,9 @@ import {
   type ServerEvent,
   type ServerEvents,
   type SessionOptions,
+  type SessionOrigin,
+  type SessionPage,
+  type SessionQuery,
   type SessionSummary,
   type TranscriptItem,
   type UserResponse,
@@ -155,6 +159,9 @@ function retireSignIn(it: TranscriptItem): TranscriptItem {
   return it.type === "signin" ? { ...it, text: "", state: it.state === "active" ? "cancelled" : it.state } : it;
 }
 
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime). */
+const HISTORY_CACHE_VERSION = 2;
+
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
   private history = new Map<string, HistoryEntry>();
@@ -210,6 +217,44 @@ export class SessionManager extends EventEmitter {
     const owners = this.ownersByNative();
     for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h, owners));
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** One page of the list: matching top-level rows (and ancestors of matching subagents), newest first, with their subagents. */
+  page(q: SessionQuery & { offset?: number; limit?: number }): SessionPage {
+    const all = this.list();
+    const origins = new Set<SessionOrigin>();
+    const agents = new Set<string>();
+    for (const s of all) {
+      origins.add(s.origin);
+      agents.add(s.agentId);
+    }
+    const byId = new Map(all.map((s) => [s.id, s]));
+    const keep = new Set<string>();
+    for (const s of all) {
+      if (!sessionMatches(s, q)) continue;
+      // A match keeps its ancestors, so the tree stays intact.
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) keep.add(cur.id);
+    }
+    const children = new Map<string, SessionSummary[]>();
+    const roots: SessionSummary[] = [];
+    for (const s of all) {
+      if (!keep.has(s.id)) continue;
+      if (s.parentId && keep.has(s.parentId)) {
+        const list = children.get(s.parentId) ?? [];
+        list.push(s);
+        children.set(s.parentId, list);
+      } else roots.push(s);
+    }
+    roots.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
+    const offset = Math.max(0, Math.floor(q.offset ?? 0));
+    const limit = Math.min(500, Math.max(1, Math.floor(q.limit ?? 50)));
+    const out: SessionSummary[] = [];
+    const add = (s: SessionSummary, depth: number) => {
+      out.push(s);
+      if (depth < 32) for (const c of children.get(s.id) ?? []) add(c, depth + 1);
+    };
+    for (const r of roots.slice(offset, offset + limit)) add(r, 0);
+    return { sessions: out, total: roots.length, next: offset + limit < roots.length ? offset + limit : undefined, origins: [...origins], agents: [...agents] };
   }
 
   /**
@@ -357,8 +402,9 @@ export class SessionManager extends EventEmitter {
     if (this.historyCacheLoaded) return;
     this.historyCacheLoaded = true;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.cachePath, "utf8")) as Record<string, CachedSummary>;
-      for (const [k, v] of Object.entries(raw)) this.historyCache.set(k, v);
+      const raw = JSON.parse(fs.readFileSync(this.cachePath, "utf8")) as { v?: number; files?: Record<string, CachedSummary> };
+      // A cache from another reader version is dropped, so changed summaries are re-read.
+      if (raw.v === HISTORY_CACHE_VERSION && raw.files) for (const [k, v] of Object.entries(raw.files)) this.historyCache.set(k, v);
     } catch {
       /* no cache yet */
     }
@@ -367,7 +413,7 @@ export class SessionManager extends EventEmitter {
   private saveCache(): void {
     try {
       const tmp = `${this.cachePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.historyCache)));
+      fs.writeFileSync(tmp, JSON.stringify({ v: HISTORY_CACHE_VERSION, files: Object.fromEntries(this.historyCache) }));
       fs.renameSync(tmp, this.cachePath);
     } catch (e) {
       console.warn(`[somnio] could not save history cache: ${errorText(e)}`);
@@ -828,7 +874,7 @@ export class SessionManager extends EventEmitter {
     this.patch(s, { status: s.driver && s.summary.live ? "idle" : "error" });
   }
 
-  async open(id: string): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft }> {
+  async open(id: string, limit?: number): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; more?: boolean }> {
     const s = await this.load(id);
     // Only a draft that was handed back is offered; one still awaiting dispatch belongs to the startup.
     let draft: Draft | undefined;
@@ -836,7 +882,18 @@ export class SessionManager extends EventEmitter {
       const { returned: _r, ...d } = s.draft;
       draft = d;
     }
-    return { summary: s.summary, items: s.items, options: s.options, draft };
+    const cap = limit && limit > 0 ? Math.floor(limit) : undefined;
+    const more = cap !== undefined && s.items.length > cap;
+    return { summary: s.summary, items: more ? s.items.slice(-cap!) : s.items, options: s.options, draft, more: more || undefined };
+  }
+
+  /** Items older than beforeId, newest last. An unknown anchor (the transcript was re-read) returns nothing. */
+  async olderItems(id: string, beforeId: string, limit = 200): Promise<{ items: TranscriptItem[]; more: boolean }> {
+    const s = await this.load(id);
+    const end = s.index.get(beforeId) ?? s.items.findIndex((it) => it.id === beforeId);
+    if (end === undefined || end <= 0) return { items: [], more: false };
+    const start = Math.max(0, end - Math.max(1, Math.floor(limit)));
+    return { items: s.items.slice(start, end), more: start > 0 };
   }
 
   /** The record for an id, reading vendor history when needed. Concurrent loads of one id share a read. */

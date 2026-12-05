@@ -268,6 +268,8 @@ export interface AppSettings {
   scanHistory: boolean;
   /** Show subagent sessions in the sidebar. */
   showSubagents: boolean;
+  /** Show automated runs (headless, SDK, scripted) in the sidebar. */
+  showAutomated?: boolean;
 }
 
 export interface ServerInfo {
@@ -347,12 +349,18 @@ export interface RpcMethods {
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
-  "sessions.refreshHistory": { params: void; result: SessionSummary[] };
+  /** One page of the session list: top-level rows newest first, each with its subagents. */
+  "sessions.page": { params: SessionQuery & { offset?: number; limit?: number }; result: SessionPage };
+  /** Rescan history now; the list hears about changes through events. */
+  "sessions.refreshHistory": { params: void; result: { changed: number; removed: number } };
   "sessions.create": { params: CreateSessionParams; result: SessionSummary };
   "sessions.open": {
-    params: { id: string };
-    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft };
+    /** limit: only the newest items; older ones come from sessions.items. */
+    params: { id: string; limit?: number };
+    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean };
   };
+  /** Items older than beforeId (newest last), at most limit of them. */
+  "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean } };
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   "sessions.fork": { params: { id: string }; result: SessionSummary };
   /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
@@ -394,6 +402,8 @@ export interface ServerEvents {
   "session.options": { sessionId: string; options: SessionOptions };
   /** A prompt that was never sent (its session failed to start or was stopped first), handed back to the composer. */
   "session.draft": { sessionId: string; draft: Draft };
+  /** Too many list changes to send one by one: clients reload the pages they show. */
+  "sessions.invalidated": Record<string, never>;
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
 }
@@ -406,6 +416,43 @@ export type ServerFrame =
   | { event: ServerEvent; data: unknown };
 
 export const EMPTY_OPTIONS: SessionOptions = { models: [], modes: [], efforts: [], commands: [], config: [] };
+
+/** One page of the session list. origins and agents are every value present, for the filter chips. */
+export interface SessionPage {
+  sessions: SessionSummary[];
+  total: number;
+  next?: number;
+  origins: SessionOrigin[];
+  agents: string[];
+}
+
+/** Filters for the session list. */
+export interface SessionQuery {
+  query?: string;
+  origins?: SessionOrigin[];
+  agents?: string[];
+  archived?: boolean;
+  /** Include automated runs (headless, SDK, scripted). */
+  automated?: boolean;
+  /** Include subagent sessions. */
+  subagents?: boolean;
+}
+
+/** Headless, SDK and scripted runs: hidden from the list unless asked for. */
+export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
+  return s.origin === "sdk";
+}
+
+/** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
+export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
+  if (q.origins?.length && !q.origins.includes(s.origin)) return false;
+  if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
+  if (!!s.archived !== !!q.archived) return false;
+  if (!q.automated && isAutomated(s) && !s.live) return false;
+  if (q.subagents === false && s.kind === "subagent") return false;
+  const text = q.query?.trim().toLowerCase();
+  return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);
+}
 
 /** Human label for an origin. */
 export function originLabel(origin: SessionOrigin): string {

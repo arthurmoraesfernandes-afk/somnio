@@ -385,15 +385,38 @@ const Item = memo(function Item({ item, sessionId, live, streaming }: { item: Tr
 });
 
 /** `running`: the agent is working now (not waiting on the user); `active`: a turn is open, waiting or not. */
-export function Transcript({ sessionId, items, running, active = running }: { sessionId: string; items: TranscriptItem[]; running: boolean; active?: boolean }) {
+/** `more`: older items exist on the server; `onOlder` fetches them when the reader nears the top. */
+export function Transcript({
+  sessionId,
+  items,
+  running,
+  active = running,
+  more = false,
+  onOlder,
+}: {
+  sessionId: string;
+  items: TranscriptItem[];
+  running: boolean;
+  active?: boolean;
+  more?: boolean;
+  onOlder?: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const prev = useRef<{ first?: string; height: number }>({ height: 0 });
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const first = items[0]?.id;
+    if (stick.current) el.scrollTop = el.scrollHeight;
+    // Older items were added above: keep what the reader was looking at in place.
+    else if (prev.current.first && first !== prev.current.first && items.some((it) => it.id === prev.current.first)) el.scrollTop += el.scrollHeight - prev.current.height;
+    prev.current = { first, height: el.scrollHeight };
+    // Too short to scroll, so no scroll event will ever ask for more.
+    if (more && el.scrollHeight <= el.clientHeight) onOlder?.();
   });
   // Plans render once, pinned where they were last updated.
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
@@ -412,6 +435,8 @@ export function Transcript({ sessionId, items, running, active = running }: { se
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        prev.current.height = el.scrollHeight;
+        if (more && el.scrollTop < 600) onOlder?.();
       }}
     >
       <div className="transcript-inner">

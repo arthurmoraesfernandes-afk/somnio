@@ -131,6 +131,15 @@ export async function readHeadLines(file: string, bytes = 128 * 1024): Promise<s
 }
 
 /** Read the last `bytes` of a file as UTF-8 lines (drops a partial first line). */
+/** The newest record timestamp among records (milliseconds). */
+export function lastTimestamp(records: any[]): number | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const t = typeof records[i]?.timestamp === "string" ? Date.parse(records[i].timestamp) : NaN;
+    if (Number.isFinite(t)) return t;
+  }
+  return undefined;
+}
+
 export async function readTailLines(file: string, size: number, bytes = 32 * 1024): Promise<string[]> {
   if (size <= bytes) return [];
   const fh = await fsp.open(file, "r");

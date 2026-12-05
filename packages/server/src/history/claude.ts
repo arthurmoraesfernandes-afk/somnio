@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
-import { cleanTitle, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
+import { cleanTitle, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /** Map Claude Code's `entrypoint` marker to a Somnio origin. */
 export function claudeOrigin(entrypoint: string | undefined): SessionOrigin {
@@ -57,7 +57,7 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
   let head = (await readHeadLines(file, 48 * 1024)).map(parseJson).filter(Boolean);
   // Large early records (attachments, pasted files) can push the markers past the first read.
   if (stat.size > 48 * 1024 && !head.some((r: any) => r.entrypoint) ) head = (await readHeadLines(file, 768 * 1024)).map(parseJson).filter(Boolean);
-  const tail = (await readTailLines(file, stat.size, 16 * 1024)).map(parseJson).filter(Boolean);
+  const tail = (await readTailLines(file, stat.size, 64 * 1024)).map(parseJson).filter(Boolean);
   let sessionId: string | undefined;
   let entrypoint: string | undefined;
   let cwd = "";
@@ -101,7 +101,8 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     kind: isSub ? "subagent" : "top",
     parentId: isSub && parent ? `h:${agentId}:${parent}` : undefined,
     createdAt: createdAt ?? stat.birthtimeMs ?? stat.mtimeMs,
-    updatedAt: stat.mtimeMs,
+    // The last message's time, not the file's: other tools touch transcripts in bulk without adding to them.
+    updatedAt: lastTimestamp(tail) ?? (stat.size <= 48 * 1024 ? lastTimestamp(head) : undefined) ?? stat.mtimeMs,
     model,
     path: file,
   };

@@ -1,11 +1,11 @@
-import { Archive, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionOrigin, SessionSummary } from "@somnio/protocol";
+import { sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { act, openSession, setView, toggleSidebar, useStore } from "../store";
+import { act, loadMoreSessions, openSession, setListQuery, setView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Moon, OriginIcon, StatusDot, relTime } from "./ui";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
@@ -31,51 +31,59 @@ function buildTree(list: SessionSummary[]): Node[] {
   return roots;
 }
 
+/** Re-render every minute so relative times stay right. */
+function useMinuteTick(): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+}
+
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
+  const list = useStore((s) => s.list);
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
-  const settings = useStore((s) => s.settings);
   const update = useUpdateReady();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
-  const [originFilter, setOriginFilter] = useState<Set<SessionOrigin>>(new Set());
-  const [agentFilter, setAgentFilter] = useState<Set<string>>(new Set());
-  const [showArchived, setShowArchived] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = view.kind === "session" ? view.id : null;
+  const q = list.query;
+  useMinuteTick();
+
+  // The server filters; typing waits for a pause before asking again.
+  useEffect(() => {
+    if (query === (q.query ?? "")) return;
+    const t = setTimeout(() => setListQuery({ query: query || undefined }), 200);
+    return () => clearTimeout(t);
+  }, [query]);
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const showSub = settings?.showSubagents !== false;
-    const all = Object.values(sessions);
-    const match = (s: SessionSummary) =>
-      (!originFilter.size || originFilter.has(s.origin)) &&
-      (!agentFilter.size || agentFilter.has(s.agentId)) &&
-      (showArchived ? s.archived : !s.archived) &&
-      (!q || s.title.toLowerCase().includes(q) || s.cwd.toLowerCase().includes(q));
-    const keep = new Set(all.filter(match).map((s) => s.id));
-    // Keep every ancestor of a matching subagent so the tree stays intact.
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s);
+    // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
+    const keep = new Set(rows.filter((s) => sessionMatches(s, q)).map((s) => s.id));
     for (const id of [...keep]) {
-      for (let p = sessions[id]?.parentId; p && sessions[p] && !keep.has(p); p = sessions[p]!.parentId) keep.add(p);
+      for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
     }
-    return all.filter((s) => keep.has(s.id) && (showSub || s.kind === "top"));
-  }, [sessions, query, originFilter, agentFilter, showArchived, settings?.showSubagents]);
+    return rows.filter((s) => keep.has(s.id));
+  }, [sessions, list.ids, q]);
 
   const tree = useMemo(() => buildTree(visible), [visible]);
-  // Render roots in pages so tens of thousands of history sessions stay cheap.
-  const [limit, setLimit] = useState(150);
   const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => setLimit(150), [query, originFilter, agentFilter, showArchived]);
   useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setLimit((l) => l + 200), { rootMargin: "400px" });
+    // Recreated after each page, so a sentinel still in view asks for the next one.
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && loadMoreSessions(), { rootMargin: "300px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [tree.length > limit]);
-  const usedOrigins = useMemo(() => ORIGINS.filter((o) => Object.values(sessions).some((s) => s.origin === o)), [sessions]);
-  const usedAgents = useMemo(() => agents.filter((a) => Object.values(sessions).some((s) => s.agentId === a.id)), [agents, sessions]);
+  }, [list.next, list.ids.size]);
+  const usedOrigins = useMemo(() => ORIGINS.filter((o) => list.origins.includes(o) && (o !== "sdk" || q.automated)), [list.origins, q.automated]);
+  const usedAgents = useMemo(() => agents.filter((a) => list.agents.includes(a.id)), [agents, list.agents]);
+  const originFilter = new Set(q.origins ?? []);
+  const agentFilter = new Set(q.agents ?? []);
 
   const toggle = <T,>(set: Set<T>, v: T, apply: (s: Set<T>) => void) => {
     const next = new Set(set);
@@ -105,30 +113,31 @@ export function Sidebar() {
       {(usedOrigins.length > 1 || usedAgents.length > 1) && (
         <div className="sb-filters">
           {usedOrigins.map((o) => (
-            <button key={o} className={`chip-icon ${originFilter.has(o) ? "on" : ""}`} onClick={() => toggle(originFilter, o, setOriginFilter)}>
+            <button key={o} className={`chip-icon ${originFilter.has(o) ? "on" : ""}`} onClick={() => toggle(originFilter, o, (n) => setListQuery({ origins: [...n] }))}>
               <OriginIcon origin={o} size={13} />
             </button>
           ))}
           {usedOrigins.length > 1 && usedAgents.length > 1 && <span className="sep" />}
           {usedAgents.map((a) => (
-            <button key={a.id} className={`chip-icon ${agentFilter.has(a.id) ? "on" : ""}`} onClick={() => toggle(agentFilter, a.id, setAgentFilter)}>
+            <button key={a.id} className={`chip-icon ${agentFilter.has(a.id) ? "on" : ""}`} onClick={() => toggle(agentFilter, a.id, (n) => setListQuery({ agents: [...n] }))}>
               <AgentMark agent={a} size={14} />
             </button>
           ))}
         </div>
       )}
       <nav className="sb-list" aria-label="Sessions">
-        {tree.slice(0, limit).map((n) => (
+        {tree.map((n) => (
           <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} />
         ))}
-        {tree.length > limit && <div ref={sentinel} className="sb-more" />}
+        {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
       <div className="sb-bottom">
         <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
         <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
-        <IconButton icon={Archive} label="Archived" active={showArchived} onClick={() => setShowArchived((v) => !v)} />
+        <IconButton icon={Bot} label="Automated runs" active={!!q.automated} onClick={() => act(rpc.call("settings.save", { showAutomated: !q.automated }))} />
+        <IconButton icon={Archive} label="Archived" active={!!q.archived} onClick={() => setListQuery({ archived: !q.archived || undefined })} />
         <IconButton
           icon={RefreshCw}
           label="Rescan history"

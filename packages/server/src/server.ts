@@ -196,11 +196,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "sessions.list": () => manager.list(),
     "sessions.refreshHistory": async () => {
-      broadcastChanges(await manager.refreshHistory());
-      return manager.list();
+      const res = await manager.refreshHistory();
+      broadcastChanges(res);
+      return { changed: res.changed.length, removed: res.removed.length };
     },
     "sessions.create": (p) => manager.create(p),
-    "sessions.open": ({ id }) => manager.open(id),
+    "sessions.open": ({ id, limit }) => manager.open(id, limit),
+    "sessions.items": ({ id, beforeId, limit }) => manager.olderItems(id, beforeId, limit),
+    "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id }) => manager.fork(id),
     "sessions.send": ({ id, text, images, clientId, backend }) => {
@@ -237,6 +240,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
 
   const broadcastChanges = ({ changed, removed }: { changed: unknown[]; removed: string[] }) => {
+    // A first scan, or a big rescan, would flood every client with thousands of rows it never shows.
+    if (changed.length + removed.length > 100) return broadcast("sessions.invalidated", {});
     for (const s of changed) broadcast("session.summary", s as never);
     for (const id of removed) broadcast("session.removed", { id });
   };
