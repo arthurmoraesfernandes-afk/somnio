@@ -1135,6 +1135,8 @@ export class SessionManager extends EventEmitter {
       const h = this.history.get(id);
       if (!h || this.hiddenEntry(h) || this.claimed(h)) throw new Error(`Unknown session ${id}`);
       // Pinning or renaming a history session makes Somnio remember it.
+      // An opened record keeps its transcript but takes the parent as it resolves now.
+      if (s) s.summary = { ...s.summary, parentId: this.historySummary(h).parentId };
       s = s ?? record(this.historySummary(h), [], { loaded: false });
       s.ephemeral = false;
       this.sessions.set(id, s);
