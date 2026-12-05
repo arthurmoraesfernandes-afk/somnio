@@ -1,20 +1,26 @@
 import { Cloud, Code2, Monitor, Puzzle, Terminal, CircleHelp, type LucideIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { originLabel, type AgentProfile, type SessionOrigin, type SessionStatus } from "@somnio/protocol";
 
 export function Moon({ size = 18 }: { size?: number }) {
+  const id = `somnio${useId().replace(/[^\w-]/g, "")}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+    <svg width={size} height={size} viewBox="12 14.5 40 40" aria-hidden>
       <defs>
-        <linearGradient id="somnio-g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="var(--accent-2)" />
-          <stop offset="1" stopColor="var(--accent)" />
+        <linearGradient id={`${id}c`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="var(--mark-a)" />
+          <stop offset=".5" stopColor="var(--mark-b)" />
+          <stop offset="1" stopColor="var(--mark-c)" />
         </linearGradient>
+        <mask id={`${id}m`}>
+          <rect x="0" y="0" width="64" height="64" fill="#fff" />
+          <circle cx="32" cy="31" r="16.5" fill="#000" />
+        </mask>
       </defs>
-      <path d="M15 3.5a9 9 0 1 0 5.5 14.2A7.4 7.4 0 0 1 15 3.5z" fill="url(#somnio-g)" />
-      <circle cx="18.5" cy="6" r="1.1" fill="var(--accent-2)" />
+      <circle cx="32" cy="36" r="18" fill={`url(#${id}c)`} mask={`url(#${id}m)`} />
+      <path d="M32 15l2.6 8.4 8.4 2.6-8.4 2.6L32 37l-2.6-8.4-8.4-2.6 8.4-2.6z" fill="var(--mark-star)" />
     </svg>
   );
 }
