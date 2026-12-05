@@ -245,7 +245,22 @@ export class SessionManager extends EventEmitter {
     return !!h.path && this.storesOf(agentId).includes(storeKey(h.path));
   }
 
+  /** Managed top-level records by native id, built once per ownership pass. */
+  private ownerIndex: Map<string, Session[]> | null = null;
+  private ownersByNative(): Map<string, Session[]> {
+    if (this.ownerIndex) return this.ownerIndex;
+    const index = new Map<string, Session[]>();
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || s.summary.kind !== "top" || !s.summary.nativeId) continue;
+      const list = index.get(s.summary.nativeId) ?? [];
+      list.push(s);
+      index.set(s.summary.nativeId, list);
+    }
+    return (this.ownerIndex = index);
+  }
+
   private nativeTaken(): Set<string> {
+    this.ownerIndex = null;
     // Recomputed per ownership pass, so a retargeted link or edited profile is seen on the next refresh.
     this.storeMemo.clear();
     storeKeys.clear();
@@ -286,9 +301,8 @@ export class SessionManager extends EventEmitter {
 
   private historySummary(h: HistoryEntry): SessionSummary {
     // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
-    const somnioTwin = h.parentId && [...this.sessions.values()].find(
-      (s) => s.summary.kind === "top" && !s.ephemeral && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`) && (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId))
-    );
+    const parentNative = h.parentId?.replace(/^h:[^:]+:/, "");
+    const somnioTwin = parentNative ? this.ownersByNative().get(parentNative)?.find((s) => s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) : undefined;
     return {
       id: h.id,
       agentId: h.agentId,
@@ -821,7 +835,8 @@ export class SessionManager extends EventEmitter {
   private async readRecord(id: string, attempt = 0): Promise<Session> {
     const h = this.history.get(id);
     const before = this.sessions.get(id);
-    if (!h || this.hiddenEntry(h)) {
+    // An entry a managed record now owns (an alias of it) is not opened on its own.
+    if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && !this.listable(h, this.nativeTaken()))) {
       if (before && !before.ephemeral) return before;
       // A merely opened history record goes when its entry does (rescan, or the user deleted it).
       if (before) this.sessions.delete(id);
@@ -847,7 +862,8 @@ export class SessionManager extends EventEmitter {
       return now;
     }
     const latest = this.history.get(id);
-    if (!latest || this.hiddenEntry(latest)) {
+    // Also gone if a managed record claimed it while the transcript was read.
+    if (!latest || this.hiddenEntry(latest) || !this.listable(latest, this.nativeTaken())) {
       if (now) this.sessions.delete(id);
       throw new Error(`Unknown session ${id}`);
     }
