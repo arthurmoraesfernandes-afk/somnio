@@ -336,9 +336,9 @@ rpc.on((event, data: any) => {
       const s = data as SessionSummary;
       const listed = state.list.ids.has(s.id) || admits(s);
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
-      // A subagent of a parent whose list is loading: kept, and the load reads once more to place it.
+      // A subagent of a parent whose list is loading: kept, and placed in the list when the load ends.
       const loading = !!s.parentId && childLoads.has(s.parentId);
-      if (loading) childAgain.add(s.parentId!);
+      if (loading && !siblings?.includes(s.id)) childArrivals.get(s.parentId!)?.add(s.id);
       let list = state.list;
       // Facets count every session, listed or not.
       if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
@@ -396,6 +396,8 @@ let changes = 0;
 /** Parents whose subagents are being loaded. */
 const childLoads = new Set<string>();
 const childAgain = new Set<string>();
+/** Subagents announced while their parent's list was loading. */
+const childArrivals = new Map<string, Set<string>>();
 
 function dropSessions(removed: string[]): void {
   if (!removed.length) return;
@@ -602,6 +604,7 @@ export async function loadChildren(id: string): Promise<void> {
     return;
   }
   childLoads.add(id);
+  childArrivals.set(id, new Set());
   try {
     // Only a read that nothing interrupted (a removal or rescan) is kept. While the sessions keep
     // changing it reads again until one read stands, pausing two seconds after every ten tries so
@@ -617,6 +620,7 @@ export async function loadChildren(id: string): Promise<void> {
   } finally {
     childLoads.delete(id);
     childAgain.delete(id);
+    childArrivals.delete(id);
   }
 }
 
@@ -640,7 +644,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
     for (const s of found) if (!sessions[s.id] || sessions[s.id]!.updatedAt < s.updatedAt) sessions[s.id] = s;
     const known = new Set(found.map((s) => s.id));
     // Children added by events during the load stay; ones held from before and not found are gone.
-    const extra = (state.children[id] ?? []).filter((c) => !known.has(c) && !before.has(c));
+    const extra = [...new Set([...(state.children[id] ?? []).filter((c) => !before.has(c)), ...(childArrivals.get(id) ?? [])])].filter((c) => !known.has(c));
     const ids = [...extra, ...found.map((s) => s.id)].filter((c) => sessions[c]?.parentId === id);
     ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
     set({ sessions, children: { ...state.children, [id]: ids } });
