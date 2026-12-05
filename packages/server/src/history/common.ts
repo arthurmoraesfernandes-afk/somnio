@@ -83,12 +83,14 @@ export async function scanHistory(
   const listed = await reader.files(root);
   for (const f of listed) seen?.add(f.path);
   const stats = await pool(listed, limit, (f) => fsp.stat(f.path).catch(() => null));
-  const order = listed.map((f, i) => ({ f, st: stats[i] })).filter((x): x is { f: HistoryFile; st: fs.Stats } => !!x.st);
+  const order = listed.map((f, i) => ({ f, i, st: stats[i] })).filter((x): x is { f: HistoryFile; i: number; st: fs.Stats } => !!x.st);
   order.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
-  const results = await pool(order, limit, async ({ f, st }): Promise<HistoryEntry[]> => {
+  // Work goes newest first; the result keeps the reader's listing order.
+  const results: HistoryEntry[][] = new Array(listed.length).fill([]);
+  await pool(order, limit, async ({ f, i, st }) => {
     const out = await summarizeFile(f, st);
     if (out.length) onFile?.(out);
-    return out;
+    results[i] = out;
   });
   return results.flat();
 
