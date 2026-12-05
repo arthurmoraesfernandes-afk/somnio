@@ -65,6 +65,7 @@ export class Store {
     for (const b of BUILTIN_AGENTS) {
       const have = agents.find((a) => a.id === b.id);
       if (have && !have.glyph) have.glyph = b.glyph;
+      if (have && have.builtin && !have.historyFormat && b.historyFormat) have.historyFormat = b.historyFormat;
       if (removed.has(b.id) || have) continue;
       agents.push({ ...b });
     }

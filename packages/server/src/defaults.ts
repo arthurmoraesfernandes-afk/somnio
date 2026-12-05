@@ -12,7 +12,7 @@ export const BUILTIN_AGENTS: AgentProfile[] = [
   { id: "claude", glyph: "Cl", name: "Claude Code", driver: "claude", command: "claude", args: [], env: {}, enabled: true, color: "#d97757", historyFormat: "claude", builtin: true },
   { id: "codex", glyph: "Cx", name: "Codex", driver: "codex", command: "codex", args: [], env: {}, enabled: true, color: "#10a37f", historyFormat: "codex", builtin: true },
   { id: "gemini", glyph: "Ge", name: "Gemini CLI", driver: "acp", command: "gemini", args: ["--acp"], env: {}, enabled: true, color: "#4285f4", historyFormat: "gemini", builtin: true },
-  { id: "opencode", glyph: "Oc", name: "OpenCode", driver: "acp", command: "opencode", args: ["acp"], env: {}, enabled: true, color: "#f5a623", builtin: true },
+  { id: "opencode", glyph: "Oc", name: "OpenCode", driver: "acp", command: "opencode", args: ["acp"], env: {}, enabled: true, color: "#f5a623", historyFormat: "opencode", builtin: true },
   // OpenRouter runs through OpenCode (any OpenRouter model, with OpenCode's own tools and permissions),
   // limited to its OpenRouter provider; OpenCode reads OPENROUTER_API_KEY. The picker adds the live catalog.
   { id: "openrouter", glyph: "Or", name: "OpenRouter", driver: "acp", command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"] }) }, enabled: true, color: "#6467f2", defaultModel: "openrouter/openrouter/auto", modelsUrl: "https://openrouter.ai/api/v1/models", modelPrefix: "openrouter/", builtin: true },
@@ -43,7 +43,7 @@ export function defaultDataDir(): string {
 }
 
 /** Default on-disk history roots, honouring each CLI's own override variable. */
-export function historyRoot(format: "claude" | "codex" | "gemini", env: Record<string, string | undefined>): string {
+export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode", env: Record<string, string | undefined>): string {
   const home = os.homedir();
   switch (format) {
     case "claude":
@@ -52,5 +52,12 @@ export function historyRoot(format: "claude" | "codex" | "gemini", env: Record<s
       return path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions");
     case "gemini":
       return path.join(env.GEMINI_CLI_HOME ? path.join(env.GEMINI_CLI_HOME, ".gemini") : path.join(home, ".gemini"), "tmp");
+    case "opencode":
+      // OpenCode follows XDG on every OS (Windows included): ~/.local/share/opencode.
+    {
+      const data = path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode");
+      // OPENCODE_DB names the database itself: absolute, or relative to OpenCode's data folder.
+      return env.OPENCODE_DB ? path.resolve(data, env.OPENCODE_DB) : data;
+    }
   }
 }

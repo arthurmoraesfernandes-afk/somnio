@@ -29,12 +29,28 @@ import { claudeHistory } from "./history/claude.js";
 import { codexHistory } from "./history/codex.js";
 import { scanHistory, type CachedSummary, type HistoryEntry, type HistoryReader } from "./history/common.js";
 import { geminiHistory } from "./history/gemini.js";
+import { opencodeHistory } from "./history/opencode.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { firstLine } from "./toolinfo.js";
 
+/** One key per file whichever way it is named (links resolved, case folded on Windows). */
+const storeKeys = new Map<string, string>();
+function storeKey(file: string): string {
+  let key = storeKeys.get(file);
+  if (key) return key;
+  try {
+    key = fs.realpathSync.native(file);
+  } catch {
+    key = path.resolve(file);
+  }
+  key = `store=${process.platform === "win32" ? key.toLowerCase() : key}`;
+  storeKeys.set(file, key);
+  return key;
+}
+
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
-const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory };
+const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory };
 
 interface Pending {
   /** Session showing the card (a subagent's own session, or the owner). */
@@ -188,13 +204,85 @@ export class SessionManager extends EventEmitter {
     const out: SessionSummary[] = [];
     for (const s of this.sessions.values()) if (!s.ephemeral) out.push(s.summary);
     const taken = this.nativeTaken();
-    for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h));
+    const owners = this.ownersByNative();
+    for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h, owners));
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  /**
+   * The databases a profile's CLI writes, for CLIs that keep every session in one shared store
+   * (OpenCode, which the OpenCode and OpenRouter profiles both run). Keyed by real file path.
+   */
+  private storesOf(agentId: string): string[] {
+    const memo = this.storeMemo.get(agentId);
+    if (memo) return memo;
+    const stores = this.computeStores(agentId);
+    this.storeMemo.set(agentId, stores);
+    return stores;
+  }
+  /** History entries last published to clients, with the parent each was shown under. */
+  private published = new Map<string, string | undefined>();
+  /** Reset whenever ownership is recomputed, so profile edits are picked up. */
+  private storeMemo = new Map<string, string[]>();
+
+  private computeStores(agentId: string): string[] {
+    const agent = this.store.agent(agentId);
+    if (!agent) return [];
+    const cli = path.basename(agent.command || "").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+    const format = agent.historyFormat ?? (READERS[cli] ? cli : null);
+    if (!format || !READERS[format]?.summarizeAll) return [];
+    const root = path.resolve(agent.historyDir || historyRoot(format as any, buildEnv(this.store.settings().env, agent.env)));
+    try {
+      // A folder holds the default database and per-channel ones (the reader's own file rule).
+      const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
+      return files.map(storeKey);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Whether a history entry comes from a store that another profile's Somnio record also writes. */
+  private sameStore(h: HistoryEntry, agentId: string): boolean {
+    return !!h.path && this.storesOf(agentId).includes(storeKey(h.path));
+  }
+
+  /** Managed top-level records by native id (built per listing pass, or per call outside one). */
+  private ownersByNative(): Map<string, Session[]> {
+    const index = new Map<string, Session[]>();
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || s.summary.kind !== "top" || !s.summary.nativeId) continue;
+      const list = index.get(s.summary.nativeId) ?? [];
+      list.push(s);
+      index.set(s.summary.nativeId, list);
+    }
+    return index;
+  }
+
+  /** A top-level history entry that a different managed record (this profile's, or a store-sharing one's) owns. */
+  private claimed(h: HistoryEntry): boolean {
+    if (h.kind !== "top" || !h.nativeId) return false;
+    // Fresh store identities for each check: a profile or link may have changed since the last pass.
+    this.storeMemo.clear();
+    storeKeys.clear();
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || s.summary.id === h.id || s.summary.kind !== "top" || s.summary.nativeId !== h.nativeId) continue;
+      if (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) return true;
+    }
+    return false;
+  }
+
   private nativeTaken(): Set<string> {
+    // Recomputed per ownership pass, so a retargeted link or edited profile is seen on the next refresh.
+    this.storeMemo.clear();
+    storeKeys.clear();
     const taken = new Set<string>();
-    for (const s of this.sessions.values()) if (!s.ephemeral && s.summary.nativeId) taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
+    for (const s of this.sessions.values()) {
+      if (s.ephemeral || !s.summary.nativeId) continue;
+      taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
+      // By database as well: profiles running the same CLI share its store, and a session Somnio
+      // owns is not listed again under the other profile.
+      for (const store of this.storesOf(s.summary.agentId)) taken.add(`${store}:${s.summary.nativeId}:${s.summary.kind}`);
+    }
     return taken;
   }
 
@@ -202,7 +290,7 @@ export class SessionManager extends EventEmitter {
   private listable(h: HistoryEntry, taken: Set<string>): boolean {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
-    if (h.kind === "top" && taken.has(`${h.agentId}:${h.nativeId}:top`)) return false;
+    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || (!!h.path && taken.has(`${storeKey(h.path)}:${h.nativeId}:top`)))) return false;
     return !this.hiddenEntry(h);
   }
 
@@ -222,8 +310,15 @@ export class SessionManager extends EventEmitter {
     return `${h.rev ?? ""}|${h.updatedAt}|${h.path}|${h.title}`;
   }
 
-  private historySummary(h: HistoryEntry): SessionSummary {
-    const somnioTwin = [...this.sessions.values()].find((s) => s.summary.kind === "top" && s.summary.agentId === h.agentId && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`));
+  private historySummary(h: HistoryEntry, owners?: Map<string, Session[]>): SessionSummary {
+    // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
+    const parentNative = h.parentId?.replace(/^h:[^:]+:/, "");
+    if (parentNative && !owners) {
+      // Outside a listing pass: store identities may have changed since the last one.
+      this.storeMemo.clear();
+      storeKeys.clear();
+    }
+    const somnioTwin = parentNative ? (owners ?? this.ownersByNative()).get(parentNative)?.find((s) => s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) : undefined;
     return {
       id: h.id,
       agentId: h.agentId,
@@ -309,13 +404,26 @@ export class SessionManager extends EventEmitter {
     }
     this.history = next;
     const changed: SessionSummary[] = [];
+    const removed: string[] = [];
     const taken = this.nativeTaken();
+    // What clients were last shown, so a change of ownership or of resolved parent is published
+    // even when the entry itself did not change.
+    const shown = new Map<string, string | undefined>();
+    const owners = this.ownersByNative();
     for (const [id, h] of next) {
-      const old = before.get(id);
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
-      if ((!old || old.updatedAt !== h.updatedAt || old.title !== h.title) && this.listable(h, taken)) changed.push(this.historySummary(h));
+      if (!this.listable(h, taken)) continue;
+      const summary = this.historySummary(h, owners);
+      shown.set(id, summary.parentId);
+      const old = before.get(id);
+      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
     }
-    const removed = [...before.keys()].filter((id) => !next.has(id) && !this.sessions.has(id));
+    // Whatever clients were shown and no longer should be goes, unless a managed record owns that very id.
+    for (const id of this.published.keys()) {
+      const own = this.sessions.get(id);
+      if (!shown.has(id) && !(own && !own.ephemeral)) removed.push(id);
+    }
+    this.published = shown;
     return { changed, removed };
   }
 
@@ -744,13 +852,18 @@ export class SessionManager extends EventEmitter {
   private async readRecord(id: string, attempt = 0): Promise<Session> {
     const h = this.history.get(id);
     const before = this.sessions.get(id);
-    if (!h || this.hiddenEntry(h)) {
+    // An entry a managed record now owns (an alias of it) is not opened on its own.
+    if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && this.claimed(h))) {
       if (before && !before.ephemeral) return before;
       // A merely opened history record goes when its entry does (rescan, or the user deleted it).
       if (before) this.sessions.delete(id);
       throw new Error(`Unknown session ${id}`);
     }
-    if (before && before.loaded && before.historyRev === SessionManager.rev(h)) return before;
+    if (before && before.loaded && before.historyRev === SessionManager.rev(h)) {
+      // Same transcript, but its resolved parent can change with Somnio ownership.
+      if (before.ephemeral) before.summary = { ...before.summary, parentId: this.historySummary(h).parentId };
+      return before;
+    }
     const items = await this.readHistory(h);
     // Recheck after the read: the record may have been promoted, resumed, rescanned or deleted meanwhile.
     if (this.deleting.has(id)) throw new Error(`Unknown session ${id}`);
@@ -766,7 +879,8 @@ export class SessionManager extends EventEmitter {
       return now;
     }
     const latest = this.history.get(id);
-    if (!latest || this.hiddenEntry(latest)) {
+    // Also gone if a managed record claimed it while the transcript was read.
+    if (!latest || this.hiddenEntry(latest) || this.claimed(latest)) {
       if (now) this.sessions.delete(id);
       throw new Error(`Unknown session ${id}`);
     }
@@ -801,7 +915,7 @@ export class SessionManager extends EventEmitter {
     if (s.ephemeral) {
       // Promotion re-checks visibility: a deleted (hidden) conversation is never brought back.
       const h = this.history.get(id);
-      if (this.deleting.has(id) || !h || this.hiddenEntry(h)) throw new Error(`Unknown session ${id}`);
+      if (this.deleting.has(id) || !h || this.hiddenEntry(h) || this.claimed(h)) throw new Error(`Unknown session ${id}`);
     }
     s.ephemeral = false;
     if (!(await this.ensureStarted(s, overrides))) throw new Error("Session closed");
@@ -1019,8 +1133,10 @@ export class SessionManager extends EventEmitter {
     let s = this.sessions.get(id);
     if (!s || s.ephemeral) {
       const h = this.history.get(id);
-      if (!h || this.hiddenEntry(h)) throw new Error(`Unknown session ${id}`);
+      if (!h || this.hiddenEntry(h) || this.claimed(h)) throw new Error(`Unknown session ${id}`);
       // Pinning or renaming a history session makes Somnio remember it.
+      // An opened record keeps its transcript but takes the parent as it resolves now.
+      if (s) s.summary = { ...s.summary, parentId: this.historySummary(h).parentId };
       s = s ?? record(this.historySummary(h), [], { loaded: false });
       s.ephemeral = false;
       this.sessions.set(id, s);
