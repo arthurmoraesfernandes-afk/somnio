@@ -588,6 +588,10 @@ select {
   border-top: 1px solid var(--line);
 }
 
+.sb-bottom .update {
+  color: var(--accent);
+}
+
 /* ---------------------------------------------------------------- new session */
 
 .new-session {

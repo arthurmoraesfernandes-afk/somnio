@@ -7,6 +7,8 @@ import { app, BrowserWindow, Menu, nativeTheme, shell } from "electron";
 
 import { startServer, type RunningServer } from "@somnio/server";
 
+import { initUpdater } from "./updater.js";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_PORT = 47317;
 const token = randomBytes(24).toString("hex");
@@ -74,12 +76,15 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
+  if (process.platform === "win32") app.setAppUserModelId("dev.somnio.app");
+
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     await adoptShellPath();
     // A fixed port keeps the UI's origin, and with it the page's storage (the unsent-message
     // outbox), the same across launches; a taken port falls back to any free one.
     server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token });
+    void initUpdater();
     await createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) void createWindow();

@@ -1,0 +1,116 @@
+name: package
+# Reusable: builds installers on every OS. Called by release.yml, which decides the permissions.
+# Publishing builds run in the "release" environment, where signing secrets live; restrict that
+# environment to `v*` tags in the repository settings. Test builds use no environment and no secrets.
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: --win
+          - os: macos-latest
+            platform: --mac
+          # The deb is built separately so latest-linux.yml lists only the AppImage, the one
+          # Linux package the updater installs.
+          - os: ubuntu-latest
+            platform: --linux AppImage
+    runs-on: ${{ matrix.os }}
+    environment: ${{ inputs.publish && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node apps/desktop/scripts/stage-sdk-binaries.mjs
+      - run: npm run build
+      # Each OS sees only its own signing secrets, exported only when they exist: electron-builder
+      # treats an empty CSC_LINK as a certificate path.
+      - name: Windows signing credentials
+        if: runner.os == 'Windows' && inputs.publish
+        shell: bash
+        env:
+          LINK: ${{ secrets.WIN_CSC_LINK }}
+          PASS: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          put() { [ -n "$2" ] || return 0; d="EOF_$(openssl rand -hex 8)"; { echo "$1<<$d"; echo "$2"; echo "$d"; } >> "$GITHUB_ENV"; }
+          put WIN_CSC_LINK "$LINK"
+          put WIN_CSC_KEY_PASSWORD "$PASS"
+      - name: macOS signing credentials
+        if: runner.os == 'macOS' && inputs.publish
+        shell: bash
+        env:
+          LINK: ${{ secrets.MAC_CSC_LINK }}
+          PASS: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          AID: ${{ secrets.APPLE_ID }}
+          APW: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          put() { [ -n "$2" ] || return 0; d="EOF_$(openssl rand -hex 8)"; { echo "$1<<$d"; echo "$2"; echo "$d"; } >> "$GITHUB_ENV"; }
+          put CSC_LINK "$LINK"
+          put CSC_KEY_PASSWORD "$PASS"
+          put APPLE_ID "$AID"
+          put APPLE_APP_SPECIFIC_PASSWORD "$APW"
+          put APPLE_TEAM_ID "$TEAM"
+          if [ -n "$LINK" ]; then echo "SOMNIO_MAC_SIGNED=1" >> "$GITHUB_ENV"; fi
+      # Without a Developer ID, sign ad hoc so Apple silicon launches the app. The app turns its
+      # own updates off when it isn't Developer ID signed.
+      - name: Ad hoc macOS signing
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -z "$SOMNIO_MAC_SIGNED" ]; then
+            echo "SOMNIO_MAC_IDENTITY=-c.mac.identity=-" >> "$GITHUB_ENV"
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+          fi
+      - name: Debian package
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: npx electron-builder --config electron-builder.json --linux deb --publish never
+      - name: Package
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          GH_TOKEN: ${{ inputs.publish && github.token || '' }}
+          PUBLISH: ${{ inputs.publish && 'always' || 'never' }}
+        run: npx electron-builder --config electron-builder.json ${{ matrix.platform }} --publish "$PUBLISH" $SOMNIO_MAC_IDENTITY
+      - name: Upload the Debian package to the release
+        if: runner.os == 'Linux' && inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Only ever replace assets on a draft: a rerun must not touch a published release.
+          draft=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .draft")
+          if [ "$draft" != "true" ]; then
+            echo "::error::release $GITHUB_REF_NAME is not a draft (draft=$draft); refusing to upload"
+            exit 1
+          fi
+          gh release upload "$GITHUB_REF_NAME" apps/desktop/release/*.deb --clobber
+      - name: Verify packages
+        run: node apps/desktop/scripts/verify-package.mjs --release
+      - name: Upload installers
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: somnio-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest*.yml
