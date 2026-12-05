@@ -435,6 +435,14 @@ export class SessionManager extends EventEmitter {
     };
   }
 
+  /** History scanning was turned off: drop what is shown now, even rows a running scan published. */
+  hideHistory(): void {
+    const removed = [...this.history.keys()];
+    this.history = new Map();
+    this.listMemo = null;
+    if (removed.length) this.emitEvent("sessions.invalidated", { removed });
+  }
+
   /** Scan every enabled agent's on-disk history. Concurrent calls share one scan. Returns what changed. */
   refreshHistory(): Promise<{ changed: SessionSummary[]; removed: string[] }> {
     this.historyScan ??= this.doScan().finally(() => {

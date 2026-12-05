@@ -197,6 +197,21 @@ describe("session list paging", () => {
     expect((await m.open(byNative.chat!.id)).items.some((i) => i.type === "user" && i.text === "Fix the build")).toBe(true);
   });
 
+  it("turning history off drops rows a running first scan already published", async () => {
+    const root = history(5, () => "claude-desktop");
+    const m = manager(root);
+    m.progressInterval = 0;
+    let dropped: string[] | undefined;
+    m.on("event", (event: string, data: any) => {
+      if (event !== "sessions.invalidated" || dropped || !m.list().length) return;
+      (m as any).store.saveSettings({ scanHistory: false });
+      m.hideHistory();
+      dropped = data.removed;
+    });
+    await m.refreshHistory();
+    expect(m.list()).toEqual([]);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);
