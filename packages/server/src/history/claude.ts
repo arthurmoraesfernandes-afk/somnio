@@ -25,8 +25,28 @@ function userText(content: unknown): string | null {
   return texts.length ? texts.join("\n") : null;
 }
 
+/**
+ * Whether a session was driven by a program rather than a person, when its records say so. Newer
+ * CLIs mark each turn's origin (turnOrigin); an SDK run also opens with a session-owner record.
+ * The entrypoint can't tell: an SDK host may present itself as the desktop app.
+ */
+export function claudeAutomated(records: any[]): boolean {
+  let sdk = false;
+  for (const r of records) {
+    const o = typeof r?.turnOrigin === "string" ? r.turnOrigin : typeof r?.turnOrigin?.type === "string" ? r.turnOrigin.type : undefined;
+    if (!o) continue;
+    if (o === "human" || o === "peer") return false;
+    if (o === "sdk" || o === "scheduled") sdk = true;
+  }
+  return sdk || records[0]?.type === "session-owner";
+}
+
 /** Turn command wrapper markup into what the user typed. */
 function displayUserText(text: string): string | null {
+  // Reminders injected ahead of the prompt are not what the user typed; the prompt after them is.
+  // Only leading ones go, so a reminder quoted inside a prompt stays.
+  text = text.replace(/^(\s*<system-reminder>[\s\S]*?<\/system-reminder>)+\s*/, "");
+  if (!text) return null;
   const cmd = text.match(/<command-name>([^<]*)<\/command-name>/);
   if (cmd) {
     const args = text.match(/<command-args>([^<]*)<\/command-args>/)?.[1] ?? "";
@@ -85,6 +105,7 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
       if (t) title = t;
     }
   }
+  const automated = claudeAutomated([...head, ...tail]);
   const base = path.basename(file, ".jsonl");
   const isSub = !!parentNative || sidechain;
   const nativeId = isSub ? base : sessionId ?? base;
@@ -96,8 +117,8 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     nativeId: isSub ? parent ?? nativeId : nativeId,
     title: cleanTitle(customTitle ?? agentName ?? title ?? "Untitled"),
     cwd,
-    origin: claudeOrigin(entrypoint),
-    originDetail: entrypoint,
+    origin: automated ? "sdk" : claudeOrigin(entrypoint),
+    originDetail: automated && entrypoint && claudeOrigin(entrypoint) !== "sdk" ? `${entrypoint} · sdk` : entrypoint,
     kind: isSub ? "subagent" : "top",
     parentId: isSub && parent ? `h:${agentId}:${parent}` : undefined,
     createdAt: createdAt ?? stat.birthtimeMs ?? stat.mtimeMs,

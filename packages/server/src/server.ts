@@ -191,6 +191,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "settings.save": (p) => {
       const s = store.saveSettings(p);
       broadcast("settings.changed", s);
+      if (p.scanHistory === false) manager.hideHistory();
       if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
       return s;
     },

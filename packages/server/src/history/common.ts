@@ -66,17 +66,35 @@ export async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Pro
   return out;
 }
 
-/** Scan a history root, re-reading only files whose size or mtime changed since the cached summary. */
-export async function scanHistory(reader: HistoryReader, root: string, agentId: string, cache: Map<string, CachedSummary> = new Map(), limit = 48, seen?: Set<string>): Promise<HistoryEntry[]> {
-  const files = await reader.files(root);
-  for (const f of files) seen?.add(f.path);
-  const results = await pool(files, limit, async (f): Promise<HistoryEntry[]> => {
-    let st: fs.Stats;
-    try {
-      st = await fsp.stat(f.path);
-    } catch {
-      return [];
-    }
+/**
+ * Scan a history root, re-reading only files whose size or mtime changed since the cached summary.
+ * Files go newest first, and onFile hears each file's entries as they are ready, so a cold scan of
+ * tens of thousands of files can show the recent ones long before it ends.
+ */
+export async function scanHistory(
+  reader: HistoryReader,
+  root: string,
+  agentId: string,
+  cache: Map<string, CachedSummary> = new Map(),
+  limit = 48,
+  seen?: Set<string>,
+  onFile?: (entries: HistoryEntry[]) => void,
+): Promise<HistoryEntry[]> {
+  const listed = await reader.files(root);
+  for (const f of listed) seen?.add(f.path);
+  const stats = await pool(listed, limit, (f) => fsp.stat(f.path).catch(() => null));
+  const order = listed.map((f, i) => ({ f, i, st: stats[i] })).filter((x): x is { f: HistoryFile; i: number; st: fs.Stats } => !!x.st);
+  order.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  // Work goes newest first; the result keeps the reader's listing order.
+  const results: HistoryEntry[][] = new Array(listed.length).fill([]);
+  await pool(order, limit, async ({ f, i, st }) => {
+    const out = await summarizeFile(f, st);
+    if (out.length) onFile?.(out);
+    results[i] = out;
+  });
+  return results.flat();
+
+  async function summarizeFile(f: HistoryFile, st: fs.Stats): Promise<HistoryEntry[]> {
     let mtimeMs = st.mtimeMs;
     let size = st.size;
     if (reader.summarizeAll) {
@@ -111,8 +129,7 @@ export async function scanHistory(reader: HistoryReader, root: string, agentId: 
     if (reader.summarizeAll && !entries) return hit?.entries ? hit.entries.map(withRev) : [];
     cache.set(f.path, { mtimeMs, size, side, entry, entries });
     return entries ? entries.map(withRev) : entry ? [withRev(entry)] : [];
-  });
-  return results.flat();
+  }
 }
 
 /** Read the first `bytes` of a file as UTF-8 lines (drops a partial last line). */

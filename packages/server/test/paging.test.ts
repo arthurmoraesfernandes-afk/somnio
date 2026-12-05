@@ -141,6 +141,87 @@ describe("session list paging", () => {
     expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
+  it("a first scan publishes partial results, newest files first", async () => {
+    const root = history(5, () => "claude-desktop");
+    // File times are the reverse of message order, to show the scan goes by file time.
+    for (let i = 0; i < 5; i++) {
+      const t = new Date(Date.UTC(2026, 11, 1, 0, 10 - i));
+      fs.utimesSync(path.join(root, "C--proj", `s${i}.jsonl`), t, t);
+    }
+    const m = manager(root);
+    m.progressInterval = 0;
+    const seen: string[][] = [];
+    m.on("event", (event: string) => event === "sessions.invalidated" && seen.push(m.list().map((s) => s.nativeId ?? "")));
+    await m.refreshHistory();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.length).toBeLessThan(5);
+    // The scan ends with one more invalidation, so clients re-page the full list.
+    expect(seen[seen.length - 1]).toHaveLength(5);
+    expect(m.list()).toHaveLength(5);
+    // One file at a time, the order is exactly newest file first.
+    const order: string[] = [];
+    const { claudeHistory } = await import("../src/history/claude.js");
+    await scanHistory(claudeHistory, root, "claude", new Map(), 1, undefined, (es) => order.push(es[0]!.nativeId));
+    expect(order).toEqual(["s0", "s1", "s2", "s3", "s4"]);
+    // A later scan swaps its result in at once.
+    seen.length = 0;
+    await m.refreshHistory();
+    expect(seen).toEqual([]);
+  });
+
+  it("counts an SDK run that presents itself as the desktop app as automated", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const rec = (o: object, sid = "job") => JSON.stringify({ sessionId: sid, cwd: "/p", entrypoint: "claude-desktop", timestamp: iso(5), ...o });
+      fs.writeFileSync(
+        path.join(dir, "job.jsonl"),
+        [
+          JSON.stringify({ type: "session-owner", sessionId: "job" }),
+          rec({ type: "user", uuid: "u", turnOrigin: "sdk", message: { role: "user", content: "You are distilling a raw record" } }),
+        ].join("\n") + "\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, "chat.jsonl"),
+        [
+          rec({ type: "user", uuid: "m", isMeta: true, turnOrigin: "human", message: { role: "user", content: "meta" } }, "chat"),
+          rec({ type: "user", uuid: "v", turnOrigin: "human", message: { role: "user", content: [{ type: "text", text: "<system-reminder>ctx</system-reminder>" }, { type: "text", text: "Fix the build" }] } }, "chat"),
+        ].join("\n") + "\n",
+      );
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    const byNative = Object.fromEntries(m.list().map((s) => [s.nativeId, s]));
+    expect(byNative.job).toMatchObject({ origin: "sdk", originDetail: "claude-desktop · sdk" });
+    expect(byNative.chat).toMatchObject({ origin: "desktop", title: "Fix the build" });
+    expect(m.page({}).sessions.map((s) => s.nativeId)).not.toContain("job");
+    // The transcript keeps the prompt that followed the injected reminder.
+    expect((await m.open(byNative.chat!.id)).items.some((i) => i.type === "user" && i.text === "Fix the build")).toBe(true);
+  });
+
+  it("turning history off drops rows a running first scan already published", async () => {
+    const m = manager(history(5, () => "claude-desktop"));
+    m.progressInterval = 0;
+    let scanDone = false;
+    let removed: string[] | undefined;
+    let listAfterHide: unknown[] | undefined;
+    let hid = false;
+    m.on("event", (event: string, data: any) => {
+      if (event !== "sessions.invalidated") return;
+      if (hid && !removed) removed = data.removed;
+      if (hid || !m.list().length) return;
+      hid = true;
+      (m as any).store.saveSettings({ scanHistory: false });
+      m.hideHistory();
+      listAfterHide = m.list();
+      expect(scanDone).toBe(false);
+    });
+    await m.refreshHistory();
+    scanDone = true;
+    expect(hid).toBe(true);
+    expect(listAfterHide).toEqual([]);
+    expect(removed!.length).toBeGreaterThan(0);
+    expect(m.list()).toEqual([]);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);
