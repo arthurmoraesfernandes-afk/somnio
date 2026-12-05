@@ -11,7 +11,7 @@ flags and environment its own CLI accepts, and all of them can be changed while 
 
 ## Run it
 
-Needs Node 22.12 or later in the 22.x line, Node 24.x, or Node 26 and later. The desktop app runs on Windows 10+, macOS 13+ and current Linux.
+Needs Node 22.16 or later in the 22.x line, Node 24.x, or Node 26 and later. The desktop app runs on Windows 10+, macOS 13+ and current Linux.
 
 ```bash
 npm install

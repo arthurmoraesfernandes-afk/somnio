@@ -211,7 +211,15 @@ export class SessionManager extends EventEmitter {
     const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : READERS[cli] ? cli : null);
     if (!format || !READERS[format]) return null;
     const env = buildEnv(this.store.settings().env, agent.env);
-    return `store=${agent.historyDir || historyRoot(format as any, env)}`;
+    // One key per database whichever way it is named: a folder means its default file, links resolve.
+    let root = path.resolve(agent.historyDir || historyRoot(format as any, env));
+    try {
+      if (format === "opencode" && fs.statSync(root).isDirectory()) root = path.join(root, "opencode.db");
+      root = fs.realpathSync.native(root);
+    } catch {
+      // Missing: compare as configured.
+    }
+    return `store=${process.platform === "win32" ? root.toLowerCase() : root}`;
   }
 
   private nativeTaken(): Set<string> {
@@ -253,7 +261,11 @@ export class SessionManager extends EventEmitter {
   }
 
   private historySummary(h: HistoryEntry): SessionSummary {
-    const somnioTwin = [...this.sessions.values()].find((s) => s.summary.kind === "top" && s.summary.agentId === h.agentId && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`));
+    // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
+    const store = this.storeOf(h.agentId);
+    const somnioTwin = [...this.sessions.values()].find(
+      (s) => s.summary.kind === "top" && !s.ephemeral && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`) && (s.summary.agentId === h.agentId || (!!store && this.storeOf(s.summary.agentId) === store))
+    );
     return {
       id: h.id,
       agentId: h.agentId,

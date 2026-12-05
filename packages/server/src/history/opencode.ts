@@ -18,9 +18,10 @@ const EXACT_REVS = 50;
 const exists = (p: string) => fsp.stat(p).then(() => true, () => false);
 
 /**
- * Opens the vendor's database without ever writing next to it. While OpenCode runs, its WAL and
- * shared-memory files exist and a read-only connection uses them. With OpenCode closed they are
- * gone, and a plain read-only open would create them: then the file is read as immutable instead.
+ * Opens the vendor's database read-only. While OpenCode runs, its WAL and shared-memory files exist
+ * and the connection uses them. With OpenCode closed they are gone, and a plain read-only open would
+ * create them: then the file is read as immutable instead. (OpenCode closing in the instant between
+ * the check and the open can still leave empty sidecars behind; the database itself is never written.)
  */
 async function withDb<T>(file: string, fn: (db: Db) => T): Promise<T> {
   // Loaded lazily: node:sqlite is only needed (and only present on newer runtimes) for this reader.
@@ -91,8 +92,8 @@ export const opencodeHistory: HistoryReader = {
       const select = `SELECT s.id AS id, ${["parent_id", "directory", "title", "version", "model", "time_created", "time_updated"].map(col).join(", ")}, ${archived} AS archived FROM session s`;
       // Archived sessions are filtered in SQL, so they never take a place in the bounded listing.
       const order = have.has("time_updated") ? "s.time_updated" : "s.rowid";
-      const rows = db.prepare(`${select} WHERE NOT (${archived}) ORDER BY ${order} DESC LIMIT ${MAX_SESSIONS}`).all();
-      const byId = new Map(rows.map((r) => [String(r.id), r]));
+      const page = db.prepare(`${select} WHERE NOT (${archived}) ORDER BY ${order} DESC LIMIT ? OFFSET ?`);
+      const byId = new Map<string, any>();
       // A child whose ancestor is archived goes with it; an ancestor past the limit is listed with its child.
       const parentOf = db.prepare(`${select} WHERE s.id = ?`);
       const extra: any[] = [];
@@ -108,8 +109,18 @@ export const opencodeHistory: HistoryReader = {
         }
         return hidden(parent, depth + 1);
       };
-      const visible = rows.filter((r) => !hidden(r));
-      const listed = [...visible, ...extra.filter((p) => !hidden(p))];
+      // Pages until the listing is full, so hidden rows never take a visible session's place
+      // (bounded: at most four listings' worth of rows are read).
+      const visible: any[] = [];
+      for (let offset = 0; visible.length < MAX_SESSIONS && offset < MAX_SESSIONS * 4; offset += MAX_SESSIONS) {
+        const rows = page.all(MAX_SESSIONS, offset);
+        for (const r of rows) byId.set(String(r.id), r);
+        for (const r of rows) if (visible.length < MAX_SESSIONS && !hidden(r)) visible.push(r);
+        if (rows.length < MAX_SESSIONS) break;
+      }
+      // An ancestor fetched by id may also appear in a page: list it once.
+      const seen = new Set(visible.map((r) => String(r.id)));
+      const listed = [...visible, ...extra.filter((p) => !seen.has(String(p.id)) && !hidden(p) && (seen.add(String(p.id)), true))];
       const exact = db.prepare(
         `SELECT (SELECT COUNT(*) FROM message WHERE session_id = ?1) AS messages, (SELECT MAX(time_updated) FROM message WHERE session_id = ?1) AS last_message,
            (SELECT COUNT(*) FROM part WHERE session_id = ?1) AS parts, (SELECT MAX(time_updated) FROM part WHERE session_id = ?1) AS last_part`
