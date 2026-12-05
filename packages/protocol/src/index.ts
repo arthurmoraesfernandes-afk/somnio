@@ -105,6 +105,14 @@ export interface SessionSummary {
   kind: SessionKind;
   /** Parent Somnio session id for subagents. */
   parentId?: string;
+  /**
+   * Nested sessions: the Somnio session this one was started from (by the user, or by an agent
+   * through Somnio's session tools). Unlike a subagent it is a full conversation of its own, of any
+   * vendor, that takes input; it is listed under the session that started it.
+   */
+  nestedUnder?: string;
+  /** A nested session an agent started reports each finished turn back to that session. */
+  wakeParent?: boolean;
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -176,7 +184,8 @@ export interface ImageAttachment {
 }
 
 export type TranscriptItem =
-  | { type: "user"; id: string; text: string; images?: ImageAttachment[]; at?: number }
+  /** `from` marks a message another session sent (Somnio's send_message tool), not the user's own. */
+  | { type: "user"; id: string; text: string; images?: ImageAttachment[]; at?: number; from?: MessageSender }
   | { type: "assistant"; id: string; text: string; at?: number; parentToolId?: string }
   | { type: "thinking"; id: string; text: string; at?: number; parentToolId?: string }
   | {
@@ -204,6 +213,15 @@ export type TranscriptItem =
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
   | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
   | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; durationMs?: number; turns?: number; at?: number };
+
+/** The session a message came from. */
+export interface MessageSender {
+  sessionId: string;
+  agentId: string;
+  title: string;
+  /** "event": Somnio's own report that nested sessions finished their turns (not a message they wrote). */
+  kind?: "message" | "event";
+}
 
 export interface PlanEntry {
   content: string;
@@ -297,6 +315,8 @@ export interface CreateSessionParams {
   prompt?: string;
   images?: ImageAttachment[];
   title?: string;
+  /** Start it as a nested session of this Somnio session (any vendor under any vendor). */
+  nestedUnder?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -379,6 +399,8 @@ export interface RpcMethods {
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
+  /** Send a message from one session to another, as Somnio's send_message tool does. */
+  "sessions.message": { params: { from: string; to: string; text: string }; result: { delivered: "sent" | "queued"; to: string } };
   "agents.registry": { params: void; result: RegistryAgent[] };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };

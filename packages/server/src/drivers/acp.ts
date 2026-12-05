@@ -468,7 +468,7 @@ class AcpSession implements DriverSession {
     const authMethods: any[] = init?.authMethods ?? [];
 
     const open = async (): Promise<any> => {
-      const base = { cwd: ctx.cwd, mcpServers: [] };
+      const base = { cwd: ctx.cwd, mcpServers: somnioMcp(ctx.mcp, this.caps) };
       const opts = { timeoutMs: SETUP_TIMEOUT };
       if (ctx.resumeNativeId) {
         if (ctx.fork) {
@@ -835,3 +835,11 @@ export const acpDriver: Driver = {
     }
   },
 };
+
+/** Somnio's session tools as an ACP MCP server entry: HTTP where the agent supports it, stdio otherwise. */
+export function somnioMcp(mcp: DriverContext["mcp"], caps: any): unknown[] {
+  if (!mcp) return [];
+  const pairs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
+  if (caps?.mcpCapabilities?.http) return [{ type: "http", name: mcp.name, url: mcp.url, headers: pairs(mcp.headers) }];
+  return [{ name: mcp.name, command: mcp.stdio.command, args: mcp.stdio.args, env: pairs(mcp.stdio.env) }];
+}

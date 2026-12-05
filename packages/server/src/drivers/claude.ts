@@ -226,6 +226,8 @@ class ClaudeSession implements DriverSession {
       extraArgs: argsToFlagMap(ctx.profile.args ?? []),
     };
     if (executable) options.pathToClaudeCodeExecutable = executable;
+    // Somnio's session tools (nested sessions, messaging), next to the user's own MCP servers.
+    if (ctx.mcp) options.mcpServers = { [ctx.mcp.name]: { type: "http", url: ctx.mcp.url, headers: ctx.mcp.headers } };
     if (ctx.model) options.model = ctx.model;
     if (ctx.mode) options.permissionMode = ctx.mode;
     if (ctx.mode === "bypassPermissions") options.allowDangerouslySkipPermissions = true;
