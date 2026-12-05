@@ -334,7 +334,6 @@ rpc.on((event, data: any) => {
   switch (event) {
     case "session.summary": {
       const s = data as SessionSummary;
-      removedIds.delete(s.id); // it exists again
       const listed = state.list.ids.has(s.id) || admits(s);
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
       let list = state.list;
@@ -358,9 +357,9 @@ rpc.on((event, data: any) => {
       dropSessions([data.id]);
       break;
     case "sessions.invalidated":
-      // A big rescan may bring anything back: only what it names as removed stays marked.
-      removedIds.clear();
       dropSessions(data.removed ?? []);
+      // The subagent lists being shown are re-read too.
+      for (const parent of Object.keys(state.children)) void loadChildren(parent).catch(() => undefined);
       void reloadList(true);
       break;
     case "session.item":
@@ -388,12 +387,12 @@ rpc.on((event, data: any) => {
 });
 
 /** Forget sessions the server removed, leaving the view if it shows one of them. */
-/** Sessions removed while this page was open: a fetch that started earlier can't bring them back. */
-const removedIds = new Set<string>();
+/** Bumped by every removal: a subagent load that saw one meanwhile reads its pages again. */
+let removals = 0;
 
 function dropSessions(removed: string[]): void {
   if (!removed.length) return;
-  for (const id of removed) removedIds.add(id);
+  removals++;
   const sessions = { ...state.sessions };
   const transcripts = { ...state.transcripts };
   const ids = new Set(state.list.ids);
@@ -460,10 +459,7 @@ async function fetchList(after: string | undefined, limit: number): Promise<void
   }
   if (seq !== listSeq) return;
   const sessions = { ...state.sessions };
-  for (const s of res.sessions) {
-    sessions[s.id] = s;
-    removedIds.delete(s.id);
-  }
+  for (const s of res.sessions) sessions[s.id] = s;
   const ids = after === undefined ? new Set<string>() : new Set(state.list.ids);
   for (const s of res.sessions) ids.add(s.id);
   // Counted from the ids, so a row that moved between pages (pinned, say) isn't counted twice.
@@ -593,25 +589,32 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
 
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
 export async function loadChildren(id: string): Promise<void> {
-  const before = new Set(state.children[id] ?? []);
-  const found: SessionSummary[] = [];
-  let after: string | undefined;
-  // Every page (up to 100k subagents, so a runaway session can't loop forever).
-  for (let n = 0; n < 200; n++) {
-    const res = await rpc.call("sessions.page", { parentId: id, limit: 500, after });
-    found.push(...res.sessions);
-    if (!res.next) break;
-    after = res.next;
+  // A removal while the pages load could be undone by an earlier page's copy: read them again
+  // (a few times at most; the next event or reopen settles anything left).
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const seen = removals;
+    const before = new Set(state.children[id] ?? []);
+    const found: SessionSummary[] = [];
+    let after: string | undefined;
+    // Every page (up to 100k subagents, so a runaway session can't loop forever).
+    for (let n = 0; n < 200; n++) {
+      const res = await rpc.call("sessions.page", { parentId: id, limit: 500, after });
+      found.push(...res.sessions);
+      if (!res.next) break;
+      after = res.next;
+    }
+    if (removals !== seen && attempt < 2) continue;
+    const sessions = { ...state.sessions };
+    // A summary an event delivered while the pages loaded is newer than the page's copy.
+    for (const s of found) if (!sessions[s.id] || sessions[s.id]!.updatedAt < s.updatedAt) sessions[s.id] = s;
+    const known = new Set(found.map((s) => s.id));
+    // Children added by events during the load stay; ones held from before and not found are gone.
+    const extra = (state.children[id] ?? []).filter((c) => !known.has(c) && !before.has(c));
+    const ids = [...extra, ...found.map((s) => s.id)].filter((c) => sessions[c]?.parentId === id);
+    ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
+    set({ sessions, children: { ...state.children, [id]: ids } });
+    return;
   }
-  const sessions = { ...state.sessions };
-  // A summary an event delivered while the pages loaded is newer than the page's copy.
-  for (const s of found) if (!removedIds.has(s.id) && (!sessions[s.id] || sessions[s.id]!.updatedAt < s.updatedAt)) sessions[s.id] = s;
-  const known = new Set(found.map((s) => s.id));
-  // Children added by events during the load stay; ones held from before and not found are gone.
-  const extra = (state.children[id] ?? []).filter((c) => !known.has(c) && !before.has(c));
-  const ids = [...extra, ...found.map((s) => s.id)].filter((c) => !removedIds.has(c) && sessions[c]?.parentId === id);
-  ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
-  set({ sessions, children: { ...state.children, [id]: ids } });
 }
 
 export function setView(view: View): void {

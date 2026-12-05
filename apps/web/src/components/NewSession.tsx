@@ -12,6 +12,8 @@ import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui"
 /** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
 const probeCache: Record<string, AgentProbe> = {};
 const probing = new Set<string>();
+/** Mounted pickers, told when any probe answers (one may finish after the picker that asked left). */
+const probeListeners = new Set<() => void>();
 const probeKey = (a: AgentProfile, env: Record<string, string> | undefined) => JSON.stringify([a, env ?? {}]);
 /**
  * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
@@ -59,6 +61,13 @@ export function NewSession() {
   }, [agent?.id]);
 
   useEffect(() => {
+    const l = () => setProbes({ ...probeCache });
+    probeListeners.add(l);
+    l();
+    return () => void probeListeners.delete(l);
+  }, []);
+
+  useEffect(() => {
     if (!connected) return;
     for (const a of agents) {
       const sig = probeKey(a, settings?.env);
@@ -70,7 +79,7 @@ export function NewSession() {
         .then(
           (p) => {
             probeCache[sig] = p;
-            setProbes({ ...probeCache });
+            for (const l of probeListeners) l();
           },
           () => undefined
         )
