@@ -73,11 +73,11 @@ process.stdin.on("data", (d) => {
     buf = buf.slice(i + 1);
     // The tail of a frame that was too large is dropped up to its newline.
     if (skipping) { skipping = false; continue; }
-    if (raw.length > MAX) continue;
+    if (Buffer.byteLength(raw) > MAX) continue;
     const line = raw.trim();
     if (line) void forward(line);
   }
-  if (buf.length > MAX) { buf = ""; skipping = true; }
+  if (Buffer.byteLength(buf) > MAX) { buf = ""; skipping = true; }
 });
 `;
 

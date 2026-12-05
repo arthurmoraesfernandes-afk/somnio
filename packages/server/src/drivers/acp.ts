@@ -717,8 +717,11 @@ class AcpSession implements DriverSession {
     if (peer !== this.peer || this.closed) return; // torn down meanwhile: the exit notice covers it
     this.mapper.breakStream();
     if (this.cancelling || stop === "cancelled") this.mapper.cancelOpenTools();
-    if (failure) this.ctx.upsert({ type: "notice", id: `err-${Date.now()}`, level: "error", text: errorText(failure), at: Date.now() });
-    else
+    if (failure) {
+      this.ctx.upsert({ type: "notice", id: `err-${Date.now()}`, level: "error", text: errorText(failure), at: Date.now() });
+      // Marks the turn as failed (for example in a nested session's report to its parent).
+      this.ctx.upsert({ type: "result", id: `result-${Date.now()}`, isError: true, durationMs: Date.now() - started, at: Date.now() });
+    } else
       this.ctx.upsert({
         type: "result",
         id: `result-${Date.now()}`,

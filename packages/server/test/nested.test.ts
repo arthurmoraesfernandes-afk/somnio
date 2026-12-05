@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { startServer, type RunningServer } from "../src/server.js";
+import { readDesktopIndex } from "../src/history/claude-desktop.js";
 import { SessionManager } from "../src/sessions.js";
 import { Store } from "../src/store.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -149,6 +150,14 @@ describe("nested sessions and messaging", () => {
     expect(byId["h:claude:sess-3"]).toMatchObject({ title: "Renamed in Desktop" });
     expect(byId["h:claude:sess-3"]!.nestedUnder).toBeUndefined();
     expect(byId["h:claude:sess-1"]!.nestedUnder).toBeUndefined();
+    // Both members of the loop are top-level; a link into the loop from outside it stays.
+    fs.writeFileSync(path.join(org, "local_z.json"), JSON.stringify({ sessionId: "local_z", cliSessionId: "loop-z", spawnedFrom: { sessionId: "local_x" } }));
+    const index = await readDesktopIndex(path.join(desktop, "claude-code-sessions"));
+    expect(index.links.has("loop-a")).toBe(false);
+    expect(index.links.has("loop-b")).toBe(false);
+    expect(index.links.get("loop-c")).toEqual({ parentCli: "loop-a" });
+    expect(index.links.get("loop-z")).toEqual({ parentCli: "loop-a" });
+    expect(index.links.get("sess-2")).toEqual({ parentCli: "sess-1" });
     await m.shutdown();
   });
 });

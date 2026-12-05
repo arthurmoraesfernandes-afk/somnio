@@ -106,6 +106,8 @@ interface Session {
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
   inbox?: InboxMessage[];
+  /** Reports the vendor refused: held until something new happens (a child report, a user message). */
+  holdNotes?: boolean;
   /** Why the last turn failed (a refused send), for the report to the parent. */
   turnError?: string;
   /** Turn-end reports of nested sessions, waiting until none of them is working and this one is idle. */
@@ -1222,6 +1224,7 @@ export class SessionManager extends EventEmitter {
       if (s.ephemeral) await this.resume(s.summary.id);
       else if (!(await this.ensureStarted(s))) throw new Error("Session closed");
     }
+    s.holdNotes = false;
     // A send the client may replay (it carries a client id) is on disk before the vendor sees it, so a
     // replay after a crash finds it recorded instead of running it twice.
     this.dispatch(s, text, images, itemId, itemId.startsWith("u_c"));
@@ -1527,6 +1530,7 @@ export class SessionManager extends EventEmitter {
     const text = `The session "${child.summary.title}" (${child.summary.id}, ${this.agentName(child.summary.agentId)}) you started ${how}. ${quoted} Read it with read_session, and message it with send_message for follow-ups.`;
     (parent.notes ??= []).push({ sessionId: child.summary.id, text });
     if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
+    parent.holdNotes = false;
     queueMicrotask(() => this.wake(parent));
   }
 
@@ -1539,7 +1543,7 @@ export class SessionManager extends EventEmitter {
 
   /** Once no nested session of `parent` is working and it is idle, hand it the waiting reports as one turn. */
   private wake(parent: Session): void {
-    if (!parent.notes?.length || !this.current(parent) || !parent.driver || !parent.summary.live || parent.summary.status !== "idle" || parent.startGen !== undefined) return;
+    if (!parent.notes?.length || parent.holdNotes || !this.current(parent) || !parent.driver || !parent.summary.live || parent.summary.status !== "idle" || parent.startGen !== undefined) return;
     // Messages go first; the reports wait in `notes` (never dropped with the inbox) for the next idle turn.
     if (parent.inbox?.length || (parent.draft && !parent.draft.returned)) return;
     if (parent.driver.signingIn?.() || parent.driver.refuseSend?.()) return;
@@ -1553,7 +1557,12 @@ export class SessionManager extends EventEmitter {
     const from: MessageSender = { sessionId: notes[0]!.sessionId, agentId: first?.summary.agentId ?? "", title: first?.summary.title ?? "", kind: "event" };
     try {
       // A turn the vendor refuses hands the reports back for the next idle turn.
-      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: () => (parent.notes ??= []).unshift(...notes) });
+      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: () => {
+          (parent.notes ??= []).unshift(...notes);
+          // Not retried on the idle this failure causes: the next report or user message retries.
+          parent.holdNotes = true;
+        },
+      });
     } catch {
       parent.notes.unshift(...notes);
     }
