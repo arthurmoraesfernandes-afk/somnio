@@ -28,6 +28,8 @@ export interface HistoryFile {
   path: string;
   /** Native id of the parent session, when the file layout says this is a subagent. */
   parentNative?: string;
+  /** Small files beside it (metadata) whose changes also count toward its revision. */
+  sidecars?: string[];
 }
 
 export interface HistoryReader {
@@ -43,6 +45,8 @@ export interface HistoryReader {
 export interface CachedSummary {
   mtimeMs: number;
   size: number;
+  /** Sidecar revisions, when the reader names sidecars. */
+  side?: string;
   entry: HistoryEntry | null;
   /** Every session of a multi-session file. */
   entries?: HistoryEntry[];
@@ -83,10 +87,16 @@ export async function scanHistory(reader: HistoryReader, root: string, agentId: 
         size += wal.size;
       }
     }
-    const rev = `${mtimeMs}:${size}`;
+    // Each sidecar's own presence, mtime and size: a same-size metadata edit still invalidates.
+    const sides = await Promise.all((f.sidecars ?? []).map(async (p) => {
+      const s = await fsp.stat(p).catch(() => null);
+      return s ? `${s.mtimeMs}:${s.size}` : "-";
+    }));
+    const side = sides.length ? sides.join(",") : undefined;
+    const rev = side ? `${mtimeMs}:${size}|${side}` : `${mtimeMs}:${size}`;
     const withRev = (e: HistoryEntry): HistoryEntry => ({ ...e, rev: e.rev ?? rev });
     const hit = cache.get(f.path);
-    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.entries ? hit.entries.map(withRev) : hit.entry ? [withRev(hit.entry)] : [];
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size && hit.side === side) return hit.entries ? hit.entries.map(withRev) : hit.entry ? [withRev(hit.entry)] : [];
     let entry: HistoryEntry | null = null;
     let entries: HistoryEntry[] | undefined;
     try {
@@ -99,7 +109,7 @@ export async function scanHistory(reader: HistoryReader, root: string, agentId: 
     // A failed database read (a lock held by the CLI, say) keeps the last good listing, uncached so
     // the next scan tries again: sessions never vanish because one read lost a race.
     if (reader.summarizeAll && !entries) return hit?.entries ? hit.entries.map(withRev) : [];
-    cache.set(f.path, { mtimeMs, size, entry, entries });
+    cache.set(f.path, { mtimeMs, size, side, entry, entries });
     return entries ? entries.map(withRev) : entry ? [withRev(entry)] : [];
   });
   return results.flat();
