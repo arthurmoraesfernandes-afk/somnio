@@ -219,6 +219,8 @@ export class SessionManager extends EventEmitter {
     this.storeMemo.set(agentId, stores);
     return stores;
   }
+  /** History entries last published to clients, with the parent each was shown under. */
+  private published = new Map<string, string | undefined>();
   /** Reset whenever ownership is recomputed, so profile edits are picked up. */
   private storeMemo = new Map<string, string[]>();
 
@@ -372,13 +374,24 @@ export class SessionManager extends EventEmitter {
     }
     this.history = next;
     const changed: SessionSummary[] = [];
+    const removed: string[] = [];
     const taken = this.nativeTaken();
+    // What clients were last shown, so a change of ownership or of resolved parent is published
+    // even when the entry itself did not change.
+    const shown = new Map<string, string | undefined>();
     for (const [id, h] of next) {
-      const old = before.get(id);
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
-      if ((!old || old.updatedAt !== h.updatedAt || old.title !== h.title) && this.listable(h, taken)) changed.push(this.historySummary(h));
+      if (!this.listable(h, taken)) {
+        if (this.published.has(id) && !this.sessions.has(id)) removed.push(id);
+        continue;
+      }
+      const summary = this.historySummary(h);
+      shown.set(id, summary.parentId);
+      const old = before.get(id);
+      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
     }
-    const removed = [...before.keys()].filter((id) => !next.has(id) && !this.sessions.has(id));
+    for (const id of before.keys()) if (!next.has(id) && !this.sessions.has(id)) removed.push(id);
+    this.published = shown;
     return { changed, removed };
   }
 
