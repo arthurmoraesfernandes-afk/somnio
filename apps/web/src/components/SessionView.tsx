@@ -106,7 +106,7 @@ export function SessionView({ id }: { id: string }) {
       <Popover anchor={logsRef.current} open={logs !== null} onClose={() => setLogs(null)} placement="bottom" width={560}>
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
-      <Transcript sessionId={id} items={items} running={running && !pending} active={running} more={!!transcript?.more} onOlder={(auto) => void loadOlder(id, auto)} />
+      <Transcript sessionId={id} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
       {!isSub && (
         <div className="composer-dock">
           <Composer

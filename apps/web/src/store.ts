@@ -24,6 +24,8 @@ export interface Transcript {
   olderFailed?: boolean;
   /** Leading items that are waiting prompts from further back; older pages go in after them. */
   lead?: number;
+  /** Bumped by each (re)open, so an older page fetched before it is dropped. */
+  gen?: number;
 }
 
 /** Top-level rows per list page, and transcript items per load. */
@@ -298,10 +300,15 @@ async function replayOne(e: OutboxEntry): Promise<void> {
 function upsertItem(sessionId: string, item: TranscriptItem): void {
   const t = state.transcripts[sessionId];
   if (!t) return;
-  const items = t.items.slice();
-  const index = new Map(t.index);
+  let items = t.items.slice();
+  let index = new Map(t.index);
   const i = index.get(item.id);
-  if (i === undefined) {
+  if (i !== undefined && item.type === "plan") {
+    // Plans move to where they were last updated, as on the server.
+    items.splice(i, 1);
+    items.push(item);
+    index = new Map(items.map((it, n) => [it.id, n]));
+  } else if (i === undefined) {
     index.set(item.id, items.length);
     items.push(item);
   } else items[i] = item;
@@ -513,7 +520,7 @@ export async function openSession(id: string, force = false): Promise<void> {
   const items = res.items;
   set({
     sessions: { ...state.sessions, [id]: res.summary },
-    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead } },
+    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead, gen: (state.transcripts[id]?.gen ?? 0) + 1 } },
     options: { ...state.options, [id]: res.options ?? EMPTY_OPTIONS },
   });
   if (res.draft) restoreDraft(id, res.draft);
@@ -532,10 +539,11 @@ export async function loadOlder(id: string, auto = false): Promise<void> {
     toast(e instanceof Error ? e.message : String(e));
   }
   const cur = state.transcripts[id];
-  if (!cur) return;
+  // Reopened meanwhile: this page belongs to the range that was replaced.
+  if (!cur || cur.gen !== t.gen) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
   // The transcript was re-read and the anchor is gone: load it again, one page deeper.
-  if (res.stale) return openOlder(id, cur.items.length + TRANSCRIPT_PAGE);
+  if (res.stale) return openOlder(id, cur.items.length + TRANSCRIPT_PAGE, cur.gen);
   // Waiting prompts that led the page move to their real place once their page arrives; anything
   // else already held (a live update raced the fetch) is not added twice.
   const curLead = Math.min(cur.lead ?? 0, cur.items.length);
@@ -548,7 +556,7 @@ export async function loadOlder(id: string, auto = false): Promise<void> {
 }
 
 /** Reload a transcript deeper; loadingOlder stays set until it lands, so nothing overlaps it. */
-async function openOlder(id: string, limit: number): Promise<void> {
+async function openOlder(id: string, limit: number, gen: number | undefined): Promise<void> {
   let res: RpcResult<"sessions.open"> | undefined;
   try {
     res = await rpc.call("sessions.open", { id, limit: Math.min(5000, limit) });
@@ -556,9 +564,9 @@ async function openOlder(id: string, limit: number): Promise<void> {
     toast(e instanceof Error ? e.message : String(e));
   }
   const cur = state.transcripts[id];
-  if (!cur) return;
+  if (!cur || cur.gen !== gen) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
-  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, loadingOlder: false, olderFailed: false } } });
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, gen: (gen ?? 0) + 1, loadingOlder: false, olderFailed: false } } });
 }
 
 export function setView(view: View): void {

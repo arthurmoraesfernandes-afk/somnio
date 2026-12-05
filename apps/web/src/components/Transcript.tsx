@@ -392,6 +392,7 @@ export function Transcript({
   running,
   active = running,
   more = false,
+  lead = 0,
   onOlder,
 }: {
   sessionId: string;
@@ -399,6 +400,8 @@ export function Transcript({
   running: boolean;
   active?: boolean;
   more?: boolean;
+  /** Leading rows that are waiting prompts out of order; never used as the scroll anchor. */
+  lead?: number;
   /** auto: asked because the transcript is too short to scroll, not by the reader. */
   onOlder?: (auto: boolean) => void;
 }) {
@@ -412,7 +415,7 @@ export function Transcript({
     const rows = inner.current?.children;
     if (!el || !rows?.length) return;
     const edge = el.getBoundingClientRect().top;
-    let lo = 0;
+    let lo = Math.min(lead, rows.length - 1);
     let hi = rows.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;

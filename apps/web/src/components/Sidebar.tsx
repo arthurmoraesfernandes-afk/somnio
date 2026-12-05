@@ -1,7 +1,7 @@
 import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { isAutomated, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -67,7 +67,15 @@ export function Sidebar() {
     for (const id of [...keep]) {
       for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
     }
-    return rows.filter((s) => keep.has(s.id));
+    // As on the server: a branch under a hidden automated run is hidden with it.
+    const hidden = (s: SessionSummary): boolean => {
+      for (let p = s.parentId, d = 0; p && d < 32; p = sessions[p]?.parentId, d++) {
+        const a = sessions[p];
+        if (a && !q.automated && isAutomated(a) && !a.live) return true;
+      }
+      return false;
+    };
+    return rows.filter((s) => keep.has(s.id) && !hidden(s));
   }, [sessions, list.ids, q]);
 
   const tree = useMemo(() => buildTree(visible), [visible]);

@@ -574,7 +574,12 @@ export class SessionManager extends EventEmitter {
   private upsertItem(s: Session, item: TranscriptItem): void {
     if (!this.current(s)) return;
     const i = s.index.get(item.id);
-    if (i === undefined) {
+    if (i !== undefined && item.type === "plan" && i !== s.items.length - 1) {
+      // A plan lives where it was last updated, so a paged open (which shows the newest items) has it.
+      s.items.splice(i, 1);
+      s.items.push(item);
+      s.index = new Map(s.items.map((it, n) => [it.id, n]));
+    } else if (i === undefined) {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
     } else s.items[i] = item;
