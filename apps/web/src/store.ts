@@ -358,8 +358,9 @@ rpc.on((event, data: any) => {
       break;
     case "sessions.invalidated":
       dropSessions(data.removed ?? []);
-      // The subagent lists being shown are re-read too.
-      for (const parent of Object.keys(state.children)) void loadChildren(parent).catch(() => undefined);
+      // Loads in flight start over; the subagent lists being shown are re-read.
+      changes++;
+      for (const parent of Object.keys(state.children)) if (!childLoads.has(parent)) void loadChildren(parent).catch(() => undefined);
       void reloadList(true);
       break;
     case "session.item":
@@ -387,12 +388,14 @@ rpc.on((event, data: any) => {
 });
 
 /** Forget sessions the server removed, leaving the view if it shows one of them. */
-/** Bumped by every removal: a subagent load that saw one meanwhile reads its pages again. */
-let removals = 0;
+/** Bumped by removals and rescans: a subagent load that saw one meanwhile reads its pages again. */
+let changes = 0;
+/** Parents whose subagents are being loaded. */
+const childLoads = new Set<string>();
 
 function dropSessions(removed: string[]): void {
   if (!removed.length) return;
-  removals++;
+  changes++;
   const sessions = { ...state.sessions };
   const transcripts = { ...state.transcripts };
   const ids = new Set(state.list.ids);
@@ -589,10 +592,22 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
 
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
 export async function loadChildren(id: string): Promise<void> {
-  // A removal while the pages load could be undone by an earlier page's copy: read them again
-  // (a few times at most; the next event or reopen settles anything left).
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const seen = removals;
+  // A removal or rescan while the pages load could leave an earlier page stale: read them again.
+  // Only a load nothing interrupted is kept; after ten tries the list shown stays as it was.
+  childLoads.add(id);
+  try {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const ok = await loadChildrenOnce(id);
+      if (ok) return;
+    }
+  } finally {
+    childLoads.delete(id);
+  }
+}
+
+async function loadChildrenOnce(id: string): Promise<boolean> {
+  {
+    const seen = changes;
     const before = new Set(state.children[id] ?? []);
     const found: SessionSummary[] = [];
     let after: string | undefined;
@@ -603,7 +618,7 @@ export async function loadChildren(id: string): Promise<void> {
       if (!res.next) break;
       after = res.next;
     }
-    if (removals !== seen && attempt < 2) continue;
+    if (changes !== seen) return false;
     const sessions = { ...state.sessions };
     // A summary an event delivered while the pages loaded is newer than the page's copy.
     for (const s of found) if (!sessions[s.id] || sessions[s.id]!.updatedAt < s.updatedAt) sessions[s.id] = s;
@@ -613,7 +628,7 @@ export async function loadChildren(id: string): Promise<void> {
     const ids = [...extra, ...found.map((s) => s.id)].filter((c) => sessions[c]?.parentId === id);
     ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
     set({ sessions, children: { ...state.children, [id]: ids } });
-    return;
+    return true;
   }
 }
 
