@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
-import { cleanTitle, parseJson, readHeadLines, readJsonl, walkFiles, type HistoryReader } from "./common.js";
+import { cleanTitle, lastRecordTime, parseJson, readHeadLines, readJsonl, walkFiles, type HistoryReader } from "./common.js";
 
 function findKey(obj: unknown, keys: string[]): string | undefined {
   if (!obj || typeof obj !== "object") return undefined;
@@ -80,7 +80,7 @@ export const codexHistory: HistoryReader = {
       kind: cls.subagent ? "subagent" : "top",
       parentId: cls.parentNative ? `h:${agentId}:${cls.parentNative}` : undefined,
       createdAt: Date.parse(meta.timestamp ?? lines[0]?.timestamp) || stat.birthtimeMs,
-      updatedAt: stat.mtimeMs,
+      updatedAt: (await lastRecordTime(file, stat.size)) ?? stat.mtimeMs,
       model: model ?? meta.model,
       path: file,
     };

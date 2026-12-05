@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -16,6 +16,36 @@ export interface Transcript {
   loading: boolean;
   /** The last load failed; it is retried on reconnect or when the session is opened again. */
   failed?: boolean;
+  /** Older items exist on the server (only the newest were loaded). */
+  more?: boolean;
+  /** An older page is being fetched. */
+  loadingOlder?: boolean;
+  /** The last older-page fetch failed: not retried automatically, only when the reader scrolls. */
+  olderFailed?: boolean;
+  /** Leading items that are waiting prompts from further back; older pages go in after them. */
+  lead?: number;
+  /** Bumped by each (re)open, so an older page fetched before it is dropped. */
+  gen?: number;
+}
+
+/** Top-level rows per list page, and transcript items per load. */
+export const LIST_PAGE = 40;
+export const TRANSCRIPT_PAGE = 150;
+
+/** What the sidebar list holds: the filters it was loaded with and how far it has been paged. */
+export interface ListState {
+  query: SessionQuery;
+  /** Ids of the rows loaded into the list (top-level and their subagents). */
+  ids: Set<string>;
+  /** Cursor of the next page, when there is one. */
+  next?: string;
+  total: number;
+  loading: boolean;
+  /** Top-level rows loaded so far. */
+  roots: number;
+  /** Origins and agents present across all sessions (filter chips). */
+  origins: SessionOrigin[];
+  agents: string[];
 }
 
 export interface State {
@@ -23,6 +53,7 @@ export interface State {
   agents: AgentProfile[];
   settings: AppSettings | null;
   sessions: Record<string, SessionSummary>;
+  list: ListState;
   transcripts: Record<string, Transcript>;
   options: Record<string, SessionOptions>;
   /** Composer input per session ("new" for the new-session composer). Survives navigation. */
@@ -40,6 +71,7 @@ let state: State = {
   agents: [],
   settings: null,
   sessions: {},
+  list: { query: {}, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
   transcripts: {},
   options: {},
   drafts: {},
@@ -268,10 +300,15 @@ async function replayOne(e: OutboxEntry): Promise<void> {
 function upsertItem(sessionId: string, item: TranscriptItem): void {
   const t = state.transcripts[sessionId];
   if (!t) return;
-  const items = t.items.slice();
-  const index = new Map(t.index);
+  let items = t.items.slice();
+  let index = new Map(t.index);
   const i = index.get(item.id);
-  if (i === undefined) {
+  if (i !== undefined && item.type === "plan") {
+    // Plans move to where they were last updated, as on the server.
+    items.splice(i, 1);
+    items.push(item);
+    index = new Map(items.map((it, n) => [it.id, n]));
+  } else if (i === undefined) {
     index.set(item.id, items.length);
     items.push(item);
   } else items[i] = item;
@@ -292,15 +329,29 @@ function applyDelta(sessionId: string, itemId: string, kind: string, text: strin
 
 rpc.on((event, data: any) => {
   switch (event) {
-    case "session.summary":
-      set({ sessions: { ...state.sessions, [data.id]: data } });
-      break;
-    case "session.removed": {
-      const sessions = { ...state.sessions };
-      delete sessions[data.id];
-      set({ sessions, view: state.view.kind === "session" && state.view.id === data.id ? { kind: "new" } : state.view });
+    case "session.summary": {
+      const s = data as SessionSummary;
+      const listed = state.list.ids.has(s.id) || admits(s);
+      let list = state.list;
+      // Facets count every session, listed or not.
+      if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
+      if (!list.agents.includes(s.agentId)) list = { ...list, agents: [...list.agents, s.agentId] };
+      // Rows the list doesn't hold are only cached when something already uses them.
+      if (!listed && !state.sessions[s.id]) {
+        if (list !== state.list) set({ list });
+        break;
+      }
+      if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
+      set({ sessions: { ...state.sessions, [s.id]: s }, list });
       break;
     }
+    case "session.removed":
+      dropSessions([data.id]);
+      break;
+    case "sessions.invalidated":
+      dropSessions(data.removed ?? []);
+      void reloadList(true);
+      break;
     case "session.item":
       upsertItem(data.sessionId, data.item);
       break;
@@ -316,17 +367,124 @@ rpc.on((event, data: any) => {
     case "agents.changed":
       set({ agents: data });
       break;
-    case "settings.changed":
+    case "settings.changed": {
+      const q = state.list.query;
       set({ settings: data });
+      if (q.automated !== !!data.showAutomated || q.subagents !== (data.showSubagents !== false)) setListQuery({ automated: !!data.showAutomated, subagents: data.showSubagents !== false });
       break;
+    }
   }
 });
 
+/** Forget sessions the server removed, leaving the view if it shows one of them. */
+function dropSessions(removed: string[]): void {
+  if (!removed.length) return;
+  const sessions = { ...state.sessions };
+  const transcripts = { ...state.transcripts };
+  const ids = new Set(state.list.ids);
+  for (const id of removed) {
+    delete sessions[id];
+    delete transcripts[id];
+    ids.delete(id);
+  }
+  const v = state.view;
+  set({ sessions, transcripts, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v });
+}
+
+/**
+ * Whether a row the list doesn't hold belongs in it: it passes the filters and falls inside what
+ * has been paged in (its parent is listed, or it is at least as recent as the oldest row loaded).
+ */
+function admits(s: SessionSummary): boolean {
+  const l = state.list;
+  if (!sessionMatches(s, l.query)) return false;
+  // A subagent joins only under a listed parent; otherwise it comes with its parent's page, or (when
+  // its parent doesn't match a search) the server is asked for the branch.
+  if (s.parentId) {
+    if (l.ids.has(s.parentId)) return true;
+    if (l.query.query || l.query.origins?.length || l.query.agents?.length) scheduleReload();
+    return false;
+  }
+  // Pinned rows lead the first page, so a newly pinned row always belongs.
+  if (l.next === undefined || s.live || s.pinned) return true;
+  let oldest = Infinity;
+  for (const id of l.ids) {
+    const r = state.sessions[id];
+    if (r && !r.pinned && !(r.parentId && l.ids.has(r.parentId))) oldest = Math.min(oldest, r.updatedAt);
+  }
+  return s.updatedAt >= oldest;
+}
+
+let listSeq = 0;
+let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleReload(): void {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => void reloadList(true), 1000);
+}
+
+/** Hiding automated runs also drops their origin from the filter, or the list would empty out. */
+function normalizeQuery(query: SessionQuery): SessionQuery {
+  return !query.automated && query.origins?.includes("sdk") ? { ...query, origins: query.origins.filter((o) => o !== "sdk") } : query;
+}
+
+/** Fetch list rows after a cursor; replaces the list when there is none. */
+async function fetchList(after: string | undefined, limit: number): Promise<void> {
+  const seq = ++listSeq;
+  const query = state.list.query;
+  set({ list: { ...state.list, loading: true } });
+  let res: RpcResult<"sessions.page">;
+  try {
+    res = await rpc.call("sessions.page", { ...query, after, limit });
+  } catch (e) {
+    if (seq === listSeq) set({ list: { ...state.list, loading: false } });
+    throw e;
+  }
+  if (seq !== listSeq) return;
+  const sessions = { ...state.sessions };
+  for (const s of res.sessions) sessions[s.id] = s;
+  const ids = after === undefined ? new Set<string>() : new Set(state.list.ids);
+  for (const s of res.sessions) ids.add(s.id);
+  // Counted from the ids, so a row that moved between pages (pinned, say) isn't counted twice.
+  let roots = 0;
+  for (const id of ids) {
+    const p = sessions[id]?.parentId;
+    if (!p || !ids.has(p)) roots++;
+  }
+  set({ sessions, list: { query, ids, next: res.next, total: res.total, loading: false, roots, origins: res.origins, agents: res.agents } });
+}
+
+/** Reload the list; keepDepth reloads as many rows as are shown now (after a rescan). */
+export function reloadList(keepDepth = false): Promise<void> {
+  const limit = keepDepth ? Math.min(500, Math.max(LIST_PAGE, state.list.roots)) : LIST_PAGE;
+  return fetchList(undefined, limit).catch((e) => toast(e instanceof Error ? e.message : String(e)));
+}
+
+export function loadMoreSessions(): void {
+  const l = state.list;
+  if (l.loading || l.next === undefined) return;
+  void fetchList(l.next, LIST_PAGE).catch((e) => toast(e instanceof Error ? e.message : String(e)));
+}
+
+/** Change the list filters and load the first page for them. */
+export function setListQuery(patch: Partial<SessionQuery>): void {
+  set({ list: { ...state.list, query: normalizeQuery({ ...state.list.query, ...patch }) } });
+  void reloadList();
+}
+
 async function bootstrap(): Promise<void> {
-  const [info, agents, settings, sessions] = await Promise.all([rpc.call("server.info"), rpc.call("agents.list"), rpc.call("settings.get"), rpc.call("sessions.list")]);
+  const [info, agents, settings] = await Promise.all([rpc.call("server.info"), rpc.call("agents.list"), rpc.call("settings.get")]);
   setOutboxScope(info.instanceId);
   const backend = outboxScope()!;
-  set({ backend, home: info.home, agents, settings, sessions: Object.fromEntries(sessions.map((s) => [s.id, s])), connected: true });
+  set({
+    backend,
+    home: info.home,
+    agents,
+    settings,
+    connected: true,
+    list: { ...state.list, query: normalizeQuery({ ...state.list.query, automated: !!settings.showAutomated, subagents: settings.showSubagents !== false }) },
+  });
+  await reloadList();
   const v = state.view;
   if (v.kind === "session") void openSession(v.id, true);
   void replayOutbox(backend);
@@ -348,7 +506,8 @@ export async function openSession(id: string, force = false): Promise<void> {
   set({ transcripts: { ...state.transcripts, [id]: have && !have.failed ? have : { items: [], index: new Map(), loading: true } } });
   let res: RpcResult<"sessions.open">;
   try {
-    res = await rpc.call("sessions.open", { id });
+    // A reopen (after a reconnect) keeps as much history as the reader had loaded.
+    res = await rpc.call("sessions.open", { id, limit: Math.min(5000, Math.max(TRANSCRIPT_PAGE, have?.items.length ?? 0)) });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e));
     // Marked failed (not removed), so the view doesn't loop; reconnect or reopening retries.
@@ -361,10 +520,53 @@ export async function openSession(id: string, force = false): Promise<void> {
   const items = res.items;
   set({
     sessions: { ...state.sessions, [id]: res.summary },
-    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false } },
+    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead, gen: (state.transcripts[id]?.gen ?? 0) + 1 } },
     options: { ...state.options, [id]: res.options ?? EMPTY_OPTIONS },
   });
   if (res.draft) restoreDraft(id, res.draft);
+}
+
+/** Load the next older page of a transcript. auto: asked by layout, not the reader, so a failure isn't retried. */
+export async function loadOlder(id: string, auto = false): Promise<void> {
+  const t = state.transcripts[id];
+  const lead = t?.lead ?? 0;
+  if (!t || t.loading || t.loadingOlder || !t.more || t.items.length <= lead || (auto && t.olderFailed)) return;
+  set({ transcripts: { ...state.transcripts, [id]: { ...t, loadingOlder: true } } });
+  let res: RpcResult<"sessions.items"> | undefined;
+  try {
+    res = await rpc.call("sessions.items", { id, beforeId: t.items[lead]!.id, limit: TRANSCRIPT_PAGE });
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e));
+  }
+  const cur = state.transcripts[id];
+  // Reopened meanwhile: this page belongs to the range that was replaced.
+  if (!cur || cur.gen !== t.gen) return;
+  if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
+  // The transcript was re-read and the anchor is gone: load it again, one page deeper.
+  if (res.stale) return openOlder(id, cur.items.length + TRANSCRIPT_PAGE, cur.gen);
+  // Waiting prompts that led the page move to their real place once their page arrives; anything
+  // else already held (a live update raced the fetch) is not added twice.
+  const curLead = Math.min(cur.lead ?? 0, cur.items.length);
+  const page = new Set(res.items.map((it) => it.id));
+  const leading = cur.items.slice(0, curLead).filter((it) => !page.has(it.id));
+  const rest = cur.items.slice(curLead);
+  const held = new Set(rest.map((it) => it.id));
+  const items = [...leading, ...res.items.filter((it) => !held.has(it.id)), ...rest];
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items, index: new Map(items.map((it, i) => [it.id, i])), loadingOlder: false, olderFailed: false, more: res.more, lead: res.more ? leading.length : 0 } } });
+}
+
+/** Reload a transcript deeper; loadingOlder stays set until it lands, so nothing overlaps it. */
+async function openOlder(id: string, limit: number, gen: number | undefined): Promise<void> {
+  let res: RpcResult<"sessions.open"> | undefined;
+  try {
+    res = await rpc.call("sessions.open", { id, limit: Math.min(5000, limit) });
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e));
+  }
+  const cur = state.transcripts[id];
+  if (!cur || cur.gen !== gen) return;
+  if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, gen: (gen ?? 0) + 1, loadingOlder: false, olderFailed: false } } });
 }
 
 export function setView(view: View): void {

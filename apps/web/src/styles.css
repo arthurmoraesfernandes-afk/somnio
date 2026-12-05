@@ -935,6 +935,8 @@ select {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
+  /* Pages added above are compensated by hand (Transcript.tsx). */
+  overflow-anchor: none;
 }
 .transcript-inner {
   max-width: 780px;
