@@ -141,6 +141,8 @@ export class ClaudeMapper {
     // taken one holding it (the same block sent again), else the first untaken one. A block with
     // nothing left gets its own id, kept per text and occurrence so a repeat lands on it again.
     const occurrence = new Map<string, number>();
+    // Items taken by this message's earlier blocks: two identical blocks never share one.
+    const takenNow = new Set<string>();
     const match = (kind: "assistant" | "thinking", text: string, fallback: string): string => {
       if (!seen) return fallback;
       const textOf = (sid: string) => {
@@ -148,9 +150,10 @@ export class ClaudeMapper {
         return it && (it.type === "assistant" || it.type === "thinking") ? it.text : undefined;
       };
       const free = seen[kind].filter((x) => !seen.claimed.has(x));
-      const sid = free.find((x) => textOf(x) === text) ?? seen[kind].find((x) => seen.claimed.has(x) && textOf(x) === text) ?? free[0];
+      const sid = free.find((x) => textOf(x) === text) ?? seen[kind].find((x) => seen.claimed.has(x) && !takenNow.has(x) && textOf(x) === text) ?? free[0];
       if (sid) {
         seen.claimed.add(sid);
+        takenNow.add(sid);
         return sid;
       }
       const n = occurrence.get(`${kind}\n${text}`) ?? 0;

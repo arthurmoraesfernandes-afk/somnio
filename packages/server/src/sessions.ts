@@ -1396,10 +1396,15 @@ export class SessionManager extends EventEmitter {
    * one database). Each probe is one walk of the history map, and probes are rare: one per profile,
    * environment and folder, cached for hours once the CLI answers.
    */
-  hideProbe(agentId: string, nativeId: string): void {
-    // Computed afresh: a profile edited since the last ownership pass may point at another store now.
+  probeHider(agentId: string): (nativeId: string) => void {
+    // Resolved when the probe starts, from the settings the CLI runs with (not the memo, which an
+    // edit since the last ownership pass may have left pointing at another store).
     const own = new Set(this.computeStores(agentId));
     const ids = new Set([agentId, ...this.store.agents().filter((a) => own.size && this.computeStores(a.id).some((p) => own.has(p))).map((a) => a.id)]);
+    return (nativeId) => this.hideProbe(ids, nativeId);
+  }
+
+  private hideProbe(ids: Set<string>, nativeId: string): void {
     try {
       this.store.hideHistory([...ids].map((id) => `n:${id}:${nativeId}`));
     } catch {

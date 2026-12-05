@@ -99,6 +99,15 @@ describe("Claude mapper", () => {
     expect(sessions.get("root")!.items.find((i) => i.type === "thinking")).toMatchObject({ id: "m2:1", text: "t" });
   });
 
+  it("keeps two identical blocks of one final message apart", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "m3" } } });
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Same" } } });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m3", content: [{ type: "text", text: "Same" }, { type: "text", text: "Same" }] } });
+    expect(sessions.get("root")!.items.filter((i) => i.type === "assistant").map((i) => i.id)).toEqual(["m3:0", "m3:final:0"]);
+  });
+
   it("turns CLI-style args into SDK flags", () => {
     expect(argsToFlagMap(["--add-dir", "/x", "--verbose", "--max-turns=3"])).toEqual({ "add-dir": "/x", verbose: null, "max-turns": "3" });
   });

@@ -161,7 +161,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const env = buildEnv(store.settings().env, agent.env);
       const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
       const [live, catalog] = await Promise.all([
-        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, (nativeId) => manager.hideProbe(agent.id, nativeId))) : [],
+        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
         agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));

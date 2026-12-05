@@ -10,7 +10,7 @@ import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
-/** The profile each probe answered for: an edited profile is probed again. */
+/** The profile and global environment each probe answered for: after an edit the agent is probed again. */
 const probeSig: Record<string, string> = {};
 /**
  * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
@@ -60,7 +60,7 @@ export function NewSession() {
   useEffect(() => {
     if (!connected) return;
     for (const a of agents) {
-      const sig = JSON.stringify(a);
+      const sig = JSON.stringify([a, settings?.env ?? {}]);
       if (probeCache[a.id] && probeSig[a.id] === sig) continue;
       // A failed probe (e.g. a dropped connection) stays uncached, so the next render retries it.
       rpc.call("agents.probe", { id: a.id }).then(
@@ -72,10 +72,10 @@ export function NewSession() {
         () => undefined
       );
     }
-  }, [JSON.stringify(agents), connected]);
+  }, [JSON.stringify(agents), connected, JSON.stringify(settings?.env ?? {})]);
 
   // A probe counts only for the profile it answered for.
-  const probeOf = (a: AgentProfile) => (probeSig[a.id] === JSON.stringify(a) ? probes[a.id] : undefined);
+  const probeOf = (a: AgentProfile) => (probeSig[a.id] === JSON.stringify([a, settings?.env ?? {}]) ? probes[a.id] : undefined);
   const installed = (id: string) => {
     const a = agents.find((x) => x.id === id);
     return !a || probeOf(a)?.ok !== false;
@@ -138,7 +138,7 @@ export function NewSession() {
               role="radio"
               aria-checked={a.id === agent?.id}
               className={`agent-pick ${a.id === agent?.id ? "on" : ""} ${installed(a.id) ? "" : "missing"}`}
-              title={`${a.name}${probes[a.id]?.version ? ` · ${probes[a.id]!.version}` : ""}${installed(a.id) ? "" : " · not found"}`}
+              title={`${a.name}${probeOf(a)?.version ? ` · ${probeOf(a)!.version}` : ""}${installed(a.id) ? "" : " · not found"}`}
               onClick={() => setAgentId(a.id)}
             >
               <AgentMark agent={a} size={30} />

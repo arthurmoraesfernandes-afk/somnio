@@ -334,6 +334,7 @@ rpc.on((event, data: any) => {
   switch (event) {
     case "session.summary": {
       const s = data as SessionSummary;
+      removedIds.delete(s.id); // it exists again
       const listed = state.list.ids.has(s.id) || admits(s);
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
       let list = state.list;
@@ -457,7 +458,10 @@ async function fetchList(after: string | undefined, limit: number): Promise<void
   }
   if (seq !== listSeq) return;
   const sessions = { ...state.sessions };
-  for (const s of res.sessions) sessions[s.id] = s;
+  for (const s of res.sessions) {
+    sessions[s.id] = s;
+    removedIds.delete(s.id);
+  }
   const ids = after === undefined ? new Set<string>() : new Set(state.list.ids);
   for (const s of res.sessions) ids.add(s.id);
   // Counted from the ids, so a row that moved between pages (pinned, say) isn't counted twice.
