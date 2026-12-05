@@ -313,6 +313,11 @@ export class SessionManager extends EventEmitter {
   private historySummary(h: HistoryEntry, owners?: Map<string, Session[]>): SessionSummary {
     // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
     const parentNative = h.parentId?.replace(/^h:[^:]+:/, "");
+    if (parentNative && !owners) {
+      // Outside a listing pass: store identities may have changed since the last one.
+      this.storeMemo.clear();
+      storeKeys.clear();
+    }
     const somnioTwin = parentNative ? (owners ?? this.ownersByNative()).get(parentNative)?.find((s) => s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId)) : undefined;
     return {
       id: h.id,
