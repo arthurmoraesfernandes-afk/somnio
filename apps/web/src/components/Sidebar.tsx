@@ -1,8 +1,9 @@
-import { Archive, ChevronRight, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionOrigin, SessionSummary } from "@somnio/protocol";
 
+import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, openSession, setView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Moon, OriginIcon, StatusDot, relTime } from "./ui";
@@ -35,6 +36,7 @@ export function Sidebar() {
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const settings = useStore((s) => s.settings);
+  const update = useUpdateReady();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [originFilter, setOriginFilter] = useState<Set<SessionOrigin>>(new Set());
@@ -122,6 +124,7 @@ export function Sidebar() {
       <div className="sb-bottom">
         <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
         <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
+        {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
         <IconButton icon={Archive} label="Archived" active={showArchived} onClick={() => setShowArchived((v) => !v)} />
         <IconButton

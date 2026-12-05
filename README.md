@@ -19,11 +19,46 @@ npm run desktop          # build everything and open the Electron app
 # or
 npm run build && npm start   # serve the UI at http://127.0.0.1:4317 in your browser
 npm run dev              # hot-reload server + UI at http://localhost:5317
-npm run package          # installers into apps/desktop/release (nsis / dmg / AppImage)
+npm run package          # installers for this OS into apps/desktop/release
 ```
 
 Somnio drives the CLIs you already have installed and signed in to. Data (settings, agent profiles,
 Somnio sessions) lives in `~/.somnio` (override with `SOMNIO_HOME`).
+
+## Releases and updates
+
+Releases are cut by hand, one OS at a time, from the tag of a reviewed commit on `main`, with a
+GitHub token (`GH_TOKEN`, or a signed-in `gh`):
+
+```bash
+git tag v<version> && git push origin v<version>   # after bumping apps/desktop/package.json
+git checkout v<version> && npm ci
+npm run release               # on Windows, macOS and Linux in turn: build, verify, upload to the draft
+npm run release -- --finalize # check every OS's installers and manifests, then publish
+```
+
+Builds never publish on their own: each run builds that OS's installers (Windows
+`Somnio-Setup-<version>.exe`, macOS dmg/zip for Apple silicon and Intel, Linux AppImage/deb),
+checks them with `verify-package.mjs`, and only then uploads them to a draft pinned to the tag's
+commit. `--finalize --allow-missing=mac` publishes without an OS (it then gets no update). The
+`release` workflow does the same on a tag, but is disabled to save Actions minutes.
+
+Installed apps check that release feed in the background, download a newer build and install it on
+quit; a restart icon appears in the sidebar once it is ready. The repository is private, so the app
+authenticates with `SOMNIO_UPDATE_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, else the GitHub CLI's
+`gh auth token`; with none it reads the feed anonymously, which works once releases are public.
+`SOMNIO_DISABLE_AUTO_UPDATE=1` turns updates off. Windows and the Linux AppImage update themselves;
+the .deb is left to the package manager, and macOS updates only once builds carry a Developer ID.
+
+Signing is off until these are set, as environment variables for `npm run release` or as secrets
+in the workflow's `release` environment (restricted to `v*` tags), and then needs no other change: `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD` (Windows .pfx, path or base64; a signed build
+also makes the updater check the publisher), `MAC_CSC_LINK` + `MAC_CSC_KEY_PASSWORD` (Developer ID
+.p12; locally `CSC_LINK` + `CSC_KEY_PASSWORD`), and for notarization `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`.
+Unsigned macOS builds are signed ad hoc, so Gatekeeper asks before the first launch.
+
+Before re-enabling the workflow for publishing, protect it in the repository settings: a tag ruleset
+on `v*` that lets only the owner create, update or delete release tags, and the `release`
+environment restricted to `v*` tags before any signing secret is added to it.
 
 ## How it talks to each agent
 

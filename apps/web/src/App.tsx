@@ -6,9 +6,9 @@ import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
+import { desktop } from "./desktop";
 import { setView, toggleSidebar, useStore } from "./store";
 
-const desktop = (window as unknown as { somnioDesktop?: { platform: string } }).somnioDesktop;
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
 
 export function App() {

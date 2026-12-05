@@ -3,19 +3,25 @@
   "productName": "Somnio",
   "version": "0.1.0",
   "private": true,
-  "description": "Somnio desktop shell",
+  "description": "One desktop app for every coding agent CLI",
   "license": "MIT",
   "author": "Somnio contributors",
+  "homepage": "https://github.com/arthurmoraesfernandes-afk/somnio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arthurmoraesfernandes-afk/somnio.git"
+  },
   "type": "module",
   "main": "dist/main.mjs",
   "scripts": {
     "build": "node build.mjs",
     "start": "electron .",
-    "package": "electron-builder --config electron-builder.json",
-    "package:dir": "electron-builder --config electron-builder.json --dir"
+    "package": "node -e \"require('fs').rmSync('release',{recursive:true,force:true})\" && node scripts/stage-sdk-binaries.mjs && electron-builder --config electron-builder.json && node scripts/verify-package.mjs",
+    "package:dir": "node -e \"require('fs').rmSync('release',{recursive:true,force:true})\" && node scripts/stage-sdk-binaries.mjs && electron-builder --config electron-builder.json --dir"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.337"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@somnio/server": "0.1.0",
