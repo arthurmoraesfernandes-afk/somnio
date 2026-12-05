@@ -419,7 +419,7 @@ export class SessionManager extends EventEmitter {
       const summary = this.historySummary(h, owners);
       shown.set(id, summary.parentId);
       const old = before.get(id);
-      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
+      if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || old.model !== h.model || old.cwd !== h.cwd || old.origin !== h.origin || old.kind !== h.kind || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
     }
     // Whatever clients were shown and no longer should be goes, unless a managed record owns that very id.
     for (const id of this.published.keys()) {

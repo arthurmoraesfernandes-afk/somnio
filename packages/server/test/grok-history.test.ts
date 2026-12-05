@@ -15,7 +15,8 @@ describe("Grok Build history", () => {
     try {
       const pdir = path.join(root, encodeURIComponent("/work/app"));
       const top = path.join(pdir, "s1");
-      const child = path.join(pdir, "c1");
+      // The child ran in another folder (its own cwd), so it sits in another bucket.
+      const child = path.join(root, encodeURIComponent("/work/app/pkg"), "c1");
       fs.mkdirSync(path.join(top, "subagents", "c1"), { recursive: true });
       fs.mkdirSync(child, { recursive: true });
       fs.writeFileSync(path.join(top, "summary.json"), JSON.stringify({ info: { id: "s1", cwd: "/work/app" }, generated_title: "Fix login", created_at: "2026-12-05T10:00:00Z", current_model_id: "grok-4.6" }));
@@ -29,6 +30,8 @@ describe("Grok Build history", () => {
           upd({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Execute `npm test`", content: [{ type: "content", content: { type: "text", text: "Run the tests." } }] }, 1002),
           upd({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "failed", content: [{ type: "content", content: { type: "text", text: "1 failed" } }] }, 1003),
           upd({ sessionUpdate: "subagent_spawned", subagent_id: "c1" }, 1004, "_x.ai/session/update"),
+          upd({ sessionUpdate: "tool_call", toolCallId: "t3", title: "spawn_subagent", rawInput: { description: "Find callers" }, _meta: { "x.ai/tool": { name: "spawn_subagent", kind: "task" } } }, 1004),
+          upd({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", rawOutput: { type: "SubagentCompleted", output: "Two callers.", subagent_id: "c1" } }, 1004),
           upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found " } }, 1005),
           upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "it." } }, 1005),
           // A tool that never finished, and malformed lines.
@@ -48,11 +51,12 @@ describe("Grok Build history", () => {
       expect(entries.find((e) => e.id === "h:grok:c1")).toMatchObject({ kind: "subagent", parentId: "h:grok:s1", title: "Find callers" });
 
       const items = await grokHistory.load(s);
-      expect(items.map((i) => i.type)).toEqual(["user", "thinking", "tool", "assistant", "tool"]);
+      expect(items.map((i) => i.type)).toEqual(["user", "thinking", "tool", "tool", "assistant", "tool"]);
+      expect(items[3]).toMatchObject({ id: "t3", kind: "agent", childSessionId: "h:grok:c1", output: "Two callers." });
       expect(items[0]).toMatchObject({ text: "Fix the login bug" });
       expect(items[2]).toMatchObject({ id: "t1", name: "run_terminal_command", title: "Execute `npm test`", status: "error", output: "1 failed" });
-      expect(items[3]).toMatchObject({ text: "Found it." });
-      expect(items[4]).toMatchObject({ id: "t2", status: "error" });
+      expect(items[4]).toMatchObject({ text: "Found it." });
+      expect(items[5]).toMatchObject({ id: "t2", status: "error" });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -64,5 +68,15 @@ describe("Grok Build history", () => {
       upd({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "b" }, _meta: { promptIndex: 1 } }),
     ]);
     expect(items.map((i: any) => i.text)).toEqual(["a", "b"]);
+    // Untagged agent chunks either side of a finished turn stay apart; odd fields never break a load.
+    const odd = grokItems([
+      upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "one" } }),
+      upd({ sessionUpdate: "turn_completed" }, 1, "_x.ai/session/update"),
+      upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "two" } }),
+      upd({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "u" }, _meta: { promptIndex: { toString: 4 } } }),
+      upd({ sessionUpdate: "tool_call", toolCallId: "x", title: "run_terminal_command", rawInput: { command: { toString: null } }, _meta: { "x.ai/tool": { name: "run_terminal_command" } } }),
+      upd({ sessionUpdate: "tool_call_update", toolCallId: "x", status: "constructor" }),
+    ]);
+    expect(odd.map((i: any) => i.text ?? i.status)).toEqual(["one", "two", "u", "error"]);
   });
 });

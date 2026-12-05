@@ -61,32 +61,33 @@ function outputText(v: unknown): string {
 export const grokHistory: HistoryReader = {
   async files(root) {
     const out: HistoryFile[] = [];
+    const sessions: string[] = [];
     for (const proj of await listDir(root)) {
       if (!proj.isDirectory()) continue;
-      const pdir = path.join(root, proj.name);
-      const sessions = (await listDir(pdir)).filter((d) => d.isDirectory());
-      // A subagent's own session names no parent; the parent's subagents/ folder does.
-      const parents = new Map<string, string>();
-      for (const s of sessions) for (const c of await listDir(path.join(pdir, s.name, "subagents"))) if (c.isDirectory()) parents.set(c.name, s.name);
-      for (const s of sessions) {
-        const sdir = path.join(pdir, s.name);
-        const parent = parents.get(s.name);
-        out.push({
-          path: path.join(sdir, "updates.jsonl"),
-          parentNative: parent,
-          sidecars: [path.join(sdir, "summary.json"), ...(parent ? [path.join(pdir, parent, "subagents", s.name, "meta.json")] : [])],
-        });
-      }
+      for (const s of await listDir(path.join(root, proj.name))) if (s.isDirectory()) sessions.push(path.join(root, proj.name, s.name));
+    }
+    // A subagent's own session names no parent; the parent's subagents/ folder does. A child may
+    // run in another folder (its own cwd or a worktree), so the index spans the whole root.
+    const parents = new Map<string, string>();
+    for (const sdir of sessions) for (const c of await listDir(path.join(sdir, "subagents"))) if (c.isDirectory()) parents.set(c.name, sdir);
+    for (const sdir of sessions) {
+      const parent = parents.get(path.basename(sdir));
+      out.push({
+        path: path.join(sdir, "updates.jsonl"),
+        parentNative: parent ? path.basename(parent) : undefined,
+        sidecars: [path.join(sdir, "summary.json"), ...(parent ? [path.join(parent, "subagents", path.basename(sdir), "meta.json")] : [])],
+      });
     }
     return out;
   },
 
-  async summarize({ path: file, parentNative }, agentId): Promise<HistoryEntry | null> {
+  async summarize({ path: file, parentNative, sidecars }, agentId): Promise<HistoryEntry | null> {
     const stat = await fsp.stat(file);
     const sdir = path.dirname(file);
     const summary = (await readSmallJson(path.join(sdir, "summary.json"))) ?? {};
     const native = str(summary.info?.id) ?? path.basename(sdir);
-    const meta = parentNative ? await readSmallJson(path.join(path.dirname(sdir), parentNative, "subagents", path.basename(sdir), "meta.json")) : null;
+    const metaPath = sidecars?.find((p) => path.basename(p) === "meta.json");
+    const meta = parentNative && metaPath ? await readSmallJson(metaPath) : null;
     const head = (await readHeadLines(file, HEAD)).map(parseJson).filter(isObj);
     const tail = (await readTailLines(file, stat.size, 32 * 1024)).map(parseJson).filter(isObj);
     const prompt = head.map((r) => updateOf(r)).find((u) => u?.sessionUpdate === "user_message_chunk");
@@ -102,7 +103,7 @@ export const grokHistory: HistoryReader = {
       cwd: str(summary.info?.cwd) ?? str(meta?.child_cwd) ?? "",
       origin: summary.session_kind === "headless" ? "sdk" : "cli",
       originDetail: ["grok", str(summary.session_kind)].filter(Boolean).join(" "),
-      kind: sub && parent ? "subagent" : "top",
+      kind: sub ? "subagent" : "top",
       parentId: sub && parent ? `h:${agentId}:${parent}` : undefined,
       createdAt: time(summary.created_at) ?? stat.birthtimeMs,
       updatedAt: lastTime(tail) ?? (stat.size <= HEAD ? lastTime(head) : undefined) ?? time(summary.last_active_at) ?? time(summary.updated_at) ?? stat.mtimeMs,
@@ -114,27 +115,43 @@ export const grokHistory: HistoryReader = {
   async load(entry) {
     const records: any[] = [];
     for await (const r of readJsonl(entry.path)) if (isObj(r)) records.push(r);
-    return grokItems(records);
+    return grokItems(records, entry.agentId);
   },
 };
 
-const STATUS: Record<string, "pending" | "running" | "done" | "error"> = { pending: "pending", in_progress: "running", completed: "done", failed: "error" };
+const STATUS = new Map<string, "pending" | "running" | "done" | "error">([
+  ["pending", "pending"],
+  ["in_progress", "running"],
+  ["completed", "done"],
+  ["failed", "error"],
+]);
+
+function describe(name: string, input: unknown): { title: string; kind: string } {
+  try {
+    return describeTool(name, input);
+  } catch {
+    return { title: name, kind: "other" };
+  }
+}
 
 /** Transcript items from Grok's updates.jsonl: message chunks join into one item per run of the same kind. */
-export function grokItems(records: any[]): TranscriptItem[] {
+export function grokItems(records: any[], agentId = "grok"): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const tools = new Map<string, number>();
   let run: { kind: "user" | "assistant" | "thinking"; key: string; idx: number } | undefined;
   records.forEach((r, line) => {
     const u = updateOf(r);
     if (!u) return;
+    // A finished turn ends the current message, even when the next chunk carries no id.
+    if (u.sessionUpdate === "turn_completed") run = undefined;
     const at = stampOf(r);
     const kind = u.sessionUpdate === "user_message_chunk" ? "user" : u.sessionUpdate === "agent_message_chunk" ? "assistant" : u.sessionUpdate === "agent_thought_chunk" ? "thinking" : undefined;
     if (kind) {
       const text = textOf(u.content);
       if (!text) return;
       // User chunks of one prompt share a promptIndex; agent chunks may carry a messageId.
-      const key = kind === "user" ? `p:${u._meta?.promptIndex ?? ""}` : `m:${str(u.messageId) ?? ""}`;
+      const index = u._meta?.promptIndex;
+      const key = kind === "user" ? `p:${typeof index === "number" || typeof index === "string" ? index : ""}` : `m:${str(u.messageId) ?? ""}`;
       const prev = run && run.kind === kind && run.key === key ? items[run.idx] : undefined;
       if (prev && (prev.type === "user" || prev.type === "assistant" || prev.type === "thinking")) {
         prev.text += text;
@@ -159,18 +176,21 @@ export function grokItems(records: any[]): TranscriptItem[] {
     const raw = isObj(u.rawOutput) ? (str(u.rawOutput.output_for_prompt) ?? str(u.rawOutput.Content?.content) ?? outputText(u.rawOutput)) : undefined;
     // The first update's content is often the call's own description; a completed update's is the output.
     const finished = u.status === "completed" || u.status === "failed";
-    const described = describeTool(name, input ?? {});
+    const described = describe(name, input ?? {});
+    // A finished subagent call names the child session, which is a history session of its own.
+    const child = isObj(u.rawOutput) ? str(u.rawOutput.subagent_id) : undefined;
     const item: Extract<TranscriptItem, { type: "tool" }> = {
       type: "tool",
       id,
       name,
       title: (u.sessionUpdate === "tool_call_update" ? str(u.title) : undefined) ?? prev?.title ?? described.title,
-      kind: str(toolMeta.kind) ?? prev?.kind ?? described.kind,
+      kind: child || prev?.childSessionId ? "agent" : (str(toolMeta.kind) ?? prev?.kind ?? described.kind),
       input,
       output: finished ? text || raw || prev?.output : prev?.output,
-      status: typeof u.status === "string" ? STATUS[u.status] ?? "running" : prev?.status ?? "running",
+      status: typeof u.status === "string" ? STATUS.get(u.status) ?? "running" : prev?.status ?? "running",
       locations: Array.isArray(u.locations) ? u.locations.map((l: any) => str(l?.path)).filter((p): p is string => !!p) : prev?.locations,
       diff: diffs.length ? diffs : prev?.diff,
+      childSessionId: child ? `h:${agentId}:${child}` : prev?.childSessionId,
       at: prev?.at ?? at,
     };
     if (idx === undefined) {
