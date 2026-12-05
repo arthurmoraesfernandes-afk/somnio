@@ -53,7 +53,7 @@ export interface AgentProfile {
   builtin?: boolean;
 }
 
-export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "none";
+export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "none";
 
 export interface AgentProbe {
   agentId: string;

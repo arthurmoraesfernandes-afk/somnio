@@ -18,7 +18,7 @@ export const BUILTIN_AGENTS: AgentProfile[] = [
   { id: "openrouter", glyph: "Or", name: "OpenRouter", driver: "acp", command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"] }) }, enabled: true, color: "#6467f2", defaultModel: "openrouter/openrouter/auto", modelsUrl: "https://openrouter.ai/api/v1/models", modelPrefix: "openrouter/", builtin: true },
   { id: "grok", glyph: "Gk", name: "Grok Build", driver: "acp", command: "grok", args: ["agent", "stdio"], env: {}, enabled: true, color: "#8b5cf6", builtin: true },
   { id: "copilot", glyph: "Co", name: "GitHub Copilot", driver: "acp", command: "copilot", args: ["--acp"], env: {}, enabled: true, color: "#6e7681", builtin: true },
-  { id: "qwen", glyph: "Qw", name: "Qwen Code", driver: "acp", command: "qwen", args: ["--acp"], env: {}, enabled: true, color: "#615ced", builtin: true },
+  { id: "qwen", glyph: "Qw", name: "Qwen Code", driver: "acp", command: "qwen", args: ["--acp"], env: {}, enabled: true, color: "#615ced", historyFormat: "qwen", builtin: true },
   { id: "cursor", glyph: "Cu", name: "Cursor Agent", driver: "acp", command: "cursor-agent", args: ["acp"], env: {}, enabled: true, color: "#9ca3af", builtin: true },
   { id: "kimi", glyph: "Km", name: "Kimi Code", driver: "acp", command: "kimi", args: ["acp"], env: {}, enabled: true, color: "#1783ff", builtin: true },
   { id: "kiro", glyph: "Ki", name: "Kiro CLI", driver: "acp", command: "kiro-cli", args: ["acp"], env: {}, enabled: true, color: "#7c3aed", builtin: true },
@@ -43,7 +43,7 @@ export function defaultDataDir(): string {
 }
 
 /** Default on-disk history roots, honouring each CLI's own override variable. */
-export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode", env: Record<string, string | undefined>): string {
+export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" | "qwen", env: Record<string, string | undefined>): string {
   const home = os.homedir();
   switch (format) {
     case "claude":
@@ -52,6 +52,11 @@ export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode", 
       return path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions");
     case "gemini":
       return path.join(env.GEMINI_CLI_HOME ? path.join(env.GEMINI_CLI_HOME, ".gemini") : path.join(home, ".gemini"), "tmp");
+    case "qwen": {
+      // Qwen Code's runtime folder: QWEN_RUNTIME_DIR, else QWEN_HOME, else ~/.qwen.
+      const base = env.QWEN_RUNTIME_DIR || env.QWEN_HOME || path.join(home, ".qwen");
+      return path.join(base.replace(/^~(?=$|[\\/])/, home), "projects");
+    }
     case "opencode":
       // OpenCode follows XDG on every OS (Windows included): ~/.local/share/opencode.
     {
