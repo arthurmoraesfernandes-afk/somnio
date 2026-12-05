@@ -627,7 +627,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
     for (let n = 0; n < 200; n++) {
       const res = await rpc.call("sessions.page", { parentId: id, limit: 500, after });
       found.push(...res.sessions);
-      if (!res.next) break;
+      if (!res.next || !state.sessions[id]) break;
       after = res.next;
     }
     if (!state.sessions[id]) return true; // the parent itself is gone
