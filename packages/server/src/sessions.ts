@@ -29,12 +29,13 @@ import { claudeHistory } from "./history/claude.js";
 import { codexHistory } from "./history/codex.js";
 import { scanHistory, type CachedSummary, type HistoryEntry, type HistoryReader } from "./history/common.js";
 import { geminiHistory } from "./history/gemini.js";
+import { opencodeHistory } from "./history/opencode.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { firstLine } from "./toolinfo.js";
 
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
-const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory };
+const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory };
 
 interface Pending {
   /** Session showing the card (a subagent's own session, or the owner). */
@@ -194,7 +195,9 @@ export class SessionManager extends EventEmitter {
 
   private nativeTaken(): Set<string> {
     const taken = new Set<string>();
-    for (const s of this.sessions.values()) if (!s.ephemeral && s.summary.nativeId) taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
+    // By native id alone as well: profiles that share one store (OpenCode and OpenRouter both run
+    // opencode) see each other's sessions, and one Somnio owns is not listed again under the other.
+    for (const s of this.sessions.values()) if (!s.ephemeral && s.summary.nativeId) taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`).add(`*:${s.summary.nativeId}:${s.summary.kind}`);
     return taken;
   }
 
@@ -202,7 +205,7 @@ export class SessionManager extends EventEmitter {
   private listable(h: HistoryEntry, taken: Set<string>): boolean {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
-    if (h.kind === "top" && taken.has(`${h.agentId}:${h.nativeId}:top`)) return false;
+    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || taken.has(`*:${h.nativeId}:top`))) return false;
     return !this.hiddenEntry(h);
   }
 

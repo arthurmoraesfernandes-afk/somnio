@@ -35,6 +35,8 @@ export interface HistoryReader {
   files(root: string): Promise<HistoryFile[]>;
   /** Read just enough of one file to describe it. */
   summarize(file: HistoryFile, agentId: string): Promise<HistoryEntry | null>;
+  /** For a file holding many sessions (a database): describe all of them. Takes precedence over summarize. */
+  summarizeAll?(file: HistoryFile, agentId: string): Promise<HistoryEntry[]>;
   load(entry: HistoryEntry): Promise<TranscriptItem[]>;
 }
 
@@ -42,6 +44,8 @@ export interface CachedSummary {
   mtimeMs: number;
   size: number;
   entry: HistoryEntry | null;
+  /** Every session of a multi-session file. */
+  entries?: HistoryEntry[];
 }
 
 /** Run `fn` over `items` with at most `limit` in flight (avoids EMFILE on huge histories). */
@@ -62,26 +66,43 @@ export async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Pro
 export async function scanHistory(reader: HistoryReader, root: string, agentId: string, cache: Map<string, CachedSummary> = new Map(), limit = 48, seen?: Set<string>): Promise<HistoryEntry[]> {
   const files = await reader.files(root);
   for (const f of files) seen?.add(f.path);
-  const results = await pool(files, limit, async (f): Promise<HistoryEntry | null> => {
+  const results = await pool(files, limit, async (f): Promise<HistoryEntry[]> => {
     let st: fs.Stats;
     try {
       st = await fsp.stat(f.path);
     } catch {
-      return null;
+      return [];
     }
+    let mtimeMs = st.mtimeMs;
+    let size = st.size;
+    if (reader.summarizeAll) {
+      // A database in WAL mode changes its -wal file first; both count toward the revision.
+      const wal = await fsp.stat(`${f.path}-wal`).catch(() => null);
+      if (wal) {
+        mtimeMs = Math.max(mtimeMs, wal.mtimeMs);
+        size += wal.size;
+      }
+    }
+    const rev = `${mtimeMs}:${size}`;
+    const withRev = (e: HistoryEntry): HistoryEntry => ({ ...e, rev: e.rev ?? rev });
     const hit = cache.get(f.path);
-    const rev = `${st.mtimeMs}:${st.size}`;
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.entry ? { ...hit.entry, rev } : null;
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.entries ? hit.entries.map(withRev) : hit.entry ? [withRev(hit.entry)] : [];
     let entry: HistoryEntry | null = null;
+    let entries: HistoryEntry[] | undefined;
     try {
-      entry = await reader.summarize(f, agentId);
+      if (reader.summarizeAll) entries = await reader.summarizeAll(f, agentId);
+      else entry = await reader.summarize(f, agentId);
     } catch {
       entry = null;
+      entries = undefined;
     }
-    cache.set(f.path, { mtimeMs: st.mtimeMs, size: st.size, entry });
-    return entry ? { ...entry, rev } : null;
+    // A failed database read (a lock held by the CLI, say) keeps the last good listing, uncached so
+    // the next scan tries again: sessions never vanish because one read lost a race.
+    if (reader.summarizeAll && !entries) return hit?.entries ? hit.entries.map(withRev) : [];
+    cache.set(f.path, { mtimeMs, size, entry, entries });
+    return entries ? entries.map(withRev) : entry ? [withRev(entry)] : [];
   });
-  return results.filter((e): e is HistoryEntry => !!e);
+  return results.flat();
 }
 
 /** Read the first `bytes` of a file as UTF-8 lines (drops a partial last line). */
