@@ -604,6 +604,8 @@ export async function loadChildren(id: string): Promise<void> {
     // changing it reads again until one read stands, pausing two seconds after every ten tries so
     // a busy machine sees a few requests a second at most.
     for (let attempt = 1; ; attempt++) {
+      // A parent removed meanwhile has nothing left to show.
+      if (attempt > 1 && !state.sessions[id]) return;
       childAgain.delete(id);
       const ok = await loadChildrenOnce(id);
       if (ok && !childAgain.has(id)) return;
@@ -628,6 +630,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
       if (!res.next) break;
       after = res.next;
     }
+    if (!state.sessions[id]) return true; // the parent itself is gone
     if (changes !== seen) return false;
     const sessions = { ...state.sessions };
     // A summary an event delivered while the pages loaded is newer than the page's copy.
