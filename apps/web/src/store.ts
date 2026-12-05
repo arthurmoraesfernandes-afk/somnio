@@ -601,8 +601,9 @@ export async function loadChildren(id: string): Promise<void> {
   childLoads.add(id);
   try {
     // Only a read that nothing interrupted (a removal or rescan) is kept. While the sessions keep
-    // changing it reads again, pausing after every ten tries, for a bounded number of tries.
-    for (let attempt = 1; attempt <= 40; attempt++) {
+    // changing it reads again until one read stands, pausing two seconds after every ten tries so
+    // a busy machine sees a few requests a second at most.
+    for (let attempt = 1; ; attempt++) {
       childAgain.delete(id);
       const ok = await loadChildrenOnce(id);
       if (ok && !childAgain.has(id)) return;
