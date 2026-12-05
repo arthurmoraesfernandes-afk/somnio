@@ -4,12 +4,13 @@ import path from "node:path";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
-import { cleanTitle, listDir, parseJson, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
+import { cleanTitle, listDir, parseJson, readHeadLines, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /**
  * Kimi Code keeps each session in <KIMI_CODE_HOME>/sessions/wd_<dir>_<hash>/session_<uuid>/:
  * state.json (cwd, title, archived, timestamps, and an agents map in which subagents name their
- * parentAgentId) and one event log per agent at agents/<agentId>/wire.jsonl.
+ * parentAgentId) and one event log per agent at agents/<agentId>/wire.jsonl. Older sessions keep
+ * state in session-meta/state.json and the main log at the session root.
  */
 
 const STATE_MAX = 256 * 1024;
@@ -19,7 +20,18 @@ const isObj = (v: unknown): v is Record<string, any> => typeof v === "object" &&
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
 
-async function readState(file: string): Promise<Record<string, any> | null> {
+/** Kimi's own order: state.json, then the legacy session-meta/state.json. */
+const statePaths = (sessionDir: string) => [path.join(sessionDir, "state.json"), path.join(sessionDir, "session-meta", "state.json")];
+
+async function readState(sessionDir: string): Promise<Record<string, any> | null> {
+  for (const file of statePaths(sessionDir)) {
+    const state = await readStateFile(file);
+    if (state) return state;
+  }
+  return null;
+}
+
+async function readStateFile(file: string): Promise<Record<string, any> | null> {
   try {
     const fh = await fsp.open(file, "r");
     try {
@@ -41,18 +53,26 @@ const textOf = (input: unknown): string =>
     .map((p: any) => p.text)
     .join("\n");
 
-/** A prompt the user typed (main agent), or the task a subagent was given. */
+/** Input the user gave: a typed prompt, or a slash command they ran (Kimi's undo-anchor rule). */
+function userOrigin(origin: unknown): boolean {
+  if (origin === undefined) return true;
+  if (!isObj(origin)) return false;
+  return origin.kind === "user" || ((origin.kind === "skill_activation" || origin.kind === "plugin_command") && origin.trigger === "user-slash");
+}
+
+/** A prompt or steering message the user gave (main agent), or the task a subagent was given. */
 function promptText(r: any, subagent: boolean): string {
-  if (!isObj(r) || r.type !== "turn.prompt") return "";
-  if (!subagent && r.origin?.kind !== "user") return "";
-  // Subagent tasks open with a generated <git-context .../> block.
-  return textOf(r.input).replace(/^\s*<git-context\b[^>]*\/>\s*/, "");
+  if (!isObj(r) || (r.type !== "turn.prompt" && r.type !== "turn.steer")) return "";
+  if (!subagent && !userOrigin(r.origin)) return "";
+  // Subagent tasks open with a generated git-context block (self-closing, or paired in a repository).
+  return textOf(r.input).replace(/^\s*(?:<git-context\b[^>]*\/>|<git-context\b[^>]*>[\s\S]*?<\/git-context>)\s*/, "");
 }
 
 function layout(file: string) {
-  const agentDir = path.dirname(file);
-  const sessionDir = path.dirname(path.dirname(agentDir));
-  return { agent: path.basename(agentDir), sessionDir, statePath: path.join(sessionDir, "state.json") };
+  const dir = path.dirname(file);
+  // agents/<id>/wire.jsonl, or a legacy session's root wire.jsonl (its main agent).
+  if (path.basename(path.dirname(dir)) === "agents") return { agent: path.basename(dir), sessionDir: path.dirname(path.dirname(dir)) };
+  return { agent: "main", sessionDir: dir };
 }
 
 export const kimiHistory: HistoryReader = {
@@ -63,8 +83,12 @@ export const kimiHistory: HistoryReader = {
       for (const s of await listDir(path.join(root, wd.name))) {
         if (!s.isDirectory() || !s.name.startsWith("session_")) continue;
         const sdir = path.join(root, wd.name, s.name);
-        for (const a of await listDir(path.join(sdir, "agents"))) {
-          if (a.isDirectory()) out.push({ path: path.join(sdir, "agents", a.name, "wire.jsonl"), sidecars: [path.join(sdir, "state.json")] });
+        const sidecars = statePaths(sdir);
+        const agents = (await listDir(path.join(sdir, "agents"))).filter((a) => a.isDirectory());
+        for (const a of agents) out.push({ path: path.join(sdir, "agents", a.name, "wire.jsonl"), sidecars });
+        if (!agents.some((a) => a.name === "main")) {
+          const legacy = (await listDir(sdir)).some((f) => f.isFile() && f.name === "wire.jsonl");
+          if (legacy) out.push({ path: path.join(sdir, "wire.jsonl"), sidecars });
         }
       }
     }
@@ -73,8 +97,8 @@ export const kimiHistory: HistoryReader = {
 
   async summarize({ path: file }, agentId): Promise<HistoryEntry | null> {
     const stat = await fsp.stat(file);
-    const { agent, sessionDir, statePath } = layout(file);
-    const state = (await readState(statePath)) ?? {};
+    const { agent, sessionDir } = layout(file);
+    const state = (await readState(sessionDir)) ?? {};
     if (state.archived === true) return null;
     const session = str(state.id) ?? path.basename(sessionDir);
     const info = isObj(state.agents) && isObj(state.agents[agent]) ? state.agents[agent] : {};
@@ -104,42 +128,108 @@ export const kimiHistory: HistoryReader = {
   },
 
   async load(entry) {
+    const text = await fsp.readFile(entry.path, "utf8");
     const records: any[] = [];
-    for await (const r of readJsonl(entry.path)) if (isObj(r)) records.push(r);
+    for (const line of text.split(/\r?\n/)) {
+      if (!line) continue;
+      // Every record keeps its place: agent.switched edges address records by line.
+      const r = parseJson(line);
+      records.push(isObj(r) ? r : {});
+    }
     return kimiItems(records, layout(entry.path).agent !== "main");
   },
 };
 
-/** Transcript items from one agent's wire.jsonl. context.undo drops the last `count` turns. */
+interface Edge {
+  line: number;
+  branch: string;
+  base: { branch: string; line: number };
+  legacyUndoLine?: number;
+}
+
+/**
+ * The records of the active branch, as Kimi's own reader projects them: each agent.switched edge
+ * opens a branch that continues its base branch up to base.line (inclusive). Lines count from 1.
+ * Returns null when the edges are inconsistent, so the caller can fall back to the whole log.
+ */
+function activeChain(records: any[]): { chain: { r: any; line: number }[]; paired: Set<number> } | null {
+  const edges: Edge[] = [];
+  records.forEach((r, i) => {
+    if (r.type !== "agent.switched" || typeof r.branch !== "string" || !isObj(r.base)) return;
+    if (typeof r.base.branch !== "string" || typeof r.base.line !== "number") return;
+    edges.push({ line: i + 1, branch: r.branch, base: { branch: r.base.branch, line: r.base.line }, legacyUndoLine: typeof r.legacyUndoLine === "number" ? r.legacyUndoLine : undefined });
+  });
+  const paired = new Set(edges.flatMap((e) => (e.legacyUndoLine === undefined ? [] : [e.legacyUndoLine])));
+  const segments = new Map<string, { edge?: Edge; toLine: number }>();
+  let branch = "main";
+  let opening: Edge | undefined;
+  for (const edge of edges) {
+    segments.set(branch, { edge: opening, toLine: edge.line });
+    branch = edge.branch;
+    opening = edge;
+  }
+  segments.set(branch, { edge: opening, toLine: Math.max(records.length, opening ? opening.line : 0) });
+  const lines: number[] = [];
+  const visited = new Set<string>();
+  const walk = (b: string, upto?: number): boolean => {
+    const seg = segments.get(b);
+    if (!seg || visited.has(b)) return false;
+    visited.add(b);
+    if (seg.edge && !walk(seg.edge.base.branch, seg.edge.base.line)) return false;
+    const floor = seg.edge ? seg.edge.line + 1 : 1;
+    const ceil = Math.min(upto ?? seg.toLine, records.length);
+    for (let line = floor; line <= ceil; line++) if (records[line - 1].type !== "agent.switched") lines.push(line);
+    return true;
+  };
+  if (!walk(branch)) return null;
+  return { chain: lines.map((line) => ({ r: records[line - 1], line })), paired };
+}
+
+function outputText(out: unknown): string {
+  if (typeof out === "string") return out;
+  try {
+    return toolOutputText(out);
+  } catch {
+    return "";
+  }
+}
+
+/** Transcript items from one agent's wire.jsonl, following the active branch. */
 export function kimiItems(records: any[], subagent = false): TranscriptItem[] {
+  const projected = activeChain(records) ?? { chain: records.map((r, i) => ({ r, line: i + 1 })), paired: new Set<number>() };
   const items: TranscriptItem[] = [];
-  const turnStarts: number[] = [];
+  // Item index where each undoable turn starts (Kimi's undo anchors, reset at clear and compaction).
+  let anchors: number[] = [];
   const tools = new Map<string, number>();
-  for (const r of records) {
+  for (const { r, line } of projected.chain) {
     const at = num(r.time);
-    if (r.type === "turn.prompt") {
+    if (r.type === "turn.prompt" || r.type === "turn.steer") {
+      const anchor = userOrigin(r.origin) && r.trigger !== "continue";
+      if (anchor) anchors.push(items.length);
       const text = promptText(r, subagent);
-      if (!text) continue;
-      turnStarts.push(items.length);
-      items.push({ type: "user", id: str(r.promptId) ?? `turn:${items.length}`, text, at });
+      if (text) items.push({ type: "user", id: str(r.promptId) ?? str(r.messageId) ?? `turn:${line}`, text, at });
+    } else if (r.type === "context.clear" || r.type === "context.apply_compaction") {
+      anchors = [];
     } else if (r.type === "context.undo") {
-      const count = typeof r.count === "number" && r.count > 0 ? Math.floor(r.count) : 0;
-      if (!count || !turnStarts.length) continue;
-      const cut = turnStarts[Math.max(0, turnStarts.length - count)]!;
-      turnStarts.length = Math.max(0, turnStarts.length - count);
+      // A switch's paired legacy undo is already applied by the branch projection.
+      if (projected.paired.has(line)) continue;
+      const count = r.count;
+      if (!Number.isSafeInteger(count) || count <= 0 || count > anchors.length) continue;
+      const cut = anchors[anchors.length - count]!;
+      anchors = anchors.slice(0, anchors.length - count);
       items.length = cut;
       for (const [id, idx] of tools) if (idx >= cut) tools.delete(id);
     } else if (r.type === "context.append_loop_event" && isObj(r.event)) {
       const e = r.event;
       if (e.type === "content.part" && isObj(e.part)) {
-        const id = str(e.uuid) ?? `part:${items.length}`;
+        const id = str(e.uuid) ?? `part:${line}`;
         if (e.part.type === "think" && str(e.part.think)) items.push({ type: "thinking", id, text: e.part.think, at });
         else if (e.part.type === "text" && str(e.part.text)) items.push({ type: "assistant", id, text: e.part.text, at });
       } else if (e.type === "tool.call") {
         const name = str(e.name) ?? "tool";
         const args = isObj(e.args) ? e.args : {};
         const { title, kind } = describeTool(name, args);
-        const id = str(e.toolCallId) ?? str(e.uuid) ?? `tool:${items.length}`;
+        const id = str(e.toolCallId) ?? str(e.uuid) ?? `tool:${line}`;
         tools.set(id, items.length);
         items.push({ type: "tool", id, name, title, kind, input: args, status: "done", at });
       } else if (e.type === "tool.result") {
@@ -147,8 +237,7 @@ export function kimiItems(records: any[], subagent = false): TranscriptItem[] {
         const tool = idx === undefined ? undefined : (items[idx] as Extract<TranscriptItem, { type: "tool" }>);
         if (!tool) continue;
         const res = isObj(e.result) ? e.result : {};
-        const out = res.output ?? res.error ?? e.result;
-        tool.output = typeof out === "string" ? out : toolOutputText(out);
+        tool.output = outputText(res.output ?? res.error ?? e.result);
         tool.status = res.isError === true ? "error" : "done";
       }
     }

@@ -32,20 +32,26 @@ describe("Kimi Code history", () => {
           // A turn that was undone afterwards: never shown.
           { type: "turn.prompt", input: [{ type: "text", text: "try again" }], origin: { kind: "user" }, promptId: "p2", time: 1700 },
           loop({ type: "content.part", uuid: "t2", part: { type: "text", text: "old answer" } }, 1800),
-          { type: "agent.switched", branch: "b1", turns: 1 },
+          { type: "agent.switched", branch: "b1", base: { branch: "main", line: 9 }, turns: 1, legacyUndoLine: 13 },
           { type: "context.undo", count: 1, time: 1900 },
           { type: "context.undone", turns: 1, time: 1900 },
+          { type: "turn.prompt", input: [{ type: "text", text: "second try" }], origin: { kind: "user" }, promptId: "p3", time: 1950 },
+          { type: "turn.steer", input: [{ type: "text", text: "also check signup" }], origin: { kind: "user" }, messageId: "m1", time: 1960 },
+          // An invalid legacy undo (more turns than exist) is ignored.
+          { type: "context.undo", count: 999, time: 1970 },
           // Malformed but valid JSON.
           loop({ type: "content.part", part: null }, 2000),
           { type: "turn.prompt", input: "nope", origin: { kind: "user" } },
-          loop({ type: "tool.result", toolCallId: "missing", result: { output: "orphan" } }, 2100)
+          loop({ type: "tool.result", toolCallId: "missing", result: { output: "orphan" } }, 2100),
+          { type: "turn.prompt", input: [{ type: "text", text: "/review" }], origin: { kind: "skill_activation", trigger: "user-slash" }, promptId: "p4", time: 2200 },
+          { type: "turn.prompt", input: [{ type: "text", text: "auto" }], origin: { kind: "skill_activation", trigger: "model" }, time: 2300 }
         )
       );
       fs.writeFileSync(
         path.join(sdir, "agents", "agent-0", "wire.jsonl"),
         jsonl(
           { type: "metadata", protocol_version: "1.5", created_at: 1250 },
-          { type: "turn.prompt", input: [{ type: "text", text: '<git-context status="unavailable"/>\n\nFind the callers' }], origin: { kind: "system_trigger" }, time: 1250 },
+          { type: "turn.prompt", input: [{ type: "text", text: '<git-context branch="main">\nM a.ts\n</git-context>\n\nFind the callers' }], origin: { kind: "system_trigger" }, time: 1250 },
           loop({ type: "content.part", uuid: "s1", part: { type: "text", text: "Two callers." } }, 1260)
         )
       );
@@ -59,13 +65,13 @@ describe("Kimi Code history", () => {
       const entries = await scanHistory(kimiHistory, root, "kimi");
       expect(entries.map((e) => e.id).sort()).toEqual(["h:kimi:session_s1", "h:kimi:session_s1:agent-0", "h:kimi:session_s1:agent-1"]);
       const top = entries.find((e) => e.kind === "top")!;
-      expect(top).toMatchObject({ title: "Fix login", cwd: "/work/app", origin: "cli", model: "kimi-k2.6", createdAt: 1000, updatedAt: 2100 });
+      expect(top).toMatchObject({ title: "Fix login", cwd: "/work/app", origin: "cli", model: "kimi-k2.6", createdAt: 1000, updatedAt: 2300 });
       const sub = entries.find((e) => e.id.endsWith(":agent-0"))!;
       expect(sub).toMatchObject({ kind: "subagent", parentId: "h:kimi:session_s1", title: "Find the callers" });
       expect(entries.find((e) => e.id.endsWith(":agent-1"))).toMatchObject({ parentId: "h:kimi:session_s1:agent-0", title: "Untitled" });
 
       const items = await kimiHistory.load(top);
-      expect(items.map((i) => i.type)).toEqual(["user", "thinking", "tool", "assistant"]);
+      expect(items.map((i) => (i.type === "user" ? i.text : i.type))).toEqual(["Fix the login bug", "thinking", "tool", "assistant", "second try", "also check signup", "/review"]);
       expect(items[2]).toMatchObject({ id: "c1", name: "Bash", status: "error", output: "1 failed" });
       expect(await kimiHistory.load(sub)).toMatchObject([{ type: "user", text: "Find the callers" }, { type: "assistant", text: "Two callers." }]);
     } finally {
@@ -73,7 +79,36 @@ describe("Kimi Code history", () => {
     }
   });
 
-  it("ignores prompts that the harness injected into the main agent", () => {
+  it("ignores injected prompts, applies valid legacy undos, and survives odd tool output", () => {
     expect(kimiItems([{ type: "turn.prompt", input: [{ type: "text", text: "auto" }], origin: { kind: "system_trigger" } }])).toEqual([]);
+    const prompt = (text: string) => ({ type: "turn.prompt", input: [{ type: "text", text }], origin: { kind: "user" } });
+    expect(kimiItems([prompt("a"), prompt("b"), { type: "context.undo", count: 1 }]).map((i: any) => i.text)).toEqual(["a"]);
+    expect(kimiItems([prompt("a"), { type: "context.clear" }, prompt("b"), { type: "context.undo", count: 2 }]).map((i: any) => i.text)).toEqual(["a", "b"]);
+    let deep: any = { text: "x" };
+    for (let i = 0; i < 20_000; i++) deep = { type: "content", content: deep };
+    const items = kimiItems([
+      { type: "context.append_loop_event", event: { type: "tool.call", toolCallId: "t", name: "Read", args: {} } },
+      { type: "context.append_loop_event", event: { type: "tool.result", toolCallId: "t", result: { output: [deep] } } },
+      { type: "context.append_loop_event", event: { type: "content.part", uuid: "z", part: { type: "text", text: "after" } } },
+    ]);
+    expect(items.map((i) => i.type)).toEqual(["tool", "assistant"]);
+  });
+
+  it("reads legacy sessions with session-meta state and a root wire log", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-km-"));
+    try {
+      const sdir = path.join(root, "wd_x_0123456789ab", "session_old");
+      fs.mkdirSync(path.join(sdir, "session-meta"), { recursive: true });
+      fs.writeFileSync(path.join(sdir, "session-meta", "state.json"), JSON.stringify({ id: "session_old", cwd: "/legacy", title: "Legacy" }));
+      fs.writeFileSync(path.join(sdir, "wire.jsonl"), jsonl({ type: "turn.prompt", input: [{ type: "text", text: "hi" }], origin: { kind: "user" }, time: 5 }));
+      const cache = new Map();
+      const [e] = await scanHistory(kimiHistory, root, "kimi", cache);
+      expect(e).toMatchObject({ id: "h:kimi:session_old", cwd: "/legacy", title: "Legacy", kind: "top" });
+      expect(await kimiHistory.load(e!)).toMatchObject([{ type: "user", text: "hi" }]);
+      fs.writeFileSync(path.join(sdir, "session-meta", "state.json"), JSON.stringify({ id: "session_old", cwd: "/legacy", title: "Legacy", archived: true }));
+      expect(await scanHistory(kimiHistory, root, "kimi", cache)).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
