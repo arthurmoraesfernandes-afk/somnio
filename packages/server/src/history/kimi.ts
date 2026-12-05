@@ -54,6 +54,8 @@ const textOf = (input: unknown): string =>
     .join("\n");
 
 const SKILL_PART = "skill activation";
+/** Hook output Kimi adds to a prompt before recording it. */
+const isHookPart = (p: unknown) => isObj(p) && p.type === "text" && isObj(p.meta) && p.meta.source === "user prompt submit hook";
 const isSkillPart = (p: unknown) => isObj(p) && p.type === "text" && isObj(p.meta) && p.meta.source === SKILL_PART;
 
 /** Drop skill bodies bundled into a typed prompt (Kimi's stripBundledSkillBlocks). */
@@ -95,7 +97,9 @@ function slashText(r: any): string {
   if (!name) return "";
   const args = (str(origin.skillArgs) ?? str(origin.commandArgs) ?? "").trim();
   const command = args ? `/${name} ${args}` : `/${name}`;
-  const parts = Array.isArray(r.input) ? r.input : [];
+  // A plugin command's input is only its expanded body.
+  if (plugin) return command;
+  const parts = (Array.isArray(r.input) ? r.input : []).filter((p: unknown) => !isHookPart(p));
   const caller = textOf(isObj(parts[0]) && parts[0].type === "text" ? parts.slice(1) : parts).trim();
   if (!caller) return command;
   return caller.startsWith("/") ? caller : `${command} ${caller}`;
@@ -109,7 +113,8 @@ function promptText(r: any, subagent: boolean): string {
     return textOf(r.input).replace(/^\s*(?:<git-context\b[^>]*\/>|<git-context\b[^>]*>[\s\S]*?<\/git-context>)\s*/, "");
   }
   if (!userOrigin(r.origin)) return "";
-  return slashText(r) || textOf(withoutBundledSkills(r.input, r.origin));
+  const input = (Array.isArray(r.input) ? r.input : []).filter((p) => !isHookPart(p));
+  return slashText(r) || textOf(withoutBundledSkills(input, r.origin));
 }
 
 function layout(file: string) {

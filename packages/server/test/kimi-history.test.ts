@@ -95,6 +95,10 @@ describe("Kimi Code history", () => {
     const bundled = (input: object[]) => kimiItems([{ type: "turn.prompt", input, origin: { kind: "user", skillActivations: [{ activationId: "a1", skillName: "review" }] } }]).map((i: any) => i.text);
     expect(bundled([{ type: "text", text: "<skill body>", meta: { source: "skill activation", activationId: "a1" } }, { type: "text", text: "check the diff" }])).toEqual(["check the diff"]);
     expect(bundled([{ type: "text", text: "<skill body>" }, { type: "text", text: "check the diff" }])).toEqual(["check the diff"]);
+    // Hook output prepended to the prompt is never shown as the user's words.
+    const hook = { type: "text", text: "hook says hi", meta: { source: "user prompt submit hook" } };
+    expect(bundled([hook, { type: "text", text: "<skill body>" }, { type: "text", text: "check the diff" }])).toEqual(["check the diff"]);
+    expect(kimiItems([{ type: "turn.prompt", input: [hook, { type: "text", text: "<body>" }], origin: { kind: "skill_activation", skillName: "init", skillSource: "builtin", trigger: "user-slash" } }]).map((i: any) => i.text)).toEqual(["/init"]);
     let deep: any = { text: "x" };
     for (let i = 0; i < 20_000; i++) deep = { type: "content", content: deep };
     const items = kimiItems([
