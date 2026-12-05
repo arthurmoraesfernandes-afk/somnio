@@ -55,8 +55,10 @@ export function Sidebar() {
       (showArchived ? s.archived : !s.archived) &&
       (!q || s.title.toLowerCase().includes(q) || s.cwd.toLowerCase().includes(q));
     const keep = new Set(all.filter(match).map((s) => s.id));
-    // Keep parents of matching subagents so the tree stays intact.
-    for (const s of all) if (keep.has(s.id) && s.parentId && sessions[s.parentId]) keep.add(s.parentId);
+    // Keep every ancestor of a matching subagent so the tree stays intact.
+    for (const id of [...keep]) {
+      for (let p = sessions[id]?.parentId; p && sessions[p] && !keep.has(p); p = sessions[p]!.parentId) keep.add(p);
+    }
     return all.filter((s) => keep.has(s.id) && (showSub || s.kind === "top"));
   }, [sessions, query, originFilter, agentFilter, showArchived, settings?.showSubagents]);
 
