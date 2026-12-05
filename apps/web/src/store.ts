@@ -593,7 +593,7 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
 export async function loadChildren(id: string): Promise<void> {
   // A removal or rescan while the pages load could leave an earlier page stale: read them again.
-  // Only a load nothing interrupted is kept; after ten tries the list shown stays as it was.
+  // Only a load nothing interrupted is kept; after ten tries it waits a moment and starts again.
   childLoads.add(id);
   try {
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -603,6 +603,8 @@ export async function loadChildren(id: string): Promise<void> {
   } finally {
     childLoads.delete(id);
   }
+  // Still changing: try again shortly, so a change that interrupted the last try is not lost.
+  setTimeout(() => void loadChildren(id).catch(() => undefined), 2000);
 }
 
 async function loadChildrenOnce(id: string): Promise<boolean> {
