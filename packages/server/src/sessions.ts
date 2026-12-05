@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   EMPTY_OPTIONS,
   isAutomated,
+  listedUnder,
   sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
@@ -284,7 +285,7 @@ export class SessionManager extends EventEmitter {
       // A match keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
       const chain: string[] = [];
       let hidden = false;
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) {
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) {
         if (cur !== s && !q.automated && isAutomated(cur) && !cur.live) hidden = true;
         chain.push(cur.id);
       }
@@ -294,10 +295,11 @@ export class SessionManager extends EventEmitter {
     const roots: SessionSummary[] = [];
     for (const s of all) {
       if (!keep.has(s.id)) continue;
-      if (s.parentId && keep.has(s.parentId)) {
-        const list = children.get(s.parentId) ?? [];
+      const up = listedUnder(s);
+      if (up && keep.has(up)) {
+        const list = children.get(up) ?? [];
         list.push(s);
-        children.set(s.parentId, list);
+        children.set(up, list);
       } else roots.push(s);
     }
     roots.sort(listOrder);

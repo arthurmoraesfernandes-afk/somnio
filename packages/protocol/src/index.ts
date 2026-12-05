@@ -462,6 +462,11 @@ export interface SessionQuery {
   subagents?: boolean;
 }
 
+/** The session a row is listed under: a subagent's parent, or the session a nested session was started from. */
+export function listedUnder(s: Pick<SessionSummary, "parentId" | "nestedUnder">): string | undefined {
+  return s.parentId ?? s.nestedUnder;
+}
+
 /** Headless, SDK and scripted runs: hidden from the list unless asked for. */
 export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
   return s.origin === "sdk";

@@ -51,7 +51,7 @@ export function App() {
     <div className={`app ${sidebarOpen ? "with-sidebar" : ""}`}>
       {sidebarOpen && <Sidebar />}
       <main className="main">
-        {view.kind === "new" && <NewSession />}
+        {view.kind === "new" && <NewSession key={view.under ?? ""} under={view.under} />}
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
         {view.kind === "settings" && <Settings />}
         {view.kind === "harness" && <Harness />}

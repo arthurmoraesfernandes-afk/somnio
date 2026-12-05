@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new" } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -400,8 +400,9 @@ function admits(s: SessionSummary): boolean {
   if (!sessionMatches(s, l.query)) return false;
   // A subagent joins only under a listed parent; otherwise it comes with its parent's page, or (when
   // its parent doesn't match a search) the server is asked for the branch.
-  if (s.parentId) {
-    if (l.ids.has(s.parentId)) return true;
+  const up = listedUnder(s);
+  if (up) {
+    if (l.ids.has(up)) return true;
     if (l.query.query || l.query.origins?.length || l.query.agents?.length) scheduleReload();
     return false;
   }
@@ -410,7 +411,7 @@ function admits(s: SessionSummary): boolean {
   let oldest = Infinity;
   for (const id of l.ids) {
     const r = state.sessions[id];
-    if (r && !r.pinned && !(r.parentId && l.ids.has(r.parentId))) oldest = Math.min(oldest, r.updatedAt);
+    if (r && !r.pinned && !(listedUnder(r) && l.ids.has(listedUnder(r)!))) oldest = Math.min(oldest, r.updatedAt);
   }
   return s.updatedAt >= oldest;
 }
@@ -448,7 +449,7 @@ async function fetchList(after: string | undefined, limit: number): Promise<void
   // Counted from the ids, so a row that moved between pages (pinned, say) isn't counted twice.
   let roots = 0;
   for (const id of ids) {
-    const p = sessions[id]?.parentId;
+    const p = sessions[id] && listedUnder(sessions[id]!);
     if (!p || !ids.has(p)) roots++;
   }
   set({ sessions, list: { query, ids, next: res.next, total: res.total, loading: false, roots, origins: res.origins, agents: res.agents } });
