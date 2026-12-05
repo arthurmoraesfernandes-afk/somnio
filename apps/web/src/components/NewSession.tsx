@@ -10,11 +10,18 @@ import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Moon, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
+/** The profile each probe answered for: an edited profile is probed again. */
+const probeSig: Record<string, string> = {};
 /**
  * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
  * the whole profile, so an edited profile is asked again; an empty or failed answer is not kept.
  */
-const modelCache: Record<string, ChoiceOption[]> = {};
+const modelCache: Record<string, { at: number; list: ChoiceOption[] }> = {};
+const MODEL_TTL = 10 * 60_000;
+const cachedList = (key: string) => {
+  const hit = modelCache[key];
+  return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
+};
 const asking = new Set<string>();
 const modelKey = (a: AgentProfile, cwd: string) => JSON.stringify([a, cwd]);
 
@@ -53,17 +60,19 @@ export function NewSession() {
   useEffect(() => {
     if (!connected) return;
     for (const a of agents) {
-      if (probeCache[a.id]) continue;
+      const sig = JSON.stringify(a);
+      if (probeCache[a.id] && probeSig[a.id] === sig) continue;
       // A failed probe (e.g. a dropped connection) stays uncached, so the next render retries it.
       rpc.call("agents.probe", { id: a.id }).then(
         (p) => {
           probeCache[a.id] = p;
+          probeSig[a.id] = sig;
           setProbes({ ...probeCache });
         },
         () => undefined
       );
     }
-  }, [agents.map((a) => a.id).join(","), connected]);
+  }, [JSON.stringify(agents), connected]);
 
   const installed = (id: string) => probes[id]?.ok !== false;
   const sorted = [...agents].sort((a, b) => Number(installed(b.id)) - Number(installed(a.id)));
@@ -73,14 +82,14 @@ export function NewSession() {
     if (!connected || !cwd) return;
     for (const a of agents) {
       const key = modelKey(a, cwd);
-      if (modelCache[key] || asking.has(key) || probes[a.id]?.ok !== true) continue;
+      if (cachedList(key) || asking.has(key) || probes[a.id]?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
       rpc
         .call("agents.models", { id: a.id, cwd })
         .then(
           (list) => {
-            if (list.length) modelCache[key] = list;
+            if (list.length) modelCache[key] = { at: Date.now(), list };
           },
           () => undefined
         )
@@ -95,7 +104,7 @@ export function NewSession() {
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];
     const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
-    for (const a of order) for (const m of modelCache[modelKey(a, cwd)] ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    for (const a of order) for (const m of modelCache[modelKey(a, cwd)]?.list ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
     return rows;
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd]);
 

@@ -53,7 +53,7 @@ export class ClaudeMapper {
    * differently from the stream (a streamed thinking block left out of it, or one message per
    * block), so a final block takes the streamed item of its kind that holds the same text.
    */
-  private streamed = new Map<string, { assistant: string[]; thinking: string[]; claimed: Set<string> }>();
+  private streamed = new Map<string, { assistant: string[]; thinking: string[]; claimed: Set<string>; extra: Map<string, string> }>();
 
   constructor(private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">) {}
 
@@ -123,7 +123,7 @@ export class ClaudeMapper {
     if (!kind) return;
     let seen = this.streamed.get(mid);
     if (!seen) {
-      this.streamed.set(mid, (seen = { assistant: [], thinking: [], claimed: new Set() }));
+      this.streamed.set(mid, (seen = { assistant: [], thinking: [], claimed: new Set(), extra: new Map() }));
       // Only recent messages can still be finalized.
       if (this.streamed.size > 64) this.streamed.delete(this.streamed.keys().next().value!);
     }
@@ -137,22 +137,25 @@ export class ClaudeMapper {
     const m = msg.message ?? {};
     const content: any[] = Array.isArray(m.content) ? m.content : [];
     const seen = m.id ? this.streamed.get(m.id) : undefined;
-    // Each final block takes one streamed item of its kind: the one already holding its text (a
-    // message sent again lands on the same item), else the first one no block has taken. A block
-    // with nothing left to take gets an id no streamed item uses.
+    // Each final block takes one streamed item of its kind: an untaken one holding its text, else
+    // the first untaken one, else a taken one holding its text (the same block sent again). A block
+    // with nothing left gets its own id, kept per text so a repeat lands on it again.
     const match = (kind: "assistant" | "thinking", text: string, fallback: string): string => {
       if (!seen) return fallback;
       const textOf = (sid: string) => {
         const it = sink.getItem(sid);
         return it && (it.type === "assistant" || it.type === "thinking") ? it.text : undefined;
       };
-      const sid = seen[kind].find((x) => textOf(x) === text) ?? seen[kind].find((x) => !seen.claimed.has(x));
+      const free = seen[kind].filter((x) => !seen.claimed.has(x));
+      const sid = free.find((x) => textOf(x) === text) ?? free[0] ?? seen[kind].find((x) => textOf(x) === text);
       if (sid) {
         seen.claimed.add(sid);
         return sid;
       }
-      const taken = seen.assistant.includes(fallback) || seen.thinking.includes(fallback);
-      return taken ? `${fallback}:final` : fallback;
+      const key = `${kind}\n${text}`;
+      let own = seen.extra.get(key);
+      if (!own) seen.extra.set(key, (own = `${fallback.slice(0, fallback.lastIndexOf(":"))}:final:${seen.extra.size}`));
+      return own;
     };
     content.forEach((block, index) => {
       const id = `${m.id ?? msg.uuid}:${index}`;

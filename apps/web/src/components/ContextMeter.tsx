@@ -66,7 +66,7 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
   // changes nothing until then), so a refresh walks the transcript once per turn, not per chunk.
   const busy = useStore((s) => ["running", "starting", "awaiting"].includes(s.sessions[sessionId]?.status ?? ""));
   const items = useStore((s) => s.transcripts[sessionId]?.items);
-  const settled = busy ? "busy" : `${items?.length ?? 0}:${items?.[items.length - 1]?.id ?? ""}`;
+  const settled = busy ? "busy" : items;
   const [usage, setUsage] = useState<ContextUsage | null>(null);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -86,10 +86,12 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
     };
   }, [sessionId, reported?.used, reported?.max, settled, open]);
 
-  // Totals and rows come from one snapshot; a newer reported total shows until the next one lands.
-  const fresh = usage && (!reported || (usage.used === reported.used && usage.max === reported.max));
-  const used = fresh ? usage.used : reported?.used ?? usage?.used ?? 0;
-  const max = fresh ? usage.max : reported?.max ?? usage?.max;
+  // The ring follows the latest reported total; the breakdown shows its own snapshot's totals, so
+  // its rows always add up to the figures beside them.
+  const used = reported?.used ?? usage?.used ?? 0;
+  const max = reported?.max ?? usage?.max;
+  const snapUsed = usage?.used ?? used;
+  const snapMax = usage ? usage.max : max;
   if (!usage && !reported) return null;
   const fraction = max ? used / max : 0;
   const pct = max ? Math.round(fraction * 100) : undefined;
@@ -106,14 +108,14 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
         <div className="ctx-pop">
           <div className="ctx-head">
             <Donut
-              fraction={fraction}
+              fraction={snapMax ? snapUsed / snapMax : 0}
               size={64}
               stroke={9}
-              segments={max ? inWindow.map((r, i) => ({ value: r.tokens / max, color: colorOf(r, i) })) : undefined}
+              segments={snapMax ? inWindow.map((r, i) => ({ value: r.tokens / snapMax, color: colorOf(r, i) })) : undefined}
             />
             <div className="ctx-total">
-              <span className="ctx-pct">{pct !== undefined ? `${pct}%` : fmtTokens(used)}</span>
-              <span className="ctx-of">{max ? `${fmtTokens(used)} / ${fmtTokens(max)}` : ""}</span>
+              <span className="ctx-pct">{snapMax ? `${Math.round((snapUsed / snapMax) * 100)}%` : fmtTokens(snapUsed)}</span>
+              <span className="ctx-of">{snapMax ? `${fmtTokens(snapUsed)} / ${fmtTokens(snapMax)}` : ""}</span>
               {usage?.estimated && <span className="ctx-est" title="≈">≈</span>}
             </div>
           </div>
@@ -123,7 +125,7 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
                 <span className="ctx-dot" style={{ background: r.kind === "free" ? "transparent" : colorOf(r, i) }} />
                 <span className="ctx-name">{r.name}</span>
                 <span className="ctx-tokens">{fmtTokens(r.tokens)}</span>
-                {max ? <span className="ctx-share">{((r.tokens / max) * 100).toFixed(r.tokens / max < 0.1 ? 1 : 0)}%</span> : null}
+                {snapMax ? <span className="ctx-share">{((r.tokens / snapMax) * 100).toFixed(r.tokens / snapMax < 0.1 ? 1 : 0)}%</span> : null}
               </div>
             ))}
           </div>
