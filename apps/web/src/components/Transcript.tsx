@@ -406,7 +406,7 @@ export function Transcript({
   const stick = useRef(true);
   const inner = useRef<HTMLDivElement>(null);
   // The first row in view and where it sat on screen, so a page added above can keep it in place.
-  const prev = useRef<{ first?: string; node?: Element; top: number }>({ top: 0 });
+  const prev = useRef<{ node?: Element; top: number }>({ top: 0 });
   const remember = () => {
     const el = ref.current;
     const rows = inner.current?.children;
@@ -419,7 +419,7 @@ export function Transcript({
       if (rows[mid]!.getBoundingClientRect().bottom > edge) hi = mid;
       else lo = mid + 1;
     }
-    prev.current = { first: items[0]?.id, node: rows[lo], top: rows[lo]!.getBoundingClientRect().top };
+    prev.current = { node: rows[lo], top: rows[lo]!.getBoundingClientRect().top };
   };
   useEffect(() => {
     stick.current = true;
@@ -427,11 +427,10 @@ export function Transcript({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const first = items[0]?.id;
     const p = prev.current;
     if (stick.current) el.scrollTop = el.scrollHeight;
-    // Older items were added above: move by exactly how far the row in view was pushed down.
-    else if (p.first && first !== p.first && p.node?.isConnected) el.scrollTop += p.node.getBoundingClientRect().top - p.top;
+    // Rows added or resized above (an older page, say): move by exactly how far the row in view shifted.
+    else if (p.node?.isConnected) el.scrollTop += p.node.getBoundingClientRect().top - p.top;
     remember();
     // Too short to scroll, so no scroll event will ever ask for more.
     if (more && el.scrollHeight <= el.clientHeight) onOlder?.(true);

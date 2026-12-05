@@ -922,7 +922,7 @@ export class SessionManager extends EventEmitter {
     this.patch(s, { status: s.driver && s.summary.live ? "idle" : "error" });
   }
 
-  async open(id: string, limit?: number): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; more?: boolean }> {
+  async open(id: string, limit?: number): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; more?: boolean; lead?: number }> {
     const s = await this.load(id);
     // Only a draft that was handed back is offered; one still awaiting dispatch belongs to the startup.
     let draft: Draft | undefined;
@@ -935,7 +935,7 @@ export class SessionManager extends EventEmitter {
     // A prompt still waiting for an answer is always in the first load, however far back it is:
     // it leads the page (paging later skips it by id), so its controls are there to answer.
     const waiting = s.items.slice(0, start).filter((it) => (it.type === "permission" && !it.resolution) || (it.type === "question" && !it.answers));
-    return { summary: s.summary, items: [...waiting, ...s.items.slice(start)], options: s.options, draft, more: true };
+    return { summary: s.summary, items: [...waiting, ...s.items.slice(start)], options: s.options, draft, more: true, lead: waiting.length || undefined };
   }
 
   /** Items older than beforeId, newest last. An unknown anchor (the transcript was re-read) returns nothing. */

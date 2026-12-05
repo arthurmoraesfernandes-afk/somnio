@@ -22,6 +22,8 @@ export interface Transcript {
   loadingOlder?: boolean;
   /** The last older-page fetch failed: not retried automatically, only when the reader scrolls. */
   olderFailed?: boolean;
+  /** Leading items that are waiting prompts from further back; older pages go in after them. */
+  lead?: number;
 }
 
 /** Top-level rows per list page, and transcript items per load. */
@@ -323,12 +325,16 @@ rpc.on((event, data: any) => {
     case "session.summary": {
       const s = data as SessionSummary;
       const listed = state.list.ids.has(s.id) || admits(s);
-      // Rows the list doesn't hold are only cached when something already uses them.
-      if (!listed && !state.sessions[s.id]) break;
       let list = state.list;
-      if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
+      // Facets count every session, listed or not.
       if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
       if (!list.agents.includes(s.agentId)) list = { ...list, agents: [...list.agents, s.agentId] };
+      // Rows the list doesn't hold are only cached when something already uses them.
+      if (!listed && !state.sessions[s.id]) {
+        if (list !== state.list) set({ list });
+        break;
+      }
+      if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
       set({ sessions: { ...state.sessions, [s.id]: s }, list });
       break;
     }
@@ -389,7 +395,7 @@ function admits(s: SessionSummary): boolean {
   // its parent doesn't match a search) the server is asked for the branch.
   if (s.parentId) {
     if (l.ids.has(s.parentId)) return true;
-    if (l.query.query) scheduleReload();
+    if (l.query.query || l.query.origins?.length || l.query.agents?.length) scheduleReload();
     return false;
   }
   // Pinned rows lead the first page, so a newly pinned row always belongs.
@@ -507,7 +513,7 @@ export async function openSession(id: string, force = false): Promise<void> {
   const items = res.items;
   set({
     sessions: { ...state.sessions, [id]: res.summary },
-    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more } },
+    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead } },
     options: { ...state.options, [id]: res.options ?? EMPTY_OPTIONS },
   });
   if (res.draft) restoreDraft(id, res.draft);
@@ -516,11 +522,12 @@ export async function openSession(id: string, force = false): Promise<void> {
 /** Load the next older page of a transcript. auto: asked by layout, not the reader, so a failure isn't retried. */
 export async function loadOlder(id: string, auto = false): Promise<void> {
   const t = state.transcripts[id];
-  if (!t || t.loading || t.loadingOlder || !t.more || !t.items.length || (auto && t.olderFailed)) return;
+  const lead = t?.lead ?? 0;
+  if (!t || t.loading || t.loadingOlder || !t.more || t.items.length <= lead || (auto && t.olderFailed)) return;
   set({ transcripts: { ...state.transcripts, [id]: { ...t, loadingOlder: true } } });
   let res: RpcResult<"sessions.items"> | undefined;
   try {
-    res = await rpc.call("sessions.items", { id, beforeId: t.items[0]!.id, limit: TRANSCRIPT_PAGE });
+    res = await rpc.call("sessions.items", { id, beforeId: t.items[lead]!.id, limit: TRANSCRIPT_PAGE });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e));
   }
@@ -529,10 +536,15 @@ export async function loadOlder(id: string, auto = false): Promise<void> {
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
   // The transcript was re-read and the anchor is gone: load it again, one page deeper.
   if (res.stale) return openOlder(id, cur.items.length + TRANSCRIPT_PAGE);
-  // Anything already held (a live update raced the fetch) is not added twice.
-  const older = res.items.filter((it) => !cur.index.has(it.id));
-  const items = [...older, ...cur.items];
-  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items, index: new Map(items.map((it, i) => [it.id, i])), loadingOlder: false, olderFailed: false, more: res.more } } });
+  // Waiting prompts that led the page move to their real place once their page arrives; anything
+  // else already held (a live update raced the fetch) is not added twice.
+  const curLead = Math.min(cur.lead ?? 0, cur.items.length);
+  const page = new Set(res.items.map((it) => it.id));
+  const leading = cur.items.slice(0, curLead).filter((it) => !page.has(it.id));
+  const rest = cur.items.slice(curLead);
+  const held = new Set(rest.map((it) => it.id));
+  const items = [...leading, ...res.items.filter((it) => !held.has(it.id)), ...rest];
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items, index: new Map(items.map((it, i) => [it.id, i])), loadingOlder: false, olderFailed: false, more: res.more, lead: res.more ? leading.length : 0 } } });
 }
 
 /** Reload a transcript deeper; loadingOlder stays set until it lands, so nothing overlaps it. */
@@ -546,7 +558,7 @@ async function openOlder(id: string, limit: number): Promise<void> {
   const cur = state.transcripts[id];
   if (!cur) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
-  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, loadingOlder: false, olderFailed: false } } });
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, loadingOlder: false, olderFailed: false } } });
 }
 
 export function setView(view: View): void {

@@ -358,7 +358,7 @@ export interface RpcMethods {
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };
-    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean };
+    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean; /** How many leading items are waiting prompts from further back (page older items from the one after them). */ lead?: number };
   };
   /** Items older than beforeId (newest last), at most limit of them. stale: beforeId is no longer in the transcript (it was re-read); open it again. */
   "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean; stale?: boolean } };
