@@ -28,6 +28,8 @@ export interface HistoryFile {
   path: string;
   /** Native id of the parent session, when the file layout says this is a subagent. */
   parentNative?: string;
+  /** Small files beside it (metadata) whose changes also count toward its revision. */
+  sidecars?: string[];
 }
 
 export interface HistoryReader {
@@ -81,6 +83,13 @@ export async function scanHistory(reader: HistoryReader, root: string, agentId: 
       if (wal) {
         mtimeMs = Math.max(mtimeMs, wal.mtimeMs);
         size += wal.size;
+      }
+    }
+    for (const side of f.sidecars ?? []) {
+      const st2 = await fsp.stat(side).catch(() => null);
+      if (st2) {
+        mtimeMs = Math.max(mtimeMs, st2.mtimeMs);
+        size += st2.size;
       }
     }
     const rev = `${mtimeMs}:${size}`;
