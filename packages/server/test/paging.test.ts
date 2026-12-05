@@ -1,0 +1,175 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { sessionMatches } from "@somnio/protocol";
+
+import { scanHistory } from "../src/history/common.js";
+import { codexHistory } from "../src/history/codex.js";
+import { SessionManager } from "../src/sessions.js";
+import { tempStore } from "./helpers.js";
+
+let mgr: SessionManager | undefined;
+afterEach(async () => {
+  await mgr?.shutdown();
+  mgr = undefined;
+});
+
+const iso = (min: number) => new Date(Date.UTC(2026, 10, 1, 10, min)).toISOString();
+
+/** A Claude history dir: n top-level sessions a minute apart, the given entrypoint for each. */
+function history(n: number, entry: (i: number) => string, extra?: (dir: string) => void): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-page-"));
+  const dir = path.join(root, "C--proj");
+  fs.mkdirSync(dir);
+  for (let i = 0; i < n; i++) {
+    const rec = (uuid: string, min: number, role: string) =>
+      JSON.stringify({ type: role, sessionId: `s${i}`, uuid, entrypoint: entry(i), cwd: "C:\\proj", timestamp: iso(min), message: { role, content: role === "user" ? `prompt ${i}` : [{ type: "text", text: "ok" }] } });
+    fs.writeFileSync(path.join(dir, `s${i}.jsonl`), [rec("u", i, "user"), rec("a", i, "assistant")].join("\n") + "\n");
+  }
+  extra?.(dir);
+  return root;
+}
+
+function manager(root: string): SessionManager {
+  const store = tempStore();
+  store.saveSettings({ scanHistory: true });
+  store.saveAgent({ ...store.agent("claude")!, historyDir: root });
+  for (const a of store.agents()) if (a.id !== "claude") store.saveAgent({ ...a, enabled: false });
+  mgr = new SessionManager(store);
+  return mgr;
+}
+
+describe("session list paging", () => {
+  it("pages top-level rows newest first and reports facets", async () => {
+    const m = manager(history(7, () => "claude-desktop"));
+    await m.refreshHistory();
+    const p1 = m.page({ limit: 3 });
+    expect(p1.sessions.map((s) => s.nativeId)).toEqual(["s6", "s5", "s4"]);
+    expect(p1).toMatchObject({ total: 7, origins: ["desktop"], agents: ["claude"] });
+    const p2 = m.page({ after: p1.next, limit: 3 });
+    expect(p2.sessions.map((s) => s.nativeId)).toEqual(["s3", "s2", "s1"]);
+    const p3 = m.page({ after: p2.next, limit: 3 });
+    expect(p3.sessions.map((s) => s.nativeId)).toEqual(["s0"]);
+    expect(p3.next).toBeUndefined();
+  });
+
+  it("continues after the last row seen even when an earlier row leaves the list", async () => {
+    const m = manager(history(6, () => "claude-desktop"));
+    await m.refreshHistory();
+    const p1 = m.page({ limit: 3 });
+    await m.update("h:claude:s5", { archived: true });
+    expect(m.page({ after: p1.next, limit: 3 }).sessions.map((s) => s.nativeId)).toEqual(["s2", "s1", "s0"]);
+    expect(m.page({ after: "not json", limit: 1 }).sessions.map((s) => s.nativeId)).toEqual(["s4"]);
+  });
+
+  it("finds the last message time behind a final record larger than the tail window", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const big = JSON.stringify({ type: "user", sessionId: "big", uuid: "b", entrypoint: "cli", cwd: "/p", timestamp: iso(30), message: { role: "user", content: "x".repeat(200 * 1024) } });
+      const first = JSON.stringify({ type: "user", sessionId: "big", uuid: "a", entrypoint: "cli", cwd: "/p", timestamp: iso(20), message: { role: "user", content: "start" } });
+      const f = path.join(dir, "big.jsonl");
+      fs.writeFileSync(f, first + "\n" + big + "\n");
+      const later = new Date(Date.UTC(2026, 11, 5));
+      fs.utimesSync(f, later, later);
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    expect(m.list().find((s) => s.nativeId === "big")!.updatedAt).toBe(Date.parse(iso(30)));
+  });
+
+  it("hides automated runs unless asked, and keeps interactive CLI sessions", async () => {
+    const m = manager(history(4, (i) => (i % 2 ? "sdk-cli" : "cli")));
+    await m.refreshHistory();
+    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s2", "s0"]);
+    expect(m.page({ automated: true }).total).toBe(4);
+  });
+
+  it("brings subagents with their parent and keeps the parent of a matching subagent", async () => {
+    const m = manager(
+      history(3, () => "claude-desktop", (dir) => {
+        fs.mkdirSync(path.join(dir, "s0", "subagents"), { recursive: true });
+        const r = JSON.stringify({ type: "user", sessionId: "s0", uuid: "x", isSidechain: true, cwd: "C:\\proj", timestamp: iso(1), message: { role: "user", content: "needle task" } });
+        fs.writeFileSync(path.join(dir, "s0", "subagents", "agent-1.jsonl"), r + "\n");
+      }),
+    );
+    await m.refreshHistory();
+    const all = m.page({});
+    expect(all.total).toBe(3);
+    expect(all.sessions.map((s) => s.id)).toContain("h:claude:s0:agent-1");
+    const found = m.page({ query: "needle" });
+    expect(found.sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
+    expect(m.page({ subagents: false }).sessions.some((s) => s.kind === "subagent")).toBe(false);
+  });
+
+  it("takes recency from the last message, not from a later touch of the file", async () => {
+    const root = history(2, () => "claude-desktop");
+    const file = path.join(root, "C--proj", "s0.jsonl");
+    const touched = new Date(Date.UTC(2026, 11, 5, 20, 28));
+    fs.utimesSync(file, touched, touched);
+    const m = manager(root);
+    await m.refreshHistory();
+    const s0 = m.list().find((s) => s.nativeId === "s0")!;
+    expect(s0.updatedAt).toBe(Date.parse(iso(0)));
+    expect(m.page({}).sessions[0]!.nativeId).toBe("s1");
+  });
+
+  it("takes Codex recency from the last record too", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cx-"));
+    const dir = path.join(root, "2026", "11", "01");
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, "rollout-x.jsonl");
+    const meta = { timestamp: iso(0), type: "session_meta", payload: { id: "cx-1", cwd: "/p", originator: "codex_cli_rs", timestamp: iso(0) } };
+    const msg = { timestamp: iso(9), type: "event_msg", payload: { type: "user_message", message: "hello" } };
+    fs.writeFileSync(f, JSON.stringify(meta) + "\n" + JSON.stringify(msg) + "\n");
+    const later = new Date(Date.UTC(2026, 11, 5));
+    fs.utimesSync(f, later, later);
+    const [e] = await scanHistory(codexHistory, root, "codex");
+    expect(e!.updatedAt).toBe(Date.parse(iso(9)));
+  });
+
+  it("does not reveal a hidden automated parent through a matching subagent", async () => {
+    const m = manager(
+      history(2, (i) => (i === 0 ? "sdk-cli" : "claude-desktop"), (dir) => {
+        fs.mkdirSync(path.join(dir, "s0", "subagents"), { recursive: true });
+        const r = JSON.stringify({ type: "user", sessionId: "s0", uuid: "x", isSidechain: true, cwd: "C:\\proj", timestamp: iso(1), message: { role: "user", content: "needle" } });
+        fs.writeFileSync(path.join(dir, "s0", "subagents", "agent-1.jsonl"), r + "\n");
+      }),
+    );
+    await m.refreshHistory();
+    expect(m.page({ query: "needle" }).sessions).toEqual([]);
+    expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
+  });
+
+  it("matches the same way on client and server", () => {
+    const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
+    expect(sessionMatches(base, {})).toBe(false);
+    expect(sessionMatches({ ...base, live: true }, {})).toBe(true);
+    expect(sessionMatches(base, { automated: true, query: "PARSER" })).toBe(true);
+    expect(sessionMatches({ ...base, origin: "cli", archived: true }, {})).toBe(false);
+  });
+});
+
+describe("transcript paging", () => {
+  it("opens with the newest items and pages older ones by anchor", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-tx-"));
+    const dir = path.join(root, "C--proj");
+    fs.mkdirSync(dir);
+    const lines: string[] = [];
+    for (let i = 0; i < 25; i++) lines.push(JSON.stringify({ type: "user", sessionId: "long", uuid: `u${i}`, entrypoint: "cli", cwd: "/p", timestamp: iso(i), message: { role: "user", content: `msg ${i}` } }));
+    fs.writeFileSync(path.join(dir, "long.jsonl"), lines.join("\n") + "\n");
+    const m = manager(root);
+    await m.refreshHistory();
+    const all = (await m.open("h:claude:long")).items;
+    expect(all.length).toBe(25);
+    const first = await m.open("h:claude:long", 10);
+    expect(first.more).toBe(true);
+    expect(first.items).toEqual(all.slice(-10));
+    const older = await m.olderItems("h:claude:long", first.items[0]!.id, 10);
+    expect(older).toEqual({ items: all.slice(5, 15), more: true });
+    const oldest = await m.olderItems("h:claude:long", older.items[0]!.id, 10);
+    expect(oldest).toEqual({ items: all.slice(0, 5), more: false });
+    expect(await m.olderItems("h:claude:long", "missing", 10)).toEqual({ items: [], more: false, stale: true });
+    expect((await m.open("h:claude:long", 100)).more).toBeUndefined();
+  });
+});

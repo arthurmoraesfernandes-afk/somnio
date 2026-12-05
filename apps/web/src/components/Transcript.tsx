@@ -385,15 +385,61 @@ const Item = memo(function Item({ item, sessionId, live, streaming }: { item: Tr
 });
 
 /** `running`: the agent is working now (not waiting on the user); `active`: a turn is open, waiting or not. */
-export function Transcript({ sessionId, items, running, active = running }: { sessionId: string; items: TranscriptItem[]; running: boolean; active?: boolean }) {
+/** `more`: older items exist on the server; `onOlder` fetches them when the reader nears the top. */
+export function Transcript({
+  sessionId,
+  items,
+  running,
+  active = running,
+  more = false,
+  lead = 0,
+  onOlder,
+}: {
+  sessionId: string;
+  items: TranscriptItem[];
+  running: boolean;
+  active?: boolean;
+  more?: boolean;
+  /** Leading rows that are waiting prompts out of order; never used as the scroll anchor. */
+  lead?: number;
+  /** auto: asked because the transcript is too short to scroll, not by the reader. */
+  onOlder?: (auto: boolean) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const inner = useRef<HTMLDivElement>(null);
+  // The first row in view and where it sat on screen, so a page added above can keep it in place.
+  const prev = useRef<{ node?: Element; top: number }>({ top: 0 });
+  const remember = () => {
+    const el = ref.current;
+    const rows = inner.current?.children;
+    if (!el || !rows?.length) return;
+    const edge = el.getBoundingClientRect().top;
+    let lo = Math.min(lead, rows.length - 1);
+    let hi = rows.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid]!.getBoundingClientRect().bottom > edge) hi = mid;
+      else lo = mid + 1;
+    }
+    // Plans move to the tail when updated, so they never anchor; nor does a row below the view.
+    while (lo < rows.length - 1 && rows[lo]!.classList.contains("plan")) lo++;
+    const top = rows[lo]!.getBoundingClientRect().top;
+    prev.current = rows[lo]!.classList.contains("plan") || top > el.getBoundingClientRect().bottom ? { top: 0 } : { node: rows[lo], top };
+  };
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const p = prev.current;
+    if (stick.current) el.scrollTop = el.scrollHeight;
+    // Rows added or resized above (an older page, say): move by exactly how far the row in view shifted.
+    else if (p.node?.isConnected) el.scrollTop += p.node.getBoundingClientRect().top - p.top;
+    remember();
+    // Too short to scroll, so no scroll event will ever ask for more.
+    if (more && el.scrollHeight <= el.clientHeight) onOlder?.(true);
   });
   // Plans render once, pinned where they were last updated.
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
@@ -412,9 +458,11 @@ export function Transcript({ sessionId, items, running, active = running }: { se
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        remember();
+        if (more && el.scrollTop < 600) onOlder?.(false);
       }}
     >
-      <div className="transcript-inner">
+      <div className="transcript-inner" ref={inner}>
         {items.map((it, i) => (it.type === "plan" && i !== lastPlan ? null : <Item key={it.id} item={it} sessionId={sessionId} live={running && i === items.length - 1} streaming={active && i > startIndex} />))}
         {running && (
           <div className="working">

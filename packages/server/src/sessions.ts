@@ -5,6 +5,8 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  isAutomated,
+  sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
   type Draft,
@@ -14,6 +16,9 @@ import {
   type ServerEvent,
   type ServerEvents,
   type SessionOptions,
+  type SessionOrigin,
+  type SessionPage,
+  type SessionQuery,
   type SessionSummary,
   type TranscriptItem,
   type UserResponse,
@@ -155,6 +160,29 @@ function retireSignIn(it: TranscriptItem): TranscriptItem {
   return it.type === "signin" ? { ...it, text: "", state: it.state === "active" ? "cancelled" : it.state } : it;
 }
 
+/** Sidebar order: pinned first, then newest, then id (so the order is total and cursors are exact). */
+function listOrder(a: Pick<SessionSummary, "pinned" | "updatedAt" | "id">, b: Pick<SessionSummary, "pinned" | "updatedAt" | "id">): number {
+  return Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+function encodeCursor(s: SessionSummary): string {
+  return JSON.stringify([s.pinned ? 1 : 0, s.updatedAt, s.id]);
+}
+
+function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "updatedAt" | "id"> | undefined {
+  if (!c) return undefined;
+  try {
+    const [p, t, id] = JSON.parse(c);
+    if (typeof t === "number" && typeof id === "string") return { pinned: !!p, updatedAt: t, id };
+  } catch {
+    /* a malformed cursor starts from the top */
+  }
+  return undefined;
+}
+
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime). */
+const HISTORY_CACHE_VERSION = 2;
+
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
   private history = new Map<string, HistoryEntry>();
@@ -197,7 +225,11 @@ export class SessionManager extends EventEmitter {
     }
   }
 
-  private emitEvent: Emit = (event, data) => this.emit("event", event, data);
+  private listMemo: SessionSummary[] | null = null;
+  private emitEvent: Emit = (event, data) => {
+    if (event === "session.summary" || event === "session.removed") this.listMemo = null;
+    this.emit("event", event, data);
+  };
 
   // -------------------------------------------------------------------------
   // Listing
@@ -210,6 +242,64 @@ export class SessionManager extends EventEmitter {
     const owners = this.ownersByNative();
     for (const h of this.history.values()) if (this.listable(h, taken)) out.push(this.historySummary(h, owners));
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** list(), memoized until a summary changes or history is rescanned (paging and search call it often). */
+  private catalog(): SessionSummary[] {
+    return (this.listMemo ??= this.list());
+  }
+
+  /** One page of the list: matching top-level rows (and ancestors of matching subagents), newest first, with their subagents. */
+  page(q: SessionQuery & { after?: string; limit?: number }): SessionPage {
+    const all = this.catalog();
+    const origins = new Set<SessionOrigin>();
+    const agents = new Set<string>();
+    for (const s of all) {
+      origins.add(s.origin);
+      agents.add(s.agentId);
+    }
+    const byId = new Map(all.map((s) => [s.id, s]));
+    const keep = new Set<string>();
+    const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
+    for (const s of all) {
+      if (!sessionMatches(s, query)) continue;
+      // A match keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
+      const chain: string[] = [];
+      let hidden = false;
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) {
+        if (cur !== s && !q.automated && isAutomated(cur) && !cur.live) hidden = true;
+        chain.push(cur.id);
+      }
+      if (!hidden) for (const id of chain) keep.add(id);
+    }
+    const children = new Map<string, SessionSummary[]>();
+    const roots: SessionSummary[] = [];
+    for (const s of all) {
+      if (!keep.has(s.id)) continue;
+      if (s.parentId && keep.has(s.parentId)) {
+        const list = children.get(s.parentId) ?? [];
+        list.push(s);
+        children.set(s.parentId, list);
+      } else roots.push(s);
+    }
+    roots.sort(listOrder);
+    // Keyset paging: the page starts after the last row the client has, wherever that row is now.
+    let start = 0;
+    const cursor = decodeCursor(q.after);
+    if (cursor) {
+      start = roots.findIndex((r) => listOrder(r, cursor) > 0);
+      if (start < 0) start = roots.length;
+    }
+    const limit = Math.min(500, Math.max(1, Math.floor(q.limit ?? 50)));
+    const slice = roots.slice(start, start + limit);
+    const out: SessionSummary[] = [];
+    const add = (s: SessionSummary, depth: number) => {
+      out.push(s);
+      if (depth < 32) for (const c of children.get(s.id) ?? []) add(c, depth + 1);
+    };
+    for (const r of slice) add(r, 0);
+    const last = slice[slice.length - 1];
+    return { sessions: out, total: roots.length, next: last && start + limit < roots.length ? encodeCursor(last) : undefined, origins: [...origins], agents: [...agents] };
   }
 
   /**
@@ -282,6 +372,7 @@ export class SessionManager extends EventEmitter {
     for (const s of this.sessions.values()) {
       if (s.ephemeral || !s.summary.nativeId) continue;
       taken.add(`${s.summary.agentId}:${s.summary.nativeId}:${s.summary.kind}`);
+      taken.add(`#${s.summary.nativeId}`);
       // By database as well: profiles running the same CLI share its store, and a session Somnio
       // owns is not listed again under the other profile.
       for (const store of this.storesOf(s.summary.agentId)) taken.add(`${store}:${s.summary.nativeId}:${s.summary.kind}`);
@@ -293,7 +384,8 @@ export class SessionManager extends EventEmitter {
   private listable(h: HistoryEntry, taken: Set<string>): boolean {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
-    if (h.kind === "top" && (taken.has(`${h.agentId}:${h.nativeId}:top`) || (!!h.path && taken.has(`${storeKey(h.path)}:${h.nativeId}:top`)))) return false;
+    // The store key (a realpath) is only worth resolving when some managed record has this native id.
+    if (h.kind === "top" && taken.has(`#${h.nativeId}`) && (taken.has(`${h.agentId}:${h.nativeId}:top`) || (!!h.path && taken.has(`${storeKey(h.path)}:${h.nativeId}:top`)))) return false;
     return !this.hiddenEntry(h);
   }
 
@@ -357,8 +449,9 @@ export class SessionManager extends EventEmitter {
     if (this.historyCacheLoaded) return;
     this.historyCacheLoaded = true;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.cachePath, "utf8")) as Record<string, CachedSummary>;
-      for (const [k, v] of Object.entries(raw)) this.historyCache.set(k, v);
+      const raw = JSON.parse(fs.readFileSync(this.cachePath, "utf8")) as { v?: number; files?: Record<string, CachedSummary> };
+      // A cache from another reader version is dropped, so changed summaries are re-read.
+      if (raw.v === HISTORY_CACHE_VERSION && raw.files) for (const [k, v] of Object.entries(raw.files)) this.historyCache.set(k, v);
     } catch {
       /* no cache yet */
     }
@@ -367,7 +460,7 @@ export class SessionManager extends EventEmitter {
   private saveCache(): void {
     try {
       const tmp = `${this.cachePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.historyCache)));
+      fs.writeFileSync(tmp, JSON.stringify({ v: HISTORY_CACHE_VERSION, files: Object.fromEntries(this.historyCache) }));
       fs.renameSync(tmp, this.cachePath);
     } catch (e) {
       console.warn(`[somnio] could not save history cache: ${errorText(e)}`);
@@ -406,6 +499,7 @@ export class SessionManager extends EventEmitter {
       this.saveCache();
     }
     this.history = next;
+    this.listMemo = null;
     const changed: SessionSummary[] = [];
     const removed: string[] = [];
     const taken = this.nativeTaken();
@@ -480,7 +574,12 @@ export class SessionManager extends EventEmitter {
   private upsertItem(s: Session, item: TranscriptItem): void {
     if (!this.current(s)) return;
     const i = s.index.get(item.id);
-    if (i === undefined) {
+    if (i !== undefined && item.type === "plan" && i !== s.items.length - 1) {
+      // A plan lives where it was last updated, so a paged open (which shows the newest items) has it.
+      s.items.splice(i, 1);
+      s.items.push(item);
+      s.index = new Map(s.items.map((it, n) => [it.id, n]));
+    } else if (i === undefined) {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
     } else s.items[i] = item;
@@ -828,7 +927,7 @@ export class SessionManager extends EventEmitter {
     this.patch(s, { status: s.driver && s.summary.live ? "idle" : "error" });
   }
 
-  async open(id: string): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft }> {
+  async open(id: string, limit?: number): Promise<{ summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; more?: boolean; lead?: number }> {
     const s = await this.load(id);
     // Only a draft that was handed back is offered; one still awaiting dispatch belongs to the startup.
     let draft: Draft | undefined;
@@ -836,7 +935,22 @@ export class SessionManager extends EventEmitter {
       const { returned: _r, ...d } = s.draft;
       draft = d;
     }
-    return { summary: s.summary, items: s.items, options: s.options, draft };
+    const start = limit && limit > 0 ? Math.max(0, s.items.length - Math.floor(limit)) : 0;
+    if (!start) return { summary: s.summary, items: s.items, options: s.options, draft };
+    // A prompt still waiting for an answer is always in the first load, however far back it is:
+    // it leads the page (paging later skips it by id), so its controls are there to answer.
+    const waiting = s.items.slice(0, start).filter((it) => (it.type === "permission" && !it.resolution) || (it.type === "question" && !it.answers));
+    return { summary: s.summary, items: [...waiting, ...s.items.slice(start)], options: s.options, draft, more: true, lead: waiting.length || undefined };
+  }
+
+  /** Items older than beforeId, newest last. An unknown anchor (the transcript was re-read) returns nothing. */
+  async olderItems(id: string, beforeId: string, limit = 200): Promise<{ items: TranscriptItem[]; more: boolean; stale?: boolean }> {
+    const s = await this.load(id);
+    const end = s.index.get(beforeId) ?? s.items.findIndex((it) => it.id === beforeId);
+    if (end === undefined || end < 0) return { items: [], more: false, stale: true };
+    if (end === 0) return { items: [], more: false };
+    const start = Math.max(0, end - Math.max(1, Math.floor(limit)));
+    return { items: s.items.slice(start, end), more: start > 0 };
   }
 
   /** The record for an id, reading vendor history when needed. Concurrent loads of one id share a read. */

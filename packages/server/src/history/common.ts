@@ -131,6 +131,28 @@ export async function readHeadLines(file: string, bytes = 128 * 1024): Promise<s
 }
 
 /** Read the last `bytes` of a file as UTF-8 lines (drops a partial first line). */
+/** The newest record timestamp among records (milliseconds). */
+export function lastTimestamp(records: any[]): number | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const t = typeof records[i]?.timestamp === "string" ? Date.parse(records[i].timestamp) : NaN;
+    if (Number.isFinite(t)) return t;
+  }
+  return undefined;
+}
+
+/**
+ * The last record time in a JSONL file, read from its end: 64 KB first, then 1 MB when the final
+ * records are larger than that. Small files are read whole.
+ */
+export async function lastRecordTime(file: string, size: number): Promise<number | undefined> {
+  for (const bytes of [64 * 1024, 1024 * 1024]) {
+    const lines = size <= bytes ? await readHeadLines(file, size + 1) : await readTailLines(file, size, bytes);
+    const t = lastTimestamp(lines.map(parseJson).filter(Boolean));
+    if (t !== undefined || size <= bytes) return t;
+  }
+  return undefined;
+}
+
 export async function readTailLines(file: string, size: number, bytes = 32 * 1024): Promise<string[]> {
   if (size <= bytes) return [];
   const fh = await fsp.open(file, "r");

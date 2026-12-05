@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { EMPTY_OPTIONS } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, openSession, sendMessage, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, loadOlder, openSession, sendMessage, toast, toggleSidebar, useStore } from "../store";
 import { Composer } from "./Composer";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
@@ -106,7 +106,7 @@ export function SessionView({ id }: { id: string }) {
       <Popover anchor={logsRef.current} open={logs !== null} onClose={() => setLogs(null)} placement="bottom" width={560}>
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
-      <Transcript sessionId={id} items={items} running={running && !pending} active={running} />
+      <Transcript sessionId={id} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
       {!isSub && (
         <div className="composer-dock">
           <Composer
