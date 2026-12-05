@@ -98,8 +98,8 @@ export function ModelPicker({
               key={`${r.agentId}\n${r.model.id}`}
               type="button"
               role="option"
-              aria-selected={r.model.id === (value ?? "")}
-              className={`picker-row ${r.model.id === (value ?? "") ? "selected" : ""} ${i === at ? "hi" : ""}`}
+              aria-selected={r.agentId === agentId && r.model.id === (value ?? "")}
+              className={`picker-row ${r.agentId === agentId && r.model.id === (value ?? "") ? "selected" : ""} ${i === at ? "hi" : ""}`}
               onMouseEnter={() => setHi(i)}
               onClick={() => pick(i)}
               title={r.model.description ? `${r.model.id}\n${r.model.description}` : r.model.id}

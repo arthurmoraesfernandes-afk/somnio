@@ -336,12 +336,15 @@ rpc.on((event, data: any) => {
       const s = data as SessionSummary;
       const listed = state.list.ids.has(s.id) || admits(s);
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
+      // A subagent of a parent whose list is loading: kept, and the load reads once more to place it.
+      const loading = !!s.parentId && childLoads.has(s.parentId);
+      if (loading) childAgain.add(s.parentId!);
       let list = state.list;
       // Facets count every session, listed or not.
       if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
       if (!list.agents.includes(s.agentId)) list = { ...list, agents: [...list.agents, s.agentId] };
       // Rows the list doesn't hold are only cached when something already uses them.
-      if (!listed && !state.sessions[s.id] && !siblings) {
+      if (!listed && !state.sessions[s.id] && !siblings && !loading) {
         if (list !== state.list) set({ list });
         break;
       }
