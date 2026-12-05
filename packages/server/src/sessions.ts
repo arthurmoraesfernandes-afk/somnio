@@ -286,7 +286,7 @@ export class SessionManager extends EventEmitter {
 
   private historySummary(h: HistoryEntry): SessionSummary {
     // The parent may be owned by a Somnio record of this profile, or of another profile sharing the store.
-    const somnioTwin = [...this.sessions.values()].find(
+    const somnioTwin = h.parentId && [...this.sessions.values()].find(
       (s) => s.summary.kind === "top" && !s.ephemeral && s.summary.nativeId && h.parentId?.endsWith(`:${s.summary.nativeId}`) && (s.summary.agentId === h.agentId || this.sameStore(h, s.summary.agentId))
     );
     return {
@@ -381,16 +381,17 @@ export class SessionManager extends EventEmitter {
     const shown = new Map<string, string | undefined>();
     for (const [id, h] of next) {
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
-      if (!this.listable(h, taken)) {
-        if (this.published.has(id) && !this.sessions.has(id)) removed.push(id);
-        continue;
-      }
+      if (!this.listable(h, taken)) continue;
       const summary = this.historySummary(h);
       shown.set(id, summary.parentId);
       const old = before.get(id);
       if (!old || old.updatedAt !== h.updatedAt || old.title !== h.title || !this.published.has(id) || this.published.get(id) !== summary.parentId) changed.push(summary);
     }
-    for (const id of before.keys()) if (!next.has(id) && !this.sessions.has(id)) removed.push(id);
+    // Whatever clients were shown and no longer should be goes, unless a managed record owns that very id.
+    for (const id of this.published.keys()) {
+      const own = this.sessions.get(id);
+      if (!shown.has(id) && !(own && !own.ephemeral)) removed.push(id);
+    }
     this.published = shown;
     return { changed, removed };
   }
@@ -826,7 +827,11 @@ export class SessionManager extends EventEmitter {
       if (before) this.sessions.delete(id);
       throw new Error(`Unknown session ${id}`);
     }
-    if (before && before.loaded && before.historyRev === SessionManager.rev(h)) return before;
+    if (before && before.loaded && before.historyRev === SessionManager.rev(h)) {
+      // Same transcript, but its resolved parent can change with Somnio ownership.
+      if (before.ephemeral) before.summary = { ...before.summary, parentId: this.historySummary(h).parentId };
+      return before;
+    }
     const items = await this.readHistory(h);
     // Recheck after the read: the record may have been promoted, resumed, rescanned or deleted meanwhile.
     if (this.deleting.has(id)) throw new Error(`Unknown session ${id}`);
