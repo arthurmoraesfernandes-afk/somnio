@@ -422,7 +422,10 @@ export function Transcript({
       if (rows[mid]!.getBoundingClientRect().bottom > edge) hi = mid;
       else lo = mid + 1;
     }
-    prev.current = { node: rows[lo], top: rows[lo]!.getBoundingClientRect().top };
+    // Plans move to the tail when updated, so they never anchor; nor does a row below the view.
+    while (lo < rows.length - 1 && rows[lo]!.classList.contains("plan")) lo++;
+    const top = rows[lo]!.getBoundingClientRect().top;
+    prev.current = rows[lo]!.classList.contains("plan") || top > el.getBoundingClientRect().bottom ? { top: 0 } : { node: rows[lo], top };
   };
   useEffect(() => {
     stick.current = true;

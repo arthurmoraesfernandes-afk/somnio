@@ -62,11 +62,6 @@ export function Sidebar() {
 
   const visible = useMemo(() => {
     const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s);
-    // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
-    const keep = new Set(rows.filter((s) => sessionMatches(s, q)).map((s) => s.id));
-    for (const id of [...keep]) {
-      for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
-    }
     // As on the server: a branch under a hidden automated run is hidden with it.
     const hidden = (s: SessionSummary): boolean => {
       for (let p = s.parentId, d = 0; p && d < 32; p = sessions[p]?.parentId, d++) {
@@ -75,7 +70,12 @@ export function Sidebar() {
       }
       return false;
     };
-    return rows.filter((s) => keep.has(s.id) && !hidden(s));
+    // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
+    const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
+    for (const id of [...keep]) {
+      for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
+    }
+    return rows.filter((s) => keep.has(s.id));
   }, [sessions, list.ids, q]);
 
   const tree = useMemo(() => buildTree(visible), [visible]);
