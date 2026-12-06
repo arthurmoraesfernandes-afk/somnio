@@ -248,7 +248,7 @@ function General({ settings }: { settings: AppSettings }) {
       {desktop?.applyShell && (
         <Section title="Desktop app">
           <Field label="Quick entry shortcut" hint="A system-wide shortcut that opens a small window to start a session from anywhere.">
-            <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => save({ quickEntry: v ?? "" })} empty="Off" label="Quick entry shortcut" custom />
+            <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => save({ quickEntry: v ?? "" })} empty="Off" label="Quick entry shortcut" />
           </Field>
           <Field label="Keep running in the tray when closed" hint="Closing the window keeps Somnio and its sessions running in the system tray.">
             <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
