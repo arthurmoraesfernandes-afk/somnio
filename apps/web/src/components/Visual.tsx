@@ -140,22 +140,24 @@ const MAX_WIDGET = 900;
 
 /**
  * Whether a frame's request follows a real interaction inside it: the app holds a fresh user activation and the
- * frame has focus (so the click or key press was there, not in the composer or another card). Within one
- * activation a frame gets one request per REPEAT_MS.
+ * frame has focus (so the click or key press was there, not in the composer or another card). Each frame gets
+ * one request per activation (about 5 s), so one click can't become a burst; another frame's use doesn't count.
  */
-let used: { frame: HTMLIFrameElement; at: number } | null = null;
-if (typeof window !== "undefined") window.addEventListener("blur", () => (used = null));
-/** A frame waits this long between requests within one activation, so one click can't become a burst. */
-const REPEAT_MS = 2000;
+let used = new WeakSet<HTMLIFrameElement>();
+let watching = 0;
+if (typeof window !== "undefined") window.addEventListener("blur", () => (used = new WeakSet()));
 export function clickedIn(frame: HTMLIFrameElement | null): boolean {
-  if (navigator.userActivation && !navigator.userActivation.isActive) {
-    used = null; // Expired: the next real interaction may be used.
-    return false;
-  }
-  if (!frame || document.activeElement !== frame) return false;
-  // Another frame's use doesn't count against this one: focus moved here, so the interaction was here.
-  if (used && used.frame === frame && Date.now() - used.at < REPEAT_MS) return false;
-  used = { frame, at: Date.now() };
+  if (navigator.userActivation && !navigator.userActivation.isActive) return false;
+  if (!frame || document.activeElement !== frame || used.has(frame)) return false;
+  used.add(frame);
+  // Once this activation expires every frame may be used again, whatever the frames do.
+  if (!watching && navigator.userActivation)
+    watching = window.setInterval(() => {
+      if (navigator.userActivation.isActive) return;
+      used = new WeakSet();
+      window.clearInterval(watching);
+      watching = 0;
+    }, 250);
   return true;
 }
 
