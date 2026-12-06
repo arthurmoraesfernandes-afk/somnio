@@ -2216,12 +2216,14 @@ export class SessionManager extends EventEmitter {
     return this.sessions.get(id)?.items.length ?? 0;
   }
 
-  /** Whether the agent called a tool after item number `mark` (only tools change files). */
+  /** Whether the agent called a tool that may change files after item number `mark`. */
   toolSince(id: string, mark: number): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
     for (let i = Math.min(mark, s.items.length); i < s.items.length; i++) {
-      if (s.items[i]!.type === "tool") return true;
+      const it = s.items[i]!;
+      // Reads, searches and fetches leave files alone.
+      if (it.type === "tool" && !["read", "search", "fetch", "think"].includes(it.kind ?? "")) return true;
     }
     return false;
   }
