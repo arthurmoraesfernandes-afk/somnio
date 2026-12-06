@@ -1,0 +1,144 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { resolveCommand } from "./proc.js";
+
+/**
+ * Speech to text for the composer's microphone. The engine comes from the `dictation` setting:
+ * "auto" (default) takes the first one available, in this order: an OpenAI key, a Groq key, a
+ * Gemini key, an OpenRouter key, then a local whisper.cpp / openai-whisper command. Any other
+ * value names one engine, or a command run with the WAV file's path (it prints the text).
+ */
+export type Engine = "openai" | "groq" | "gemini" | "openrouter" | "whisper";
+
+const KEYS: Record<Exclude<Engine, "whisper">, string[]> = {
+  openai: ["OPENAI_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+};
+const WHISPER_COMMANDS = ["whisper-cli", "whisper-cpp", "whisper"];
+const MAX_AUDIO = 25 * 1024 * 1024;
+
+function key(engine: Exclude<Engine, "whisper">, env: Record<string, string | undefined>): string | undefined {
+  for (const k of KEYS[engine]) if (env[k]) return env[k];
+  return undefined;
+}
+
+/** The engine "auto" would use, or null when none is set up. */
+export function pickEngine(env: Record<string, string | undefined>): Engine | null {
+  for (const e of ["openai", "groq", "gemini", "openrouter"] as const) if (key(e, env)) return e;
+  if (WHISPER_COMMANDS.some((c) => resolveCommand(c, env))) return "whisper";
+  return null;
+}
+
+async function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<any> {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`);
+  return JSON.parse(text);
+}
+
+async function whisperApi(base: string, token: string, model: string, wav: Buffer, language?: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "speech.wav");
+  form.append("model", model);
+  if (language) form.append("language", language);
+  const res = await fetch(`${base}/audio/transcriptions`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`);
+  return String(JSON.parse(text).text ?? "");
+}
+
+const PROMPT = "Transcribe this speech verbatim, in its own language. Reply with the transcript only, no quotes or commentary. Reply with nothing if there is no speech.";
+
+async function runCommand(command: string, args: string[], env: Record<string, string>): Promise<string> {
+  const resolved = resolveCommand(command, env) ?? command;
+  return new Promise((resolve, reject) => {
+    execFile(resolved, args, { env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved) }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(`${stderr}`.trim().split(/\r?\n/).slice(-3).join("\n") || err.message));
+      resolve(`${stdout}`);
+    });
+  });
+}
+
+async function localWhisper(command: string | undefined, wav: Buffer, env: Record<string, string>): Promise<string> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-voice-"));
+  const file = path.join(dir, "speech.wav");
+  fs.writeFileSync(file, wav);
+  try {
+    if (command) return (await runCommand(command, [file], env)).trim();
+    const cmd = WHISPER_COMMANDS.find((c) => resolveCommand(c, env));
+    if (!cmd) throw new Error("No whisper command found");
+    if (cmd === "whisper") {
+      // openai-whisper writes <name>.txt into the output folder.
+      await runCommand(cmd, [file, "--output_format", "txt", "--output_dir", dir, "--fp16", "False"], env);
+      return fs.readFileSync(path.join(dir, "speech.txt"), "utf8").trim();
+    }
+    // whisper.cpp: model from WHISPER_MODEL (its CLI needs one), plain text on stdout.
+    const model = env.WHISPER_MODEL;
+    return (await runCommand(cmd, [...(model ? ["-m", model] : []), "-nt", "-np", "-f", file], env)).replace(/\s+/g, " ").trim();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function transcribe(wavBase64: string, setting: string | undefined, env: Record<string, string>, language?: string): Promise<{ text: string; engine: string }> {
+  const wav = Buffer.from(String(wavBase64 ?? ""), "base64");
+  if (!wav.length) return { text: "", engine: "" };
+  if (wav.length > MAX_AUDIO) throw new Error("Recording too long");
+  const want = (setting ?? "auto").trim() || "auto";
+  const engine = want === "auto" ? pickEngine(env) : (want as Engine);
+  if (!engine) throw new Error("Dictation needs OPENAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY in the environment settings, or a whisper command");
+  const audio = wav.toString("base64");
+  switch (engine) {
+    case "openai":
+      return { text: await whisperApi(env.OPENAI_BASE_URL?.replace(/\/+$/, "") || "https://api.openai.com/v1", need(engine, env), env.SOMNIO_OPENAI_STT_MODEL || "gpt-4o-mini-transcribe", wav, language), engine };
+    case "groq":
+      return { text: await whisperApi("https://api.groq.com/openai/v1", need(engine, env), "whisper-large-v3-turbo", wav, language), engine };
+    case "gemini": {
+      // Google's rolling alias, so a retired model name never breaks dictation.
+      const model = env.SOMNIO_GEMINI_STT_MODEL || "gemini-flash-lite-latest";
+      const r = await postJson(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { "x-goog-api-key": need(engine, env) }, {
+        contents: [{ parts: [{ text: PROMPT }, { inlineData: { mimeType: "audio/wav", data: audio } }] }],
+        generationConfig: { temperature: 0 },
+      });
+      return { text: String(r.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "").trim(), engine };
+    }
+    case "openrouter": {
+      const model = env.SOMNIO_OPENROUTER_STT_MODEL || (await openrouterAudioModel());
+      const r = await postJson("https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${need(engine, env)}` }, {
+        model,
+        temperature: 0,
+        messages: [{ role: "user", content: [{ type: "text", text: PROMPT }, { type: "input_audio", input_audio: { data: audio, format: "wav" } }] }],
+      });
+      return { text: String(r.choices?.[0]?.message?.content ?? "").trim(), engine };
+    }
+    case "whisper":
+      return { text: await localWhisper(undefined, wav, env), engine };
+    default:
+      return { text: await localWhisper(want, wav, env), engine: want };
+  }
+}
+
+let orModel: { at: number; id: string } | null = null;
+
+/** The cheapest OpenRouter model that takes audio input (Google's first), from the live catalog; cached for a day. */
+export async function openrouterAudioModel(fetchModels: () => Promise<any[]> = async () => (await (await fetch("https://openrouter.ai/api/v1/models")).json()).data): Promise<string> {
+  if (orModel && Date.now() - orModel.at < 86400_000) return orModel.id;
+  const models = (await fetchModels()).filter((m) => m?.architecture?.input_modalities?.includes("audio") && !String(m.id).includes(":") && !String(m.id).startsWith("~"));
+  const price = (m: any) => Number(m.pricing?.prompt ?? Infinity);
+  models.sort((a, b) => Number(!String(a.id).startsWith("google/")) - Number(!String(b.id).startsWith("google/")) || price(a) - price(b));
+  const id = models[0]?.id;
+  if (!id) throw new Error("No OpenRouter model takes audio; set SOMNIO_OPENROUTER_STT_MODEL");
+  orModel = { at: Date.now(), id };
+  return id;
+}
+
+function need(engine: Exclude<Engine, "whisper">, env: Record<string, string | undefined>): string {
+  const k = key(engine, env);
+  if (!k) throw new Error(`${KEYS[engine][0]} is not set`);
+  return k;
+}

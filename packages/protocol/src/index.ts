@@ -324,6 +324,8 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
+  dictation?: string;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
@@ -526,6 +528,8 @@ export interface RpcMethods {
   "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
   "git.push": { params: { cwd: string }; result: void };
   "git.pull": { params: { cwd: string }; result: void };
+  /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
+  "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
   /** Create (no id) or update a task; rejects an invalid cron expression. */
   "tasks.save": { params: Partial<ScheduledTask> & Pick<ScheduledTask, "cron" | "agentId" | "cwd" | "prompt">; result: ScheduledTask };
