@@ -86,13 +86,15 @@ export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<
   try {
     return await settle(sessions, created.id, Promise.race([wait, start.failed]), p.signal);
   } catch (e) {
-    if (start.tripped()) void sessions.close(created.id).catch(() => {});
+    let out = e;
     if (!p.signal?.aborted && !(e instanceof SeatStartError)) {
       const msg = (e as Error).message;
       // Never got going, or the agent refused the first prompt for want of a sign-in before saying anything.
-      if (!start.started() || (!(e instanceof SeatError && e.text) && SIGNED_OUT.test(msg))) throw new SeatStartError(msg, created.id);
+      if (!start.started() || (!(e instanceof SeatError && e.text) && SIGNED_OUT.test(msg))) out = new SeatStartError(msg, created.id);
     }
-    throw e;
+    // A seat that never got going is closed, so no agent process stays behind.
+    if (out instanceof SeatStartError) void sessions.close(created.id).catch(() => {});
+    throw out;
   } finally {
     start.stop();
   }
