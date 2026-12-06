@@ -150,3 +150,9 @@ function socketUrl(): string {
 }
 
 export const rpc = new RpcClient(socketUrl());
+
+/** An HTTP URL on the backend for a media path such as /art/<name>, with the session token. */
+export function mediaUrl(path: string): string {
+  const token = sessionStorage.getItem("somnio-token");
+  return `${backendId.replace(/^ws/, "http")}${path}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}

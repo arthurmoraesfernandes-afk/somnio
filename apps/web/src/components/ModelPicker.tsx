@@ -16,6 +16,7 @@ export function ModelPicker({
   value,
   showAgent,
   loading,
+  noDefault,
   onPick,
 }: {
   rows: ModelRow[];
@@ -25,6 +26,8 @@ export function ModelPicker({
   value?: string;
   showAgent?: boolean;
   loading?: boolean;
+  /** No row for the CLI's own default (lists where a model must be picked). */
+  noDefault?: boolean;
   onPick: (agentId: string, model: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -34,13 +37,13 @@ export function ModelPicker({
   const text = q.trim().toLowerCase();
   const shown = useMemo(() => {
     // The CLI's own default comes first.
-    const out: ModelRow[] = text || vendor ? [] : [{ agentId, model: { id: "", label: "—" }, vendor: "" }];
+    const out: ModelRow[] = text || vendor || noDefault ? [] : [{ agentId, model: { id: "", label: "—" }, vendor: "" }];
     for (const g of groups) {
       if (vendor && g.vendor.id !== vendor) continue;
       for (const r of g.rows) if (!text || r.model.label.toLowerCase().includes(text) || r.model.id.toLowerCase().includes(text)) out.push(r);
     }
     return out;
-  }, [groups, vendor, text, agentId]);
+  }, [groups, vendor, text, agentId, noDefault]);
   // A typed id is offered unless the list on screen already holds it for this agent.
   const custom = q.trim() && !shown.some((r) => r.model.id === q.trim() && r.agentId === agentId) ? q.trim() : "";
   const total = shown.length + (custom ? 1 : 0);

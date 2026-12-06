@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
+import { ArtManager, ART_MIME } from "./art.js";
 import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
@@ -96,6 +97,27 @@ async function fetchRegistry(): Promise<RegistryAgent[]> {
   return agents;
 }
 
+/** A file with HTTP range support, so media elements can seek. */
+function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string): void {
+  const size = fs.statSync(file).size;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
+  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable" };
+  if (range && (range[1] || range[2])) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start >= size || start > end) {
+      res.writeHead(416, { "content-range": `bytes */${size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+    fs.createReadStream(file, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...headers, "content-length": size });
+  fs.createReadStream(file).pipe(res);
+}
+
 export async function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
@@ -118,6 +140,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
+  const art = new ArtManager(dataDir, {
+    env: () => buildEnv(store.settings().env),
+    codex: () => {
+      // The Codex CLI generates images on the user's plan; any profile driving it counts.
+      const agent = store.agents().find((a) => a.enabled && a.driver === "codex");
+      return agent ? { command: agent.command, env: store.profile.env(agent) } : undefined;
+    },
+    emit: (event, data) => broadcast(event, data as never),
+  });
   /** Sign-in terminals by id: when one ends, clients re-read that CLI's sign-in state. */
   const loginTerms = new Map<string, string | undefined>();
   const terminals = new TerminalManager((event, data) => {
@@ -384,6 +415,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
     "files.read": ({ path: p, cwd }) => readFile(String(p ?? ""), cwd || undefined),
     "files.open": ({ path: p, cwd, reveal }) => openFile(String(p ?? ""), cwd || undefined, !!reveal),
+    "art.models": (p) => art.models(!!p?.refresh),
+    "art.list": () => art.list(),
+    "art.generate": (p) => art.generate(p),
+    "art.delete": ({ id }) => art.delete(String(id ?? "")),
+    "art.open": ({ id, reveal }) => art.open(String(id ?? ""), !!reveal, (file, r) => openFile(file, undefined, r)),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());
       const entries = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);
@@ -415,6 +451,17 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if (!res.headersSent) res.writeHead(500);
         res.end();
       });
+      return;
+    }
+    if (url.pathname.startsWith("/art/")) {
+      // Gallery media for <img>/<video>/<audio>: the token rides in the query, as on /ws.
+      const file = opts.token && url.searchParams.get("token") !== opts.token ? undefined : art.filePath(decodeURIComponent(url.pathname.slice(5)));
+      if (!file) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      serveFile(req, res, file, ART_MIME[path.extname(file).slice(1)] ?? "application/octet-stream");
       return;
     }
     if (url.pathname === "/health") {
@@ -501,6 +548,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     async close() {
       clearInterval(rescan);
       scheduler.stop();
+      art.close();
       terminals.shutdown();
       await manager.shutdown();
       for (const ws of clients) ws.close();

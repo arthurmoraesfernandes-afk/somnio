@@ -16,6 +16,7 @@ const Harness = lazy(() => import("./components/Harness").then((m) => ({ default
 const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
 const Shortcuts = lazy(() => import("./components/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 const Tasks = lazy(() => import("./components/Tasks").then((m) => ({ default: m.Tasks })));
+const Art = lazy(() => import("./components/Art").then((m) => ({ default: m.Art })));
 const Artifacts = lazy(() => import("./components/Artifacts").then((m) => ({ default: m.Artifacts })));
 
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
@@ -119,6 +120,7 @@ export function App() {
           {view.kind === "library" && <Library />}
           {view.kind === "tasks" && <Tasks />}
           {view.kind === "artifacts" && <Artifacts />}
+          {view.kind === "art" && <Art />}
         </Suspense>
       </main>
       {browserOpen && (

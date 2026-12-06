@@ -1,0 +1,210 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ArtItem } from "@somnio/protocol";
+
+import { ArtManager, pcmToWav, type ArtDeps } from "../src/art.js";
+
+const dirs: string[] = [];
+const tmp = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-art-test-"));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+type Route = (url: string, init?: RequestInit) => Response | Promise<Response>;
+const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+const bytes = (b: Buffer, type: string) => new Response(new Uint8Array(b), { headers: { "content-type": type } });
+
+function setup(routes: Record<string, Route>, deps: Partial<ArtDeps> = {}) {
+  const dir = tmp();
+  const events: [string, any][] = [];
+  const calls: { url: string; body?: any; headers?: any }[] = [];
+  const fetchFn = (async (input: any, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers });
+    const hit = Object.keys(routes)
+      .sort((a, b) => b.length - a.length)
+      .find((k) => url.startsWith(k));
+    if (!hit) return new Response(JSON.stringify({ error: { message: "nope" } }), { status: 404 });
+    return routes[hit]!(url, init);
+  }) as typeof fetch;
+  const make = () => new ArtManager(dir, { env: () => ({ OPENROUTER_API_KEY: "or", GEMINI_API_KEY: "gm", PATH: process.env.PATH }), emit: (e, d) => events.push([e, d]), fetch: fetchFn, pollMs: 1, ...deps });
+  return { dir, events, calls, make, art: make() };
+}
+
+async function settle(art: ArtManager, id: string): Promise<ArtItem> {
+  for (let i = 0; i < 200; i++) {
+    const item = art.list().find((x) => x.id === id)!;
+    if (item.status !== "running") return item;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("still running");
+}
+
+const PNG = Buffer.from("89504e470d0a1a0a", "hex");
+
+describe("art", () => {
+  it("lists image, speech and video models from OpenRouter and Gemini with their options", async () => {
+    const { art } = setup({
+      "https://openrouter.ai/api/v1/images/models": () => json({ data: [{ id: "bfl/flux", name: "BFL: Flux", output_modalities: [{ type: "image", supported_parameters: { aspect_ratio: { type: "enum", values: ["1:1", "16:9"] }, n: { type: "integer" } } }] }] }),
+      "https://openrouter.ai/api/v1/audio/speech/models": () => json({ data: [{ id: "x/tts", name: "X: TTS", output_modalities: [{ type: "speech", supported_parameters: { voice: { type: "enum", values: ["a", "b"] }, response_format: { type: "enum", values: ["mp3", "pcm"] } } }] }] }),
+      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [{ id: "g/veo", name: "G: Veo", supported_durations: [4, 8], supported_resolutions: ["720p"], supported_aspect_ratios: null, generate_audio: true }] }),
+      "https://generativelanguage.googleapis.com/v1beta/models": () =>
+        json({
+          models: [
+            { name: "models/gemini-x-image", displayName: "Gemini X Image", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/gemini-x-tts", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/lyria-3", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/lyria-realtime-exp", supportedGenerationMethods: ["bidiGenerateMusic"] },
+            { name: "models/gemini-x-pro", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/veo-9", supportedGenerationMethods: ["predictLongRunning"] },
+          ],
+        }),
+    });
+    const models = await art.models();
+    const by = (id: string) => models.find((m) => m.id === id);
+    expect(by("bfl/flux")).toMatchObject({ provider: "openrouter", kind: "image", label: "Flux", options: [{ key: "aspect_ratio", values: ["1:1", "16:9"] }] });
+    expect(by("x/tts")).toMatchObject({ kind: "audio", options: [{ key: "voice", values: ["a", "b"] }, { key: "response_format", values: ["mp3", "pcm"] }] });
+    expect(by("g/veo")).toMatchObject({ kind: "video", options: [{ key: "duration", values: ["4", "8"] }, { key: "resolution", values: ["720p"] }, { key: "generate_audio", values: ["true", "false"] }] });
+    expect(by("gemini-x-image")).toMatchObject({ provider: "gemini", kind: "image" });
+    expect(by("gemini-x-tts")?.kind).toBe("audio");
+    expect(by("lyria-3")?.kind).toBe("audio");
+    expect(by("veo-9")?.kind).toBe("video");
+    expect(by("lyria-realtime-exp")).toBeUndefined();
+    expect(by("gemini-x-pro")).toBeUndefined();
+  });
+
+  it("offers no provider without its key", async () => {
+    const dir = tmp();
+    const art = new ArtManager(dir, { env: () => ({ PATH: "" }), emit: () => undefined, fetch: (async () => json({ data: [] })) as typeof fetch });
+    expect(await art.models()).toEqual([]);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "" })).toThrow(/required/);
+  });
+
+  it("saves an OpenRouter image, serves it by name and deletes it", async () => {
+    const { art, calls, events, make } = setup({ "https://openrouter.ai/api/v1/images": () => json({ data: [{ b64_json: PNG.toString("base64"), media_type: "image/png" }] }) });
+    const started = art.generate({ provider: "openrouter", model: "bfl/flux", kind: "image", prompt: "a prism", options: { aspect_ratio: "16:9", seed: "7", empty: " " } });
+    expect(started.status).toBe("running");
+    const done = await settle(art, started.id);
+    expect(done).toMatchObject({ status: "done", files: [expect.stringMatching(/\.png$/)] });
+    expect(calls.at(-1)!.body).toEqual({ model: "bfl/flux", prompt: "a prism", aspect_ratio: "16:9", seed: 7 });
+    expect(calls.at(-1)!.headers.Authorization).toBe("Bearer or");
+    const file = art.filePath(done.files[0]!)!;
+    expect(fs.readFileSync(file)).toEqual(PNG);
+    expect(art.filePath("../index.json")).toBeUndefined();
+    expect(art.filePath("index.json")).toBeUndefined();
+    expect(events.map((e) => e[0])).toEqual(["art.item", "art.item"]);
+    // The gallery survives a restart.
+    expect(make().list().map((i) => i.id)).toEqual([started.id]);
+    await art.delete(started.id);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(art.list()).toEqual([]);
+    expect(events.at(-1)).toEqual(["art.removed", { id: started.id }]);
+  });
+
+  it("reports a provider's error on the item", async () => {
+    const { art } = setup({ "https://openrouter.ai/api/v1/images": () => new Response(JSON.stringify({ error: { message: "No credits" } }), { status: 402 }) });
+    const item = await settle(art, art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p" }).id);
+    expect(item).toMatchObject({ status: "failed", error: "402 No credits" });
+  });
+
+  it("speaks with the model's first voice and wraps raw PCM as WAV", async () => {
+    const pcm = Buffer.alloc(480);
+    const { art, calls } = setup({
+      "https://openrouter.ai/api/v1/audio/speech/models": () => json({ data: [{ id: "x/tts", output_modalities: [{ supported_parameters: { voice: { type: "enum", values: ["eve", "ara"] }, response_format: { type: "enum", values: ["pcm"] } } }] }] }),
+      "https://openrouter.ai/api/v1/audio/speech": () => bytes(pcm, "application/octet-stream"),
+      "https://openrouter.ai/api/v1/images/models": () => json({ data: [] }),
+      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [] }),
+      "https://generativelanguage.googleapis.com/v1beta/models": () => json({ models: [] }),
+    });
+    const item = await settle(art, art.generate({ provider: "openrouter", model: "x/tts", kind: "audio", prompt: "hello" }).id);
+    expect(item.files[0]).toMatch(/\.wav$/);
+    expect(calls.find((c) => c.url.endsWith("/audio/speech"))!.body).toEqual({ model: "x/tts", input: "hello", voice: "eve", response_format: "pcm" });
+    const wav = fs.readFileSync(art.filePath(item.files[0]!)!);
+    expect(wav.subarray(0, 4).toString()).toBe("RIFF");
+    expect(wav.length).toBe(pcm.length + 44);
+  });
+
+  it("polls an OpenRouter video job and downloads it with the key", async () => {
+    let polls = 0;
+    const mp4 = Buffer.from("fake-mp4");
+    const { art, calls } = setup({
+      "https://openrouter.ai/api/v1/videos": (url, init) => (init?.method === "POST" ? json({ id: "j1", status: "pending", polling_url: "https://openrouter.ai/api/v1/videos/j1" }) : json({ status: "pending" })),
+      "https://openrouter.ai/api/v1/videos/j1": () => (++polls < 3 ? json({ status: "in_progress" }) : json({ status: "completed", unsigned_urls: ["https://openrouter.ai/api/v1/videos/j1/content?index=0"] })),
+      "https://openrouter.ai/api/v1/videos/j1/content": () => bytes(mp4, "video/mp4"),
+    });
+    const item = await settle(art, art.generate({ provider: "openrouter", model: "g/veo", kind: "video", prompt: "waves", options: { duration: "4", generate_audio: "false" } }).id);
+    expect(item).toMatchObject({ status: "done", files: [expect.stringMatching(/\.mp4$/)] });
+    expect(item.job).toBeUndefined();
+    expect(calls[0]!.body).toEqual({ model: "g/veo", prompt: "waves", duration: 4, generate_audio: false });
+    expect(calls.at(-1)!.headers.Authorization).toBe("Bearer or");
+  });
+
+  it("resumes a video job after a restart, and fails other running items", async () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, "art"));
+    const base = { kind: "video", provider: "openrouter", model: "m", prompt: "p", createdAt: 1, status: "running", files: [] };
+    fs.writeFileSync(path.join(dir, "art", "index.json"), JSON.stringify([{ ...base, id: "a", job: { url: "https://openrouter.ai/api/v1/videos/j9", started: Date.now() } }, { ...base, id: "b", kind: "image" }]));
+    const fetchFn = (async (url: any) => (String(url).endsWith("/j9") ? json({ status: "completed", unsigned_urls: ["https://openrouter.ai/api/v1/videos/j9/content"] }) : bytes(Buffer.from("v"), "video/mp4"))) as typeof fetch;
+    const art = new ArtManager(dir, { env: () => ({ OPENROUTER_API_KEY: "or" }), emit: () => undefined, fetch: fetchFn, pollMs: 1 });
+    expect(art.list().find((i) => i.id === "b")).toMatchObject({ status: "failed", error: "Interrupted" });
+    expect(await settle(art, "a")).toMatchObject({ status: "done" });
+  });
+
+  it("generates Gemini images, speech and music through generateContent", async () => {
+    const { art, calls } = setup({
+      "https://generativelanguage.googleapis.com/v1beta/models/": (url) =>
+        json({ candidates: [{ content: { parts: [{ text: "<instrumental>" }, { inlineData: { mimeType: url.includes("tts") ? "audio/L16;codec=pcm;rate=24000" : url.includes("lyria") ? "audio/mpeg" : "image/jpeg", data: Buffer.from("abcd").toString("base64") } }] } }] }),
+    });
+    const img = await settle(art, art.generate({ provider: "gemini", model: "gemini-x-image", kind: "image", prompt: "p", options: { aspectRatio: "16:9" } }).id);
+    expect(img.files[0]).toMatch(/\.jpg$/);
+    expect(calls.at(-1)!.body.generationConfig).toEqual({ responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "16:9" } });
+    expect(calls.at(-1)!.headers["x-goog-api-key"]).toBe("gm");
+    const tts = await settle(art, art.generate({ provider: "gemini", model: "gemini-x-tts", kind: "audio", prompt: "hi", options: { voice: "Puck" } }).id);
+    expect(tts.files[0]).toMatch(/\.wav$/);
+    expect(calls.at(-1)!.body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Puck");
+    const song = await settle(art, art.generate({ provider: "gemini", model: "lyria-3", kind: "audio", prompt: "calm" }).id);
+    expect(song.files[0]).toMatch(/\.mp3$/);
+    expect(calls.at(-1)!.body.generationConfig).toBeUndefined();
+  });
+
+  it("explains a Gemini reply without media", async () => {
+    const { art } = setup({ "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ candidates: [{ content: { parts: [{ text: "I can't draw that." }] } }] }) });
+    expect(await settle(art, art.generate({ provider: "gemini", model: "gemini-x-image", kind: "image", prompt: "p" }).id)).toMatchObject({ status: "failed", error: "I can't draw that." });
+  });
+
+  it("collects the images Codex saves on the user's plan", async () => {
+    const home = tmp();
+    const runs: string[][] = [];
+    const { art } = setup(
+      {},
+      {
+        env: () => ({}),
+        codex: () => ({ command: "node", env: { ...process.env, CODEX_HOME: home } as Record<string, string> }),
+        run: async (_cmd, args) => {
+          runs.push(args);
+          fs.mkdirSync(path.join(home, "generated_images", "s1"), { recursive: true });
+          fs.writeFileSync(path.join(home, "generated_images", "s1", "ig_1.png"), PNG);
+          return "";
+        },
+      },
+    );
+    expect(await art.models()).toEqual([expect.objectContaining({ provider: "codex", kind: "image" })]);
+    const item = await settle(art, art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "a fox" }).id);
+    expect(item).toMatchObject({ status: "done", files: [expect.stringMatching(/\.png$/)] });
+    expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "$imagegen a fox"]);
+  });
+
+  it("builds a valid WAV header", () => {
+    const wav = pcmToWav(Buffer.alloc(100), 16000);
+    expect(wav.readUInt32LE(24)).toBe(16000);
+    expect(wav.readUInt32LE(40)).toBe(100);
+  });
+});

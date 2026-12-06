@@ -1,4 +1,4 @@
-import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -180,6 +180,10 @@ export function Sidebar() {
         <button className={`sb-nav-item ${view.kind === "artifacts" ? "on" : ""}`} onClick={() => setView({ kind: "artifacts" })}>
           <Shapes size={16} />
           <span>Artifacts</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "art" ? "on" : ""}`} onClick={() => setView({ kind: "art" })}>
+          <Palette size={16} />
+          <span>Art</span>
         </button>
         <button className={`sb-nav-item ${view.kind === "settings" ? "on" : ""}`} onClick={() => setView({ kind: "settings" })}>
           <Settings size={16} />
