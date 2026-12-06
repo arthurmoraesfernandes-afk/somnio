@@ -645,6 +645,8 @@ export interface AppSettings {
   env: Record<string, string>;
   defaultCwd: string;
   defaultAgentId: string;
+  /** The model, permission and effort last used for a new session of each agent, picked again next time. */
+  lastPicks?: Record<string, { model?: string; mode?: string; effort?: string }>;
   theme: "system" | "light" | "dark";
   /** Recently used working directories. */
   recentCwds: string[];

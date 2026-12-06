@@ -58,16 +58,27 @@ export function NewSession({ under }: { under?: string } = {}) {
 
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
+  /** Picks are saved as they're made, so the next new session (after a restart too) starts from them. */
+  const remember = (id: string, p: { model?: string; mode?: string; effort?: string }) =>
+    void rpc.call("settings.save", { defaultAgentId: id, lastPicks: { [id]: p } }).catch(() => undefined);
+  const pick = (patch: Partial<ComposerValues>) => {
+    const next = { ...values, ...patch };
+    setValues(next);
+    if (agent) remember(agent.id, { model: next.model, mode: next.mode, effort: next.effort });
+  };
+
   useEffect(() => {
     if (!cwd && settings) setCwd(host?.cwd || folderFilter || settings.recentCwds[0] || settings.defaultCwd || home);
   }, [settings, home, cwd, host?.cwd, folderFilter]);
 
   useEffect(() => {
     if (!agent) return;
-    const model = pendingModel.current ?? (agent.defaultModel || undefined);
+    // What was picked for this agent's last new session comes back, else the agent's defaults.
+    const last = settings?.lastPicks?.[agent.id];
+    const model = pendingModel.current ?? (last ? last.model : agent.defaultModel || undefined);
     pendingModel.current = undefined;
-    setValues((v) => ({ ...v, model, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
-  }, [agent?.id]);
+    setValues((v) => ({ ...v, model, mode: last ? last.mode : agent.defaultMode || undefined, effort: last ? last.effort : agent.defaultEffort || undefined }));
+  }, [agent?.id, !!settings]);
 
   useEffect(() => {
     const l = () => setProbes({ ...probeCache });
@@ -203,10 +214,11 @@ export function NewSession({ under }: { under?: string } = {}) {
               if (from && from !== agent.id) {
                 pendingModel.current = model || undefined;
                 setAgentId(from);
-              } else setValues({ ...values, model: model || undefined });
+                remember(from, { ...settings?.lastPicks?.[from], model: model || undefined });
+              } else pick({ model: model || undefined });
             }}
-            onMode={(mode) => setValues({ ...values, mode: mode || undefined })}
-            onEffort={(effort) => setValues({ ...values, effort: effort || undefined })}
+            onMode={(mode) => pick({ mode: mode || undefined })}
+            onEffort={(effort) => pick({ effort: effort || undefined })}
             onEnv={(env) => setValues({ ...values, env })}
             loadModels={() => rpc.call("agents.models", { id: agent.id, cwd: cwd || undefined })}
           />
@@ -237,6 +249,7 @@ export function NewSession({ under }: { under?: string } = {}) {
           onPick={(p) => {
             setCwd(p);
             setFolderOpen(false);
+            if (settings && settings.recentCwds[0] !== p) void rpc.call("settings.save", { recentCwds: [p, ...settings.recentCwds.filter((c) => c !== p)].slice(0, 12) }).catch(() => undefined);
           }}
         />
       </Popover>
