@@ -977,7 +977,8 @@ export function Transcript({
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
   // Children spawned here that are still working keep their spawn cards in view.
   const childIds = useMemo(() => items.flatMap((it) => (it.type === "tool" ? spawnOf(it)?.childId ?? [] : [])), [items]);
-  const busyKey = useStore((s) => childIds.filter((c) => ["running", "starting", "awaiting"].includes(s.sessions[c]?.status ?? "")).join("|"));
+  // A child the store doesn't hold (a filtered list) counts as working: its card stays until it is seen stopped.
+  const busyKey = useStore((s) => childIds.filter((c) => { const st = s.sessions[c]?.status; return !st || ["running", "starting", "awaiting"].includes(st); }).join("|"));
   const busy = useMemo(() => new Set(busyKey ? busyKey.split("|") : []), [busyKey]);
   const units = useMemo(() => renderUnits(items, lastPlan, busy), [items, lastPlan, busy]);
   // Any row of the running turn can still receive deltas, not only the last one. The turn starts at
