@@ -8,7 +8,7 @@ import { git } from "./git.js";
 import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
 import { BASE_BRIEF, recommend, reviewerKinds } from "./reviewers.js";
-import { countFindings, defaultSeat, follow, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
+import { countFindings, follow, rankSeats, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
 import type { SessionManager } from "./sessions.js";
 import type { Store } from "./store.js";
 
@@ -92,6 +92,8 @@ export class Reviews {
   private status = new Map<string, string>();
   private active = new Map<string, Active>();
   private baseLookups = new Set<string>();
+  /** Fingerprint of the tree when each session's current turn started. */
+  private turnStart = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly sessions: SessionManager,
@@ -102,6 +104,7 @@ export class Reviews {
       else if (event === "session.removed") {
         const id = (data as { id: string }).id;
         this.status.delete(id);
+        this.turnStart.delete(id);
         const a = this.active.get(id);
         if (a) a.stop = true;
       }
@@ -135,11 +138,20 @@ export class Reviews {
     this.status.set(s.id, s.status);
     if (before === s.status || s.role || s.kind !== "top") return;
     const working = s.status === "running" || s.status === "awaiting";
+    const wasWorking = before === "running" || before === "awaiting";
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
+    // The tree as the turn found it: only what the turn itself changes is reviewed automatically.
+    if (working && !wasWorking && this.reviewed(s)) {
+      const start = readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
+      this.turnStart.set(s.id, start);
+    }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
     const auto = this.settings().trigger !== "ready" || openFindings(s.review);
-    if (s.status === "idle" && (before === "running" || before === "awaiting") && this.reviewed(s) && auto && s.review?.state !== "stopped") {
-      void this.request(s.id, { force: false }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
+    if (s.status === "idle" && wasWorking) {
+      const since = this.turnStart.get(s.id);
+      this.turnStart.delete(s.id);
+      if (!this.reviewed(s) || !auto || s.review?.state === "stopped") return;
+      void this.request(s.id, { force: false, since }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
   }
 
@@ -195,10 +207,20 @@ export class Reviews {
    * Review the session's change. force: even when this change was reviewed already (the user asked, or
    * the agent called ready). Resolves once the review is started or skipped, not when it ends.
    */
-  async request(id: string, opts: { force: boolean; kinds?: string[] }): Promise<{ started: boolean; why?: string }> {
+  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | undefined> }): Promise<{ started: boolean; why?: string }> {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
+      // A turn that changed nothing does not queue another round.
+      if (opts.since) {
+        const [start, now] = await Promise.all([opts.since, readChange(s.cwd, s.review?.base).catch(() => null)]);
+        if (start === undefined || start === now?.fingerprint) return { started: false, why: "This turn changed nothing" };
+        if (this.active.get(id) !== a) {
+          // The review ended meanwhile: a stopped review stays stopped.
+          if (this.sessions.summaryOf(id)?.review?.state === "stopped") return { started: false, why: "Stopped" };
+          return this.request(id, { ...opts, since: undefined });
+        }
+      }
       a.again = true;
       return { started: false, why: "A review is running; it runs again on the latest change when it ends." };
     }
@@ -207,6 +229,11 @@ export class Reviews {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
+      // A turn that changed nothing is not reviewed for edits already in the folder (findings waiting aside).
+      if (opts.since && !openFindings(s.review)) {
+        const start = await opts.since;
+        if (start === undefined || start === ch.fingerprint) return { started: false, why: "This turn changed nothing" };
+      }
     }
     // A review that started meanwhile wins.
     if (this.active.has(id)) return this.request(id, opts);
@@ -246,15 +273,41 @@ export class Reviews {
     return chosen.slice(0, 3);
   }
 
-  private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
+  /** Agents whose CLI says it is signed out, refreshed at most once a minute. */
+  private signedOut: { at: number; ids: Set<string> } = { at: 0, ids: new Set() };
+
+  private async refreshSignIn(): Promise<void> {
+    if (Date.now() - this.signedOut.at < 60_000) return;
+    try {
+      const homes = await this.store.profile.homes(this.store.agents());
+      this.signedOut = { at: Date.now(), ids: new Set(homes.filter((h) => h.signedIn === false).flatMap((h) => h.agentIds)) };
+    } catch {
+      this.signedOut = { at: Date.now(), ids: new Set() };
+    }
+  }
+
+  /** Whether an agent can run a seat here: enabled, its CLI installed (Claude falls back to the SDK's own), not signed out. */
+  private runnable(agentId: string): boolean {
+    const a = this.store.agent(agentId);
+    if (!a?.enabled || this.signedOut.ids.has(a.id)) return false;
+    return a.driver === "claude" || !!resolveCommand(a.command, this.store.profile.env(a));
+  }
+
+  /** Seats to try for a kind, best first: the chosen one, the fallback, then runnable agents of other vendors, then the author's. */
+  private seatsFor(s: SessionSummary, kind: ReviewerKind): SeatChoice[] {
     const r = this.settings();
-    const pick = kind.seat ?? s.review?.seat ?? r.seat;
-    const agents = this.store.agents();
-    if (pick?.agentId && agents.some((a) => a.id === pick.agentId && a.enabled)) return pick;
-    // Only agents whose CLI is installed here, so the default never names a missing one.
-    // The Claude driver falls back to the SDK's bundled Claude Code, so it is always runnable.
-    const installed = agents.filter((a) => a.enabled && (a.id === s.agentId || a.driver === "claude" || !!resolveCommand(a.command, this.store.profile.env(a))));
-    return defaultSeat(s.agentId, installed.length ? installed : agents);
+    const out: SeatChoice[] = [];
+    const add = (c: SeatChoice | undefined) => {
+      if (c?.agentId && this.runnable(c.agentId) && !out.some((x) => x.agentId === c.agentId)) out.push(c);
+    };
+    add(kind.seat ?? s.review?.seat ?? r.seat);
+    add(r.fallback);
+    for (const c of rankSeats(s.agentId, this.store.agents())) add(c);
+    return out;
+  }
+
+  private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
+    return this.seatsFor(s, kind)[0];
   }
 
   private async run(id: string, ch: Change | null, act: Active, override?: string[]): Promise<void> {
@@ -271,6 +324,7 @@ export class Reviews {
     // Kinds the user assigned since then win.
     const earlierKinds = delta && !override?.length && !s.review?.kinds?.length ? prev.runs?.map((x) => x.kind) : undefined;
     const kinds = this.chooseKinds(s, ch, override?.length ? override : earlierKinds);
+    await this.refreshSignIn();
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
       // The same warm seat only while it is still the chosen agent and model.
@@ -290,14 +344,19 @@ export class Reviews {
       kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string; seat?: SeatChoice }> => {
         const run = runs[i]!;
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
-        const seat = this.seatFor(s, kind)!;
         try {
           let ans: SeatAnswer;
-          if (run.seatId && this.sessions.summaryOf(run.seatId)) {
+          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId)) {
             act.seats.push(run.seatId);
-            ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+            try {
+              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+            } catch (e) {
+              // The warm seat broke: a fresh seat reviews the whole change instead.
+              if (act.stop) throw e;
+              ans = await this.startSeat(s, kind, round, ch, task, report, act);
+            }
           } else {
-            ans = await this.startSeat(s, kind, seat, round, ch, task, report, act);
+            ans = await this.startSeat(s, kind, round, ch, task, report, act);
           }
           run.seatId = ans.sessionId;
           return ans;
@@ -365,12 +424,15 @@ export class Reviews {
     await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
-  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
+  private async startSeat(s: SessionSummary, kind: ReviewerKind, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
     const r = this.settings();
     const prompt = fullBrief(kind, round, ch, task, report, r.instructions);
     const title = `Review · ${kind.name}`;
     const start = async (c: SeatChoice) => {
-      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort: c.effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
+      // Reviews run often: the review effort setting (medium unless changed) applies where the CLI takes one and the seat names none.
+      const driver = this.store.agent(c.agentId)?.driver;
+      const effort = c.effort || ((driver === "claude" || driver === "codex") && r.effort !== "" ? (r.effort ?? "medium") : undefined);
+      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
       act.seats.push(created.id);
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
@@ -378,14 +440,22 @@ export class Reviews {
       const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
       return { sessionId: created.id, text: t.text, error: t.error, seat: c };
     };
-    try {
-      const a = await start(seat);
-      if (!a.error || a.text) return a;
-      if (!r.fallback?.agentId || r.fallback.agentId === seat.agentId) return a;
-    } catch (e) {
-      if (!r.fallback?.agentId || r.fallback.agentId === seat.agentId) throw e;
+    // A seat that cannot run (not signed in, a vendor error) hands over to the next, up to three tries.
+    const seats = this.seatsFor(s, kind).slice(0, 3);
+    if (!seats.length) throw new Error("No agent here can review: install or sign in to one");
+    let last: (SeatAnswer & { error?: string; seat: SeatChoice }) | undefined;
+    let lastError: unknown;
+    for (const c of seats) {
+      if (act.stop) break;
+      try {
+        last = await start(c);
+        if (!last.error) return last;
+      } catch (e) {
+        lastError = e;
+      }
     }
-    return start(r.fallback);
+    if (last) return last;
+    throw lastError instanceof Error ? lastError : new Error("The reviewer could not start");
   }
 
   private agentName(agentId: string): string {

@@ -335,6 +335,8 @@ export interface ReviewSettings {
   maxRounds?: number;
   /** Review sessions an agent started under another session too (default off: their parent reviews them). */
   nested?: boolean;
+  /** Reasoning effort for reviewer seats on CLIs that take one, when the seat names none: "medium" by default, "" for the CLI's own setting. */
+  effort?: string;
   /** Extra instructions every reviewer gets. */
   instructions?: string;
   /** Edited built-in kinds and custom kinds, by id. */
