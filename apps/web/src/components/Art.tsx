@@ -114,6 +114,7 @@ export function Art() {
   const agents = useStore((s) => s.agents);
   const [items, setItems] = useState<ArtItem[]>([]);
   const [models, setModels] = useState<ArtModel[] | null>(null);
+  const showPrices = useStore((s) => !!s.settings?.prices?.media);
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
@@ -195,7 +196,7 @@ export function Art() {
 
   const kind = saved.kind;
   const ofKind = useMemo(() => (models ?? []).filter((m) => m.kind === kind), [models, kind]);
-  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
+  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description, ...(m.price ? { price: m.price } : {}) }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
   // Until one is picked, the first model in the picker's own (vendor) order.
   const first = useMemo(() => groupByVendor(rows)[0]?.rows[0], [rows]);
   const choice: Choice | undefined = saved.models[kind] ?? (first && { provider: first.agentId as ArtProvider, id: first.model.id });
@@ -361,6 +362,7 @@ export function Art() {
               value={choice?.id}
               showAgent={providers.size > 1}
               noDefault
+              prices={showPrices}
               onPick={(provider, id) => {
                 setSaved({ ...saved, models: { ...saved.models, [kind]: { provider: provider as ArtProvider, id } } });
                 setMenu(null);

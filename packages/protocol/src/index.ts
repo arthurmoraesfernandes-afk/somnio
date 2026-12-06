@@ -490,6 +490,8 @@ export interface ChoiceOption {
   description?: string;
   /** The concrete model an alias points at right now (Claude's "default" -> claude-opus-5-5). */
   resolved?: string;
+  /** Short list price ("$3/$15" per million tokens in/out, "free", or "plan" on a subscription). Only sent while Settings > prices for chat models is on. */
+  price?: string;
 }
 
 /** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
@@ -693,6 +695,8 @@ export interface AppSettings {
   swarm?: SwarmSettings;
   /** A council of the strongest models that judges plans, adjudicates review deadlocks and reviews releases. Off by default. */
   council?: CouncilSettings;
+  /** Show list prices in model pickers: chat models (session pickers) and media models (Art). Both off by default. */
+  prices?: { chat?: boolean; media?: boolean };
 }
 
 // ---------------------------------------------------------------------------
@@ -1206,6 +1210,8 @@ export interface ArtModel {
   frames?: string[];
   /** The most images it takes, when it takes fewer than any number. */
   maxImages?: number;
+  /** Short list price in the lab's own unit ("$0.04/img", "$0.05/s", "$0.99/M chars", "plan"). Only sent while Settings > prices for media models is on. */
+  price?: string;
 }
 
 export interface ArtItem {

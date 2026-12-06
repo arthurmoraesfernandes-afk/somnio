@@ -320,6 +320,22 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pair-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.pair-toggles .toggle + svg {
+  margin-left: 10px;
+}
+.picker-price {
+  flex: none;
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .plus {
   color: var(--accent);
   font-weight: 700;
@@ -5860,4 +5876,7 @@ kbd {
   .harness > :nth-child(3) {
     min-height: 0;
   }
+}
+.picker-row:has(.picker-price) .picker-id {
+  max-width: 30%;
 }

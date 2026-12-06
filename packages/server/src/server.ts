@@ -25,6 +25,7 @@ import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
+import { onPlan, PriceIndex } from "./prices.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -146,6 +147,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
   /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
+  const prices = new PriceIndex();
   async function agentModels(id: string, folder: unknown) {
     const agent = store.agent(id);
     if (!agent) throw new Error("Unknown agent");
@@ -158,7 +160,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
       source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
     ]);
-    return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    const models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    if (!store.settings().prices?.chat) return models;
+    if (onPlan(agent, env)) return models.map((m) => ({ ...m, price: "plan" }));
+    await prices.ready();
+    return models.map((m) => {
+      const price = m.id ? prices.chat(m.resolved || m.id) : undefined;
+      return price ? { ...m, price } : m;
+    });
   }
   manager.modelsFor = (id, cwd) => agentModels(id, cwd);
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
@@ -192,6 +201,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
+    prices: () => (store.settings().prices?.media ? prices : undefined),
     codex: () => {
       // The Codex CLI generates images on the user's plan; any profile driving it counts.
       const agent = store.agents().find((a) => a.enabled && a.driver === "codex");

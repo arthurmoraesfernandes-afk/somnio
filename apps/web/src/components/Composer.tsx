@@ -170,7 +170,13 @@ export function Composer(p: Props) {
 
   const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
   const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
-  const models = p.options.models.length ? p.options.models : lazyModels;
+  const showPrices = useStore((s) => !!s.settings?.prices?.chat);
+  const models = useMemo(() => {
+    if (!p.options.models.length) return lazyModels;
+    // The live process lists models without prices: take them from the CLI's catalog by id.
+    const priced = new Map(lazyModels.filter((m) => m.price).map((m) => [m.id, m.price]));
+    return priced.size ? p.options.models.map((m) => (priced.has(m.id) ? { ...m, price: priced.get(m.id) } : m)) : p.options.models;
+  }, [p.options.models, lazyModels]);
 
   useEffect(() => {
     if (p.autoFocus) taRef.current?.focus();
@@ -336,11 +342,12 @@ export function Composer(p: Props) {
 
   const openMenu = async (m: typeof menu) => {
     setMenu(menu === m ? null : m);
-    if (m === "model" && !p.options.models.length && !lazyModels.length && p.loadModels) {
-      setLoadingModels(true);
+    if (m === "model" && (!p.options.models.length || showPrices) && !lazyModels.length && p.loadModels) {
+      const blocking = !p.options.models.length;
+      if (blocking) setLoadingModels(true);
       const list = await p.loadModels().catch(() => []);
       setLazyModels(list);
-      setLoadingModels(false);
+      if (blocking) setLoadingModels(false);
     }
   };
 
@@ -582,6 +589,7 @@ export function Composer(p: Props) {
           value={p.values.model}
           showAgent={!!p.catalog}
           loading={p.catalog ? p.catalogLoading : loadingModels}
+          prices={showPrices}
           onPick={(agentId, v) => (p.onModel(v, agentId), setMenu(null))}
         />
       </Popover>

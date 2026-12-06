@@ -7,6 +7,7 @@ import path from "node:path";
 
 import type { ArtGenerateParams, ArtItem, ArtKind, ArtModel, ArtOption, ArtProvider } from "@somnio/protocol";
 
+import { pool, videoPrice, type PriceIndex } from "./prices.js";
 import { resolveCommand } from "./proc.js";
 import { writeAtomic } from "./store.js";
 
@@ -25,6 +26,8 @@ export interface ArtDeps {
   /** The Codex CLI's command and env (from its agent profile), when one is set up. */
   codex?: () => { command: string; env: Record<string, string> } | undefined;
   emit: (event: "art.item" | "art.removed", data: ArtItem | { id: string }) => void;
+  /** The price source while Settings > prices for media models is on. */
+  prices?: () => PriceIndex | undefined;
   fetch?: Fetch;
   /** Runs a command, resolving with stdout; tests replace it. */
   run?: (command: string, args: string[], opts: { cwd: string; env: Record<string, string>; timeout: number }) => Promise<string>;
@@ -303,7 +306,8 @@ export class ArtManager {
   async models(refresh = false): Promise<ArtModel[]> {
     const env = this.deps.env();
     const codex = this.codexCli();
-    const sig = crypto.createHash("sha256").update(JSON.stringify([keys.openrouter(env), keys.gemini(env), keys.openai(env), env.OPENAI_BASE_URL, codex?.command])).digest("hex");
+    const prices = this.deps.prices?.();
+    const sig = crypto.createHash("sha256").update(JSON.stringify([keys.openrouter(env), keys.gemini(env), keys.openai(env), env.OPENAI_BASE_URL, codex?.command, !!prices])).digest("hex");
     if (!refresh && this.cache && this.cache.sig === sig && Date.now() - this.cache.at < MODELS_TTL) return this.cache.models;
     let failed = false;
     const soft = (p: Promise<ArtModel[]>) =>
@@ -318,9 +322,29 @@ export class ArtManager {
       codex ? [{ provider: "codex", id: "gpt-image-2", label: "GPT Image 2", kind: "image", images: true } satisfies ArtModel] : [],
     ]);
     const models = lists.flat();
+    if (prices) await this.price(models, prices);
     // A provider that failed to answer is asked again next time rather than cached as empty.
     this.cache = failed ? null : { at: Date.now(), sig, models };
     return models;
+  }
+
+  /** Fills each model's short price: OpenRouter's own media catalogs first, then its chat catalog for direct providers. Codex runs on the plan. */
+  private async price(models: ArtModel[], prices: PriceIndex): Promise<void> {
+    await prices.ready();
+    const maker = { gemini: "google", openai: "openai" } as Record<string, string>;
+    const images: ArtModel[] = [];
+    for (const m of models) {
+      if (m.price) continue;
+      if (m.provider === "codex") m.price = "plan";
+      else if (m.provider === "openrouter" && m.kind === "image") images.push(m);
+      else if (m.provider === "openrouter" && m.kind === "audio") m.price = prices.media(m.id, "audio", "");
+      else if (maker[m.provider]) m.price = prices.media(m.id, m.kind, maker[m.provider]!);
+      if (!m.price) delete m.price;
+    }
+    await pool(images, 8, async (m) => {
+      const price = await prices.image(m.id);
+      if (price) m.price = price;
+    });
   }
 
   private async getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
@@ -364,6 +388,7 @@ export class ArtManager {
           ["generate_audio", m.generate_audio ? ["true", "false"] : []],
         ]),
         ...(Array.isArray(m.supported_frame_images) && m.supported_frame_images.length ? { frames: m.supported_frame_images.map(String), images: true } : {}),
+        ...(this.deps.prices?.() && videoPrice(m.pricing_skus) ? { price: videoPrice(m.pricing_skus) } : {}),
       });
     }
     if (miss) throw Object.assign(new Error("partial"), { partial: out });
