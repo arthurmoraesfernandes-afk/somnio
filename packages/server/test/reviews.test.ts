@@ -128,6 +128,9 @@ describe("review before ready", () => {
     await waitFor(() => tension.length === 1);
     expect(tension[0]).toMatchObject({ sessionId: a.id, rounds: 1 });
     expect(tension[0].findings).toContain("PASS-WITH-FIXES");
+    const status = JSON.parse(await m.mcpHost.call(a.id, "review_status", {}));
+    expect(status).toMatchObject({ reviewed: true, state: "stopped", verdict: "PASS-WITH-FIXES" });
+    expect(status.reviewers[0].findings).toContain("important");
     // Seats themselves are never reviewed.
     expect(await m.mcpHost.call(stopped.review!.runs![0]!.seatId!, "ready", {})).toMatch(/not reviewed/);
   });
