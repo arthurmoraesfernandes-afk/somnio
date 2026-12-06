@@ -262,6 +262,8 @@ export class DesktopBrowser implements BrowserHost {
     });
     // Links that open windows open tabs instead, owned by whoever owns this one.
     wc.setWindowOpenHandler(({ url: next }) => {
+      // As in Chrome, a web page cannot open local files (a privileged loadURL would allow it).
+      if (/^file:/i.test(next) && !/^file:/i.test(wc.getURL())) return { action: "deny" };
       void this.create(tab.owner, next).then((id) => this.reveal(id));
       return { action: "deny" };
     });
