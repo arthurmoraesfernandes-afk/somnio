@@ -139,6 +139,22 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
+  /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
+  async function agentModels(id: string, folder: unknown) {
+    const agent = store.agent(id);
+    if (!agent) throw new Error("Unknown agent");
+    const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
+    const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
+    const env = store.profile.env(agent);
+    const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
+    const source = catalogSource(agent, env);
+    const [live, catalog] = await Promise.all([
+      d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
+      source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
+    ]);
+    return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+  }
+  manager.modelsFor = (id, cwd) => agentModels(id, cwd);
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
   manager.helpers = helpers;
   const helpersOn = (): true => {
@@ -257,20 +273,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return agents;
     },
     "agents.probe": ({ id }) => probe(id),
-    "agents.models": async ({ id, cwd: folder }) => {
-      const agent = store.agent(id);
-      if (!agent) throw new Error("Unknown agent");
-      const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
-      const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
-      const env = store.profile.env(agent);
-      const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
-      const source = catalogSource(agent, env);
-      const [live, catalog] = await Promise.all([
-        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
-        source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
-      ]);
-      return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
-    },
+    "agents.models": ({ id, cwd: folder }) => agentModels(id, folder),
     "agents.defaults": async ({ id, cwd: folder }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
@@ -504,7 +507,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       res.end("Somnio server is running. Build the web UI (npm run build) to serve it here.");
       return;
     }
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    let rel: string;
+    try {
+      rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
+      return;
+    }
     let file = path.join(webDir, rel);
     if (!file.startsWith(webDir) || !rel || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(webDir, "index.html");
     res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": file.endsWith("index.html") ? "no-cache" : "max-age=31536000" });

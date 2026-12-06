@@ -174,8 +174,8 @@ function Meta({ a, now }: { a: SubagentInfo; now: number }) {
   );
 }
 
-/** The session's subagents, beside the window controls. Hidden while it has none. */
-export function SubagentsButton({ id, paneOpen, onPane }: { id: string; paneOpen: boolean; onPane: () => void }) {
+/** The session's subagents, beside the context meter. Hidden while it has none. */
+export function SubagentsButton({ id, paneOpen, onPane, placement = "top" }: { id: string; paneOpen: boolean; onPane: () => void; placement?: "top" | "bottom" }) {
   const home = useStore((s) => s.home);
   const connected = useStore((s) => s.connected);
   const agents = useStore((s) => s.agents);
@@ -196,7 +196,7 @@ export function SubagentsButton({ id, paneOpen, onPane }: { id: string; paneOpen
         <Workflow size={16} strokeWidth={1.8} />
         <span className="badge">{working || list.length}</span>
       </button>
-      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={400}>
+      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement={placement} width={400}>
         <div className="subagents" role="list">
           <div className="sa-pop-head">
             <Workflow size={13} />

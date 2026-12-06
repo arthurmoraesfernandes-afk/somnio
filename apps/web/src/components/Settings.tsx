@@ -424,7 +424,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
         <Suggest value={draft.defaultEffort ?? ""} options={DRIVER_EFFORTS[draft.driver] ?? []} onChange={(v) => set({ defaultEffort: v || undefined })} />
       </Field>
       <Field icon={ListPlus} label="Extra models (comma separated)">
-        <input className="mono" value={(draft.extraModels ?? []).join(", ")} onChange={(e) => set({ extraModels: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} spellCheck={false} placeholder="+" />
+        <ListInput value={draft.extraModels ?? []} onChange={(v) => set({ extraModels: v })} />
       </Field>
       <Field icon={Globe} label="Live model catalog URL and id prefix">
         <div className="cmdline">
@@ -519,5 +519,29 @@ function AddAgent({ onAdded, existing }: { onAdded: (id: string) => void; existi
         ))}
       </div>
     </div>
+  );
+}
+
+const splitList = (raw: string): string[] => raw.split(",").map((x) => x.trim()).filter(Boolean);
+
+/** A comma-separated list that keeps what is typed (a trailing comma, spaces) while it is edited. */
+function ListInput({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const joined = value.join(", ");
+  const [raw, setRaw] = useState(joined);
+  useEffect(() => {
+    // Another agent or a reload changed the list: show it.
+    setRaw((r) => (splitList(r).join(", ") === joined ? r : joined));
+  }, [joined]);
+  return (
+    <input
+      className="mono"
+      value={raw}
+      onChange={(e) => {
+        setRaw(e.target.value);
+        onChange(splitList(e.target.value));
+      }}
+      spellCheck={false}
+      placeholder="+"
+    />
   );
 }

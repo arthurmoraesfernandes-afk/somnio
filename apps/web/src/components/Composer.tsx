@@ -482,12 +482,15 @@ export function Composer(p: Props) {
         </button>
         <MicButton
           onText={(t) => {
+            // Transcription finishes after Stop: read the draft as it is now, not as it was then.
+            const cur = getState().drafts[p.draftKey];
+            const now = cur?.text ?? "";
             const ta = taRef.current;
-            const at = ta ? ta.selectionStart : text.length;
-            const end = ta ? ta.selectionEnd : text.length;
-            const before = text.slice(0, at);
+            const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
+            const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
+            const before = now.slice(0, at);
             const pad = before && !/\s$/.test(before) ? " " : "";
-            setText(before + pad + t + text.slice(end));
+            setDraft(p.draftKey, { text: before + pad + t + now.slice(end), images: cur?.images ?? NO_IMAGES });
             ta?.focus();
           }}
         />

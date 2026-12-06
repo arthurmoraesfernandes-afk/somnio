@@ -70,7 +70,7 @@ export function useArtifact(id: string, version?: number, latest?: number): { da
 
 /** One version, drawn natively when the app can (charts, diagrams, SVG, Markdown), else the served page in a sandbox. */
 export function ArtifactBody({ id, version, kind, content, height }: { id: string; version: number; kind: ArtifactKind; content?: string; height?: number }) {
-  if (kind === "html" || kind === "react") return <iframe className="artifact-frame" sandbox={PAGE_SANDBOX} src={artifactUrl(id, version)} style={height ? { height } : undefined} title="" />;
+  if (kind === "html" || kind === "react") return <iframe className="artifact-frame" sandbox={PAGE_SANDBOX} referrerPolicy="no-referrer" src={artifactUrl(id, version)} style={height ? { height } : undefined} title="" />;
   if (content === undefined) return <div className="visual-wait" />;
   if (kind === "markdown")
     return (

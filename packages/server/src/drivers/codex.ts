@@ -319,6 +319,8 @@ class CodexSession implements DriverSession {
   private effort?: string;
   private approval?: string;
   private sandbox?: string;
+  /** Set once the user picks a sandbox mid-session; until then turns inherit the thread's full policy (writable roots, network). */
+  private sandboxPicked = false;
   private extraConfig: Record<string, unknown> = {};
   private closed = false;
 
@@ -538,7 +540,7 @@ class CodexSession implements DriverSession {
     if (this.model) params.model = this.model;
     if (this.effort) params.effort = this.effort;
     if (this.approval) params.approvalPolicy = this.approval;
-    if (this.sandbox) params.sandboxPolicy = sandboxPolicy(this.sandbox);
+    if (this.sandbox && this.sandboxPicked) params.sandboxPolicy = sandboxPolicy(this.sandbox);
     if (Object.keys(this.extraConfig).length) Object.assign(params, this.extraConfig);
     this.ctx.patchSummary({ status: "running" });
     if (this.mapper.currentTurnId) {
@@ -563,6 +565,7 @@ class CodexSession implements DriverSession {
     const pol = codexModeToPolicy(mode);
     this.approval = pol.approval ?? this.approval;
     this.sandbox = pol.sandbox ?? this.sandbox;
+    if (pol.sandbox) this.sandboxPicked = true;
     this.ctx.patchSummary({ mode });
     this.publishConfig();
   }
@@ -574,7 +577,10 @@ class CodexSession implements DriverSession {
 
   async setConfig(configId: string, value: string): Promise<void> {
     if (configId === "approval") this.approval = value;
-    else if (configId === "sandbox") this.sandbox = value;
+    else if (configId === "sandbox") {
+      this.sandbox = value;
+      this.sandboxPicked = true;
+    }
     else {
       let parsed: unknown = value;
       try {
