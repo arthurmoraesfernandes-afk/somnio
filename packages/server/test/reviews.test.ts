@@ -13,6 +13,9 @@ import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
 import { fixtures, waitFor } from "./helpers.js";
 
+// vitest.config.ts turns reviews off for every other test file.
+delete process.env.SOMNIO_REVIEWS;
+
 let server: RunningServer | undefined;
 afterEach(async () => {
   await server?.close();
@@ -59,7 +62,7 @@ describe("review before ready", () => {
     await m.send(a.id, "edit the file");
 
     // The author gets the findings as a message from the reviewer seat.
-    const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("<somnio-review-findings")), 15000).catch(async (e) => {
+    const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("## Correctness")), 15000).catch(async (e) => {
       console.log(JSON.stringify((await m.open(a.id)).summary, null, 1), JSON.stringify((await m.open(a.id)).items.map((i: any) => [i.type, i.text?.slice(0, 200)])));
       throw e;
     });
@@ -68,6 +71,10 @@ describe("review before ready", () => {
     const run = after.review!.runs![0]!;
     expect(run).toMatchObject({ kind: "correctness", agentId: "beta", verdict: "FAIL", critical: 1 });
     expect(findings.from?.sessionId).toBe(run.seatId);
+    // The agent got the framed findings; the transcript shows them plainly.
+    expect(findings.text).not.toContain("<somnio-review-findings");
+    const echoed = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "assistant" && i.text.includes("<somnio-review-findings")));
+    expect(echoed).toBeTruthy();
     const seat = (await m.open(run.seatId!)).summary;
     expect(seat).toMatchObject({ role: "reviewer", nestedUnder: a.id, agentId: "beta", title: "Review · Correctness" });
     expect(seat.wakeParent).toBeUndefined();
@@ -174,5 +181,22 @@ describe("review helpers", () => {
     fs.writeFileSync(path.join(cwd, "b.txt"), "newer\n");
     expect((await readChange(cwd, base))!.fingerprint).not.toBe(ch.fingerprint);
     expect(await readChange(os.tmpdir())).toBeNull();
+    // An untracked symlink is listed, never followed.
+    const secret = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-secret-")), "s.txt");
+    fs.writeFileSync(secret, "TOPSECRET\n");
+    fs.symlinkSync(secret, path.join(cwd, "link.txt"));
+    const linked = (await readChange(cwd, base))!;
+    expect(linked.files).toContain("link.txt");
+    expect(linked.diff).not.toContain("TOPSECRET");
+  });
+
+  it("reviews the first commit of a new repository against the empty tree", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-review-empty-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    fs.writeFileSync(path.join(dir, "x.txt"), "x\n");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "first"], { cwd: dir });
+    const ch = (await readChange(dir, "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))!;
+    expect(ch.files).toEqual(["x.txt"]);
   });
 });

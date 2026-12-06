@@ -18,6 +18,8 @@ export interface SeatParams extends SeatChoice {
   role: SeatRole;
   /** The council run the seat belongs to (marks the seat's summary). */
   council?: string;
+  /** The swarm run the seat belongs to (marks the seat's summary). */
+  swarm?: string;
   /** How long one turn may take (default 30 minutes). */
   timeoutMs?: number;
   /** Aborting interrupts the seat's turn and rejects. */
@@ -62,7 +64,7 @@ async function settle(sessions: SessionManager, seatId: string, wait: Promise<{ 
 export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<SeatAnswer> {
   if (p.signal?.aborted) throw new Error("Stopped");
   const created = await sessions.startSeat(p);
-  const wait = sessions.waitTurn(created.id, p.timeoutMs);
+  const wait = sessions.waitTurn(created.id, p.timeoutMs, { sent: true });
   return settle(sessions, created.id, wait, p.signal);
 }
 

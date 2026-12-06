@@ -1127,7 +1127,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string } = {}): Promise<SessionSummary> {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1154,6 +1154,7 @@ export class SessionManager extends EventEmitter {
       wakeParent: host && internal.wakeParent ? true : undefined,
       role: internal.role,
       council: internal.council,
+      swarm: internal.swarm,
       live: false,
     });
     const hasPrompt = !!(params.prompt || params.images?.length);
@@ -2054,7 +2055,7 @@ export class SessionManager extends EventEmitter {
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
-        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived);
+        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived && !x.summary.role);
         if (scope === "nested") list = list.filter((x) => x.summary.nestedUnder === callerId);
         else if (scope === "live") list = list.filter((x) => x.summary.live);
         list.sort((x, y) => y.summary.updatedAt - x.summary.updatedAt);
@@ -2130,18 +2131,26 @@ export class SessionManager extends EventEmitter {
    * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
    * turn-end reports; the caller waits with waitTurn), else a standalone session.
    */
-  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string }): Promise<SessionSummary> {
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string }): Promise<SessionSummary> {
     const parent = p.parentId ? this.get(p.parentId) : undefined;
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
-    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council });
+    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council, swarm: p.swarm });
   }
 
   /**
    * Resolve when the session's next turn ends: once it has worked (running or awaiting) and stops, or
    * at once if it errors or closes. Register before sending the turn. `text` is its last reply.
    */
-  waitTurn(id: string, timeoutMs = 30 * 60_000): Promise<{ status: SessionStatus; text: string; error?: string }> {
+  waitTurn(id: string, timeoutMs = 30 * 60_000, opts: { sent?: boolean } = {}): Promise<{ status: SessionStatus; text: string; error?: string }> {
     const s = this.get(id);
+    // sent: the turn was handed over already; if it has ended by now (a fast seat), answer at once.
+    if (opts.sent) {
+      const st = s.summary.status;
+      const answered = st === "idle" && s.items.some((it) => it.type === "user") && s.items[s.items.length - 1]?.type !== "user";
+      if (st === "error" || st === "closed" || answered) {
+        return Promise.resolve({ status: st, text: this.lastReply(id), error: st === "error" ? s.turnError || s.summary.error || "The session stopped with an error" : st === "closed" ? "The session was closed" : this.turnFailure(s) });
+      }
+    }
     return new Promise((resolve, reject) => {
       let ran = s.summary.status === "running" || s.summary.status === "awaiting";
       const finish = (fn: () => void) => {
@@ -2155,13 +2164,25 @@ export class SessionManager extends EventEmitter {
         const st = (data as SessionSummary).status;
         if (st === "running" || st === "awaiting") ran = true;
         else if ((ran && st === "idle") || st === "error" || st === "closed") {
-          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : undefined }));
+          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : this.turnFailure(s) }));
         }
       };
       const timer = setTimeout(() => finish(() => reject(new Error("Timed out waiting for the session"))), timeoutMs);
       timer.unref?.();
       this.on("event", onEvent);
     });
+  }
+
+  /** Why the latest turn failed though the session went back to idle (a refused send, a vendor error result). */
+  private turnFailure(s: Session): string | undefined {
+    if (s.turnError) return s.turnError;
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "user") break;
+      if (it.type === "result" && it.isError) return it.text || "The turn failed";
+      if (it.type === "notice" && it.level === "error") return it.text;
+    }
+    return undefined;
   }
 
   /** The session's last assistant reply in its latest turn ("" when it gave none). */
@@ -2187,9 +2208,9 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): right away
-   * when it is idle, after its current turn otherwise; a closed session is resumed first. `wire`,
-   * when given, is what the agent reads in place of the transcript's text.
+   * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): `text` is what
+   * the transcript shows, `wire` what the agent gets (default the same). Right away
+   * when it is idle, after its current turn otherwise; a closed session is resumed first.
    */
   async sendFrom(id: string, text: string, from: MessageSender, wire = text): Promise<void> {
     const to = await this.load(id);
