@@ -390,7 +390,7 @@ export interface SessionReview {
 export interface ReviewSettings {
   /** Default on. */
   enabled?: boolean;
-  /** "changes" (default): when a turn ends with new changes, or when the agent calls ready; "ready": only when the agent calls ready (or on demand). */
+  /** "ready" (default): only when the agent calls the ready tool (or on demand); "changes": also whenever a turn ends with new changes. */
   trigger?: "changes" | "ready";
   /** Default reviewer seat; absent picks another vendor than the author's ("opposite family"). */
   seat?: SeatChoice;

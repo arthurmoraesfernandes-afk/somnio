@@ -148,7 +148,8 @@ export class Reviews {
       this.turnStart.set(s.id, this.baseline(s));
     }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
-    const auto = this.settings().trigger !== "ready" || openFindings(s.review);
+    // Reviews start when the agent calls ready (the default) unless the user picks "changes".
+    const auto = this.settings().trigger === "changes" || openFindings(s.review);
     if (s.status === "idle" && wasWorking) {
       const since = this.turnStart.get(s.id);
       this.turnStart.delete(s.id);

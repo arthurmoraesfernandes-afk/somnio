@@ -1799,13 +1799,24 @@ select {
 }
 .field {
   display: grid;
-  grid-template-columns: 22px 1fr;
+  grid-template-columns: minmax(120px, 200px) 1fr;
   gap: 14px;
   align-items: start;
 }
-.field > svg {
-  margin-top: 8px;
-  color: var(--muted);
+.field-label {
+  padding-top: 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text-2);
+}
+@media (max-width: 760px) {
+  .field {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+.seg.wrap {
+  flex-wrap: wrap;
 }
 .field-body {
   min-width: 0;
@@ -2020,7 +2031,8 @@ select {
     grid-template-columns: 64px 1fr;
   }
   /* Labels go; agent logos (also spans) stay. */
-  .snav > span:not(.agent-mark) {
+  /* Text-only entries (Settings sections) keep their names. */
+  .snav:has(> svg, > .agent-mark) > span:not(.agent-mark) {
     display: none;
   }
 }
@@ -2935,9 +2947,23 @@ select {
   align-self: flex-start;
   max-width: 82%;
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 4px;
   margin: 14px 0 6px;
+}
+/* The sending session, named above its message. */
+.msg.peer .peer-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-group-body .msg.peer {
+  margin: 4px 0;
 }
 .msg.peer .peer-from {
   display: inline-flex;
@@ -5772,9 +5798,14 @@ kbd {
 }
 .sb-list-head {
   display: flex;
-  justify-content: flex-end;
-  padding: 4px 10px 0;
-  margin-bottom: -4px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 2px 14px;
+}
+.sb-list-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
 }
 .wt-toggle {
   width: 100%;
@@ -6125,4 +6156,56 @@ kbd {
 /* While a menu is open, a click anywhere closes it: drag regions would swallow the click. */
 html.pop-open * {
   -webkit-app-region: no-drag !important;
+}
+/* File explorer beside the transcript. */
+.file-view.files-pane {
+  width: 280px;
+  min-width: 220px;
+}
+.files-tree {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 4px 20px;
+}
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 26px;
+  padding-right: 8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.files-row:hover {
+  background: var(--hover);
+}
+.files-row.on {
+  background: var(--active);
+  color: var(--text);
+}
+.files-caret {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+.files-caret.open {
+  transform: rotate(90deg);
+}
+.files-caret.none {
+  visibility: hidden;
+}
+.files-icon {
+  flex: none;
+  color: var(--muted);
+}
+.files-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-details .branch-tabs {
+  align-items: center;
 }

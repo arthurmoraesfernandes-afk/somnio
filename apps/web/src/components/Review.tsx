@@ -66,25 +66,12 @@ export function reviewable(s: SessionSummary): boolean {
   return s.origin === "somnio" && s.kind === "top" && !s.role;
 }
 
-/** The session header's review control: its state at a glance, and its reviewers on click. */
-export function ReviewButton({ summary }: { summary: SessionSummary }) {
-  const ref = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+/** A session's reviewers and its latest review (in the session's details). Reviews start when its agent calls ready. */
+export function ReviewPanelFor({ summary }: { summary: SessionSummary }) {
   const settings = useStore((s) => s.settings);
   const r = summary.review;
   const enabled = !r?.off && (!!r?.on || (settings?.review?.enabled !== false && (!summary.nestedUnder || !!settings?.review?.nested)));
-  const [Icon, tone] = !enabled ? [ShieldOff, "muted"] : (r?.state && STATE_ICON[r.state]) || [Shield, "muted"];
-  const label = !enabled ? "Review off" : r?.state ? `Review ${r.state}${r.verdict ? ` · ${r.verdict}` : ""}` : "Review";
-  return (
-    <>
-      <button ref={ref} type="button" className={`icon-btn review-btn ${tone} ${open ? "active" : ""}`} title={label} aria-label={label} onClick={() => setOpen(!open)}>
-        <Icon size={16} strokeWidth={1.8} className={tone === "spin" ? "spin" : undefined} />
-      </button>
-      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={360}>
-        {open && <ReviewPanel summary={summary} enabled={enabled} />}
-      </Popover>
-    </>
-  );
+  return <ReviewPanel summary={summary} enabled={enabled} />;
 }
 
 function ReviewPanel({ summary, enabled }: { summary: SessionSummary; enabled: boolean }) {
@@ -253,7 +240,7 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
               ["ready", Flag],
             ] as const
           ).map(([t, Icon]) => (
-            <button key={t} className={(r.trigger ?? "changes") === t ? "on" : ""} onClick={() => save({ trigger: t })} title={t} aria-label={t}>
+            <button key={t} className={(r.trigger ?? "ready") === t ? "on" : ""} onClick={() => save({ trigger: t })} title={t} aria-label={t}>
               <Icon size={14} />
             </button>
           ))}

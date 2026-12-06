@@ -43,7 +43,7 @@ import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/pr
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
-import { diffRows, diffStat, formatUsd, inputDiffs, relativeTo } from "../tools";
+import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
 import { inputView, mcpTitle, parseJson, spawnOf } from "../toolView";
 import { AgentMark } from "./ui";
 import { Readable, SpawnCard } from "./ToolView";
@@ -774,15 +774,19 @@ type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined } | { group
 const GROUP_MIN = 2;
 
 /**
- * Rows that fold between messages: finished tool calls, thinking, notices and answered requests.
- * Messages, waiting requests, running tools, the latest plan, turn results, errors, spawn cards
- * and published artifacts stay in view.
+ * Rows that fold between messages: finished tool calls and spawns, messages from other sessions,
+ * thinking, notices and answered requests. Prompts and replies, waiting requests, running tools,
+ * the latest plan, turn results, errors and published artifacts stay in view.
  */
 function foldable(it: TranscriptItem, last: boolean): boolean {
   switch (it.type) {
     case "tool":
       // A failed call keeps its own row, so its error stays in view.
-      return it.status === "done" && !artifactRef(it) && !spawnOf(it);
+      // Finished spawns fold too (subagents and nested sessions); published artifacts stay in view.
+      return it.status === "done" && !artifactRef(it);
+    case "user":
+      // A message another session sent folds with the calls around it.
+      return !!it.from && !last;
     case "thinking":
       return !last; // Still streaming its peek while it is the newest row.
     case "notice":
@@ -833,7 +837,7 @@ function endsTurn(items: TranscriptItem[], i: number): boolean {
 const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.nested === b.nested && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
 
 const ROW_ICON: Partial<Record<TranscriptItem["type"], LucideIcon>> = { thinking: Sparkles, notice: Info, permission: CircleCheck, question: CircleCheck, signin: KeyRound };
-const iconOf = (it: TranscriptItem): LucideIcon => (it.type === "tool" ? (KIND_ICON[it.kind ?? "other"] ?? Wrench) : (ROW_ICON[it.type] ?? Wrench));
+const iconOf = (it: TranscriptItem): LucideIcon => (it.type === "tool" ? (KIND_ICON[it.kind ?? "other"] ?? Wrench) : it.type === "user" && it.from ? CornerDownLeft : (ROW_ICON[it.type] ?? Wrench));
 const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "error") || (it.type === "signin" && it.state !== "done") || (it.type === "notice" && it.level === "warning");
 
 /** A run of tool calls of one kind, inside an open group, folds again when it is this long. */
@@ -847,7 +851,7 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
   const errors = items.filter(failed).length;
   const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
-  const titles = items.map((t) => (t.type === "tool" ? plainTitle(t.title, cwd) : t.type === "thinking" ? t.text.slice(0, 80).replace(/\s+/g, " ") : t.type === "notice" ? t.text.slice(0, 80) : t.type)).join("\n");
+  const titles = items.map((t) => (t.type === "tool" ? plainTitle(t.title, cwd) : t.type === "thinking" ? t.text.slice(0, 80).replace(/\s+/g, " ") : t.type === "notice" ? t.text.slice(0, 80) : t.type === "user" && t.from ? t.from.title || t.text.slice(0, 80) : t.type)).join("\n");
   // Inside an open group, consecutive calls of one kind fold into their own line.
   const body = useMemo(() => {
     if (!open) return [];
@@ -1067,11 +1071,16 @@ function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }>
   const from = item.from!;
   const agent = useStore((s) => s.agents.find((a) => a.id === from.agentId));
   const [open, setOpen] = useState(from.kind !== "event");
+  // The sender's current title (it may have been renamed since), else the one sent with the message.
+  const live = useStore((s) => (from.sessionId ? s.sessions[from.sessionId]?.title : undefined));
+  const home = useStore((s) => s.home);
+  const name = displayTitle(live || from.title || "", "", home) || from.agentId;
   return (
     <div className={`msg peer ${from.kind === "event" ? "event" : ""}`}>
-      <button className="peer-from" title={from.title} aria-label={from.title} onClick={() => from.sessionId && void openSession(from.sessionId)}>
+      <button className="peer-from" title={from.title} aria-label={name} onClick={() => from.sessionId && void openSession(from.sessionId)}>
         <CornerDownLeft size={13} />
         <AgentMark agent={agent} id={from.agentId} size={15} />
+        <span className="peer-name">{name}</span>
       </button>
       {from.kind === "event" ? (
         // A report starts folded; a click opens it and folds it again.

@@ -1,7 +1,7 @@
-import { Globe, CornerDownRight, CornerLeftUp, Download, Ellipsis, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
+import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, GitCompare, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
@@ -17,7 +17,8 @@ import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { CouncilPane } from "./Council";
-import { ReviewButton, reviewable } from "./Review";
+import { ReviewPanelFor, reviewable } from "./Review";
+import { FilesPane } from "./Files";
 import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
@@ -105,9 +106,16 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const cwd = summary?.cwd || undefined;
   // Stable, so memoised transcript rows never re-render because of it.
   const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), [setViewing]);
-  const [logs, setLogs] = useState<string[] | null>(null);
   const infoRef = useRef<HTMLButtonElement>(null);
-  const logsRef = useRef<HTMLButtonElement>(null);
+  const [infoTab, setInfoTab] = useState<DetailsTab>("details");
+  const [filesOpen, setFilesOpen] = useState(false);
+  const toggleFiles = () => {
+    setFilesOpen(!filesOpen);
+    if (!filesOpen) {
+      setChangesOpen(false);
+      setSidePane(null);
+    }
+  };
 
   useEffect(() => {
     if (!transcript) void loadSession(id);
@@ -173,7 +181,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
       }}
     />
   );
-  const canResume = !summary.live && !isSub && !!summary.nativeId;
 
   return (
     <div className={`session ${secondary ? "secondary" : ""}`} ref={rootRef}>
@@ -217,8 +224,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <div className="grow" />
         {actionsOpen && (
         <div className="head-actions">
-        {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
-        {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
         {!isSub && !summary.side && summary.nativeId && (
           <IconButton
             icon={MessageSquareDashed}
@@ -231,10 +236,13 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             }}
           />
         )}
-        {!isSub && summary.nativeId && <IconButton icon={GitFork} label="Fork" onClick={async () => {
-          const s = await act(rpc.call("sessions.fork", { id }));
-          if (s) void openSession(s.id);
-        }} />}
+        <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
+        {summary.cwd && <OpenIn path={summary.cwd} />}
+        {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
+        </div>
+        )}
+        {isSub && subagents}
+        {summary.cwd && <IconButton icon={FolderTree} label="Files" active={filesOpen} onClick={() => toggleFiles()} />}
         {summary.cwd && (
           <ChangesButton
             cwd={summary.cwd}
@@ -245,64 +253,26 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
               if (!changesOpen) {
                 setViewingRaw(null);
                 setSidePane(null);
+                setFilesOpen(false);
               }
             }}
           />
         )}
-        <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
-        {summary.cwd && <OpenIn path={summary.cwd} />}
-        <IconButton icon={Download} label="Export" onClick={() => void exportMarkdown(id)} />
-        {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
-        <button
-          ref={logsRef}
-          className="icon-btn"
-          aria-label="Logs"
-          title="Logs"
-          onClick={async () => setLogs(logs ? null : (await act(rpc.call("sessions.logs", { id }))) ?? [])}
-        >
-          <ScrollText size={16} strokeWidth={1.8} />
-        </button>
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
-        </div>
-        )}
-        {isSub && subagents}
-        {reviewable(summary) && <ReviewButton summary={summary} />}
         {desktop?.browser && !secondary && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
           setActionsOpen(!actionsOpen);
           setInfoOpen(false);
-          setLogs(null);
         }} />
         {secondary && <IconButton icon={X} label="Close pane" onClick={() => closeSplit(id)} />}
       </header>
-      <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
-        <dl className="details">
-          {[
-            ["id", summary.id],
-            ["native", summary.nativeId],
-            ["agent", agent?.name ?? summary.agentId],
-            ["origin", [summary.origin, summary.originDetail].filter(Boolean).join(" · ")],
-            ["cwd", summary.cwd],
-            ["model", summary.model],
-            ["mode", summary.mode],
-            ["file", summary.historyPath],
-          ]
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd onClick={() => navigator.clipboard.writeText(String(v))}>{v}</dd>
-              </div>
-            ))}
-        </dl>
-      </Popover>
-      <Popover anchor={logsRef.current} open={logs !== null} onClose={() => setLogs(null)} placement="bottom" width={560}>
-        <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
+      <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={infoTab === "logs" ? 560 : 380}>
+        {infoOpen && <SessionDetails summary={summary} agentName={agent?.name} tab={infoTab} onTab={setInfoTab} />}
       </Popover>
       <FileLinks.Provider value={fileLinks}>
-        <div className={`session-body ${viewing || changesOpen || sidePane ? "with-file" : ""}`}>
+        <div className={`session-body ${viewing || changesOpen || sidePane || filesOpen ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
             {finding && (
               <FindBar
@@ -353,10 +323,11 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             )}
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
+          {filesOpen && cwd && !changesOpen && <FilesPane cwd={cwd} selected={viewing} onOpenFile={setViewing} onClose={() => setFilesOpen(false)} />}
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
-          {sidePane === "subagents" && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
-          {sidePane === "council" && !changesOpen && !viewing && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
-          {sidePane === "swarm" && !changesOpen && !viewing && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "subagents" && !changesOpen && !viewing && !filesOpen && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "council" && !changesOpen && !viewing && !filesOpen && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "swarm" && !changesOpen && !viewing && !filesOpen && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
@@ -404,4 +375,64 @@ function useTightHeader(head: RefObject<HTMLElement | null>, key: string): boole
     return () => ro.disconnect();
   }, [head, key]);
   return tight;
+}
+
+type DetailsTab = "details" | "logs" | "review";
+
+/** One header button for what a session is: its details, its logs, its review, and export. */
+function SessionDetails({ summary, agentName, tab, onTab }: { summary: SessionSummary; agentName?: string; tab: DetailsTab; onTab: (t: DetailsTab) => void }) {
+  const [logs, setLogs] = useState<string[] | null>(null);
+  const id = summary.id;
+  useEffect(() => {
+    if (tab !== "logs") return;
+    let live = true;
+    void rpc.call("sessions.logs", { id }).then(
+      (l) => live && setLogs(l),
+      () => live && setLogs([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [tab, id]);
+  const tabs: { key: DetailsTab; icon: typeof Info; label: string }[] = [
+    { key: "details", icon: Info, label: "Details" },
+    { key: "logs", icon: ScrollText, label: "Logs" },
+    ...(reviewable(summary) ? [{ key: "review" as const, icon: Shield, label: "Review" }] : []),
+  ];
+  return (
+    <div className="session-details">
+      <div className="branch-tabs" role="tablist">
+        {tabs.map((t) => (
+          <button key={t.key} role="tab" aria-selected={tab === t.key} className={`icon-btn ${tab === t.key ? "active" : ""}`} title={t.label} aria-label={t.label} onClick={() => onTab(t.key)}>
+            <t.icon size={14} />
+          </button>
+        ))}
+        <span className="grow" />
+        <IconButton icon={Download} label="Export" size={14} onClick={() => void exportMarkdown(id)} />
+      </div>
+      {tab === "details" && (
+        <dl className="details">
+          {[
+            ["id", summary.id],
+            ["native", summary.nativeId],
+            ["agent", agentName ?? summary.agentId],
+            ["origin", [summary.origin, summary.originDetail].filter(Boolean).join(" · ")],
+            ["cwd", summary.cwd],
+            ["model", summary.model],
+            ["mode", summary.mode],
+            ["file", summary.historyPath],
+          ]
+            .filter(([, v]) => v)
+            .map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd onClick={() => navigator.clipboard.writeText(String(v))}>{v}</dd>
+              </div>
+            ))}
+        </dl>
+      )}
+      {tab === "logs" && <pre className="logs">{logs === null ? "…" : logs.length ? logs.join("\n") : "—"}</pre>}
+      {tab === "review" && <ReviewPanelFor summary={summary} />}
+    </div>
+  );
 }
