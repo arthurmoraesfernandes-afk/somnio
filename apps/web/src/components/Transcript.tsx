@@ -967,8 +967,9 @@ export function Transcript({
   else if (turnStart.current === null) turnStart.current = [...items].reverse().find((it) => it.type === "user")?.id ?? null;
   // Until a prompt is seen (a transcript still loading, say), the latest prompt is the best guess.
   const lastUser = items.reduce((acc, it, i) => (it.type === "user" ? i : acc), -1);
-  const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(lastUser, 0)).map((it) => it.id)) : null), [active, items, lastUser]);
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
+  // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
+  const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   return (
     <div
       className="transcript"
