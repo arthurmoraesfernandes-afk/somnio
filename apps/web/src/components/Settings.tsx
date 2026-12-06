@@ -1,4 +1,5 @@
 import {
+  Boxes,
   Brain,
   Bell,
   Mic,
@@ -43,6 +44,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { SwarmSettingsPanel } from "./Swarm";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
@@ -118,6 +120,9 @@ export function Settings() {
         <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
           <Fingerprint size={16} />
         </button>
+        <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
+          <Boxes size={16} />
+        </button>
         <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
           <Landmark size={16} />
         </button>
@@ -138,6 +143,7 @@ export function Settings() {
       <div className="settings-body">
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
+        {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
         {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
