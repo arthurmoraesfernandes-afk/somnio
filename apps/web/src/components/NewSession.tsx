@@ -1,9 +1,10 @@
-import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, FolderSearch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
+import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
@@ -326,6 +327,16 @@ export function FolderPicker({ start, recent, home, onPick }: { start: string; r
             }
           }}
         />
+        {desktop?.pickFolder && (
+          <button
+            className="icon-btn"
+            aria-label="Browse"
+            title="Browse"
+            onClick={() => void desktop!.pickFolder!(dir).then((p) => p && onPick(p), () => {})}
+          >
+            <FolderSearch size={14} />
+          </button>
+        )}
         <button className="icon-btn" aria-label="Use this folder" title="Use this folder" onClick={() => onPick(dir)}>
           <ArrowUp size={14} style={{ transform: "rotate(90deg)" }} />
         </button>
