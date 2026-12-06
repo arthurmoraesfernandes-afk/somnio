@@ -20,6 +20,7 @@ if (QUICK) document.documentElement.dataset.quick = "1";
 
 export function App() {
   const view = useStore((s) => s.view);
+  const split = useStore((s) => s.split);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
   const theme = useStore((s) => s.settings?.theme ?? "system");
@@ -86,6 +87,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const showSplit = view.kind === "session" && split && split !== view.id ? split : null;
+
   if (QUICK)
     return (
       <>
@@ -97,9 +100,14 @@ export function App() {
   return (
     <div className={`app ${sidebarOpen ? "with-sidebar" : ""} ${browserOpen ? "with-browser" : ""}`} style={{ "--browser-w": `${browserW}px` } as CSSProperties}>
       {sidebarOpen && <Sidebar />}
-      <main className="main">
+      <main className={`main ${showSplit ? "split" : ""}`}>
         {view.kind === "new" && <NewSession key={view.under ?? ""} under={view.under} />}
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
+        {showSplit && (
+          <div className="split-pane">
+            <SessionView key={showSplit} id={showSplit} pane="split" />
+          </div>
+        )}
         {view.kind === "settings" && <Settings />}
         {view.kind === "harness" && <Harness />}
         {view.kind === "tasks" && <Tasks />}

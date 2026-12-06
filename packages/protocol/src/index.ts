@@ -115,6 +115,8 @@ export interface SessionSummary {
   nestedUnder?: string;
   /** A nested session an agent started reports each finished turn back to that session. */
   wakeParent?: boolean;
+  /** A side chat: a fork of the session it's nested under, opened beside it and removed when closed. */
+  side?: boolean;
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -511,7 +513,8 @@ export interface RpcMethods {
   /** Items older than beforeId (newest last), at most limit of them. stale: beforeId is no longer in the transcript (it was re-read); open it again. */
   "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean; stale?: boolean } };
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
-  "sessions.fork": { params: { id: string }; result: SessionSummary };
+  /** side: a side chat, nested under the source and removed when its pane closes. */
+  "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
   /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
   "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };
