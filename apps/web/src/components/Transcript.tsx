@@ -1,4 +1,5 @@
 import {
+  ArrowDown,
   Bot,
   Check,
   ChevronRight,
@@ -23,7 +24,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -115,6 +116,24 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
     </div>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="icon-btn msg-copy"
+      aria-label="Copy"
+      title="Copy"
+      onClick={() => {
+        void navigator.clipboard.writeText(text);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      }}
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+    </button>
   );
 }
 
@@ -362,7 +381,7 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
   );
 }
 
-const Item = memo(function Item({ item, sessionId, cwd, live, streaming }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean }) {
+const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean }) {
   switch (item.type) {
     case "user":
       if (item.from) return <PeerMessage item={item} />;
@@ -370,12 +389,22 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming }: { ite
         <div className="msg user">
           {item.images?.map((img, i) => <img key={i} className="msg-img" src={`data:${img.mediaType};base64,${img.data}`} alt="" />)}
           <div className="bubble">{item.text}</div>
+          {item.text && (
+            <div className="msg-actions">
+              <CopyButton text={item.text} />
+            </div>
+          )}
         </div>
       );
     case "assistant":
       return (
         <div className="msg assistant">
           <Markdown text={item.text} streaming={streaming} />
+          {last && item.text && (
+            <div className="msg-actions">
+              <CopyButton text={item.text} />
+            </div>
+          )}
         </div>
       );
     case "thinking":
@@ -413,6 +442,92 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming }: { ite
   }
 });
 
+type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
+type Unit = { group: ToolItem[]; it?: undefined; i?: undefined } | { group?: undefined; it: TranscriptItem; i: number };
+
+/** Finished tool calls in a row of at least this many fold into one line. */
+const GROUP_MIN = 3;
+
+const foldable = (it: TranscriptItem): it is ToolItem => it.type === "tool" && it.kind !== "agent" && (it.status === "done" || it.status === "error");
+
+/** Rows to render: superseded plans dropped, runs of finished tool calls folded together. */
+function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
+  const out: Unit[] = [];
+  let run: { it: ToolItem; i: number }[] = [];
+  const flush = () => {
+    if (run.length >= GROUP_MIN) out.push({ group: run.map((r) => r.it) });
+    else out.push(...run);
+    run = [];
+  };
+  items.forEach((it, i) => {
+    if (it.type === "plan" && i !== lastPlan) return;
+    if (foldable(it)) return void run.push({ it, i });
+    flush();
+    out.push({ it, i });
+  });
+  flush();
+  return out;
+}
+
+/** An assistant message that closes its turn: the next row (plans aside) is a prompt, or none. */
+function endsTurn(items: TranscriptItem[], i: number): boolean {
+  if (items[i]?.type !== "assistant") return false;
+  for (let j = i + 1; j < items.length; j++) {
+    const t = items[j]!.type;
+    if (t === "plan" || t === "result") continue;
+    return t === "user";
+  }
+  return true;
+}
+
+/** Groups are rebuilt on every streamed delta; skip the render when their rows are the same objects. */
+const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.tools.length === b.tools.length && a.tools.every((t, i) => t === b.tools[i]));
+
+function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
+  const [open, setOpen] = useState(false);
+  const counts = new Map<LucideIcon, number>();
+  for (const t of tools) {
+    const Icon = KIND_ICON[t.kind ?? "other"] ?? Wrench;
+    counts.set(Icon, (counts.get(Icon) ?? 0) + 1);
+  }
+  const errors = tools.filter((t) => t.status === "error").length;
+  const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
+  return (
+    <div className={`tool-group ${open ? "open" : ""}`}>
+      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${tools.length}`} title={tools.map((t) => relativeTo(t.title, cwd)).join("\n")}>
+        {[...counts].map(([Icon, n], k) => (
+          <span key={k} className="tool-count">
+            <Icon size={14} strokeWidth={1.8} className="tool-icon" />
+            {n > 1 && <span>{n}</span>}
+          </span>
+        ))}
+        {(stat.add > 0 || stat.del > 0) && (
+          <span className="tool-stat">
+            {stat.add > 0 && <span className="add">+{stat.add}</span>}
+            {stat.del > 0 && <span className="del">−{stat.del}</span>}
+          </span>
+        )}
+        {errors > 0 ? (
+          <span className="tool-count err">
+            <X size={13} />
+            {errors > 1 && <span>{errors}</span>}
+          </span>
+        ) : (
+          <Check size={13} className="ok" />
+        )}
+        <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
+      </button>
+      {open && (
+        <div className="tool-group-body">
+          {tools.map((t) => (
+            <ToolRow key={t.id} item={t} cwd={cwd} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** `running`: the agent is working now (not waiting on the user); `active`: a turn is open, waiting or not. */
 /** `more`: older items exist on the server; `onOlder` fetches them when the reader nears the top. */
 export function Transcript({
@@ -439,6 +554,7 @@ export function Transcript({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [away, setAway] = useState(false);
   const inner = useRef<HTMLDivElement>(null);
   // The first row in view and where it sat on screen, so a page added above can keep it in place.
   const prev = useRef<{ node?: Element; top: number }>({ top: 0 });
@@ -461,6 +577,7 @@ export function Transcript({
   };
   useEffect(() => {
     stick.current = true;
+    setAway(false);
   }, [sessionId]);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -475,6 +592,7 @@ export function Transcript({
   });
   // Plans render once, pinned where they were last updated.
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
+  const units = useMemo(() => renderUnits(items, lastPlan), [items, lastPlan]);
   // Any row of the running turn can still receive deltas, not only the last one. The turn starts at
   // the prompt that was last when running began; prompts that steer it meanwhile don't move that start.
   const turnStart = useRef<string | null>(null);
@@ -490,12 +608,18 @@ export function Transcript({
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        if (away === stick.current) setAway(!stick.current);
         remember();
         if (more && el.scrollTop < 600) onOlder?.(false);
       }}
     >
       <div className="transcript-inner" ref={inner}>
-        {items.map((it, i) => (it.type === "plan" && i !== lastPlan ? null : <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={active && i > startIndex} />))}
+        {units.map((u) => {
+          if (u.group) return <ToolGroup key={u.group[0]!.id} tools={u.group} cwd={cwd} />;
+          const { it, i } = u;
+          const streaming = active && i > startIndex;
+          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} />;
+        })}
         {running && (
           <div className="working">
             <span />
@@ -504,6 +628,21 @@ export function Transcript({
           </div>
         )}
       </div>
+      {away && (
+        <div className="to-bottom">
+          <button
+            className="icon-btn"
+            aria-label="Scroll to bottom"
+            title="Scroll to bottom"
+            onClick={() => {
+              const el = ref.current;
+              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+            }}
+          >
+            <ArrowDown size={15} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

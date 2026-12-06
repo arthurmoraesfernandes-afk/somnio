@@ -2384,3 +2384,82 @@ select {
 .diff .ctx {
   color: var(--text-2);
 }
+.tool-group .tool-head {
+  gap: 10px;
+}
+.tool-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 11.5px var(--mono);
+}
+.tool-count.err {
+  color: var(--err);
+}
+.tool-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.tool-group:hover .tool-caret,
+.tool-group.open .tool-caret {
+  opacity: 1;
+}
+.msg-actions {
+  display: flex;
+  gap: 2px;
+  height: 26px;
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.msg:hover .msg-actions,
+.msg-actions:focus-within {
+  opacity: 1;
+}
+.msg-actions .icon-btn {
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+}
+/* Actions float below their message, so they take no room until hovered. */
+.msg.user,
+.msg.assistant {
+  position: relative;
+}
+.msg .msg-actions {
+  position: absolute;
+  bottom: -27px;
+  margin: 0;
+  pointer-events: none;
+}
+.msg.user .msg-actions {
+  right: 0;
+}
+.msg.assistant .msg-actions {
+  left: -6px;
+}
+.msg:hover .msg-actions {
+  pointer-events: auto;
+}
+.to-bottom {
+  position: sticky;
+  bottom: 14px;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.to-bottom .icon-btn {
+  pointer-events: auto;
+  transform: translateY(-100%);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+}
