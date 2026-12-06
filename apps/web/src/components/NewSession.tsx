@@ -9,6 +9,7 @@ import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
 import { Composer, type ComposerValues } from "./Composer";
+import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
@@ -142,6 +143,7 @@ export function NewSession({ under }: { under?: string } = {}) {
     return rows;
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
+  const homeInfo = useHomeInfo();
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
 
   return (
@@ -151,10 +153,25 @@ export function NewSession({ under }: { under?: string } = {}) {
           <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
         </div>
       )}
-      <div className="new-center">
-        <div className="hero">
-          <Logo size={44} />
+      <div className="new-stage">
+        <div className="new-hero">
+          <Logo size={56} />
+          <Greeting name={homeInfo?.name} />
+          {!host && (
+            <RecentFolders
+              recent={settings?.recentCwds ?? []}
+              current={cwd}
+              home={home}
+              onPick={(p) => {
+                setCwd(p);
+                document.querySelector<HTMLTextAreaElement>(".new-dock .composer textarea")?.focus();
+              }}
+            />
+          )}
         </div>
+        {homeInfo && homeInfo.news.length > 0 && <Headlines items={homeInfo.news} />}
+      </div>
+      <div className="composer-dock new-dock">
         {agent && (
           <Composer
             draftKey={under ? `new:${under}` : "new"}
