@@ -30,7 +30,8 @@ const cachedList = (key: string) => {
   return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
 };
 const asking = new Set<string>();
-const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined) => JSON.stringify([a, cwd, env ?? {}]);
+/** Prices are only sent while their setting is on, so the setting is part of the key. */
+const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices]);
 
 export function NewSession({ under }: { under?: string } = {}) {
   const host = useStore((s) => (under ? s.sessions[under] : undefined));
@@ -41,6 +42,7 @@ export function NewSession({ under }: { under?: string } = {}) {
   const home = useStore((s) => s.home);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
+  const showPrices = useStore((s) => !!s.settings?.prices?.chat);
   // A folder the list is narrowed to is where a new session most likely belongs.
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
@@ -127,7 +129,7 @@ export function NewSession({ under }: { under?: string } = {}) {
   useEffect(() => {
     if (!connected || !cwd) return;
     for (const a of agents) {
-      const key = modelKey(a, cwd, env);
+      const key = modelKey(a, cwd, env, showPrices);
       if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
@@ -145,14 +147,14 @@ export function NewSession({ under }: { under?: string } = {}) {
           setModelsPending((n) => n - 1);
         });
     }
-  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick]);
+  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick, showPrices]);
 
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];
     const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
-    for (const a of order) for (const m of cachedList(modelKey(a, cwd, env)) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    for (const a of order) for (const m of cachedList(modelKey(a, cwd, env, showPrices)) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
     return rows;
-  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
+  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick, showPrices]);
 
   const homeInfo = useHomeInfo();
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
