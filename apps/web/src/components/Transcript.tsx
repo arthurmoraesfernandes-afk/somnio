@@ -22,6 +22,7 @@ import {
   X,
   OctagonAlert,
   PanelRight,
+  RotateCcw,
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
@@ -33,7 +34,7 @@ import remarkGfm from "remark-gfm";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, openSession, toast, useStore } from "../store";
+import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
 import { AgentMark } from "./ui";
@@ -143,6 +144,14 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
     </div>
+  );
+}
+
+function IconButtonSmall({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <button className="icon-btn msg-action" aria-label={label} title={label} onClick={onClick}>
+      <Icon size={14} />
+    </button>
   );
 }
 
@@ -430,7 +439,7 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
   );
 }
 
-const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean }) {
+const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user":
       if (item.from) return <PeerMessage item={item} />;
@@ -438,9 +447,19 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last }:
         <div className="msg user">
           {item.images?.map((img, i) => <img key={i} className="msg-img" src={`data:${img.mediaType};base64,${img.data}`} alt="" />)}
           <div className="bubble">{item.text}</div>
-          {item.text && (
+          {(item.text || !!item.images?.length) && (
             <div className="msg-actions">
-              <CopyButton text={item.text} />
+              <IconButtonSmall
+                icon={Pencil}
+                label="Edit"
+                onClick={() => {
+                  // Into the composer, to change and send again.
+                  setDraft(sessionId, { text: item.text, images: item.images ?? [] });
+                  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
+                }}
+              />
+              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, item.text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
+              {item.text && <CopyButton text={item.text} />}
             </div>
           )}
         </div>
@@ -582,6 +601,7 @@ function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
 export function Transcript({
   sessionId,
   cwd,
+  canRetry = false,
   items,
   running,
   active = running,
@@ -592,6 +612,8 @@ export function Transcript({
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
   cwd?: string;
+  /** The last prompt can be sent again (a session that takes prompts, between turns). */
+  canRetry?: boolean;
   items: TranscriptItem[];
   running: boolean;
   active?: boolean;
@@ -667,7 +689,7 @@ export function Transcript({
           if (u.group) return <ToolGroup key={u.group[0]!.id} tools={u.group} cwd={cwd} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} />;
+          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
         {running && (
           <div className="working">

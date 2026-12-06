@@ -148,7 +148,7 @@ export function SessionView({ id }: { id: string }) {
       <FileLinks.Provider value={fileLinks}>
         <div className={`session-body ${viewing ? "with-file" : ""}`}>
           <div className="session-main">
-            <Transcript sessionId={id} cwd={summary.cwd || undefined} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            <Transcript sessionId={id} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 <Composer
