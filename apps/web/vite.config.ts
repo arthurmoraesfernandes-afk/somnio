@@ -8,7 +8,7 @@ export default defineConfig({
   base: "./",
   server: {
     port: 5317,
-    proxy: { "/ws": { target: server.replace(/^http/, "ws"), ws: true }, "/a/": { target: server } },
+    proxy: { "/ws": { target: server.replace(/^http/, "ws"), ws: true }, "/a/": { target: server }, "/art": server },
   },
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 2000 },
 });

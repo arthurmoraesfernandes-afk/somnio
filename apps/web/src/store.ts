@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" } | { kind: "art" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -738,7 +738,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
-  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "library" ? `#${view.kind}` : view.kind === "artifacts" ? `#artifacts${view.id ? `/${view.id}` : ""}` : "#");
+  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "library" || view.kind === "art" ? `#${view.kind}` : view.kind === "artifacts" ? `#artifacts${view.id ? `/${view.id}` : ""}` : "#");
 }
 
 narrowWindow?.addEventListener("change", (e) => set({ sidebarOpen: !e.matches && sidebarPref() }));
@@ -773,5 +773,6 @@ export function agentById(id: string): AgentProfile | undefined {
   else if (h === "tasks") state.view = { kind: "tasks" };
   else if (h === "artifacts" || h.startsWith("artifacts/")) state.view = { kind: "artifacts", id: h.slice("artifacts/".length) || undefined };
   else if (h === "library") state.view = { kind: "library" };
+  else if (h === "art") state.view = { kind: "art" };
   else if (h) state.view = { kind: "session", id: h };
 }

@@ -150,6 +150,7 @@ export function vendorOf(m: ChoiceOption, agentId?: string): string {
 const AGENT_LOGO: Record<string, [string, boolean]> = {
   claude: ["claudecode-color", false],
   codex: ["openai", true],
+  openai: ["openai", true],
   gemini: ["geminicli-color", false],
   opencode: ["opencode", true],
   openrouter: ["openrouter", true],

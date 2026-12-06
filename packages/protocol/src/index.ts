@@ -745,6 +745,53 @@ export interface DirEntry {
   isDir: boolean;
 }
 
+/** Art: prompting image, video and audio models directly. */
+export type ArtKind = "image" | "video" | "audio";
+
+/** Who runs an art model: a provider's API (keys from the environment) or a signed-in CLI. */
+export type ArtProvider = "openrouter" | "gemini" | "openai" | "codex";
+
+/** A setting the model takes (voice, aspect ratio, duration...), with the values it lists; any other value may be typed. */
+export interface ArtOption {
+  key: string;
+  values: string[];
+}
+
+export interface ArtModel {
+  provider: ArtProvider;
+  /** The provider's model id. */
+  id: string;
+  label: string;
+  kind: ArtKind;
+  options?: ArtOption[];
+  description?: string;
+}
+
+export interface ArtItem {
+  id: string;
+  kind: ArtKind;
+  provider: ArtProvider;
+  model: string;
+  prompt: string;
+  options?: Record<string, string>;
+  createdAt: number;
+  status: "running" | "done" | "failed";
+  /** File names, served at /art/<name>. */
+  files: string[];
+  error?: string;
+  finishedAt?: number;
+  /** A provider job that outlives a restart (video). */
+  job?: { url: string; started: number };
+}
+
+export interface ArtGenerateParams {
+  provider: ArtProvider;
+  model: string;
+  kind: ArtKind;
+  prompt: string;
+  options?: Record<string, string>;
+}
+
 export interface RpcMethods {
   "server.info": { params: void; result: ServerInfo };
   "agents.list": { params: void; result: AgentProfile[] };
@@ -871,6 +918,15 @@ export interface RpcMethods {
   "files.read": { params: { path: string; cwd?: string }; result: FileContent };
   /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
   "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+  /** Image, video and audio models every configured provider offers. refresh: skip the cache. */
+  "art.models": { params: { refresh?: boolean }; result: ArtModel[] };
+  /** The gallery, newest first. */
+  "art.list": { params: void; result: ArtItem[] };
+  /** Starts a generation and returns its running item; progress comes as art.item events. */
+  "art.generate": { params: ArtGenerateParams; result: ArtItem };
+  "art.delete": { params: { id: string }; result: void };
+  /** Opens the item's first file with the system's default app, or shows it in the file manager. */
+  "art.open": { params: { id: string; reveal?: boolean }; result: void };
   /** A local image file as base64, for images a transcript shows by path. */
   "files.image": { params: { path: string; cwd?: string }; result: { mimeType: string; data: string } };
   /** Artifacts every session can publish, newest first; `sessionId` narrows to one session's. */
@@ -968,6 +1024,8 @@ export interface ServerEvents {
   "profile.changed": { vendor?: string };
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
+  "art.item": ArtItem;
+  "art.removed": { id: string };
 }
 
 export type ServerEvent = keyof ServerEvents;
