@@ -2,12 +2,14 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   ChevronRight,
   Circle,
   CircleCheck,
   CircleMinus,
   CircleX,
   FileText,
+  FolderGit2,
   GitBranch,
   GitMerge,
   GitPullRequest as PrOpenIcon,
@@ -21,12 +23,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { GitCheck, GitFile, GitPullRequest, GitStatus } from "@somnio/protocol";
+import { sameFolder, type GitBranches, type GitCheck, type GitFile, type GitPullRequest, type GitStatus } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, useStore } from "../store";
 import { parsePatch } from "../tools";
-import { IconButton } from "./ui";
+import { IconButton, Popover } from "./ui";
 
 const MAX_ROWS = 3000;
 
@@ -93,8 +95,13 @@ const unstaged = (f: GitFile) => f.worktree !== ".";
 const letter = (f: GitFile) => (f.conflict ? "!" : f.index === "?" ? "U" : unstaged(f) ? f.worktree : f.index);
 
 /** The session folder's working-tree changes: diffs, stage, discard, commit, push and pull. */
-export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: number; onOpenFile: (path: string) => void; onClose: () => void }) {
+export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: string; rev: number; onOpenFile: (path: string) => void; onClose: () => void }) {
+  // The checkout shown: the session's, or another worktree of the same repository picked in the header.
+  const [cwd, setCwd] = useState(sessionCwd);
+  useEffect(() => setCwd(sessionCwd), [sessionCwd]);
   const [st, reload] = useGitStatus(cwd, rev, true);
+  const [branchMenu, setBranchMenu] = useState(false);
+  const branchBtn = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -123,10 +130,27 @@ export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: n
   return (
     <aside className="file-view changes">
       <header className="file-head">
-        <GitBranch size={14} />
-        <span className="file-name" title={st?.upstream ?? st?.head}>
-          {st ? (st.branch ?? st.head?.slice(0, 8) ?? "") : ""}
-        </span>
+        <button ref={branchBtn} className="branch-btn" title={st ? `${st.root}${st.upstream ? `\n${st.upstream}` : ""}` : ""} aria-expanded={branchMenu} onClick={() => setBranchMenu(!branchMenu)}>
+          <GitBranch size={14} />
+          <span className="file-name">{st ? (st.branch ?? st.head?.slice(0, 8) ?? "") : ""}</span>
+          <ChevronDown size={12} />
+        </button>
+        <Popover anchor={branchBtn.current} open={branchMenu} onClose={() => setBranchMenu(false)} placement="bottom" width={300} maxHeight={520}>
+          {branchMenu && (
+            <BranchMenu
+              cwd={cwd}
+              sessionCwd={sessionCwd}
+              onView={(p) => {
+                setCwd(p);
+                setBranchMenu(false);
+              }}
+              onSwitch={async (b) => {
+                setBranchMenu(false);
+                await run("switch", rpc.call("git.switch", { cwd, branch: b }));
+              }}
+            />
+          )}
+        </Popover>
         {!!st?.behind && <span className="git-ab" title="Behind">↓{st.behind}</span>}
         {!!st?.ahead && <span className="git-ab" title="Ahead">↑{st.ahead}</span>}
         {p && (
@@ -257,6 +281,57 @@ export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: n
         </div>
       )}
     </aside>
+  );
+}
+
+/** Checkouts of the repository to look at, and branches to switch this checkout to. */
+function BranchMenu({ cwd, sessionCwd, onView, onSwitch }: { cwd: string; sessionCwd: string; onView: (path: string) => void; onSwitch: (branch: string) => void }) {
+  const [b, setB] = useState<GitBranches | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    rpc.call("git.branches", { cwd }).then((r) => live && setB(r), () => live && setB(null));
+    return () => {
+      live = false;
+    };
+  }, [cwd]);
+  if (b === undefined) return <div className="menu-empty">…</div>;
+  if (!b) return null;
+  const here = b.worktrees.find((w) => sameFolder(w.path, b.root));
+  // A branch checked out in another worktree can't be checked out here too.
+  const elsewhere = new Set(b.worktrees.filter((w) => w !== here && w.branch).map((w) => w.branch!));
+  const switchable = b.branches.filter((x) => x !== b.current && !elsewhere.has(x));
+  // The checkout the session works in: the deepest one holding its folder.
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const mine = b.worktrees.filter((w) => norm(sessionCwd) === norm(w.path) || norm(sessionCwd).startsWith(norm(w.path) + "/")).sort((x, y) => y.path.length - x.path.length)[0];
+  return (
+    <div className="branch-menu">
+      {b.worktrees.length > 1 && (
+        <div className="pick-section">
+          <div className="pick-title">Worktrees</div>
+          {b.worktrees.map((w, i) => (
+            <button key={w.path} className={`menu-item ${w === here ? "on" : ""}`} title={w.path} onClick={() => onView(w.path)}>
+              <FolderGit2 size={14} />
+              <span className="grow">{w.branch ?? w.head?.slice(0, 8) ?? "detached"}</span>
+              <span className="pick-sub">{i === 0 ? "main checkout" : w.path.split(/[\\/]/).pop()}</span>
+              {w === mine && <span className="pick-sub">session</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="pick-section">
+        <div className="pick-title">Switch branch</div>
+        {switchable.length ? (
+          switchable.slice(0, 40).map((x) => (
+            <button key={x} className="menu-item" onClick={() => onSwitch(x)}>
+              <GitBranch size={14} />
+              <span className="grow">{x}</span>
+            </button>
+          ))
+        ) : (
+          <div className="menu-empty">—</div>
+        )}
+      </div>
+    </div>
   );
 }
 

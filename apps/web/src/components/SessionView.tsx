@@ -1,11 +1,11 @@
-import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, GitCompare, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
-import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
@@ -76,6 +76,10 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
+  const coding = useCodingView();
+  useEffect(() => {
+    if (!coding) setChangesOpen(false);
+  }, [coding]);
   const [sidePane, setSidePane] = useState<SidePane | null>(null);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
@@ -222,6 +226,21 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             <span>{baseName(summary.cwd)}</span>
           </button>
         )}
+        {summary.cwd && coding && (
+          <DiffChip
+            cwd={summary.cwd}
+            rev={items.length}
+            open={changesOpen}
+            onClick={() => {
+                setChangesOpen(!changesOpen);
+                if (!changesOpen) {
+                  setViewingRaw(null);
+                  setSidePane(null);
+                  setFilesOpen(false);
+                }
+              }}
+          />
+        )}
         <div className="grow" />
         {actionsOpen && (
         <div className="head-actions">
@@ -244,21 +263,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         )}
         {isSub && subagents}
         {summary.cwd && <IconButton icon={FolderTree} label="Files" active={filesOpen} onClick={() => toggleFiles()} />}
-        {summary.cwd && (
-          <ChangesButton
-            cwd={summary.cwd}
-            rev={items.length}
-            open={changesOpen}
-            onClick={() => {
-              setChangesOpen(!changesOpen);
-              if (!changesOpen) {
-                setViewingRaw(null);
-                setSidePane(null);
-                setFilesOpen(false);
-              }
-            }}
-          />
-        )}
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
@@ -325,7 +329,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {filesOpen && cwd && !changesOpen && <FilesPane cwd={cwd} selected={viewing} onOpenFile={setViewing} onClose={() => setFilesOpen(false)} />}
-          {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
+          {changesOpen && coding && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {sidePane === "subagents" && !changesOpen && !viewing && !filesOpen && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "council" && !changesOpen && !viewing && !filesOpen && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "swarm" && !changesOpen && !viewing && !filesOpen && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
@@ -336,15 +340,21 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   );
 }
 
-/** Opens the folder's git changes; shows how many files changed. Hidden outside a repository. */
-function ChangesButton({ cwd, rev, open, onClick }: { cwd: string; rev: number; open: boolean; onClick: () => void }) {
+/** The folder's live diff (+added −removed) beside its name; opens the changes pane. Hidden outside a repository. */
+function DiffChip({ cwd, rev, open, onClick }: { cwd: string; rev: number; open: boolean; onClick: () => void }) {
   const [st] = useGitStatus(cwd, rev);
   if (!st) return null;
-  const n = st.files.length;
+  let add = 0;
+  let del = 0;
+  for (const f of st.files) {
+    add += f.add ?? 0;
+    del += f.del ?? 0;
+  }
+  const label = `${st.files.length} changed file${st.files.length === 1 ? "" : "s"} on ${st.branch ?? "HEAD"}`;
   return (
-    <button className={`icon-btn subagents-btn ${open ? "active" : ""}`} aria-label="Changes" title={st.branch ?? "Changes"} onClick={onClick}>
-      <GitCompare size={16} strokeWidth={1.8} />
-      {n > 0 && <span className="badge">{n > 99 ? "99+" : n}</span>}
+    <button className={`diff-chip ${open ? "on" : ""} ${st.files.length ? "" : "clean"}`} aria-label="Changes" title={label} onClick={onClick}>
+      <span className="add">+{add}</span>
+      <span className="del">−{del}</span>
     </button>
   );
 }

@@ -819,6 +819,8 @@ export interface AppSettings {
   memory?: MemorySettings;
   /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
   transcriptView?: "normal" | "thinking" | "verbose";
+  /** Coding view (default on): diff counts, inline diffs, the changes pane and branch/worktree controls. Off hides them, on top of any transcript view. */
+  codingView?: boolean;
   /** CSS font-family for the interface and transcript; empty keeps the system font. */
   fontUi?: string;
   /** CSS font-family for code, diffs and terminals; empty keeps the system monospace font. */
@@ -1122,6 +1124,24 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   files: GitFile[];
+}
+
+/** One checkout of a repository: the main one or a worktree. */
+export interface GitWorktree {
+  path: string;
+  branch?: string;
+  head?: string;
+  detached?: boolean;
+  bare?: boolean;
+}
+
+export interface GitBranches {
+  root: string;
+  /** The branch checked out where the request came from (none when detached). */
+  current?: string;
+  /** Local branches, most recently committed first. */
+  branches: string[];
+  worktrees: GitWorktree[];
 }
 
 export interface GitCheck {
@@ -1572,6 +1592,8 @@ export interface RpcMethods {
   /** null when the folder is not inside a git repository. */
   "git.status": { params: { cwd: string }; result: GitStatus | null };
   "git.diff": { params: { cwd: string; path: string; staged?: boolean }; result: { patch: string; truncated?: boolean } };
+  "git.branches": { params: { cwd: string }; result: GitBranches | null };
+  "git.switch": { params: { cwd: string; branch: string }; result: void };
   "git.stage": { params: { cwd: string; paths: string[]; staged: boolean }; result: void };
   "git.discard": { params: { cwd: string; paths: string[] }; result: void };
   /** all: stage everything first. */
