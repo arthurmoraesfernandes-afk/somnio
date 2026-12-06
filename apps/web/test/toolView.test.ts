@@ -44,6 +44,9 @@ describe("readable values", () => {
   it("splits shell commands out and leaves out what a diff already shows", () => {
     expect(inputView(tool({ kind: "execute", input: { command: "ls -la", description: "List" } }), false)).toEqual({ command: "ls -la", rest: { description: "List" } });
     expect(inputView(tool({ kind: "edit", input: { file_path: "a", old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
+    expect(inputView(tool({ kind: "read", title: "Read src/a.ts", input: { file_path: "/p/src/a.ts", limit: 20 } }), false)).toEqual({ rest: { limit: 20 } });
+    expect(inputView(tool({ kind: "read", title: "Read", input: { file_path: "/p/src/a.ts" } }), false)).toEqual({ rest: { file_path: "/p/src/a.ts" } });
+    expect(inputView(tool({ kind: "edit", title: "Edit a.ts", input: { file_path: "a.ts", replace_all: false, old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
     expect(mcpTitle("somnio · list_agents")).toEqual({ server: "somnio", tool: "List agents" });
     expect(mcpTitle("Read src/a.ts")).toBeNull();
   });

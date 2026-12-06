@@ -142,6 +142,8 @@ export function shapeOf(value: unknown, depth = 0): Shape {
 /** Input keys a tool row already shows in its own way (its title, its diff), left out of its fields. */
 const SHOWN_ELSEWHERE = new Set(["old_string", "new_string", "content", "edits", "file_path", "path", "filePath", "absolute_path"]);
 
+const PATH_KEYS = ["file_path", "path", "filePath", "absolute_path"];
+
 /** A tool's input for display: a shell command, or the arguments as fields. */
 export function inputView(item: ToolItem, hasDiff: boolean): { command?: string; rest: unknown } {
   const input = item.input;
@@ -150,6 +152,12 @@ export function inputView(item: ToolItem, hasDiff: boolean): { command?: string;
   if (input == null || typeof input !== "object" || Array.isArray(input)) return { rest: input };
   const i = { ...(input as Record<string, unknown>) };
   if (hasDiff) for (const k of SHOWN_ELSEWHERE) delete i[k];
+  // A path the row's title already names ("Read src/a.ts"), and flags left off, add nothing.
+  for (const k of PATH_KEYS) {
+    const v = i[k];
+    if (typeof v === "string" && v && item.title.includes(v.split(/[\\/]/).pop()!)) delete i[k];
+  }
+  for (const [k, v] of Object.entries(i)) if (v === false) delete i[k];
   let command: string | undefined;
   if (item.kind === "execute") {
     const c = i.command ?? i.cmd;
