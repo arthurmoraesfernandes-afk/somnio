@@ -176,6 +176,8 @@ describe("browser tools in sessions", () => {
     await m.send(a.id, `mcp browser_navigate {"url":"example.org"}`);
     expect(await waitFor(async () => ((await last())?.startsWith("Opened") ? await last() : undefined))).toBe("Opened Title of https://example.org — https://example.org");
     expect(host.list[0].owner).toBe(a.id);
+    // The reply can arrive before the turn ends; a second send while it runs is refused as busy.
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
     await m.send(a.id, `mcp browser_screenshot {}`);
     expect(await waitFor(async () => ((await last())?.startsWith("[image") ? await last() : undefined))).toMatch(/^\[image image\/png 12\]/);
   });

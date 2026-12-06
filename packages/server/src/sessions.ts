@@ -52,7 +52,7 @@ import { qwenHistory } from "./history/qwen.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
-import { firstLine } from "./toolinfo.js";
+import { promptTitle } from "./toolinfo.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
 const storeKeys = new Map<string, string>();
@@ -718,7 +718,7 @@ export class SessionManager extends EventEmitter {
       s.items.push(item);
     } else s.items[i] = item;
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
-    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) this.patch(s, { title: firstLine(item.text) || s.summary.title });
+    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) this.patch(s, { title: promptTitle(item.text) || s.summary.title });
     else this.persist(s);
   }
 
@@ -1014,7 +1014,7 @@ export class SessionManager extends EventEmitter {
     const s = record({
       id,
       agentId: profile.id,
-      title: params.title || (params.prompt ? firstLine(params.prompt) : "New session"),
+      title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       task: params.task,
