@@ -243,6 +243,13 @@ select {
   opacity: 0.55;
 }
 
+/* Portaled to <body>, so it sits outside the no-drag rules of the view under it: without this, the
+   desktop window treats clicks over a drag area (the empty new-session page, a session header) as
+   window drags, and rows over those areas cannot be clicked. */
+.popover,
+.toast {
+  -webkit-app-region: no-drag;
+}
 .popover {
   position: fixed;
   z-index: 100;

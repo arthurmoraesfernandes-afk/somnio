@@ -28,7 +28,7 @@ import {
   type UserResponse,
 } from "@somnio/protocol";
 
-import { cachedCatalog, fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { estimateContext } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
@@ -842,6 +842,7 @@ export class SessionManager extends EventEmitter {
       name = profile.name;
       const settings = this.store.settings();
       const env = buildEnv(settings.env, profile.env, s.summary.env);
+      const source = catalogSource(profile, env);
       if (profile.driver !== "claude" && !resolveCommand(profile.command, env)) throw Object.assign(new Error(`${profile.command || profile.name} is not installed or not on PATH`), { bare: true });
       const sink = this.makeSink(s, s, gen);
       const mgr = this;
@@ -866,7 +867,7 @@ export class SessionManager extends EventEmitter {
         setOptions: (p: Partial<SessionOptions>) => {
           if (!mgr.owns(s, gen)) return;
           // A live catalog (e.g. every OpenRouter model) extends whatever the CLI itself lists.
-          if (p.models && profile.modelsUrl) p = { ...p, models: mergeModels(p.models, cachedCatalog(profile.modelsUrl, profile.modelPrefix)) };
+          if (p.models && source) p = { ...p, models: mergeModels(p.models, cachedCatalog(source.url, source.prefix, source.headers)) };
           s.options = { ...s.options, ...p };
           mgr.emitEvent("session.options", { sessionId: s.summary.id, options: s.options });
           mgr.persist(s);
@@ -891,8 +892,8 @@ export class SessionManager extends EventEmitter {
       this.patch(s, { status: "starting", live: true, error: undefined });
       driver = this.driverFor(profile).create(ctx);
       s.driver = driver;
-      if (profile.modelsUrl) {
-        void fetchCatalog(profile.modelsUrl, profile.modelPrefix).then(
+      if (source) {
+        void fetchCatalog(source.url, source.prefix, undefined, source.headers).then(
           (catalog) => {
             if (!this.owns(s, gen)) return;
             s.options = { ...s.options, models: mergeModels(s.options.models, catalog) };

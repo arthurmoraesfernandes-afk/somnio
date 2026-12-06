@@ -3,6 +3,8 @@ import path from "node:path";
 
 import type { AgentProfile, AppSettings, HistoryFormat } from "@somnio/protocol";
 
+const GEMINI_MODELS = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
+
 /**
  * Agents Somnio knows out of the box. Every one of them is a plain profile the user can edit:
  * command, args, env, default model and mode. Nothing here is a permission gate.
@@ -11,7 +13,8 @@ import type { AgentProfile, AppSettings, HistoryFormat } from "@somnio/protocol"
 export const BUILTIN_AGENTS: AgentProfile[] = [
   { id: "claude", glyph: "Cl", name: "Claude Code", driver: "claude", command: "claude", args: [], env: {}, enabled: true, color: "#d97757", historyFormat: "claude", builtin: true },
   { id: "codex", glyph: "Cx", name: "Codex", driver: "codex", command: "codex", args: [], env: {}, enabled: true, color: "#10a37f", historyFormat: "codex", builtin: true },
-  { id: "gemini", glyph: "Ge", name: "Gemini CLI", driver: "acp", command: "gemini", args: ["--acp"], env: {}, enabled: true, color: "#4285f4", historyFormat: "gemini", builtin: true },
+  // The Gemini API lists every model the key can use; the CLI itself offers only a handful.
+  { id: "gemini", glyph: "Ge", name: "Gemini CLI", driver: "acp", command: "gemini", args: ["--acp"], env: {}, enabled: true, color: "#4285f4", historyFormat: "gemini", modelsUrl: GEMINI_MODELS, modelsHeaders: { "x-goog-api-key": "${GEMINI_API_KEY}" }, builtin: true },
   { id: "opencode", glyph: "Oc", name: "OpenCode", driver: "acp", command: "opencode", args: ["acp"], env: {}, enabled: true, color: "#f5a623", historyFormat: "opencode", builtin: true },
   // OpenRouter runs through OpenCode (any OpenRouter model, with OpenCode's own tools and permissions),
   // limited to its OpenRouter provider; OpenCode reads OPENROUTER_API_KEY. The picker adds the live catalog.
