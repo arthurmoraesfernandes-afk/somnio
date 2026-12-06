@@ -6,7 +6,7 @@ export function tokensOf(text: string | undefined): number {
 }
 
 /** A typical cost of one image in the window. */
-const IMAGE_TOKENS = 1600;
+export const IMAGE_TOKENS = 1600;
 
 /**
  * Best-known context window for a model id, for sessions whose agent never reported one.

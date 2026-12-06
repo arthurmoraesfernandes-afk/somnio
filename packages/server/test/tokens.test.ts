@@ -34,12 +34,40 @@ describe("token totals", () => {
     expect(await vendorTotals(file, "codex")).toMatchObject({ model: "gpt-x", input: 200, cacheRead: 300, output: 70, thinking: 30, cacheWrite: 0 });
   });
 
+  it("prices each model's share at its own rates", async () => {
+    const file = tmp("mm.jsonl", [
+      { type: "assistant", message: { id: "a", model: "cheap", content: [], usage: { input_tokens: 100, output_tokens: 10 } } },
+      { type: "assistant", message: { id: "b", model: "dear", content: [], usage: { input_tokens: 100, output_tokens: 10 } } },
+    ]);
+    const t = (await vendorTotals(file, "claude"))!;
+    expect(t.input).toBe(200);
+    const rates: Record<string, { input: number; output: number }> = { cheap: { input: 1, output: 1 }, dear: { input: 10, output: 10 } };
+    const u = tokenLines(t, (m) => rates[m]);
+    expect(u.lines.find((l) => l.id === "input")!.usd).toBe(100 + 1000);
+    expect(u.model).toBeUndefined();
+    expect(tokenLines(t, (m) => (m === "cheap" ? rates.cheap : undefined)).usd).toBeUndefined();
+  });
+
+  it("attributes Codex growth to the model of each turn", async () => {
+    const file = tmp("xm.jsonl", [
+      { type: "turn_context", payload: { model: "a" } },
+      { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, output_tokens: 10 } } } },
+      { type: "turn_context", payload: { model: "b" } },
+      { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 300, output_tokens: 15 } } } },
+    ]);
+    const t = (await vendorTotals(file, "codex"))!;
+    expect(t.parts).toEqual([
+      { model: "a", input: 100, output: 10, thinking: 0, cacheRead: 0, cacheWrite: 0 },
+      { model: "b", input: 200, output: 5, thinking: 0, cacheRead: 0, cacheWrite: 0 },
+    ]);
+  });
+
   it("returns null when the file holds no usage", async () => {
     expect(await vendorTotals(tmp("e.jsonl", [{ type: "user" }]), "claude")).toBeNull();
   });
 
   it("splits thinking out of output and prices each line", () => {
-    const u = tokenLines({ model: "m", input: 1000, output: 500, thinking: 200, cacheRead: 2000, cacheWrite: 100 }, { input: 1e-6, output: 2e-6, cacheRead: 1e-7 });
+    const u = tokenLines({ model: "m", input: 1000, output: 500, thinking: 200, cacheRead: 2000, cacheWrite: 100 }, () => ({ input: 1e-6, output: 2e-6, cacheRead: 1e-7 }));
     const by = Object.fromEntries(u.lines.map((l) => [l.id, l]));
     expect(by.output!.tokens).toBe(300);
     expect(by.thinking!.tokens).toBe(200);
@@ -55,5 +83,6 @@ describe("token totals", () => {
     expect(t.thinking).toBeGreaterThan(0);
     expect(t.output).toBe(t.thinking);
     expect(t.input).toBeGreaterThan(0);
+    expect(transcriptTotals([{ type: "user", id: "1", text: "", images: [{ mediaType: "image/png", data: "" }] } as any]).input).toBe(1600);
   });
 });

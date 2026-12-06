@@ -486,8 +486,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const totals = await manager.tokenTotals(id).catch(() => undefined);
       if (!totals) return usage;
       await prices.ready(1200);
-      const model = totals.model ?? usage.model;
-      return { ...usage, tokens: tokenLines(totals, model ? prices.rates(model) : undefined) };
+      return { ...usage, tokens: tokenLines({ ...totals, model: totals.model ?? usage.model }, (m) => prices.rates(m)) };
     },
     "sessions.subagents": ({ id }) => manager.subagents(id),
     "reviews.kinds": () => reviews.kinds(),

@@ -1893,8 +1893,15 @@ export class SessionManager extends EventEmitter {
     const agent = this.store.agent(sum.agentId);
     const format = agent?.historyFormat ?? (agent?.driver === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : undefined);
     if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
-      let file = sum.historyPath;
-      if (!file && sum.nativeId) for (const h of this.history.values()) if (h.agentId === sum.agentId && h.nativeId === sum.nativeId && h.kind === "top" && h.path) file = h.path;
+      // A resumed import writes to its copy in Somnio's home: the most recently written file holds the totals.
+      const files = new Set<string>(sum.historyPath ? [sum.historyPath] : []);
+      if (sum.nativeId) for (const h of this.history.values()) if (h.agentId === sum.agentId && h.nativeId === sum.nativeId && h.kind === "top" && h.path) files.add(h.path);
+      let file: string | undefined;
+      let newest = -1;
+      for (const f of files) {
+        const m = fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? -1;
+        if (m > newest) [file, newest] = [f, m];
+      }
       const t = file ? await vendorTotals(file, format).catch(() => null) : null;
       if (t) return { ...t, model: t.model ?? sum.model };
     }
