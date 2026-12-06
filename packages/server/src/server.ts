@@ -48,7 +48,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.10";
+export const VERSION = "0.1.11";
 
 export interface ServerOptions {
   port?: number;
@@ -559,6 +559,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "git.status": ({ cwd }) => gitOps.status(cwd),
     "git.diff": ({ cwd, path: p, staged }) => gitOps.diff(cwd, p, !!staged),
+    "git.branches": ({ cwd }) => gitOps.branches(cwd),
+    "git.switch": ({ cwd, branch }) => gitOps.switchBranch(cwd, branch),
     "git.stage": ({ cwd, paths, staged }) => gitOps.stage(cwd, paths, !!staged),
     "git.discard": ({ cwd, paths }) => gitOps.discard(cwd, paths),
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),

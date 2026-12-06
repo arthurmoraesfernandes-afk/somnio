@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { GitFile, GitStatus } from "@somnio/protocol";
+import type { GitBranches, GitWorktree, GitFile, GitStatus } from "@somnio/protocol";
 
 const MAX_PATCH = 2 * 1024 * 1024;
 
@@ -203,6 +203,53 @@ export async function push(cwd: string): Promise<void> {
 
 export async function pull(cwd: string): Promise<void> {
   await git(await rootOf(cwd), ["pull", "--ff-only"], { timeout: 300_000 });
+}
+
+/** Parse `git worktree list --porcelain`. */
+export function parseWorktrees(out: string): GitWorktree[] {
+  const list: GitWorktree[] = [];
+  let cur: GitWorktree | null = null;
+  for (const line of out.split(/\r?\n/)) {
+    if (line.startsWith("worktree ")) {
+      cur = { path: path.normalize(line.slice(9)) };
+      list.push(cur);
+    } else if (cur && line.startsWith("branch ")) cur.branch = line.slice(7).replace(/^refs\/heads\//, "");
+    else if (cur && line.startsWith("HEAD ")) cur.head = line.slice(5);
+    else if (cur && line === "detached") cur.detached = true;
+    else if (cur && line === "bare") cur.bare = true;
+  }
+  return list.filter((w) => !w.bare);
+}
+
+/** The repository's local branches and checkouts (the main one and every worktree). */
+export async function branches(cwd: string): Promise<GitBranches | null> {
+  let root: string;
+  try {
+    root = await rootOf(cwd);
+  } catch {
+    return null;
+  }
+  const [refs, wts, current] = await Promise.all([
+    git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/heads"]).catch(() => ""),
+    git(root, ["worktree", "list", "--porcelain"]).catch(() => ""),
+    git(root, ["branch", "--show-current"]).catch(() => ""),
+  ]);
+  return {
+    root: path.normalize(root),
+    current: current.trim() || undefined,
+    branches: refs.split(/\r?\n/).map((b) => b.trim()).filter(Boolean),
+    worktrees: parseWorktrees(wts),
+  };
+}
+
+/** Switch the checkout holding cwd to another local branch. Git refuses when uncommitted changes would be lost. */
+export async function switchBranch(cwd: string, branch: string): Promise<void> {
+  const b = String(branch ?? "");
+  if (!b || b.startsWith("-") || /[\s~^:?*\[\\]|\.\.|@\{/.test(b)) throw new Error(`Bad branch: ${b}`);
+  const root = await rootOf(cwd);
+  const known = (await git(root, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])).split(/\r?\n/).map((x) => x.trim());
+  if (!known.includes(b)) throw new Error(`No branch ${b}`);
+  await git(root, ["switch", b], { timeout: 120_000 });
 }
 
 /** A branch-safe slug from free text: lowercase words joined by dashes, at most 40 characters. */

@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 
 import { BrowserPane, browserWidth } from "./components/Browser";
 import { NewSession } from "./components/NewSession";
+import { DiffDetailHost } from "./components/DiffDetail";
 import { SessionView } from "./components/SessionView";
 import { Sidebar } from "./components/Sidebar";
 import { QuickEntry } from "./components/QuickEntry";
@@ -113,7 +114,7 @@ export function App() {
     return (
       <>
         <QuickEntry />
-        <Toasts toast={toast} />
+      <Toasts toast={toast} />
       </>
     );
 
@@ -153,6 +154,7 @@ export function App() {
         </div>
       )}
       <LoginDialog />
+      <DiffDetailHost />
       <Toasts toast={toast} />
       {shortcutsOpen && (
         <Suspense fallback={null}>

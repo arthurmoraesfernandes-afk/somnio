@@ -216,6 +216,9 @@ function General({ settings }: { settings: AppSettings }) {
         <Field label="Transcript view" hint="Normal hides thinking and folds tool calls. Thinking shows the model's reasoning too. Verbose opens every tool call.">
           <Choice value={settings.transcriptView ?? "normal"} options={TRANSCRIPT_VIEWS.map(([id, label]) => ({ id, label }))} onChange={(v) => v && save({ transcriptView: v as AppSettings["transcriptView"] })} label="Transcript view" />
         </Field>
+        <Field label="Coding view" hint="Diff counts, inline diffs, the live changes chip and pane, and branch and worktree controls. Works with any transcript view.">
+          <Choice value={settings.codingView === false ? "off" : "on"} options={[{ id: "on", label: "On" }, { id: "off", label: "Off" }]} onChange={(v) => v && save({ codingView: v === "on" })} label="Coding view" />
+        </Field>
         <Field label="Transcript width" hint="How wide the conversation column gets on large windows.">
           <Choice value={String(settings.transcriptWidth ?? 780)} options={WIDTHS.map(([w, label]) => ({ id: String(w), label }))} onChange={(v) => save({ transcriptWidth: Number(v ?? 780) })} label="Transcript width" />
         </Field>
