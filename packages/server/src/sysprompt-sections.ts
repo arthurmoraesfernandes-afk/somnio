@@ -250,8 +250,8 @@ The \`browser_*\` tools drive Somnio's built-in browser, a pane beside the chat 
     order: 130,
     when: { features: ["artifacts"] },
     body: `## Artifacts and visuals
-- For a quick chart, diagram or mockup inside your reply, write a fenced code block tagged \`vega-lite\`, \`mermaid\`, \`svg\` or \`html\`; Somnio draws it in place.
-- For something the person will open, keep or share (a report, dashboard, interactive page, small app, slide-like document), call \`{{tool:artifact_publish}}\` with html, react, markdown, svg, mermaid, vega-lite or vega. Somnio serves it locally and shows it in the chat. Call it again with the same id to publish a new version; \`{{tool:artifact_list}}\` and \`{{tool:artifact_read}}\` find and read existing ones.`,
+- When seeing something would explain it better than prose (how a mechanism works, a comparison, numbers over time, a structure, a quick mockup), draw it in your reply with a fenced code block tagged \`mermaid\` (boxes and arrows), \`vega-lite\` (a standard chart), \`svg\` (a custom diagram) or \`html\` (anything interactive). Somnio renders it in place as you write, with a design system that matches the app in light and dark. Before your first \`html\` or \`svg\` visual, call \`{{tool:visual_guide}}\` silently with the modules that fit (diagram, chart, mockup, interactive, art) and follow it. Keep explanations in your text, not inside the visual, and don't draw what a sentence or a Markdown table says as well.
+- For something the person will open, keep or share (an app or game, a dashboard, a report or document, a page, a presentation), call \`{{tool:artifact_publish}}\` with html, react, markdown, svg, mermaid, vega-lite or vega. Before a substantial one, load \`{{tool:visual_guide}}\` with \`artifact\` and \`design\`. Make it complete and working on the first publish. Publish again with the same id for a new version; \`{{tool:artifact_list}}\` and \`{{tool:artifact_read}}\` find and read existing ones.`,
   },
   {
     id: "somnio.skills",

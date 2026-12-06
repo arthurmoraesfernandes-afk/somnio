@@ -5,7 +5,9 @@ import path from "node:path";
 
 import { ARTIFACT_KINDS, type ArtifactContent, type ArtifactKind, type ArtifactMeta } from "@somnio/protocol";
 
+import { MAX_ARTIFACT_STORAGE, TAILWIND_SETUP, UI_MODULE, bridgeScript, injectBridge } from "./artifact-runtime.js";
 import type { McpHost, McpTool } from "./mcp.js";
+import { GUIDE_MODULES, visualGuide } from "./visual-guide.js";
 
 /** One version's content at most; a page with inlined assets fits. */
 export const MAX_ARTIFACT = 5 * 1024 * 1024;
@@ -173,6 +175,40 @@ export class ArtifactStore {
     return meta;
   }
 
+  /** An artifact's saved storage (localStorage and window.storage in its page), shared by its versions. */
+  async storage(id: string): Promise<Record<string, string>> {
+    if (!this.load().has(id)) return {};
+    try {
+      const v = JSON.parse(await fsp.readFile(path.join(this.dir, id, "storage.json"), "utf8")) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Applies a page's storage changes, `{ clear?, set?: {key: value}, del?: [key] }`, to what is saved, so pages
+   * open at once (a card in the chat and the Artifacts view) don't erase each other's keys. At most MAX_ARTIFACT_STORAGE.
+   */
+  saveStorage(id: string, change: unknown): Promise<void> {
+    const run = this.queue.then(async () => {
+      if (typeof id !== "string" || !ID.test(id) || !this.load().has(id)) throw new Error(`No artifact ${String(id)}`);
+      if (!change || typeof change !== "object" || Array.isArray(change)) throw new Error("Storage changes are an object");
+      const c = change as { clear?: unknown; set?: unknown; del?: unknown };
+      const clean: Record<string, string> = c.clear === true ? {} : await this.storage(id);
+      if (c.set && typeof c.set === "object" && !Array.isArray(c.set)) for (const [k, v] of Object.entries(c.set as Record<string, unknown>)) if (typeof v === "string") clean[k] = v;
+      if (Array.isArray(c.del)) for (const k of c.del) if (typeof k === "string") delete clean[k];
+      const body = JSON.stringify(clean);
+      if (Buffer.byteLength(body) > MAX_ARTIFACT_STORAGE) throw new Error("Storage is over 5 MB");
+      const file = path.join(this.dir, id, "storage.json");
+      const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      await fsp.writeFile(tmp, body);
+      await fsp.rename(tmp, file);
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   delete(id: string): Promise<void> {
     const run = this.queue.then(() => this.deleteNow(id));
     this.queue = run.catch(() => undefined);
@@ -198,71 +234,124 @@ const CDN = {
   vegaEmbed: "https://cdn.jsdelivr.net/npm/vega-embed@7",
   babel: "https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js",
   tailwind: "https://cdn.tailwindcss.com",
+  katex: "https://cdn.jsdelivr.net/npm/katex@0.16",
+  hljs: "https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11",
 };
 
 const BASE_CSS = `:root{color-scheme:light dark}body{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}`;
 
-function shell(title: string, head: string, body: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<&"]/g, (c) => `&#${c.charCodeAt(0)};`)}</title><style>${BASE_CSS}</style>${head}</head><body>${body}</body></html>`;
+function shell(title: string, head: string, body: string, bridge = ""): string {
+  return `<!doctype html><html><head><meta charset="utf-8">${bridge}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<&"]/g, (c) => `&#${c.charCodeAt(0)};`)}</title><style>${BASE_CSS}</style>${head}</head><body>${body}</body></html>`;
 }
 
 /**
  * React artifacts: JSX compiled in the page by Babel, bare imports resolved from esm.sh (React 19,
- * so libraries share one copy), and the default export rendered into #root. Tailwind classes work.
+ * so libraries share one copy), `@/components/ui/*` and `@/lib/utils` from the bundled shadcn/ui
+ * set, and the default export rendered into #root. Tailwind classes work, with shadcn's tokens.
  */
-function reactPage(title: string, source: string): string {
+function reactPage(title: string, source: string, bridge: string): string {
   const boot = `
 const src = JSON.parse(document.getElementById("src").textContent);
-const show = (e) => { document.getElementById("root").innerHTML = ""; const p = document.createElement("pre"); p.style.cssText = "color:#c00;white-space:pre-wrap;padding:16px"; p.textContent = String(e && e.stack || e); document.body.append(p); };
+const show = (e) => { const p = document.createElement("pre"); p.style.cssText = "color:#c00;white-space:pre-wrap;padding:16px;font:13px/1.5 ui-monospace,monospace"; p.textContent = String(e && e.stack || e); document.body.append(p); };
+window.addEventListener("error", (e) => show(e.error || e.message));
+window.addEventListener("unhandledrejection", (e) => show(e.reason));
 try {
   let code = Babel.transform(src, { filename: "artifact.tsx", presets: [["react", { runtime: "automatic" }], "typescript"] }).code;
+  const ui = URL.createObjectURL(new Blob([JSON.parse(document.getElementById("ui").textContent)], { type: "text/javascript" }));
   // React itself comes from the import map; every other package is told to leave React to it, so one copy runs.
   const fix = (spec) => {
+    if (/^@\\/(components\\/ui(\\/|$)|lib\\/utils$)/.test(spec)) return ui;
     const esm = /^https:\\/\\/esm\\.sh\\/(?:v\\d+\\/)?((?:@[^/@?]+\\/)?[^/@?]+)(@[^/?]*)?(\\/[^?]*)?(\\?.*)?$/.exec(spec);
     const name = esm ? esm[1] : spec.startsWith("http") ? null : spec.replace(/^((?:@[^/]+\\/)?[^/@]+).*$/, "$1");
     if (name === "react" || name === "react-dom") return esm ? name + (esm[3] || "") : spec;
     if (esm) return /[?&]external=/.test(spec) ? spec : spec + (esm[4] ? "&" : "?") + "external=react,react-dom";
     return name ? "https://esm.sh/" + spec + "?external=react,react-dom" : spec;
   };
-  code = code.replace(/(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(["'])([^"'./][^"']*)\\2/g, (m, pre, q, spec) => pre + q + fix(spec) + q);
+  code = code.replace(/(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(["'])((?:@\\/|[^"'./])[^"']*)\\2/g, (m, pre, q, spec) => pre + q + fix(spec) + q);
   const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   const [mod, React, client] = await Promise.all([import(url), import("react"), import("react-dom/client")]);
   const App = mod.default ?? Object.values(mod).find((v) => typeof v === "function");
   if (!App) throw new Error("The artifact exports no component");
   client.createRoot(document.getElementById("root")).render(React.createElement(App));
-} catch (e) { show(e); }
-window.addEventListener("error", (e) => show(e.error || e.message));
-window.addEventListener("unhandledrejection", (e) => show(e.reason));`;
+} catch (e) { show(e); window.somnio?.reportError(e); }`;
   const map = { imports: { react: "https://esm.sh/react@19", "react/": "https://esm.sh/react@19/", "react-dom": "https://esm.sh/react-dom@19", "react-dom/": "https://esm.sh/react-dom@19/" } };
-  return shell(title, `<script type="importmap">${json(map)}</script><script src="${CDN.babel}"></script><script src="${CDN.tailwind}"></script>`, `<div id="root"></div><script type="application/json" id="src">${json(source)}</script><script type="module">${boot}</script>`);
+  return shell(
+    title,
+    `<script type="importmap">${json(map)}</script><script src="${CDN.babel}"></script><script src="${CDN.tailwind}"></script>${TAILWIND_SETUP}`,
+    `<div id="root"></div><script type="application/json" id="src">${json(source)}</script><script type="application/json" id="ui">${json(UI_MODULE)}</script><script type="module">${boot}</script>`,
+    bridge,
+  );
 }
 
-/** The standalone page for one version: html as written, everything else wrapped. */
-export function artifactPage(meta: Pick<ArtifactMeta, "title" | "kind">, content: string): { type: string; body: string } {
+/** Markdown documents: GitHub-flavored, highlighted code, KaTeX math and Mermaid blocks. */
+function markdownPage(title: string, source: string, bridge: string): string {
+  const boot = `
+import { marked } from "${CDN.marked}";
+const md = JSON.parse(document.getElementById("src").textContent);
+// Math is cut out before Markdown sees it, so its underscores and backslashes survive.
+const math = [];
+const keep = (tex, display) => "\\uE000" + (math.push({ tex, display }) - 1) + "\\uE000";
+const fenced = md.split(/(\`\`\`[\\s\\S]*?\`\`\`|\`[^\`\\n]*\`)/);
+const prepared = fenced.map((part, i) => i % 2 ? part : part.replace(/\\$\\$([\\s\\S]+?)\\$\\$|\\\\\\[([\\s\\S]+?)\\\\\\]/g, (m, a, b) => keep(a ?? b, true)).replace(/\\\\\\(([\\s\\S]+?)\\\\\\)|(^|[^\\\\$\\w])\\$([^\\s$](?:[^$\\n]*?[^\\s$])?)\\$(?!\\w)/g, (m, a, pre, b) => a !== undefined ? keep(a, false) : pre + keep(b, false))).join("");
+const out = document.getElementById("out");
+out.innerHTML = marked.parse(prepared, { gfm: true });
+const walker = document.createTreeWalker(out, NodeFilter.SHOW_TEXT);
+const hits = [];
+while (walker.nextNode()) if (walker.currentNode.nodeValue.includes("\\uE000")) hits.push(walker.currentNode);
+const katex = math.length ? (await import("${CDN.katex}/dist/katex.mjs")).default : null;
+for (const node of hits) {
+  const frag = document.createDocumentFragment();
+  node.nodeValue.split(/\\uE000(\\d+)\\uE000/).forEach((part, i) => {
+    if (i % 2 === 0) { if (part) frag.append(part); return; }
+    const m = math[Number(part)], span = document.createElement(m.display ? "div" : "span");
+    try { katex.render(m.tex, span, { displayMode: m.display, throwOnError: false }); } catch { span.textContent = m.tex; }
+    frag.append(span);
+  });
+  node.replaceWith(frag);
+}
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+const diagrams = [...out.querySelectorAll("pre > code.language-mermaid")];
+if (diagrams.length) {
+  const mermaid = (await import("${CDN.mermaid}")).default;
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" });
+  for (const [i, code] of diagrams.entries()) {
+    try { const { svg } = await mermaid.render("m" + i, code.textContent); const d = document.createElement("div"); d.className = "diagram"; d.innerHTML = svg; code.parentElement.replaceWith(d); } catch {}
+  }
+}
+const blocks = out.querySelectorAll("pre > code");
+if (blocks.length) { const hljs = (await import("${CDN.hljs}/build/es/highlight.min.js")).default; blocks.forEach((b) => hljs.highlightElement(b)); }`;
+  return shell(
+    title,
+    `<link rel="stylesheet" href="${CDN.katex}/dist/katex.min.css"><link rel="stylesheet" href="${CDN.hljs}/build/styles/github.min.css" media="(prefers-color-scheme: light)"><link rel="stylesheet" href="${CDN.hljs}/build/styles/github-dark.min.css" media="(prefers-color-scheme: dark)"><style>main{max-width:760px;margin:40px auto;padding:0 20px}pre{overflow:auto;padding:12px;border-radius:8px;background:#8881}pre code.hljs{background:none;padding:0}code{font-family:ui-monospace,monospace}table{border-collapse:collapse}td,th{border:1px solid #8884;padding:4px 8px}img{max-width:100%}blockquote{margin:0;padding-left:16px;border-left:3px solid #8886;color:#888}.diagram{text-align:center;margin:16px 0}</style>`,
+    `<main id="out"></main><script type="application/json" id="src">${json(source)}</script><script type="module">${boot}</script>`,
+    bridge,
+  );
+}
+
+/**
+ * The standalone page for one version: html as written, everything else wrapped. `storage` is the
+ * artifact's saved storage, inlined so the page's localStorage holds it before any script runs.
+ */
+export function artifactPage(meta: Pick<ArtifactMeta, "id" | "title" | "kind">, content: string, storage: Record<string, string> = {}): { type: string; body: string } {
   const html = "text/html; charset=utf-8";
+  const bridge = bridgeScript(meta.id, storage);
   switch (meta.kind) {
     case "html":
-      return { type: html, body: content };
+      return { type: html, body: injectBridge(content, bridge) };
     case "svg":
       return { type: "image/svg+xml; charset=utf-8", body: content };
     case "react":
-      return { type: html, body: reactPage(meta.title, content) };
+      return { type: html, body: reactPage(meta.title, content, bridge) };
     case "markdown":
-      return {
-        type: html,
-        body: shell(
-          meta.title,
-          `<style>main{max-width:760px;margin:40px auto;padding:0 20px}pre{overflow:auto;padding:12px;border-radius:8px;background:#8881}code{font-family:ui-monospace,monospace}table{border-collapse:collapse}td,th{border:1px solid #8884;padding:4px 8px}img{max-width:100%}</style>`,
-          `<main id="out"></main><script type="application/json" id="src">${json(content)}</script><script type="module">import { marked } from "${CDN.marked}"; document.getElementById("out").innerHTML = marked.parse(JSON.parse(document.getElementById("src").textContent));</script>`,
-        ),
-      };
+      return { type: html, body: markdownPage(meta.title, content, bridge) };
     case "mermaid":
       return {
         type: html,
         body: shell(
           meta.title,
           `<style>body{display:grid;place-items:center;min-height:100vh}</style>`,
-          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script type="module">import mermaid from "${CDN.mermaid}"; const dark = matchMedia("(prefers-color-scheme: dark)").matches; mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" }); try { const { svg } = await mermaid.render("m", JSON.parse(document.getElementById("src").textContent)); document.getElementById("out").innerHTML = svg; } catch (e) { document.getElementById("out").textContent = String(e && e.message || e); }</script>`,
+          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script type="module">import mermaid from "${CDN.mermaid}"; const dark = matchMedia("(prefers-color-scheme: dark)").matches; mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" }); try { const { svg } = await mermaid.render("m", JSON.parse(document.getElementById("src").textContent)); document.getElementById("out").innerHTML = svg; } catch (e) { document.getElementById("out").textContent = String(e && e.message || e); window.somnio?.reportError(e); }</script>`,
+          bridge,
         ),
       };
     case "vega-lite":
@@ -272,7 +361,8 @@ export function artifactPage(meta: Pick<ArtifactMeta, "title" | "kind">, content
         body: shell(
           meta.title,
           `<script src="${CDN.vega}"></script><script src="${CDN.vegaLite}"></script><script src="${CDN.vegaEmbed}"></script><style>body{padding:24px}</style>`,
-          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script>const dark = matchMedia("(prefers-color-scheme: dark)").matches; const fail = (e) => { document.getElementById("out").textContent = String(e); }; try { vegaEmbed("#out", JSON.parse(JSON.parse(document.getElementById("src").textContent)), { mode: ${json(meta.kind)}, theme: dark ? "dark" : undefined, actions: true }).catch(fail); } catch (e) { fail(e); }</script>`,
+          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script>const dark = matchMedia("(prefers-color-scheme: dark)").matches; const fail = (e) => { document.getElementById("out").textContent = String(e); window.somnio?.reportError(e); }; try { vegaEmbed("#out", JSON.parse(JSON.parse(document.getElementById("src").textContent)), { mode: ${json(meta.kind)}, theme: dark ? "dark" : undefined, actions: true }).catch(fail); } catch (e) { fail(e); }</script>`,
+          bridge,
         ),
       };
   }
@@ -289,7 +379,7 @@ export class ArtifactTools implements McpHost<string> {
   ) {}
 
   instructions =
-    "Artifacts: to give the user a standalone page, app, document or visual they can open, keep and share, call artifact_publish (html, react, svg, markdown, mermaid, vega-lite or vega); call it again with the id to publish a new version. Somnio serves it on localhost and shows it in the chat. For a quick chart or diagram inside your reply, write a fenced code block tagged vega-lite, mermaid, svg or html instead: Somnio renders those in place. Images in Markdown may use local file paths.";
+    "Visuals: Somnio draws fenced code blocks tagged html, svg, mermaid, vega-lite or vega in place, with a built-in design system (theme tokens, color ramps, icons, sendPrompt); call visual_guide before your first html or svg visual. Artifacts: for a standalone page, app, document or visual the person will open, keep and share, call artifact_publish (html, react, markdown, svg, mermaid, vega-lite or vega); publish again with its id for a new version. Images in Markdown may use local file paths.";
 
   url(id: string, version?: number): string {
     return `${this.base()}/a/${id}/${version ? `${version}/` : ""}`;
@@ -300,7 +390,7 @@ export class ArtifactTools implements McpHost<string> {
       {
         name: "artifact_publish",
         description:
-          "Publish a standalone artifact the user can open in Somnio's Artifacts view or any browser: an HTML page (self-contained, may load CDN scripts), a React component (JSX/TSX with a default export, React 19; import npm packages by bare name, e.g. import { LineChart } from 'recharts', and they load from esm.sh at their latest version; Tailwind classes work), SVG, Markdown, a Mermaid diagram, or a Vega-Lite/Vega chart spec (JSON). Pass `id` to publish a new version of an existing artifact. Give `content`, or `path` to a file to publish. Returns its id and local URL.",
+          "Publish a standalone artifact the person can open in Somnio's Artifacts view or any browser, keep and share; it shows as a card in the chat. Kinds: an HTML page (complete document; CDN scripts and network work), a React component (JSX/TSX with a default export, React 19; import npm packages by bare name, e.g. import { LineChart } from 'recharts', loaded from esm.sh at their latest version; Tailwind with shadcn/ui tokens; shadcn/ui components from '@/components/ui/<name>' and cn from '@/lib/utils'), Markdown (with KaTeX math and mermaid blocks), SVG, a Mermaid diagram, or a Vega-Lite/Vega spec (JSON). Pages keep localStorage (and Claude-style window.storage) across reloads, and their runtime errors come back to you to fix. Call visual_guide with ['artifact', 'design'] before building a substantial one. Pass `id` to publish a new version of an existing artifact. Give `content`, or `path` to a file to publish. Returns its id and local URL.",
         inputSchema: {
           type: "object",
           properties: {
@@ -312,6 +402,21 @@ export class ArtifactTools implements McpHost<string> {
             id: { type: "string", description: "An existing artifact to publish a new version of" },
           },
           required: ["title"],
+        },
+      },
+      {
+        name: "visual_guide",
+        description:
+          "Somnio's guide to visuals: how fenced html/svg/mermaid/vega-lite blocks render in the chat, the design tokens, classes, icons and functions (sendPrompt, openLink, somnio.state) available there, and rules per kind of visual; plus the artifact environment and design direction for artifact_publish. Call it silently, before your first html or svg visual in a session or a substantial artifact, with the modules that fit; don't mention the call.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            modules: {
+              type: "array",
+              items: { type: "string", enum: [...GUIDE_MODULES] },
+              description: "widget (chat visuals basics, included with any chat module), diagram, chart, mockup, interactive, art, artifact (artifact_publish environment), design (visual direction for pages and apps)",
+            },
+          },
         },
       },
       {
@@ -352,6 +457,8 @@ export class ArtifactTools implements McpHost<string> {
         });
         return `Published "${meta.title}" (${meta.kind}, version ${meta.version}). The user sees it in the chat and in Somnio's Artifacts view.\nURL: ${this.url(meta.id)}\nartifact: ${meta.id}@${meta.version}`;
       }
+      case "visual_guide":
+        return visualGuide(Array.isArray(args.modules) ? args.modules.map(String) : undefined);
       case "artifact_list": {
         const list = this.store.list(args.mine ? callerId : undefined);
         if (!list.length) return "No artifacts yet.";
