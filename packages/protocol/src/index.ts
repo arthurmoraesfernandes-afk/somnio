@@ -320,6 +320,10 @@ export interface AppSettings {
   notifications?: boolean;
   /** Last app used to open a folder or file (an Opener id or a command). */
   opener?: string;
+  /** Desktop: global shortcut (Electron accelerator) that opens quick entry; "" turns it off. Default CommandOrControl+Shift+Space. */
+  quickEntry?: string;
+  /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
+  closeToTray?: boolean;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
