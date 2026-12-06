@@ -237,6 +237,14 @@ export function Art() {
     taRef.current?.focus();
   };
 
+  // The prompt grows with its text, as the session composer's does.
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 320) + "px";
+  }, [prompt]);
+
   const noModels = models !== null && models.length === 0;
 
   return (
