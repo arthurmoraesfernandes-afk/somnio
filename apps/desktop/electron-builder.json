@@ -8,11 +8,12 @@
   "files": [
     "dist/**",
     "package.json",
-    "!**/node_modules/@anthropic-ai/claude-agent-sdk-!(${platform}-${arch})/**"
+    "!**/node_modules/@anthropic-ai/claude-agent-sdk-!(${platform}-${arch})/**",
+    "!**/node_modules/@lydell/node-pty-!(${platform}-${arch})/**"
   ],
   "extraResources": [{ "from": "../web/dist", "to": "web" }],
   "npmRebuild": false,
-  "asarUnpack": ["**/node_modules/@anthropic-ai/**"],
+  "asarUnpack": ["**/node_modules/@anthropic-ai/**", "**/node_modules/@lydell/**"],
   "artifactName": "Somnio-${version}-${os}-${arch}.${ext}",
   "publish": [{ "provider": "github", "owner": "arthurmoraesfernandes-afk", "repo": "somnio", "releaseType": "draft" }],
   "win": {

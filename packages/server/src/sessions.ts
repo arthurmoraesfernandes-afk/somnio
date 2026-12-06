@@ -644,6 +644,11 @@ export class SessionManager extends EventEmitter {
   // Session records
   // -------------------------------------------------------------------------
 
+  /** A session's summary, or undefined when the manager holds no such session. */
+  summaryOf(id: string): SessionSummary | undefined {
+    return this.sessions.get(id)?.summary;
+  }
+
   private get(id: string): Session {
     const s = this.sessions.get(id);
     if (!s) throw new Error(`Unknown session ${id}`);

@@ -1,4 +1,4 @@
-import { CornerDownRight, CornerLeftUp, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
@@ -9,10 +9,14 @@ import { FileLinks } from "../fileLinks";
 import { Composer } from "./Composer";
 import { Changes, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
+import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
+
+/** Sessions whose terminal panel is showing; kept across navigation. */
+const openTerminals = new Set<string>();
 
 export function SessionView({ id }: { id: string }) {
   const summary = useStore((s) => s.sessions[id]);
@@ -26,6 +30,27 @@ export function SessionView({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
+  const setTermOpen = useCallback(
+    (v: boolean) => {
+      if (v) openTerminals.add(id);
+      else openTerminals.delete(id);
+      setTermOpenRaw(v);
+    },
+    [id],
+  );
+  const hideTerm = useCallback(() => setTermOpen(false), [setTermOpen]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "`" || e.code === "Backquote")) {
+        e.preventDefault();
+        setTermOpen(!openTerminals.has(id));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [id, setTermOpen]);
   // One side pane at a time: a file replaces the changes pane and the other way round.
   const setViewing = useCallback((p: string | null) => {
     setViewingRaw(p);
@@ -125,6 +150,7 @@ export function SessionView({ id }: { id: string }) {
             }}
           />
         )}
+        <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
         {summary.cwd && <OpenIn path={summary.cwd} />}
         {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         <button
@@ -198,6 +224,7 @@ export function SessionView({ id }: { id: string }) {
                 />
               </div>
             )}
+            {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}

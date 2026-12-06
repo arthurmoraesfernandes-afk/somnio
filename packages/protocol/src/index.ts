@@ -343,6 +343,16 @@ export interface GitStatus {
   files: GitFile[];
 }
 
+/** A shell running in a pseudo-terminal on the server's machine. */
+export interface TerminalInfo {
+  id: string;
+  /** The session the terminal belongs to (it opens in that session's folder and environment). */
+  owner?: string;
+  cwd: string;
+  shell: string;
+  pid: number;
+}
+
 /** An app that can open a path on the server's machine. */
 export interface Opener {
   /** "files", "terminal", or the editor's launcher command. */
@@ -480,6 +490,14 @@ export interface RpcMethods {
   "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
   "git.push": { params: { cwd: string }; result: void };
   "git.pull": { params: { cwd: string }; result: void };
+  "terminal.list": { params: { owner?: string }; result: TerminalInfo[] };
+  /** owner: a session id (its folder and env apply); else cwd. */
+  "terminal.create": { params: { owner?: string; cwd?: string; cols?: number; rows?: number }; result: TerminalInfo };
+  /** Output so far (the tail), to paint a pane that opens on a running terminal. */
+  "terminal.attach": { params: { id: string }; result: { buffer: string; info: TerminalInfo } };
+  "terminal.write": { params: { id: string; data: string }; result: void };
+  "terminal.resize": { params: { id: string; cols: number; rows: number }; result: void };
+  "terminal.close": { params: { id: string }; result: void };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
@@ -516,6 +534,8 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "terminal.data": { id: string; data: string };
+  "terminal.exit": { id: string; code: number };
 }
 
 export type ServerEvent = keyof ServerEvents;
