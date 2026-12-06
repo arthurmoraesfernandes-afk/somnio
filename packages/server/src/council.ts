@@ -398,6 +398,7 @@ export class Council {
     const seatIds: (string | undefined)[] = [];
     // Members whose seat never started sit out the rest of the run (later rounds and the chair).
     const dropped = new Map<number, string>();
+    let chairOut = false;
     let chairSeat: string | undefined;
     let previous: string | undefined;
     for (let r = 1; r <= rounds; r++) {
@@ -449,7 +450,7 @@ export class Council {
       // Pass 3: the chair's synthesis (councils only).
       if (o.passes >= 3 && run.mode === "council" && o.chair && last.entries.some((e) => e.status === "done")) {
         // A chair whose agent sat out hands the chair to the first member that answered.
-        const sitsOut = [...dropped.keys()].some((i) => o.members[i]!.agentId === o.chair!.agentId);
+        const sitsOut = chairOut || [...dropped.keys()].some((i) => o.members[i]!.agentId === o.chair!.agentId);
         const chair = sitsOut ? o.members[last.entries.findIndex((e) => e.status === "done")]! : o.chair;
         const memberAt = o.members.findIndex((m, i) => m.agentId === chair.agentId && (m.model ?? "") === (chair.model ?? "") && (m.mode ?? "") === (chair.mode ?? "") && (m.effort ?? "") === (chair.effort ?? "") && seatIds[i]);
         const entry: CouncilEntry = { seat: chair, label: seatLabel(chair, agents), status: "running", sessionId: memberAt >= 0 ? seatIds[memberAt] : chairSeat };
@@ -465,6 +466,7 @@ export class Council {
           this.noteSeat(run, res.sessionId);
           return res.text;
         }, () => (memberAt >= 0 ? seatIds[memberAt] : chairSeat));
+        if (entry.dropped) chairOut = true;
         if (o.signal.aborted) throw new Error("stopped");
         if (entry.status === "done" && entry.text) {
           if (entry.verdict) round.verdict = entry.verdict;
