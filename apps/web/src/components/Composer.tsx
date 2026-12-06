@@ -478,11 +478,6 @@ export function Composer(p: Props) {
         }}
       />
       <div className="composer-bar" ref={barRef}>
-        {p.leading}
-        {p.envWithLeading && envChip}
-        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
-          <Paperclip size={14} />
-        </button>
         <MicButton
           onText={(t) => {
             // Transcription finishes after Stop: read the draft as it is now, not as it was then.
@@ -497,6 +492,11 @@ export function Composer(p: Props) {
             ta?.focus();
           }}
         />
+        {p.leading}
+        {p.envWithLeading && envChip}
+        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
+          <Paperclip size={14} />
+        </button>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}

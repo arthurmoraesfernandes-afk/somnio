@@ -712,10 +712,16 @@ select {
   flex-shrink: 1;
   min-width: 0;
 }
-.composer-bar[data-tight="1"] .chip:not(.model-chip) > span:not(.count),
-.composer-bar[data-tight="2"] .chip > span:not(.count),
-.composer-bar[data-tight="3"] .chip > span:not(.count) {
+/* Labels are the chips' bare spans; logos and counts carry a class and stay. */
+.composer-bar[data-tight="1"] .chip:not(.model-chip) > span:not([class]),
+.composer-bar[data-tight="2"] .chip > span:not([class]),
+.composer-bar[data-tight="3"] .chip > span:not([class]) {
   display: none;
+}
+/* Send and Stop stay reachable even if a very narrow pane still clips the chips. */
+.composer-bar > .send {
+  position: sticky;
+  right: 0;
 }
 .composer-bar[data-tight="2"],
 .composer-bar[data-tight="3"] {
@@ -5404,4 +5410,20 @@ kbd {
   justify-content: flex-end;
   padding: 4px 10px 0;
   margin-bottom: -4px;
+}
+.wt-toggle {
+  width: 100%;
+  padding: 0 10px;
+  margin-bottom: 4px;
+}
+.wt-toggle .wt-branch {
+  font: 11.5px var(--mono);
+  color: var(--text-3);
+}
+.wt-toggle .toggle {
+  transform: scale(0.8);
+  pointer-events: none;
+}
+.chip .wt-on {
+  color: var(--accent);
 }
