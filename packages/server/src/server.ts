@@ -11,7 +11,7 @@ import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, R
 import { cachedModels, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
-import { searchFiles } from "./files.js";
+import { openFile, readFile, searchFiles } from "./files.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -230,6 +230,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
+    "files.read": ({ path: p, cwd }) => readFile(String(p ?? ""), cwd || undefined),
+    "files.open": ({ path: p, cwd, reveal }) => openFile(String(p ?? ""), cwd || undefined, !!reveal),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());
       const entries = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);
