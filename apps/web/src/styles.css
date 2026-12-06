@@ -613,6 +613,14 @@ select {
 .new-session * {
   -webkit-app-region: no-drag;
 }
+/* The frameless window moves by the empty parts of the page. */
+.new-session .new-stage,
+.new-session .new-dock {
+  -webkit-app-region: drag;
+}
+.new-dock > * {
+  -webkit-app-region: no-drag;
+}
 .floating-left {
   position: absolute;
   left: 12px;
@@ -625,7 +633,7 @@ select {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 40px;
   padding: 48px 24px 24px;
 }

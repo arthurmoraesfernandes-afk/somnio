@@ -90,3 +90,24 @@ describe("Home", () => {
     expect((await home.get()).name).toBe("Countess");
   });
 });
+
+describe("Home settings changes", () => {
+  it("fetches again for new topics picked while an older fetch runs", async () => {
+    let topics: ("top" | "sports")[] = ["top"];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const fetch = async (url: string) => {
+      if (url.includes("SPORTS")) return new Response(feed(item("Match", "S")));
+      await gate;
+      return new Response(feed(item("Old", "T")));
+    };
+    const home = new Home(tmp(), { settings: () => ({ news: topics }), claudeHomes: () => [], fetch });
+    const first = home.refresh();
+    topics = ["sports"];
+    const second = home.refresh();
+    release();
+    await first;
+    await second;
+    expect((await home.get()).news.map((n) => n.title)).toEqual(["Match"]);
+  });
+});

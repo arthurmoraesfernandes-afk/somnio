@@ -111,7 +111,7 @@ interface Cache {
 
 export class Home {
   private cache: Cache | undefined;
-  private inflight: Promise<void> | undefined;
+  private inflight: { key: string; run: Promise<void> } | undefined;
   private failedAt = -Infinity;
   private nameCache: { at: number; name?: string } | undefined;
   private readonly file: string;
@@ -154,9 +154,11 @@ export class Home {
   }
 
   refresh(): Promise<void> {
-    if (this.inflight) return this.inflight;
-    const s = this.deps.settings();
     const key = this.key();
+    if (this.inflight?.key === key) return this.inflight.run;
+    // A fetch for older settings: let it finish, then fetch for the current ones.
+    if (this.inflight) return this.inflight.run.then(() => this.refresh());
+    const s = this.deps.settings();
     const fetcher = this.deps.fetch ?? ((url, init) => fetch(url, init));
     const one = async (topic: NewsTopic): Promise<NewsItem[]> => {
       const res = await fetcher(feedUrl(topic, s?.edition), { signal: AbortSignal.timeout(15_000), headers: { accept: "application/rss+xml, application/xml" } });
@@ -164,7 +166,7 @@ export class Home {
       const text = await res.text();
       return parseFeed(text.slice(0, MAX_FEED_BYTES), topic);
     };
-    this.inflight = Promise.allSettled(topicsOf(s).map(one))
+    const run = Promise.allSettled(topicsOf(s).map(one))
       .then((results) => {
         const lists = results.map((r) => (r.status === "fulfilled" ? r.value : []));
         if (!lists.some((l) => l.length)) {
@@ -182,7 +184,8 @@ export class Home {
       .finally(() => {
         this.inflight = undefined;
       });
-    return this.inflight;
+    this.inflight = { key, run };
+    return run;
   }
 
   /** The greeting's name: the setting, else the first name on the Claude account Somnio or the CLI signed in with. */
