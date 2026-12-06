@@ -157,6 +157,12 @@ describe("council lineup", () => {
     expect(one.chair).toBeUndefined();
   });
 
+  it("fills seats the ranking leaves with other available agents", () => {
+    const opencode = p("opencode", "acp", { defaultModel: "openrouter/x" });
+    const copilot = p("copilot");
+    expect(lineup(undefined, undefined, [claude, opencode, copilot])).toMatchObject({ mode: "council", members: [{ agentId: "claude" }, { agentId: "opencode", model: "openrouter/x" }, { agentId: "copilot" }] });
+  });
+
   it("keeps chosen members, a use's own first", () => {
     const lu = lineup({ members: [{ agentId: "claude" }, { agentId: "codex" }, { agentId: "grok" }], chair: { agentId: "codex", model: "x" } }, { members: [{ agentId: "gemini", model: "gemini-4-carbon" }] }, [claude, codex, gemini, grok]);
     expect(lu).toMatchObject({ mode: "judges", members: [{ agentId: "gemini", model: "gemini-4-carbon", label: "Gemini 4 Carbon" }] });
@@ -170,11 +176,14 @@ describe("council helpers", () => {
     expect(parseAnswer("nothing")).toEqual({});
     expect(parseDissent("x\nDISSENT:\nB says no.\nVERDICT: PASS")).toBe("B says no.");
     expect(parseDissent("DISSENT: none\nVERDICT: PASS")).toBeUndefined();
+    expect(parseDissent("**DISSENT:** none\n**VERDICT:** PASS\n**SCORE:** 9")).toBeUndefined();
   });
 
   it("combines: judges take the worst, a council the median", () => {
     const e = (verdict: any, score: number) => ({ seat: { agentId: "a" }, label: "a", status: "done" as const, verdict, score });
     expect(combine("judges", [e("PASS", 9), e("FAIL", 2)])).toEqual({ verdict: "FAIL", score: 5.5 });
+    // A judge without a verdict keeps the pair from passing.
+    expect(combine("judges", [e("PASS", 9), { seat: { agentId: "b" }, label: "b", status: "error" as const }]).verdict).toBe("NEEDS_IMPROVEMENT");
     expect(combine("council", [e("PASS", 9), e("FAIL", 2), e("NEEDS_IMPROVEMENT", 6)])).toEqual({ verdict: "NEEDS_IMPROVEMENT", score: 5.7 });
   });
 
@@ -255,5 +264,19 @@ describe("council triggers and hill climbing", () => {
     await waitFor(() => runs[0]?.status === "done");
     expect(runs[0]).toMatchObject({ use: "tension", trigger: "auto" });
     expect(runs[0]!.subject).toContain("a.ts:1 critical");
+  });
+
+  it("calls a tension council once a session's review streak reaches the threshold", async () => {
+    const { council, runs } = harness({ settings: { enabled: true, passes: 1, tensionAfter: 2 }, answers: () => "VERDICT: PASS\nSCORE: 9" });
+    const s = (streak: number, state = "changes") => ({ id: "s1", review: { streak, state, base: "b", runs: [{ kind: "correctness", agentId: "codex", seatId: "r1", state: "done", verdict: "FAIL", critical: 1 }] } }) as any;
+    council.onReview(s(1));
+    council.onReview(s(2, "reviewing"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(runs).toHaveLength(0);
+    council.onReview(s(2));
+    council.onReview(s(2));
+    await waitFor(() => runs[0]?.status === "done");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.subject).toContain("correctness (FAIL):\ndone");
   });
 });

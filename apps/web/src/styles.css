@@ -1181,6 +1181,7 @@ select {
   gap: 6px;
 }
 .tool-body pre,
+.perm-diffs pre,
 .perm-detail {
   margin: 0;
   background: var(--code-bg);
@@ -4699,6 +4700,97 @@ kbd {
   transform: none;
 }
 
+/* Settings > Memory */
+.mem-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 4px 0 4px 36px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.mem-stats span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.mem-stats .mem-err {
+  color: var(--danger, #d33);
+}
+.mem-actions,
+.mem-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 36px;
+}
+.mem-actions input,
+.mem-search input {
+  flex: 1;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  padding: 0 10px;
+  outline: 0;
+  min-width: 0;
+}
+.mem-search input.mono {
+  flex: 0 0 34%;
+}
+.mem-search > svg {
+  color: var(--muted);
+}
+.mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 36px;
+}
+.mem-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+.mem-row:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.08));
+}
+.mem-main {
+  flex: 1;
+  min-width: 0;
+}
+.mem-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+}
+.mem-row.fact .mem-title > svg {
+  color: var(--accent);
+}
+.mem-kind {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.mem-claim,
+.mem-apply {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.mem-apply,
+.mem-meta {
+  color: var(--muted);
+}
+.mem-meta {
+  margin-top: 3px;
+  font-size: 11.5px;
+}
 /* Readable tool calls: commands, fields, tables and lists instead of raw JSON. */
 .tool-body {
   position: relative;
@@ -5411,4 +5503,31 @@ kbd {
 .cn-brief {
   width: 100%;
   resize: vertical;
+}
+.tool-stopped {
+  color: var(--text-3);
+}
+.menu-seg {
+  display: flex;
+  margin: 2px 8px 4px;
+}
+.menu-seg button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+}
+.env-item {
+  width: 100%;
+  padding: 0 10px;
+}
+.env-item .count {
+  font-size: 10.5px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.chip .count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }

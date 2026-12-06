@@ -9,6 +9,8 @@ export interface ShellOptions {
   quickEntry?: string;
   /** Closing the window keeps Somnio running in the tray (scheduled tasks and live sessions go on). */
   closeToTray?: boolean;
+  /** Minimizing the window hides it to the tray instead of the taskbar (not on macOS, which has the Dock). */
+  minimizeToTray?: boolean;
 }
 
 export const DEFAULT_QUICK_ENTRY = "CommandOrControl+Shift+Space";
@@ -18,7 +20,7 @@ export class DesktopShell {
   private quick: BrowserWindow | null = null;
   private shortcut: string | null = null;
   private creating: Promise<void> | null = null;
-  private opts: Required<ShellOptions> = { quickEntry: DEFAULT_QUICK_ENTRY, closeToTray: true };
+  private opts: Required<ShellOptions> = { quickEntry: DEFAULT_QUICK_ENTRY, closeToTray: true, minimizeToTray: true };
   quitting = false;
 
   constructor(
@@ -64,10 +66,19 @@ export class DesktopShell {
       e.preventDefault();
       win.hide();
     });
+    win.on("minimize", () => {
+      if (process.platform === "darwin" || !this.opts.minimizeToTray || !this.tray) return;
+      // Hidden while minimized: showMain() restores it, so it comes back at its size. Deferred past
+      // the native minimize dispatch, which on Windows can leave a window hidden inside it unresponsive.
+      setImmediate(() => {
+        if (!win.isDestroyed() && win.isMinimized()) win.hide();
+      });
+    });
   }
 
   apply(next: ShellOptions): { quickEntry: boolean } {
     if (typeof next.closeToTray === "boolean") this.opts.closeToTray = next.closeToTray;
+    if (typeof next.minimizeToTray === "boolean") this.opts.minimizeToTray = next.minimizeToTray;
     if (typeof next.quickEntry === "string") this.opts.quickEntry = next.quickEntry.trim();
     return { quickEntry: this.register() };
   }

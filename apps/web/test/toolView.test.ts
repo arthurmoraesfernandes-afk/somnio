@@ -30,6 +30,10 @@ describe("spawn cards", () => {
     const s = spawnOf(tool({ name: "Task", kind: "agent", childSessionId: "c1", input: { description: "Audit", prompt: "Look", subagent_type: "Explore", model: "haiku" } }));
     expect(s).toMatchObject({ kind: "subagent", title: "Audit", agent: "Explore", model: "haiku", prompt: "Look", childId: "c1" });
     expect(spawnOf(tool({ name: "Read", kind: "read" }))).toBeNull();
+    // Codex collaboration steps other than a spawn stay plain rows.
+    expect(spawnOf(tool({ name: "agent.spawnAgent", kind: "agent", input: { prompt: "Go" } }))).toMatchObject({ kind: "subagent", prompt: "Go" });
+    expect(spawnOf(tool({ name: "agent.sendInput", kind: "agent", input: { prompt: "More" }, childSessionId: "c" }))).toBeNull();
+    expect(spawnOf(tool({ name: "agent.sendInput", title: "Subagent: call start_session", kind: "agent", input: { agent: "x", prompt: "call start_session" } }))).toBeNull();
   });
 });
 
@@ -44,6 +48,11 @@ describe("readable values", () => {
   it("splits shell commands out and leaves out what a diff already shows", () => {
     expect(inputView(tool({ kind: "execute", input: { command: "ls -la", description: "List" } }), false)).toEqual({ command: "ls -la", rest: { description: "List" } });
     expect(inputView(tool({ kind: "edit", input: { file_path: "a", old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
+    expect(inputView(tool({ kind: "read", title: "Read src/a.ts", input: { file_path: "/p/src/a.ts", limit: 20 } }), false)).toEqual({ rest: { limit: 20 } });
+    expect(inputView(tool({ kind: "read", title: "Read", input: { file_path: "/p/src/a.ts" } }), false)).toEqual({ rest: { file_path: "/p/src/a.ts" } });
+    expect(inputView(tool({ kind: "read", title: "Read package.json", input: { file_path: "/p/age.json" } }), false)).toEqual({ rest: { file_path: "/p/age.json" } });
+    expect(inputView(tool({ kind: "other", title: "x", input: { replace_all: false } }), false)).toEqual({ rest: { replace_all: false } });
+    expect(inputView(tool({ kind: "edit", title: "Edit a.ts", input: { file_path: "a.ts", replace_all: false, old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
     expect(mcpTitle("somnio · list_agents")).toEqual({ server: "somnio", tool: "List agents" });
     expect(mcpTitle("Read src/a.ts")).toBeNull();
   });

@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
   /** Raise and focus the window (a clicked notification). */
   focus: (): void => ipcRenderer.send("somnio:focus"),
   /** Tray and quick-entry options; quickEntry is false when the shortcut could not be bound. */
-  applyShell: (opts: { quickEntry?: string; closeToTray?: boolean }): Promise<{ quickEntry: boolean }> => ipcRenderer.invoke("somnio:shell", opts),
+  applyShell: (opts: { quickEntry?: string; closeToTray?: boolean; minimizeToTray?: boolean }): Promise<{ quickEntry: boolean }> => ipcRenderer.invoke("somnio:shell", opts),
   /** From the quick-entry window: show the main window on a session or the new-session page. */
   openMain: (view: "new" | { session: string }): void => ipcRenderer.send("somnio:open-main", view),
   hideQuick: (): void => ipcRenderer.send("somnio:quick-hide"),

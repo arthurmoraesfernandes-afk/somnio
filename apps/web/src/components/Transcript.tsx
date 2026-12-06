@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Circle,
   CornerDownLeft,
+  CornerDownRight,
   CircleDot,
   CircleCheck,
   Copy,
@@ -16,6 +17,7 @@ import {
   KeyRound,
   ListTodo,
   Loader2,
+  CircleSlash,
   Pencil,
   Search,
   SquareTerminal,
@@ -50,6 +52,11 @@ import { VISUAL_LANGS, Visual } from "./Visual";
 
 /** The folder of the session a transcript belongs to, for relative image paths. */
 export const SessionCwd = createContext<string | undefined>(undefined);
+/**
+ * The tools of the turn still running, or null when no turn runs. Tools left running anywhere else
+ * (an interrupted turn, a crash, an old transcript) show as stopped. Undefined: not known, so as reported.
+ */
+const LiveTools = createContext<Set<string> | null | undefined>(undefined);
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -312,7 +319,10 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function StatusIcon({ status }: { status: string }) {
+function StatusIcon({ status, id }: { status: string; id?: string }) {
+  // A tool still marked running outside the running turn won't finish.
+  const live = useContext(LiveTools);
+  if ((status === "running" || status === "pending") && live !== undefined && (live === null || (id !== undefined && !live.has(id)))) return <CircleSlash size={12} className="tool-stopped" />;
   if (status === "running") return <Loader2 size={13} className="spin" />;
   if (status === "pending") return <Circle size={12} />;
   if (status === "error") return <X size={13} className="err" />;
@@ -354,7 +364,7 @@ function useReveal(open: boolean) {
 
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const spawn = useMemo(() => spawnOf(item), [item]);
-  if (spawn) return <SpawnCard item={item} spawn={spawn} statusIcon={<StatusIcon status={item.status} />} />;
+  if (spawn) return <SpawnCard item={item} spawn={spawn} statusIcon={<StatusIcon status={item.status} id={item.id} />} />;
   return <PlainToolRow item={item} cwd={cwd} />;
 }
 
@@ -392,9 +402,14 @@ function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "to
             {stat.del > 0 && <span className="del">−{stat.del}</span>}
           </span>
         )}
-        <StatusIcon status={item.status} />
+        <StatusIcon status={item.status} id={item.id} />
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
+      {item.childSessionId && (
+        <button className="tool-open" aria-label="Open" title="Open" onClick={() => void openSession(item.childSessionId!)}>
+          <CornerDownRight size={13} />
+        </button>
+      )}
       {file && (
         <button className="tool-open" aria-label="Open file" title={file} onClick={() => links!.open(file)}>
           <PanelRight size={13} />
@@ -430,6 +445,8 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
   const { command, rest } = inputView(item, diffs.length > 0);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
+  // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
+  const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
   return (
     <>
       {diffs.map((d, i) => (
@@ -437,7 +454,7 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
       {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
-      {item.output && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
     </>
   );
 }
@@ -763,7 +780,8 @@ const GROUP_MIN = 2;
 function foldable(it: TranscriptItem, last: boolean): boolean {
   switch (it.type) {
     case "tool":
-      return (it.status === "done" || it.status === "error") && !artifactRef(it) && !spawnOf(it);
+      // A failed call keeps its own row, so its error stays in view.
+      return it.status === "done" && !artifactRef(it) && !spawnOf(it);
     case "thinking":
       return !last; // Still streaming its peek while it is the newest row.
     case "notice":
@@ -821,7 +839,8 @@ const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "err
 const SUBGROUP_MIN = 2;
 
 function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: TranscriptItem[]; cwd?: string; sessionId: string; nested?: boolean }) {
-  const [open, toggleOpen, ref] = useFold(nested ? "never" : "verbose");
+  // A group holding thinking opens with the "thinking" view, like thinking rows on their own.
+  const [open, toggleOpen, ref] = useFold(!nested && items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
   const counts = new Map<LucideIcon, number>();
   for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
@@ -957,6 +976,8 @@ export function Transcript({
   // Until a prompt is seen (a transcript still loading, say), the latest prompt is the best guess.
   const lastUser = items.reduce((acc, it, i) => (it.type === "user" ? i : acc), -1);
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
+  // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
+  const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   return (
     <div
       className="transcript"
@@ -971,12 +992,14 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
+        <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
+        </LiveTools.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">

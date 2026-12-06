@@ -199,7 +199,7 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const list = useSubagents(id, open);
-  const runs = useCouncilRuns(id, councilOn);
+  const runs = useCouncilRuns(id);
   const working = list.filter((s) => isWorking(s.status)).length;
   const deliberating = runs.filter((r) => r.status === "running").length;
   const swarmOn = useStore((s) => s.settings?.swarm?.enabled !== false);
