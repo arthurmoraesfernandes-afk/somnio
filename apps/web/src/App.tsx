@@ -62,13 +62,14 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const quickEntry = useStore((s) => s.settings?.quickEntry);
   const closeToTray = useStore((s) => s.settings?.closeToTray);
+  const minimizeToTray = useStore((s) => s.settings?.minimizeToTray);
   const loaded = useStore((s) => !!s.settings);
   useEffect(() => {
     if (QUICK || !loaded || !desktop?.applyShell) return;
-    void desktop.applyShell({ quickEntry: quickEntry ?? "CommandOrControl+Shift+Space", closeToTray: closeToTray ?? true }).then((r) => {
+    void desktop.applyShell({ quickEntry: quickEntry ?? "CommandOrControl+Shift+Space", closeToTray: closeToTray ?? true, minimizeToTray: minimizeToTray ?? true }).then((r) => {
       if (!r.quickEntry) showToast(`${quickEntry || "CommandOrControl+Shift+Space"} ✕`);
     }, () => undefined);
-  }, [quickEntry, closeToTray, loaded]);
+  }, [quickEntry, closeToTray, minimizeToTray, loaded]);
 
   useEffect(
     () =>

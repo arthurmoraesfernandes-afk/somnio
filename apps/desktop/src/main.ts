@@ -8,7 +8,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron"
 import { startServer, type RunningServer } from "@somnio/server";
 
 import { DesktopBrowser } from "./browser.js";
-import { DEFAULT_QUICK_ENTRY, DesktopShell } from "./shell.js";
+import { DEFAULT_QUICK_ENTRY, DesktopShell, type ShellOptions } from "./shell.js";
 import { initUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -108,7 +108,7 @@ if (!app.requestSingleInstanceLock()) {
     attention = n;
     app.setBadgeCount(n);
   });
-  ipcMain.handle("somnio:shell", (_e, opts: unknown) => deskShell.apply((opts ?? {}) as { quickEntry?: string; closeToTray?: boolean }));
+  ipcMain.handle("somnio:shell", (_e, opts: unknown) => deskShell.apply((opts ?? {}) as ShellOptions));
   ipcMain.on("somnio:open-main", (_e, view: unknown) => {
     deskShell.hideQuick();
     const v = view && typeof view === "object" && typeof (view as { session?: unknown }).session === "string" ? { session: (view as { session: string }).session } : view === "new" ? "new" : undefined;
@@ -132,7 +132,7 @@ if (!app.requestSingleInstanceLock()) {
     void initUpdater();
     deskShell.init();
     const st = server.store.settings();
-    deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true });
+    deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true, minimizeToTray: st.minimizeToTray ?? true });
     await createWindow();
     app.on("activate", () => {
       if (!win || win.isDestroyed()) void createWindow();

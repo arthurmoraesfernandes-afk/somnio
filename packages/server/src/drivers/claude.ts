@@ -561,7 +561,7 @@ function alwaysLabel(suggestions: any[]): string {
     return `Always allow ${r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName}`;
   }
   const mode = suggestions.find((s) => s.type === "setMode");
-  if (mode) return `Allow and switch to ${mode.mode}`;
+  if (mode) return `Allow and switch to ${CLAUDE_MODES.find((m) => m.id === mode.mode)?.label ?? mode.mode}`;
   const dirs = suggestions.find((s) => s.type === "addDirectories");
   if (dirs) return `Always allow in ${dirs.directories?.[0] ?? "directory"}`;
   return "Always allow";
