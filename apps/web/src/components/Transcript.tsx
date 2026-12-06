@@ -16,6 +16,7 @@ import {
   KeyRound,
   ListTodo,
   Loader2,
+  CircleSlash,
   Pencil,
   Search,
   SquareTerminal,
@@ -50,6 +51,8 @@ import { VISUAL_LANGS, Visual } from "./Visual";
 
 /** The folder of the session a transcript belongs to, for relative image paths. */
 export const SessionCwd = createContext<string | undefined>(undefined);
+/** Whether the session shown is still running a turn: tools left running otherwise show as stopped. */
+const SessionRunning = createContext(true);
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -313,6 +316,9 @@ function CopyButton({ text }: { text: string }) {
 }
 
 function StatusIcon({ status }: { status: string }) {
+  // A tool still marked running in a session that has stopped (interrupted, crashed, or an old transcript) won't finish.
+  const running = useContext(SessionRunning);
+  if (!running && (status === "running" || status === "pending")) return <CircleSlash size={12} className="tool-stopped" />;
   if (status === "running") return <Loader2 size={13} className="spin" />;
   if (status === "pending") return <Circle size={12} />;
   if (status === "error") return <X size={13} className="err" />;
@@ -973,12 +979,14 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
+        <SessionRunning.Provider value={!!active}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
+        </SessionRunning.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">
