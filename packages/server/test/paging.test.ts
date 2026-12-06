@@ -155,6 +155,19 @@ describe("session list paging", () => {
     expect(m.page({ query: "needle", all: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
+  it("a search under the date filter finds a recent parent through an older subagent", async () => {
+    const m = manager(
+      history(1, () => "claude-desktop", (dir) => {
+        fs.mkdirSync(path.join(dir, "s0", "subagents"), { recursive: true });
+        const r = JSON.stringify({ type: "user", sessionId: "s0", uuid: "x", isSidechain: true, cwd: "C:\\proj", timestamp: "2020-01-01T00:00:00.000Z", message: { role: "user", content: "needle" } });
+        fs.writeFileSync(path.join(dir, "s0", "subagents", "agent-1.jsonl"), r + "\n");
+      }),
+    );
+    await m.refreshHistory();
+    const within = Date.now() - Date.parse(iso(0)) + 86_400_000;
+    expect(m.page({ query: "needle", all: true, subagents: false, updatedWithin: within }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
+  });
+
   it("a first scan publishes partial results, newest files first", async () => {
     const root = history(5, () => "claude-desktop");
     // File times are the reverse of message order, to show the scan goes by file time.

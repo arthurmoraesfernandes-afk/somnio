@@ -333,13 +333,14 @@ export class SessionManager extends EventEmitter {
     for (const s of all) {
       if (!sessionMatches(s, query)) {
         // Subagents are left out of the list, but one whose parent is unknown is listed on its own
-        // (nothing else would reach it), and a search finds the session whose subagent matches.
-        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined })) continue;
+        // (nothing else would reach it), and a search finds the session whose subagent matches. The
+        // date filter is judged on the session found, so an older subagent can still find a recent parent.
+        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined, updatedWithin: undefined })) continue;
         const top = branchRoot(s, (id) => byId.get(id));
         if (!originAllowed(top, query)) continue;
         if (top.kind === "subagent") {
           // A branch head found through a descendant passes the list filters itself.
-          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
+          if ((top === s && sessionMatches(s, { ...query, subagents: undefined })) || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
         } else if (query.query && sessionMatches(top, { ...query, query: undefined })) keepWithAncestors(top);
         continue;
       }
