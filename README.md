@@ -46,8 +46,8 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)
   that review a session's changes with another model, by default from another vendor, before it calls the work ready.
-- **Council**: a panel of strong models from up to three vendors gives independent opinions, peer-reviews them
-  anonymously and writes a chaired verdict that quotes the dissent. It can judge plans, break review deadlocks
+- **Council**: a panel of strong models from different vendors (picked for you, or your own lineup) gives
+  independent opinions, peer-reviews them and writes a chaired verdict that quotes the dissent. It can judge plans, break review deadlocks
   and review releases on its own.
 - **Swarm**: cheap workers from several vendors fan out over a task (research, deep research, sweep, map) and a
   larger model digests their results.
@@ -64,13 +64,13 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   transcript.
 - **Built-in browser** pane that every session can drive through `browser_*` tools.
 - **Library**: one set of MCP servers, skills and plugins (with marketplaces and the MCP registry) shared by every
-  agent, injected into each session at launch and toggled from the composer.
+  agent, injected into each session at launch.
 - **Art**: image, video and speech generation from OpenRouter, Gemini, OpenAI and Codex models in one gallery.
 - **Passive Memory**: distils what you work on into a local store and gives relevant notes back to every agent, on a
   weekly budget you set. Off by default.
 - **Harness editor**: Somnio's own system prompt, built from editable sections per vendor, plus each CLI's files
-  (CLAUDE.md, AGENTS.md, GEMINI.md, settings, skills, commands, agents) in one place. Switch every session back to
-  each CLI's native prompt in Settings.
+  (CLAUDE.md, AGENTS.md, GEMINI.md, settings, skills, commands, agents) in one place. New sessions can use
+  each CLI's native prompt instead (Settings).
 - **Desktop niceties**: git Changes pane with PR and CI status, integrated terminal, worktree sessions, split view
   and side chats, scheduled tasks, voice dictation, quick-entry hotkey and tray, OS notifications, Open in your editor,
   Markdown export, and a New page with your recent folders and a few headlines.
