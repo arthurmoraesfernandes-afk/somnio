@@ -255,11 +255,12 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const agent = agents.find((a) => a.id === s.agentId);
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
+  const unseen = useStore((st) => !!st.unseen[s.id]);
 
   return (
     <>
       <div
-        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
+        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
         style={{ paddingLeft: 8 + depth * 14 }}
         data-session-row={s.id}
         onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
