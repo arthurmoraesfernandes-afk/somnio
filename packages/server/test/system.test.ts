@@ -17,7 +17,7 @@ describe("open in", () => {
 
   it("reveals files and opens folders in the file manager", () => {
     expect(openCommand(dir, "files", "win32")).toEqual({ command: "explorer.exe", args: [dir] });
-    expect(openCommand(file, "files", "win32")).toEqual({ command: "explorer.exe", args: [`/select,${file}`] });
+    expect(openCommand(file, "files", "win32")).toEqual({ command: "explorer.exe", args: ["/select,", file] });
     expect(openCommand(file, "files", "darwin")).toEqual({ command: "open", args: ["-R", file] });
     expect(openCommand(file, "files", "linux")).toEqual({ command: "xdg-open", args: [dir] });
   });

@@ -50,7 +50,8 @@ function detach(command: string, args: string[], cwd?: string): Promise<void> {
 export function openCommand(target: string, opener: string, platform = process.platform): { command: string; args: string[]; cwd?: string } {
   const dir = isDir(target) ? target : path.dirname(target);
   if (opener === "files") {
-    if (platform === "win32") return { command: "explorer.exe", args: isDir(target) ? [target] : [`/select,${target}`] };
+    // Separate arguments: explorer.exe misparses a quoted "/select,<path with spaces>" but takes `/select, "<path>"`.
+    if (platform === "win32") return { command: "explorer.exe", args: isDir(target) ? [target] : ["/select,", target] };
     if (platform === "darwin") return { command: "open", args: isDir(target) ? [target] : ["-R", target] };
     return { command: "xdg-open", args: [dir] };
   }
