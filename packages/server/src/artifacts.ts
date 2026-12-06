@@ -186,13 +186,18 @@ export class ArtifactStore {
     }
   }
 
-  /** Replaces an artifact's storage with the page's snapshot: string keys and values, at most MAX_ARTIFACT_STORAGE. */
-  saveStorage(id: string, snapshot: unknown): Promise<void> {
+  /**
+   * Applies a page's storage changes, `{ clear?, set?: {key: value}, del?: [key] }`, to what is saved, so pages
+   * open at once (a card in the chat and the Artifacts view) don't erase each other's keys. At most MAX_ARTIFACT_STORAGE.
+   */
+  saveStorage(id: string, change: unknown): Promise<void> {
     const run = this.queue.then(async () => {
       if (typeof id !== "string" || !ID.test(id) || !this.load().has(id)) throw new Error(`No artifact ${String(id)}`);
-      if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) throw new Error("Storage is an object of strings");
-      const clean: Record<string, string> = {};
-      for (const [k, v] of Object.entries(snapshot as Record<string, unknown>)) if (typeof v === "string") clean[k] = v;
+      if (!change || typeof change !== "object" || Array.isArray(change)) throw new Error("Storage changes are an object");
+      const c = change as { clear?: unknown; set?: unknown; del?: unknown };
+      const clean: Record<string, string> = c.clear === true ? {} : await this.storage(id);
+      if (c.set && typeof c.set === "object" && !Array.isArray(c.set)) for (const [k, v] of Object.entries(c.set as Record<string, unknown>)) if (typeof v === "string") clean[k] = v;
+      if (Array.isArray(c.del)) for (const k of c.del) if (typeof k === "string") delete clean[k];
       const body = JSON.stringify(clean);
       if (Buffer.byteLength(body) > MAX_ARTIFACT_STORAGE) throw new Error("Storage is over 5 MB");
       const file = path.join(this.dir, id, "storage.json");
@@ -262,7 +267,7 @@ try {
     if (esm) return /[?&]external=/.test(spec) ? spec : spec + (esm[4] ? "&" : "?") + "external=react,react-dom";
     return name ? "https://esm.sh/" + spec + "?external=react,react-dom" : spec;
   };
-  code = code.replace(/(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(["'])([^"'.][^"']*)\\2/g, (m, pre, q, spec) => pre + q + fix(spec) + q);
+  code = code.replace(/(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(["'])((?:@\\/|[^"'./])[^"']*)\\2/g, (m, pre, q, spec) => pre + q + fix(spec) + q);
   const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   const [mod, React, client] = await Promise.all([import(url), import("react"), import("react-dom/client")]);
   const App = mod.default ?? Object.values(mod).find((v) => typeof v === "function");

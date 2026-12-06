@@ -17,18 +17,19 @@ export const MAX_ARTIFACT_STORAGE = 5 * 1024 * 1024;
 export function bridgeScript(id: string, initial: Record<string, string>): string {
   return `<script>(()=>{
 const ID=${json(id)},URL_=${json(`/a/${id}/storage`)},data=new Map(Object.entries(${json(initial)}));
-let timer=0,dirty=false;
-const save=(now)=>{dirty=true;clearTimeout(timer);const go=()=>{if(!dirty)return;dirty=false;const body=JSON.stringify(Object.fromEntries(data));try{fetch(URL_,{method:"POST",mode:"no-cors",keepalive:!!now&&body.length<60000,body}).catch(()=>{})}catch{}};now?go():timer=setTimeout(go,150)};
-addEventListener("pagehide",()=>save(true));
-const make=(m,persist)=>{const api={getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v));persist&&save()},removeItem:k=>{m.delete(String(k));persist&&save()},clear:()=>{m.clear();persist&&save()},key:i=>[...m.keys()][i]??null,get length(){return m.size}};
+let timer=0,changed=new Map(),cleared=false;
+const flush=(now)=>{if(!changed.size&&!cleared)return;const set={},del=[];for(const [k,v] of changed)v===null?del.push(k):set[k]=v;const body=JSON.stringify({clear:cleared,set,del});changed=new Map();cleared=false;try{fetch(URL_,{method:"POST",mode:"no-cors",keepalive:!!now&&body.length<60000,body}).catch(()=>{})}catch{}};
+const save=(k,v)=>{if(k===undefined){cleared=true;changed=new Map()}else changed.set(k,v);clearTimeout(timer);timer=setTimeout(flush,150)};
+addEventListener("pagehide",()=>flush(true));
+const make=(m,persist)=>{const api={getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v));persist&&save(String(k),String(v))},removeItem:k=>{m.delete(String(k));persist&&save(String(k),null)},clear:()=>{m.clear();persist&&save()},key:i=>[...m.keys()][i]??null,get length(){return m.size}};
 return new Proxy(api,{get:(t,k)=>k in t?t[k]:typeof k==="string"&&m.has(k)?m.get(k):undefined,set:(t,k,v)=>{if(k in t)return false;t.setItem(k,v);return true},deleteProperty:(t,k)=>{t.removeItem(k);return true},has:(t,k)=>k in t||m.has(k),ownKeys:()=>[...m.keys()],getOwnPropertyDescriptor:(t,k)=>m.has(k)?{value:m.get(k),enumerable:true,configurable:true,writable:true}:undefined})};
 const local=make(data,true),session=make(new Map(),false);
 for(const [k,v] of [["localStorage",local],["sessionStorage",session]]){try{window[k].length}catch{try{Object.defineProperty(window,k,{configurable:true,get:()=>v})}catch{}}}
 const ok=(k)=>{if(typeof k!=="string"||!k)throw new Error("storage keys are non-empty strings")};
 window.storage={
 get:async(k)=>{ok(k);return data.has(k)?{key:k,value:data.get(k),shared:false}:null},
-set:async(k,v)=>{ok(k);const s=typeof v==="string"?v:JSON.stringify(v);data.set(k,s);save();return{key:k,value:s,shared:false}},
-delete:async(k)=>{ok(k);const had=data.delete(k);save();return{key:k,deleted:had,shared:false}},
+set:async(k,v)=>{ok(k);const s=typeof v==="string"?v:JSON.stringify(v);data.set(k,s);save(k,s);return{key:k,value:s,shared:false}},
+delete:async(k)=>{ok(k);const had=data.delete(k);save(k,null);return{key:k,deleted:had,shared:false}},
 list:async(p)=>({keys:[...data.keys()].filter(k=>!p||k.startsWith(p)),prefix:p,shared:false})};
 const up=(m)=>{try{if(parent!==window)parent.postMessage(Object.assign({somnioArtifact:ID},m),"*")}catch{}};
 const text=(e)=>String(e&&(e.stack||e.message)||e);

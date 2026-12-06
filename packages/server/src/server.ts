@@ -720,6 +720,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
    * may send without CORS. The page learns nothing back; the next load inlines what was saved.
    */
   const saveArtifactStorage = async (id: string, req: http.IncomingMessage, res: http.ServerResponse) => {
+    // Only artifact pages (sandboxed, so their origin is "null") or non-browser clients; never another site.
+    const origin = req.headers.origin;
+    if (origin !== undefined && origin !== "null") {
+      req.resume();
+      res.writeHead(403, { "content-type": "text/plain" }).end("Forbidden");
+      return;
+    }
     let size = 0;
     const chunks: Buffer[] = [];
     try {

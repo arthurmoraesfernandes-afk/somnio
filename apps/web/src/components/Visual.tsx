@@ -195,8 +195,10 @@ function WidgetFrame({ html, partial, height }: { html: string; partial?: boolea
       if (m.ready) setReady(true);
       const v = Number(m.height);
       if (m.height !== undefined && Number.isFinite(v) && !height) setH(Math.max(24, Math.min(MAX_WIDGET, v)));
-      if (typeof m.prompt === "string" && m.prompt.trim()) live.current.onPrompt?.(m.prompt);
-      if (typeof m.link === "string" && /^(https?|mailto):/i.test(m.link)) window.open(m.link, "_blank", "noopener,noreferrer");
+      // The frame's code is untrusted: prompts and links count only right after a real click or key press (which activates this page too).
+      const clicked = !navigator.userActivation || navigator.userActivation.isActive;
+      if (clicked && typeof m.prompt === "string" && m.prompt.trim()) live.current.onPrompt?.(m.prompt);
+      if (clicked && typeof m.link === "string" && /^(https?|mailto):/i.test(m.link)) window.open(m.link, "_blank", "noopener,noreferrer");
       if (typeof m.state === "string" && live.current.key && m.state.length <= 16384) saveState(live.current.key, m.state);
     };
     window.addEventListener("message", onMsg);

@@ -107,9 +107,12 @@ describe("artifact runtime", () => {
   it("keeps storage per artifact across versions, and drops it with the artifact", async () => {
     const store = new ArtifactStore(tmp());
     const a = await store.publish({ title: "A", content: "<p>1</p>", kind: "html" });
-    await store.saveStorage(a.id, { k: "v", n: 3 });
+    await store.saveStorage(a.id, { set: { k: "v", n: 3 } });
+    await store.saveStorage(a.id, { set: { j: "w" } });
     await store.publish({ id: a.id, title: "A", content: "<p>2</p>" });
-    expect(await store.storage(a.id)).toEqual({ k: "v" });
+    expect(await store.storage(a.id)).toEqual({ k: "v", j: "w" });
+    await store.saveStorage(a.id, { clear: true, set: { z: "1" } });
+    expect(await store.storage(a.id)).toEqual({ z: "1" });
     await expect(store.saveStorage("art_0000000000000000", {})).rejects.toThrow();
     await store.delete(a.id);
     expect(await store.storage(a.id)).toEqual({});
@@ -189,22 +192,27 @@ describe("artifacts over the local server", () => {
     expect(page.body).toContain("window.storage=");
 
     // The page saves its storage with a plain POST; the next load inlines it.
-    const post = (body: string) =>
+    const post = (body: string, origin = "null") =>
       new Promise<number>((resolve, reject) => {
-        const req = http.request(`${server!.url}/a/${id}/storage`, { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8", origin: "null" } }, (res) => {
+        const req = http.request(`${server!.url}/a/${id}/storage`, { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8", origin } }, (res) => {
           res.resume();
           resolve(res.statusCode!);
         });
         req.on("error", reject);
         req.end(body);
       });
-    expect(await post(JSON.stringify({ score: "42", "</script>": "x" }))).toBe(204);
+    expect(await post(JSON.stringify({ set: { score: "42", "</script>": "x" } }))).toBe(204);
+    // Another page's change merges in rather than replacing.
+    expect(await post(JSON.stringify({ set: { other: "1" }, del: ["</script>"] }))).toBe(204);
+    // Other sites can't write it.
+    expect(await post(JSON.stringify({ set: { score: "0" } }), "https://evil.example")).toBe(403);
     const again = await get(url);
     expect(again.body).toContain('"score":"42"');
-    expect(again.body).not.toContain('"</script>"');
+    expect(again.body).toContain('"other":"1"');
+    expect(again.body).not.toContain("script>\":");
     expect(await post("not json")).toBe(400);
     expect(await post("[1,2]")).toBe(400);
-    expect(await post(JSON.stringify({ big: "x".repeat(6 * 1024 * 1024) }))).toBe(400);
+    expect(await post(JSON.stringify({ set: { big: "x".repeat(6 * 1024 * 1024) } }))).toBe(400);
     expect((await new Promise<number>((resolve) => {
       const req = http.request(`${server!.url}/a/art_0000000000000000/storage`, { method: "POST" }, (res) => (res.resume(), resolve(res.statusCode!)));
       req.end("{}");
