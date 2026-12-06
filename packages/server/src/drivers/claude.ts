@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { ChoiceOption, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
+import type { ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
 import { resolveCommand } from "../proc.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
@@ -48,6 +48,12 @@ export class ClaudeMapper {
   private toolSink = new Map<string, Sink>();
   /** Current streaming message id per parent (""=top level). */
   private streamMsg = new Map<string, string>();
+  /**
+   * Item ids streamed for each message, by kind. The final message can number its blocks
+   * differently from the stream (a streamed thinking block left out of it, or one message per
+   * block), so a final block takes the streamed item of its kind that holds the same text.
+   */
+  private streamed = new Map<string, { assistant: string[]; thinking: string[]; claimed: Set<string>; extra: Map<string, string> }>();
 
   constructor(private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">) {}
 
@@ -113,8 +119,16 @@ export class ClaudeMapper {
     const mid = this.streamMsg.get(parent) ?? msg.uuid;
     const id = `${mid}:${ev.index}`;
     const sink = this.sinkFor(parent || null);
-    if (ev.delta?.type === "text_delta") sink.appendText(id, "assistant", ev.delta.text);
-    else if (ev.delta?.type === "thinking_delta") sink.appendText(id, "thinking", ev.delta.thinking);
+    const kind = ev.delta?.type === "text_delta" ? "assistant" : ev.delta?.type === "thinking_delta" ? "thinking" : null;
+    if (!kind) return;
+    let seen = this.streamed.get(mid);
+    if (!seen) {
+      this.streamed.set(mid, (seen = { assistant: [], thinking: [], claimed: new Set(), extra: new Map() }));
+      // Only recent messages can still be finalized.
+      if (this.streamed.size > 64) this.streamed.delete(this.streamed.keys().next().value!);
+    }
+    if (!seen[kind].includes(id)) seen[kind].push(id);
+    sink.appendText(id, kind, kind === "assistant" ? ev.delta.text : ev.delta.thinking);
   }
 
   private onAssistant(msg: any): void {
@@ -122,12 +136,41 @@ export class ClaudeMapper {
     const sink = this.sinkFor(parent);
     const m = msg.message ?? {};
     const content: any[] = Array.isArray(m.content) ? m.content : [];
+    const seen = m.id ? this.streamed.get(m.id) : undefined;
+    // Each final block takes one streamed item of its kind: an untaken one holding its text, else a
+    // taken one holding it (the same block sent again), else the first untaken one. A block with
+    // nothing left gets its own id, kept per text and occurrence so a repeat lands on it again.
+    const occurrence = new Map<string, number>();
+    // Items taken by this message's earlier blocks: two identical blocks never share one.
+    const takenNow = new Set<string>();
+    const match = (kind: "assistant" | "thinking", text: string, fallback: string): string => {
+      if (!seen) return fallback;
+      const textOf = (sid: string) => {
+        const it = sink.getItem(sid);
+        return it && (it.type === "assistant" || it.type === "thinking") ? it.text : undefined;
+      };
+      const free = seen[kind].filter((x) => !seen.claimed.has(x));
+      const sid = free.find((x) => textOf(x) === text) ?? seen[kind].find((x) => seen.claimed.has(x) && !takenNow.has(x) && textOf(x) === text) ?? free[0];
+      if (sid) {
+        seen.claimed.add(sid);
+        takenNow.add(sid);
+        return sid;
+      }
+      const n = occurrence.get(`${kind}\n${text}`) ?? 0;
+      occurrence.set(`${kind}\n${text}`, n + 1);
+      const key = `${kind}\n${n}\n${text}`;
+      let own = seen.extra.get(key);
+      if (!own) seen.extra.set(key, (own = `${fallback.slice(0, fallback.lastIndexOf(":"))}:final:${seen.extra.size}`));
+      return own;
+    };
     content.forEach((block, index) => {
       const id = `${m.id ?? msg.uuid}:${index}`;
       if (block.type === "text") {
-        if (block.text) sink.upsert({ type: "assistant", id, text: block.text, at: Date.now() });
+        const sid = match("assistant", block.text ?? "", id);
+        if (block.text) sink.upsert({ type: "assistant", id: sid, text: block.text, at: Date.now() });
       } else if (block.type === "thinking" || block.type === "redacted_thinking") {
-        if (block.thinking) sink.upsert({ type: "thinking", id, text: block.thinking, at: Date.now() });
+        const sid = match("thinking", block.thinking ?? "", id);
+        if (block.thinking) sink.upsert({ type: "thinking", id: sid, text: block.thinking, at: Date.now() });
       } else if (block.type === "tool_use" || block.type === "server_tool_use" || block.type === "mcp_tool_use") {
         const { title, kind } = describeTool(block.name, block.input);
         const item: Extract<TranscriptItem, { type: "tool" }> = {
@@ -205,6 +248,7 @@ class ClaudeSession implements DriverSession {
   private query: any = null;
   private mapper: ClaudeMapper;
   private abort = new AbortController();
+  private reported?: { used: number; max?: number };
 
   constructor(private readonly ctx: DriverContext) {
     this.mapper = new ClaudeMapper(ctx);
@@ -259,7 +303,10 @@ class ClaudeSession implements DriverSession {
 
   private async pump(): Promise<void> {
     try {
-      for await (const msg of this.query) this.mapper.handle(msg);
+      for await (const msg of this.query) {
+        this.mapper.handle(msg);
+        if (msg?.type === "result" && !msg.parent_tool_use_id) void this.contextUsage().catch(() => undefined);
+      }
       this.ctx.patchSummary({ status: "closed", live: false });
     } catch (e) {
       if (this.abort.signal.aborted) return;
@@ -370,10 +417,30 @@ class ClaudeSession implements DriverSession {
     await this.query?.applyFlagSettings({ [configId]: parsed });
   }
 
+  /** Claude Code's own /context breakdown (the cheap form, from the last response's usage). Also refreshes the meter. */
+  async contextUsage(): Promise<ContextUsage | undefined> {
+    if (!this.query?.getContextUsage) return undefined;
+    const usage = claudeContext(await this.query.getContextUsage({ detail: "summary" }));
+    if (usage && (usage.used !== this.reported?.used || usage.max !== this.reported?.max)) {
+      this.reported = { used: usage.used, max: usage.max };
+      this.ctx.patchSummary({ context: this.reported });
+    }
+    return usage;
+  }
+
   async close(): Promise<void> {
     this.input.end();
     this.abort.abort();
   }
+}
+
+/** Map the SDK's get_context_usage answer. Deferred rows sit outside the window and are left out. Exported for tests. */
+export function claudeContext(r: any): ContextUsage | undefined {
+  if (!r || typeof r.totalTokens !== "number") return undefined;
+  const categories = (Array.isArray(r.categories) ? r.categories : [])
+    .filter((c: any) => c && typeof c.tokens === "number" && c.kind !== "deferred" && !c.isDeferred)
+    .map((c: any) => ({ ...(c.id ? { id: String(c.id) } : {}), name: String(c.name ?? c.id ?? ""), tokens: c.tokens, kind: c.kind === "free" || c.kind === "buffer" ? c.kind : "used" }));
+  return { used: r.totalTokens, max: typeof r.maxTokens === "number" && r.maxTokens > 0 ? r.maxTokens : undefined, model: r.model || undefined, categories };
 }
 
 function alwaysLabel(suggestions: any[]): string {
@@ -389,6 +456,35 @@ function alwaysLabel(suggestions: any[]): string {
   return "Always allow";
 }
 
+/** Claude Code's model aliases, offered when the CLI can't be asked. */
+const CLAUDE_ALIASES: ChoiceOption[] = [
+  { id: "opus", label: "Opus" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "haiku", label: "Haiku" },
+];
+
 export const claudeDriver: Driver = {
   create: (ctx) => new ClaudeSession(ctx),
+  /** Ask the installed CLI for its models without sending anything: start it, read the list, stop it. */
+  async listModels(profile, env, cwd) {
+    const sdk = await loadSdk();
+    const abort = new AbortController();
+    const input = new AsyncQueue<any>();
+    const options: Record<string, unknown> = { cwd, env, abortController: abort, settingSources: ["user", "project", "local"], extraArgs: argsToFlagMap(profile.args ?? []) };
+    const executable = claudeExecutable(profile.command, env);
+    if (executable) options.pathToClaudeCodeExecutable = executable;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const q: any = sdk.query({ prompt: input, options: options as any });
+      const models: any[] = await Promise.race([q.supportedModels(), new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("timeout")), 20_000)))]);
+      const list = (models ?? []).filter((m) => m?.value).map((m) => ({ id: String(m.value), label: String(m.displayName || m.value), ...(m.description ? { description: String(m.description) } : {}) }));
+      return list.length ? list : CLAUDE_ALIASES;
+    } catch {
+      return CLAUDE_ALIASES;
+    } finally {
+      clearTimeout(timer);
+      input.end();
+      abort.abort();
+    }
+  },
 };

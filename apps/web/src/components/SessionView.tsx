@@ -1,19 +1,21 @@
-import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, loadOlder, openSession, sendMessage, setView, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setView, toast, toggleSidebar, useStore } from "../store";
 import { Composer } from "./Composer";
+import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
-import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
+import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 
 export function SessionView({ id }: { id: string }) {
   const summary = useStore((s) => s.sessions[id]);
   const transcript = useStore((s) => s.transcripts[id]);
   const options = useStore((s) => s.options[id]) ?? EMPTY_OPTIONS;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary?.agentId));
+  const agents = useStore((s) => s.agents);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const [infoOpen, setInfoOpen] = useState(false);
   const [logs, setLogs] = useState<string[] | null>(null);
@@ -83,6 +85,7 @@ export function SessionView({ id }: { id: string }) {
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
+        <SubagentsButton id={id} />
       </header>
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
         <dl className="details">
@@ -115,7 +118,10 @@ export function SessionView({ id }: { id: string }) {
             draftKey={id}
             cwd={summary.cwd || undefined}
             driver={agent?.driver ?? "acp"}
+            agentId={summary.agentId}
+            agents={agents}
             options={options}
+            trailing={<ContextMeter sessionId={id} />}
             running={running}
             values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
             autoFocus
@@ -131,10 +137,59 @@ export function SessionView({ id }: { id: string }) {
             onMode={(mode) => act(rpc.call("sessions.setMode", { id, mode }))}
             onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}
             onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
-            loadModels={() => rpc.call("agents.models", { id: summary.agentId })}
+            loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
           />
         </div>
       )}
     </div>
+  );
+}
+
+/** The session's subagents, beside the window controls. Hidden while it has none. */
+function SubagentsButton({ id }: { id: string }) {
+  const ids = useStore((s) => s.children[id]);
+  const connected = useStore((s) => s.connected);
+  const sessions = useStore((s) => s.sessions);
+  const agents = useStore((s) => s.agents);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (connected) void loadChildren(id).catch(() => undefined);
+  }, [id, connected]);
+
+  const list = (ids ?? []).map((c) => sessions[c]).filter((s): s is NonNullable<typeof s> => !!s && s.parentId === id);
+  if (!list.length) return null;
+  const running = list.filter((s) => s.status === "running" || s.status === "starting" || s.status === "awaiting").length;
+  return (
+    <>
+      <button ref={ref} className={`icon-btn subagents-btn ${open ? "active" : ""} ${running ? "busy" : ""}`} aria-label="Subagents" title="Subagents" onClick={() => setOpen(!open)}>
+        <Workflow size={16} strokeWidth={1.8} />
+        <span className="badge">{running || list.length}</span>
+      </button>
+      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={340}>
+        <div className="subagents" role="list">
+          {list.map((s) => (
+            <button
+              key={s.id}
+              role="listitem"
+              className="sub-row"
+              onClick={() => {
+                setOpen(false);
+                void openSession(s.id);
+              }}
+              title={s.title}
+            >
+              <span className="sb-mark">
+                <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
+                <StatusDot status={s.status} />
+              </span>
+              <span className={`sub-title ${s.status === "running" ? "busy" : ""}`}>{s.title || "…"}</span>
+              <span className="sb-time">{relTime(s.updatedAt)}</span>
+            </button>
+          ))}
+        </div>
+      </Popover>
+    </>
   );
 }

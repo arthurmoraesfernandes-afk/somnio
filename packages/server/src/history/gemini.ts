@@ -79,6 +79,8 @@ export const geminiHistory: HistoryReader = {
     const s = parseGeminiFile(await fsp.readFile(file, "utf8"));
     const firstUser = s.messages.find((m) => m.type === "user" && contentText(m.content) && !isSeed(contentText(m.content)));
     const isSub = !!s.kind && s.kind !== "main";
+    // Gemini writes a session for every ACP start, holding only its setup context: nothing to list.
+    if (!isSub && !s.meta.summary && s.messages.every((m) => m?.type === "user" && isSeed(contentText(m.content)))) return null;
     const nativeId = s.sessionId ?? name.replace(/\.jsonl?$/, "");
     return {
       id: `h:${agentId}:${nativeId}${isSub ? `:${name}` : ""}`,

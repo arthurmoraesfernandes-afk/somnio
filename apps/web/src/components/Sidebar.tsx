@@ -19,7 +19,8 @@ function buildTree(list: SessionSummary[]): Node[] {
   const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [] }]));
   const roots: Node[] = [];
   for (const n of nodes.values()) {
-    // Subagents nest under their parent, nested sessions (any vendor) under the session that started them.
+    // Nested sessions (any vendor) sit under the session that started them; subagents are not
+    // listed here (each session's own button shows them) unless their parent is unknown.
     const up = listedUnder(n.s);
     const parent = up && up !== n.s.id ? nodes.get(up) : undefined;
     if (parent) parent.children.push(n);
@@ -51,7 +52,16 @@ export function Sidebar() {
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const selectedId = view.kind === "session" ? view.id : null;
+  // A subagent being viewed keeps the session it belongs to highlighted.
+  const selectedId = useStore((st) => {
+    let id = st.view.kind === "session" ? st.view.id : null;
+    for (let d = 0; id && d < 32; d++) {
+      const s = st.sessions[id];
+      if (s?.kind !== "subagent" || !s.parentId || !st.sessions[s.parentId]) break;
+      id = s.parentId;
+    }
+    return id;
+  });
   const q = list.query;
   useMinuteTick();
 
@@ -63,7 +73,10 @@ export function Sidebar() {
   }, [query]);
 
   const visible = useMemo(() => {
-    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s);
+    // Subagents open from their session's own button: only one whose parent is unknown is listed.
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
+    // The server applies the search (a session can match through its subagents).
+    const rest = { ...q, query: undefined, subagents: undefined };
     // As on the server: a branch under a hidden automated run is hidden with it.
     const hidden = (s: SessionSummary): boolean => {
       for (let p = listedUnder(s), d = 0; p && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) {
@@ -73,7 +86,7 @@ export function Sidebar() {
       return false;
     };
     // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
-    const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
+    const keep = new Set(rows.filter((s) => sessionMatches(s, rest) && !hidden(s)).map((s) => s.id));
     for (const id of [...keep]) {
       for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
@@ -143,7 +156,7 @@ export function Sidebar() {
       )}
       <nav className="sb-list" aria-label="Sessions">
         {tree.map((n) => (
-          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} />
+          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} searching={!!q.query} />
         ))}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
@@ -173,11 +186,12 @@ function containsSelected(n: Node, id: string | null): boolean {
   return !!id && n.children.some((c) => c.s.id === id || containsSelected(c, id));
 }
 
-function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedId: string | null }) {
+function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
   const agents = useStore((s) => s.agents);
   const { s, children } = node;
   const [open, setOpen] = useState(false);
-  const expanded = open || containsSelected(node, selectedId);
+  // A search shows every row it returned, hosts found under an ancestor included.
+  const expanded = open || searching || containsSelected(node, selectedId);
   const agent = agents.find((a) => a.id === s.agentId);
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
@@ -185,7 +199,7 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
   return (
     <>
       <div
-        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.kind === "subagent" ? "sub" : ""} ${s.live ? "live" : ""}`}
+        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
         style={{ paddingLeft: 8 + depth * 14 }}
         onClick={() => openSession(s.id)}
         onDoubleClick={() => setRenaming(true)}
@@ -196,6 +210,7 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
         {children.length > 0 ? (
           <button
             className={`caret ${expanded ? "open" : ""}`}
+            disabled={searching}
             onClick={(e) => {
               e.stopPropagation();
               setOpen(!expanded);
@@ -208,7 +223,7 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
           <span className="caret-space" />
         )}
         <span className="sb-mark">
-          {s.kind === "subagent" ? <span className="sub-line" /> : <AgentMark agent={agent} id={s.agentId} size={16} />}
+          <AgentMark agent={agent} id={s.agentId} size={16} />
           <StatusDot status={s.status} />
         </span>
         {renaming ? (
@@ -241,7 +256,7 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => act(rpc.call("sessions.delete", { id: s.id }))} />}
         </span>
       </div>
-      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} />)}
+      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />)}
     </>
   );
 }

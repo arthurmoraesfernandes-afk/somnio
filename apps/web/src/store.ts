@@ -54,6 +54,8 @@ export interface State {
   settings: AppSettings | null;
   sessions: Record<string, SessionSummary>;
   list: ListState;
+  /** Subagent ids per session, for the sessions whose subagents were asked for (newest first). */
+  children: Record<string, string[]>;
   transcripts: Record<string, Transcript>;
   options: Record<string, SessionOptions>;
   /** Composer input per session ("new" for the new-session composer). Survives navigation. */
@@ -71,7 +73,8 @@ let state: State = {
   agents: [],
   settings: null,
   sessions: {},
-  list: { query: {}, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
+  list: { query: { subagents: false }, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
+  children: {},
   transcripts: {},
   options: {},
   drafts: {},
@@ -332,17 +335,25 @@ rpc.on((event, data: any) => {
     case "session.summary": {
       const s = data as SessionSummary;
       const listed = state.list.ids.has(s.id) || admits(s);
+      const siblings = s.parentId ? state.children[s.parentId] : undefined;
+      // A subagent of a parent whose list is loading: kept, and placed in the list when the load ends.
+      const loading = !!s.parentId && childLoads.has(s.parentId);
+      if (loading) childArrivals.get(s.parentId!)?.add(s.id);
       let list = state.list;
       // Facets count every session, listed or not.
       if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
       if (!list.agents.includes(s.agentId)) list = { ...list, agents: [...list.agents, s.agentId] };
       // Rows the list doesn't hold are only cached when something already uses them.
-      if (!listed && !state.sessions[s.id]) {
+      if (!listed && !state.sessions[s.id] && !siblings && !loading) {
         if (list !== state.list) set({ list });
         break;
       }
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
-      set({ sessions: { ...state.sessions, [s.id]: s }, list });
+      set({
+        sessions: { ...state.sessions, [s.id]: s },
+        list,
+        children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
+      });
       break;
     }
     case "session.removed":
@@ -350,6 +361,9 @@ rpc.on((event, data: any) => {
       break;
     case "sessions.invalidated":
       dropSessions(data.removed ?? []);
+      // Loads in flight start over; the subagent lists being shown are re-read.
+      changes++;
+      for (const parent of new Set([...Object.keys(state.children), ...childLoads])) void loadChildren(parent).catch(() => undefined);
       void reloadList(true);
       break;
     case "session.item":
@@ -370,15 +384,24 @@ rpc.on((event, data: any) => {
     case "settings.changed": {
       const q = state.list.query;
       set({ settings: data });
-      if (q.automated !== !!data.showAutomated || q.subagents !== (data.showSubagents !== false)) setListQuery({ automated: !!data.showAutomated, subagents: data.showSubagents !== false });
+      if (q.automated !== !!data.showAutomated) setListQuery({ automated: !!data.showAutomated });
       break;
     }
   }
 });
 
 /** Forget sessions the server removed, leaving the view if it shows one of them. */
+/** Bumped by removals and rescans: a subagent load that saw one meanwhile reads its pages again. */
+let changes = 0;
+/** Parents whose subagents are being loaded. */
+const childLoads = new Set<string>();
+const childAgain = new Set<string>();
+/** Subagents announced while their parent's list was loading. */
+const childArrivals = new Map<string, Set<string>>();
+
 function dropSessions(removed: string[]): void {
   if (!removed.length) return;
+  changes++;
   const sessions = { ...state.sessions };
   const transcripts = { ...state.transcripts };
   const ids = new Set(state.list.ids);
@@ -387,8 +410,11 @@ function dropSessions(removed: string[]): void {
     delete transcripts[id];
     ids.delete(id);
   }
+  const gone = new Set(removed);
+  const children: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(state.children)) if (!gone.has(k)) children[k] = v.filter((c) => !gone.has(c));
   const v = state.view;
-  set({ sessions, transcripts, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v });
+  set({ sessions, transcripts, children, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v });
 }
 
 /**
@@ -484,7 +510,8 @@ async function bootstrap(): Promise<void> {
     agents,
     settings,
     connected: true,
-    list: { ...state.list, query: normalizeQuery({ ...state.list.query, automated: !!settings.showAutomated, subagents: settings.showSubagents !== false }) },
+    // Subagents live under their session's own button, not in the list.
+    list: { ...state.list, query: normalizeQuery({ ...state.list.query, automated: !!settings.showAutomated, subagents: false }) },
   });
   await reloadList();
   const v = state.view;
@@ -569,6 +596,62 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
   if (!cur || cur.gen !== gen) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
   set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, gen: (gen ?? 0) + 1, loadingOlder: false, olderFailed: false } } });
+}
+
+/** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */
+export async function loadChildren(id: string): Promise<void> {
+  // One load per parent: a request while one runs makes it read once more when it ends.
+  if (childLoads.has(id)) {
+    childAgain.add(id);
+    return;
+  }
+  childLoads.add(id);
+  childArrivals.set(id, new Set());
+  try {
+    // Only a read that nothing interrupted (a removal or rescan) is kept. While the sessions keep
+    // changing it reads again until one read stands, pausing two seconds after every ten tries so
+    // a busy machine sees a few requests a second at most.
+    for (let attempt = 1; ; attempt++) {
+      // A parent removed meanwhile has nothing left to show.
+      if (attempt > 1 && !state.sessions[id]) return;
+      childAgain.delete(id);
+      const ok = await loadChildrenOnce(id);
+      if (ok && !childAgain.has(id)) return;
+      if (attempt % 10 === 0) await new Promise((r) => setTimeout(r, 2000));
+    }
+  } finally {
+    childLoads.delete(id);
+    childAgain.delete(id);
+    childArrivals.delete(id);
+  }
+}
+
+async function loadChildrenOnce(id: string): Promise<boolean> {
+  {
+    const seen = changes;
+    const before = new Set(state.children[id] ?? []);
+    const found: SessionSummary[] = [];
+    let after: string | undefined;
+    // Every page (up to 100k subagents, so a runaway session can't loop forever).
+    for (let n = 0; n < 200; n++) {
+      const res = await rpc.call("sessions.page", { parentId: id, limit: 500, after });
+      found.push(...res.sessions);
+      if (!res.next || !state.sessions[id]) break;
+      after = res.next;
+    }
+    if (!state.sessions[id]) return true; // the parent itself is gone
+    if (changes !== seen) return false;
+    const sessions = { ...state.sessions };
+    // A summary an event delivered while the pages loaded is newer than the page's copy.
+    for (const s of found) if (!sessions[s.id] || sessions[s.id]!.updatedAt < s.updatedAt) sessions[s.id] = s;
+    const known = new Set(found.map((s) => s.id));
+    // Children added by events during the load stay; ones held from before and not found are gone.
+    const extra = [...new Set([...(state.children[id] ?? []).filter((c) => !before.has(c)), ...(childArrivals.get(id) ?? [])])].filter((c) => !known.has(c));
+    const ids = [...extra, ...found.map((s) => s.id)].filter((c) => sessions[c]?.parentId === id);
+    ids.sort((a, b) => (sessions[b]?.updatedAt ?? 0) - (sessions[a]?.updatedAt ?? 0));
+    set({ sessions, children: { ...state.children, [id]: ids } });
+    return true;
+  }
 }
 
 export function setView(view: View): void {
