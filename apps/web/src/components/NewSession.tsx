@@ -78,7 +78,7 @@ export function NewSession({ under }: { under?: string } = {}) {
     const model = pendingModel.current ?? (last ? last.model : agent.defaultModel || undefined);
     pendingModel.current = undefined;
     setValues((v) => ({ ...v, model, mode: last ? last.mode : agent.defaultMode || undefined, effort: last ? last.effort : agent.defaultEffort || undefined }));
-  }, [agent?.id, !!settings]);
+  }, [agent?.id, agent?.defaultModel, agent?.defaultMode, agent?.defaultEffort, !!settings]);
 
   useEffect(() => {
     const l = () => setProbes({ ...probeCache });
