@@ -338,7 +338,7 @@ rpc.on((event, data: any) => {
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
       // A subagent of a parent whose list is loading: kept, and placed in the list when the load ends.
       const loading = !!s.parentId && childLoads.has(s.parentId);
-      if (loading && !siblings?.includes(s.id)) childArrivals.get(s.parentId!)?.add(s.id);
+      if (loading) childArrivals.get(s.parentId!)?.add(s.id);
       let list = state.list;
       // Facets count every session, listed or not.
       if (!list.origins.includes(s.origin)) list = { ...list, origins: [...list.origins, s.origin] };
