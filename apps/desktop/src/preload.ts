@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 type NavView = "new" | { session: string };
 // A navigation sent before the page subscribed (a window just made) is kept for the first subscriber.
@@ -11,6 +11,8 @@ ipcRenderer.on("somnio:navigate", (_e, view: NavView) => {
 
 contextBridge.exposeInMainWorld("somnioDesktop", {
   platform: process.platform,
+  /** Where a dropped or picked file lives on disk ("" for one that has no path). */
+  pathForFile: (file: File): string => webUtils.getPathForFile(file),
   /** Version of a downloaded update waiting to be installed, or null. */
   updateReady: (): Promise<string | null> => ipcRenderer.invoke("somnio:update-state"),
   onUpdateReady: (cb: (version: string | null) => void): (() => void) => {

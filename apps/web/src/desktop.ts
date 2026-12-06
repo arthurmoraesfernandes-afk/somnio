@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 /** Bridge the Electron preload exposes; absent when the UI runs in a browser. */
 export interface DesktopBridge {
   platform: string;
+  pathForFile?: (file: File) => string;
   updateReady?: () => Promise<string | null>;
   onUpdateReady?: (cb: (version: string | null) => void) => () => void;
   installUpdate?: () => Promise<void>;
