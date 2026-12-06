@@ -34,7 +34,7 @@ export function defaultSettings(): AppSettings {
     recentCwds: [],
     scanHistory: true,
     showSubagents: true,
-    showAutomated: false,
+    showAll: false,
   };
 }
 

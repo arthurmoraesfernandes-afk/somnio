@@ -268,8 +268,8 @@ export interface AppSettings {
   scanHistory: boolean;
   /** Show subagent sessions in the sidebar. */
   showSubagents: boolean;
-  /** Show automated runs (headless, SDK, scripted) in the sidebar. */
-  showAutomated?: boolean;
+  /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
+  showAll?: boolean;
 }
 
 export interface ServerInfo {
@@ -434,8 +434,8 @@ export interface SessionQuery {
   origins?: SessionOrigin[];
   agents?: string[];
   archived?: boolean;
-  /** Include automated runs (headless, SDK, scripted). */
-  automated?: boolean;
+  /** Include every origin, not only desktop-app and Somnio sessions. */
+  all?: boolean;
   /** Include subagent sessions. */
   subagents?: boolean;
 }
@@ -445,12 +445,21 @@ export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
   return s.origin === "sdk";
 }
 
+/** Origins the list shows by default: sessions from the vendors' desktop apps and from Somnio. */
+export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["desktop", "somnio"];
+
+/** Listed only when the list asks for every origin (CLI, IDE, cloud, automated runs). */
+export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
+  return !PRIMARY_ORIGINS.includes(s.origin);
+}
+
 /** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
 export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
   if (q.origins?.length && !q.origins.includes(s.origin)) return false;
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
   if (!!s.archived !== !!q.archived) return false;
-  if (!q.automated && isAutomated(s) && !s.live) return false;
+  // A subagent goes with its parent (its own file may not say where it ran); a hidden parent hides it.
+  if (!q.all && s.kind !== "subagent" && isSecondary(s) && !s.live) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();
   return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);

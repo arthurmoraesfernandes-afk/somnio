@@ -5,7 +5,7 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
-  isAutomated,
+  isSecondary,
   sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
@@ -265,11 +265,11 @@ export class SessionManager extends EventEmitter {
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
       if (!sessionMatches(s, query)) continue;
-      // A match keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
+      // A match keeps its ancestors, so the tree stays intact, unless one of them is hidden by origin.
       const chain: string[] = [];
       let hidden = false;
       for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) {
-        if (cur !== s && !q.automated && isAutomated(cur) && !cur.live) hidden = true;
+        if (cur !== s && !q.all && isSecondary(cur) && !cur.live) hidden = true;
         chain.push(cur.id);
       }
       if (!hidden) for (const id of chain) keep.add(id);

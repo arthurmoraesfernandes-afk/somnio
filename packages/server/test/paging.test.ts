@@ -78,11 +78,12 @@ describe("session list paging", () => {
     expect(m.list().find((s) => s.nativeId === "big")!.updatedAt).toBe(Date.parse(iso(30)));
   });
 
-  it("hides automated runs unless asked, and keeps interactive CLI sessions", async () => {
-    const m = manager(history(4, (i) => (i % 2 ? "sdk-cli" : "cli")));
+  it("lists only desktop-app and Somnio sessions unless asked for all", async () => {
+    const m = manager(history(6, (i) => ["sdk-cli", "cli", "claude-desktop"][i % 3]!));
     await m.refreshHistory();
-    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s2", "s0"]);
-    expect(m.page({ automated: true }).total).toBe(4);
+    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s5", "s2"]);
+    expect(m.page({ all: true }).total).toBe(6);
+    expect(m.page({ all: true, origins: ["cli"] }).sessions.map((s) => s.nativeId)).toEqual(["s4", "s1"]);
   });
 
   it("brings subagents with their parent and keeps the parent of a matching subagent", async () => {
@@ -138,7 +139,7 @@ describe("session list paging", () => {
     );
     await m.refreshHistory();
     expect(m.page({ query: "needle" }).sessions).toEqual([]);
-    expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
+    expect(m.page({ query: "needle", all: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
   it("a first scan publishes partial results, newest files first", async () => {
@@ -226,8 +227,10 @@ describe("session list paging", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);
     expect(sessionMatches({ ...base, live: true }, {})).toBe(true);
-    expect(sessionMatches(base, { automated: true, query: "PARSER" })).toBe(true);
+    expect(sessionMatches(base, { all: true, query: "PARSER" })).toBe(true);
     expect(sessionMatches({ ...base, origin: "cli", archived: true }, {})).toBe(false);
+    expect(sessionMatches({ ...base, origin: "cli" }, {})).toBe(false);
+    expect(sessionMatches({ ...base, origin: "desktop" }, {})).toBe(true);
   });
 });
 
