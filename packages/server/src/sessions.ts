@@ -1872,7 +1872,7 @@ export class SessionManager extends EventEmitter {
     return { sessionId: s.summary.id, agentId: s.summary.agentId, title: s.summary.title };
   }
 
-  private agentName(agentId: string): string {
+  agentName(agentId: string): string {
     return this.store.agent(agentId)?.name ?? agentId;
   }
 
@@ -2229,6 +2229,12 @@ export class SessionManager extends EventEmitter {
     const first = asks[0] ?? "";
     const rest = asks.slice(1).slice(-3);
     return clip([first, ...rest].join("\n\n---\n\n"), max);
+  }
+
+  /** Whether seats can nest under this session (a top-level session Somnio holds, not a history row or a subagent). */
+  canHost(id: string): boolean {
+    const s = this.sessions.get(id);
+    return !!s && !s.ephemeral && !s.removed && s.summary.kind !== "subagent";
   }
 
   /**

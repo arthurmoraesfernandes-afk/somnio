@@ -116,6 +116,21 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${verdict}\nround=${/round="(\d+)"/.exec(text)?.[1]} delta=${text.includes('delta="true"')}` } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.startsWith("Split this task into at most")) {
+        // A swarm planner: the list in FAKE_ACP_PLAN (comma-separated), else two shards.
+        const items = (process.env.FAKE_ACP_PLAN ?? "shard one,shard two").split(",");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: items.map((i) => `- ${i}`).join("\n") } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.includes('<answer n="')) {
+        // A swarm synthesizer: counts the answers; asks one follow-up round with FAKE_ACP_SWARM_NEXT.
+        const n = (text.match(/<answer n="/g) ?? []).length;
+        const follow = text.startsWith("The follow-up round");
+        const next = process.env.FAKE_ACP_SWARM_NEXT && !follow ? `\nNEXT: ${process.env.FAKE_ACP_SWARM_NEXT}` : "";
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${follow ? "Revised" : "Digest"} of ${n} answers${next}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (process.env.FAKE_ACP_SWARM_SLOW && text.includes("one worker of a Somnio swarm")) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SWARM_SLOW)));
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });

@@ -102,7 +102,7 @@ export function IconButton({ icon: Icon, label, onClick, active, disabled, size 
 }
 
 /** Anchored popover rendered in a portal; closes on outside click or Escape. */
-export function Popover({ anchor, open, onClose, children, placement = "top", width }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number }) {
+export function Popover({ anchor, open, onClose, children, placement = "top", width, maxHeight = 460 }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number; maxHeight?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; room?: number }>({ left: 0 });
   const [vw, setVw] = useState(() => window.innerWidth);
@@ -137,7 +137,7 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
   }, [open, anchor, onClose]);
   if (!open) return null;
   return createPortal(
-    <div ref={ref} className="popover" style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: fit, maxHeight: pos.room ? `min(460px, ${pos.room}px)` : undefined, ["--pop-room" as string]: pos.room ? `${pos.room}px` : undefined }}>
+    <div ref={ref} className="popover" style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: fit, maxHeight: pos.room ? `min(${maxHeight}px, ${pos.room}px)` : undefined, ["--pop-room" as string]: pos.room ? `${pos.room}px` : undefined }}>
       {children}
     </div>,
     document.body

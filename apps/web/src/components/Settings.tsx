@@ -1,4 +1,5 @@
 import {
+  Boxes,
   Brain,
   Bell,
   Mic,
@@ -26,6 +27,7 @@ import {
   Power,
   RotateCw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Split,
   Tag,
@@ -43,6 +45,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { SwarmSettingsPanel } from "./Swarm";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
@@ -55,6 +58,7 @@ import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
 import { ProfilePanel } from "./ProfileSettings";
+import { ReviewSettingsPanel } from "./Review";
 import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
@@ -118,6 +122,12 @@ export function Settings() {
         <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
           <Fingerprint size={16} />
         </button>
+        <button className={`snav ${sel === "review" ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
+          <ShieldCheck size={16} />
+        </button>
+        <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
+          <Boxes size={16} />
+        </button>
         <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
           <Landmark size={16} />
         </button>
@@ -138,6 +148,8 @@ export function Settings() {
       <div className="settings-body">
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
+        {sel === "review" && settings && <ReviewSettingsPanel settings={settings} />}
+        {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
         {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}

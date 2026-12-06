@@ -183,22 +183,8 @@ export function NewSession({ under }: { under?: string } = {}) {
                 <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
+                  {repo && worktree && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
                 </button>
-                {repo && (
-                  <button
-                    className={`chip ${worktree ? "on" : ""}`}
-                    role="switch"
-                    aria-checked={worktree}
-                    aria-label="Worktree"
-                    title={worktree ? `Worktree from ${repo.branch ?? "HEAD"}` : "Worktree"}
-                    onClick={() => {
-                      localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
-                      setWorktree(!worktree);
-                    }}
-                  >
-                    <GitBranchPlus size={14} />
-                  </button>
-                )}
               </>
             }
             onSend={async (text, images) => {
@@ -227,6 +213,23 @@ export function NewSession({ under }: { under?: string } = {}) {
         )}
       </div>
       <Popover anchor={folderRef.current} open={folderOpen} onClose={() => setFolderOpen(false)} width={380}>
+        {repo && (
+          <button
+            className={`menu-item wt-toggle ${worktree ? "on" : ""}`}
+            role="switch"
+            aria-checked={worktree}
+            title={`Worktree from ${repo.branch ?? "HEAD"}`}
+            onClick={() => {
+              localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
+              setWorktree(!worktree);
+            }}
+          >
+            <GitBranchPlus size={14} />
+            <span className="grow">Worktree</span>
+            <span className="wt-branch">{repo.branch ?? "HEAD"}</span>
+            <span className={`toggle ${worktree ? "on" : ""}`} aria-hidden />
+          </button>
+        )}
         <FolderPicker
           start={cwd}
           recent={settings?.recentCwds ?? []}

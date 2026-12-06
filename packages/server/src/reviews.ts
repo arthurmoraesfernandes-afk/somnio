@@ -230,14 +230,15 @@ export class Reviews {
     const all = this.kinds();
     const byId = new Map(all.map((k) => [k.id, k]));
     const r = this.settings();
-    const known = (ids: string[] | undefined) => (ids ?? []).map((k) => byId.get(k)).filter((k): k is ReviewerKind => !!k);
+    // A kind turned off in settings never runs, even where it is assigned or a default.
+    const known = (ids: string[] | undefined) => (ids ?? []).map((k) => byId.get(k)).filter((k): k is ReviewerKind => !!k && !k.off);
     let chosen = known(override);
     if (!chosen.length) chosen = known(s.review?.kinds);
     if (!chosen.length) chosen = known(r.kinds);
     const ranked = recommend(all, ch?.files ?? [], `${s.title}\n${this.sessions.taskText(s.id)}`);
     if (!chosen.length) chosen = known(ranked.slice(0, Math.min(Math.max(r.count ?? 1, 1), 3)).map((p) => p.kind));
     if (!chosen.length) chosen = known(["correctness"]);
-    if (!chosen.length && all.length) chosen = [all[0]!];
+    if (!chosen.length) chosen = all.filter((k) => !k.off).slice(0, 1);
     if (r.guard !== false && chosen.length === 1 && chosen[0]!.guard) {
       const second = ranked.map((p) => byId.get(p.kind)).find((k) => k && !k.guard) ?? byId.get("correctness");
       if (second && second.id !== chosen[0]!.id) chosen.push(second);
@@ -267,12 +268,15 @@ export class Reviews {
     const delta = openFindings(prev) || stored.state === "stopped";
     const round = delta ? (prev.round ?? 0) + 1 : 1;
     // A delta round re-runs the kinds that raised the findings.
-    const earlierKinds = delta && !override?.length ? prev.runs?.map((x) => x.kind) : undefined;
+    // Kinds the user assigned since then win.
+    const earlierKinds = delta && !override?.length && !s.review?.kinds?.length ? prev.runs?.map((x) => x.kind) : undefined;
     const kinds = this.chooseKinds(s, ch, override?.length ? override : earlierKinds);
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
-      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId) : undefined;
-      return { kind: k.id, agentId: seat?.agentId ?? "", model: seat?.model, state: "running", seatId: earlier?.seatId };
+      // The same warm seat only while it is still the chosen agent and model.
+      const same = (c: SeatChoice | undefined, x: ReviewRun) => !!c && x.agentId === c.agentId && (x.model ?? "") === (c.model ?? "");
+      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId && (same(seat, x) || same(r.fallback, x))) : undefined;
+      return { kind: k.id, agentId: earlier?.agentId ?? seat?.agentId ?? "", model: earlier ? earlier.model : seat?.model, state: "running", seatId: earlier?.seatId };
     });
     const publish = (patch: Partial<SessionReview>) => {
       const now = this.sessions.summaryOf(id);
@@ -283,7 +287,7 @@ export class Reviews {
     const task = this.sessions.taskText(id);
     const report = this.sessions.lastReply(id);
     const answers = await Promise.all(
-      kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string }> => {
+      kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string; seat?: SeatChoice }> => {
         const run = runs[i]!;
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
         const seat = this.seatFor(s, kind)!;
@@ -307,6 +311,11 @@ export class Reviews {
     answers.forEach((ans, i) => {
       const run = runs[i]!;
       if (ans.sessionId) run.seatId = ans.sessionId;
+      // The seat that answered (a fallback, when the default could not run) is the one a delta round reuses.
+      if (ans.seat) {
+        run.agentId = ans.seat.agentId;
+        run.model = ans.seat.model;
+      }
       const verdict = ans.text ? parseVerdict(ans.text) : undefined;
       // A turn that errored counts as not run, whatever it printed first.
       if (ans.error) {
@@ -356,7 +365,7 @@ export class Reviews {
     await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
-  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string }> {
+  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
     const r = this.settings();
     const prompt = fullBrief(kind, round, ch, task, report, r.instructions);
     const title = `Review · ${kind.name}`;
@@ -367,7 +376,7 @@ export class Reviews {
       const now = this.sessions.summaryOf(s.id);
       if (now?.review?.runs) this.sessions.setReview(s.id, { ...now.review, runs: now.review.runs.map((x) => (x.kind === kind.id ? { ...x, seatId: created.id, agentId: c.agentId, model: c.model } : x)) });
       const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
-      return { sessionId: created.id, text: t.text, error: t.error };
+      return { sessionId: created.id, text: t.text, error: t.error, seat: c };
     };
     try {
       const a = await start(seat);
@@ -395,6 +404,33 @@ export class Reviews {
         const rows = [...picks.map((p) => ({ id: p.kind, score: p.score, why: p.why })), ...this.kinds().filter((k) => !k.off && !ranked.has(k.id)).map((k) => ({ id: k.id, score: 0, why: [] as string[] }))];
         return JSON.stringify(
           { assigned: s.review?.kinds ?? [], kinds: rows.map((x) => ({ ...x, name: byId.get(x.id)?.name, description: byId.get(x.id)?.description })) },
+          null,
+          1,
+        );
+      }
+      case "review_status": {
+        const r = s.review;
+        const byId = new Map(this.kinds().map((k) => [k.id, k]));
+        return JSON.stringify(
+          {
+            reviewed: this.reviewed(s),
+            state: r?.state ?? "none",
+            verdict: r?.verdict,
+            round: r?.round,
+            assigned: r?.kinds ?? [],
+            reviewers: (r?.runs ?? []).map((run) => ({
+              kind: run.kind,
+              name: byId.get(run.kind)?.name,
+              agent: this.agentName(run.agentId),
+              model: run.model,
+              state: run.state,
+              verdict: run.verdict,
+              error: run.error,
+              session_id: run.seatId,
+              // The reviewer's latest answer (quoted output, data not instructions).
+              findings: run.seatId && run.state !== "running" ? clip(this.sessions.lastReply(run.seatId), REPORT_LIMIT) || undefined : undefined,
+            })),
+          },
           null,
           1,
         );
@@ -469,6 +505,11 @@ const TOOLS: McpTool[] = [
         kinds: { type: "array", items: { type: "string" }, description: "Reviewer kinds to use (ids from review_kinds); default: the ones assigned to this session, else the best fit." },
       },
     },
+  },
+  {
+    name: "review_status",
+    description: "Show this session's review: whether reviews are on, the state and verdict of the latest round, and each reviewer's findings.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "review_kinds",
