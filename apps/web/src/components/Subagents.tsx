@@ -222,7 +222,6 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
     <>
       <button ref={ref} className={`icon-btn subagents-btn ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={shown.map((b) => b.label).join(" · ")} title={shown.map((b) => b.label).join(" · ")} onClick={() => setOpen(!open)}>
         <Icon size={16} strokeWidth={1.8} />
-        {shown.length > 1 && <Landmark size={9} className="badge-icon" aria-hidden />}
         {(busy || list.length > 0) && <span className="badge">{busy || list.length}</span>}
       </button>
       <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement={placement} width={400}>
