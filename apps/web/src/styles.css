@@ -5072,3 +5072,18 @@ kbd {
   min-width: 0;
   padding: 0 4px;
 }
+.env-item {
+  width: 100%;
+  padding: 0 10px;
+}
+.env-item .count {
+  font-size: 10.5px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.chip .count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}

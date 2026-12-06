@@ -509,8 +509,13 @@ export function Composer(p: Props) {
         <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
           <Shield size={14} />
           {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
+          {!p.envWithLeading && envCount > 0 && (
+            <span className="count" title="Environment">
+              <Braces size={11} />
+              {envCount}
+            </span>
+          )}
         </button>
-        {!p.envWithLeading && envChip}
         <div className="grow" />
         {p.trailing}
         {p.running ? (
@@ -531,6 +536,17 @@ export function Composer(p: Props) {
 
       <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
         <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
+        {/* A session's environment sits with its permissions (a new session keeps it beside the folder). */}
+        {!p.envWithLeading && (
+          <>
+            <div className="menu-sep" />
+            <button className="menu-item env-item" onClick={() => setMenu("env")}>
+              <Braces size={14} />
+              <span className="grow">Environment</span>
+              {envCount > 0 && <span className="count">{envCount}</span>}
+            </button>
+          </>
+        )}
       </Popover>
       <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={modelRows.length > 12 ? 440 : 360}>
         <ModelPicker
@@ -546,7 +562,7 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={anchors.current.env ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.mode) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
         <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} />
       </Popover>
     </div>

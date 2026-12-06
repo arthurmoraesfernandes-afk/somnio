@@ -268,25 +268,13 @@ export function Sidebar() {
             </>
           )}
           <div className="menu-head">Updated</div>
-          <div className="seg menu-seg" role="radiogroup" aria-label="Updated">
-            {WITHIN.map(([ms, label]) => (
-              <button key={label} role="radio" aria-checked={(q.updatedWithin ?? 0) === ms} className={(q.updatedWithin ?? 0) === ms ? "on" : ""} onClick={() => setListQuery({ updatedWithin: ms || undefined })}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegRadio label="Updated" options={WITHIN} value={q.updatedWithin ?? 0} onPick={(ms) => setListQuery({ updatedWithin: ms || undefined })} />
           <div className="menu-sep" />
           <MenuItem on={!!q.archived} icon={<Archive size={14} />} onClick={() => setListQuery({ archived: !q.archived || undefined })}>
             Archived
           </MenuItem>
           <div className="menu-head">Sort</div>
-          <div className="seg menu-seg" role="radiogroup" aria-label="Sort">
-            {SORTS.map(([id, label]) => (
-              <button key={id} role="radio" aria-checked={listView.sort === id} className={listView.sort === id ? "on" : ""} onClick={() => setListView({ sort: id })}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegRadio label="Sort" options={SORTS} value={listView.sort} onPick={(id) => setListView({ sort: id })} />
           <div className="menu-head">Group</div>
           {GROUPS.map(([id, label]) => (
             <MenuItem key={id} on={listView.group === id} onClick={() => setListView({ group: id })}>
@@ -344,6 +332,28 @@ const GROUPS: [ListGroup, string][] = [
   ["agent", "Agent"],
   ["source", "Source"],
 ];
+
+/** A one-line radio group: one tab stop, arrow keys move the choice. */
+function SegRadio<T extends string | number>({ label, options, value, onPick }: { label: string; options: [T, string][]; value: T; onPick: (v: T) => void }) {
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = Math.max(0, options.findIndex(([v]) => v === value));
+    const next = (i + step + options.length) % options.length;
+    onPick(options[next]![0]);
+    (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div className="seg menu-seg" role="radiogroup" aria-label={label} onKeyDown={onKey}>
+      {options.map(([v, text]) => (
+        <button key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} className={v === value ? "on" : ""} onClick={() => onPick(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function MenuItem({ on, icon, onClick, children }: { on?: boolean; icon?: ReactNode; onClick: () => void; children: ReactNode }) {
   return (
