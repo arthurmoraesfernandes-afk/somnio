@@ -16,7 +16,7 @@ function Seat({ seat, onChange, onRemove }: { seat: CouncilSeat; onChange: (s: C
   const driver = useStore((s) => s.agents.find((a) => a.id === seat.agentId)?.driver);
   return (
     <div className="cn-seat">
-      <AgentSelect value={seat.agentId} onChange={(id) => id && onChange({ agentId: id })} />
+      <AgentSelect value={seat.agentId} onChange={(id) => id && onChange({ ...seat, agentId: id, model: undefined })} />
       <ModelSelect agentId={seat.agentId} value={seat.model} onChange={(model) => onChange({ ...seat, model })} />
       <EffortSelect driver={driver} value={seat.effort} onChange={(effort) => onChange({ ...seat, effort })} />
       <ModeSelect driver={driver} value={seat.mode} onChange={(mode) => onChange({ ...seat, mode })} />

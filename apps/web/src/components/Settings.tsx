@@ -227,7 +227,7 @@ function General({ settings }: { settings: AppSettings }) {
         </Field>
         <Field label="Default folder" hint="Where a new session works when no folder is picked.">
           <div className="cmdline">
-            <Choice value={settings.defaultCwd || undefined} options={folders.map((f) => ({ id: f, label: f }))} onChange={(v) => save({ defaultCwd: v ?? "" })} empty="Home folder" label="Default folder" />
+            <Choice value={settings.defaultCwd || undefined} options={folders.map((f) => ({ id: f, label: f }))} onChange={(v) => save({ defaultCwd: v ?? "" })} empty="Home folder" label="Default folder" custom />
             {desktop?.pickFolder && <TextButton onClick={() => void whileDialog(() => desktop!.pickFolder!(settings.defaultCwd)).then((p) => void (p && save({ defaultCwd: p })), () => {})}>Browse…</TextButton>}
           </div>
         </Field>
@@ -237,6 +237,9 @@ function General({ settings }: { settings: AppSettings }) {
         <Field label="Read CLI, desktop and IDE history" hint="Imports past conversations from each vendor's own history files so you can read and resume them here.">
           <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
         </Field>
+        <Field label="Notifications" hint="A system notification when a session finishes or needs you while Somnio isn't focused.">
+          <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
+        </Field>
         <Field label="Somnio's system prompt" hint="On: sessions get Somnio's system prompt (edit it in Harness). Off: each CLI uses its own.">
           <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
         </Field>
@@ -245,7 +248,7 @@ function General({ settings }: { settings: AppSettings }) {
       {desktop?.applyShell && (
         <Section title="Desktop app">
           <Field label="Quick entry shortcut" hint="A system-wide shortcut that opens a small window to start a session from anywhere.">
-            <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => v && save({ quickEntry: v })} label="Quick entry shortcut" />
+            <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => save({ quickEntry: v ?? "" })} empty="Off" label="Quick entry shortcut" custom />
           </Field>
           <Field label="Keep running in the tray when closed" hint="Closing the window keeps Somnio and its sessions running in the system tray.">
             <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
@@ -255,9 +258,6 @@ function General({ settings }: { settings: AppSettings }) {
               <Toggle on={settings.minimizeToTray !== false} onChange={(v) => save({ minimizeToTray: v })} label="Minimize to tray" />
             </Field>
           )}
-          <Field label="Notifications" hint="A system notification when a session finishes or needs you while Somnio isn't focused.">
-            <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
-          </Field>
         </Section>
       )}
       <Helpers settings={settings} save={save} />
@@ -389,7 +389,7 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
         </>
       )}
       <Field label="Dictation engine" hint="Turns speech from the microphone button into text. Automatic uses the first engine you have a key for.">
-        <Choice value={settings.dictation ?? "auto"} options={DICTATION} onChange={(v) => save({ dictation: v ?? "auto" })} label="Dictation engine" />
+        <Choice value={settings.dictation ?? "auto"} options={DICTATION} onChange={(v) => save({ dictation: v ?? "auto" })} label="Dictation engine" custom />
       </Field>
     </Section>
   );

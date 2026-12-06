@@ -36,15 +36,39 @@ export function TextButton({ children, onClick, title, danger }: { children: Rea
   );
 }
 
+const OTHER = "\u0000other";
+
 /**
  * A dropdown. `empty` names the choice that sets nothing (the CLI's or Somnio's default); a saved value
- * the list doesn't know stays selectable, so nothing set elsewhere is lost.
+ * the list doesn't know stays selectable, so nothing set elsewhere is lost. `custom` adds "Other…",
+ * which turns the dropdown into a text box for a value the list doesn't have.
  */
-export function Choice({ value, options, onChange, empty, label, className = "" }: { value: string | undefined; options: ChoiceOption[]; onChange: (v: string | undefined) => void; empty?: string; label: string; className?: string }) {
+export function Choice({ value, options, onChange, empty, label, className = "", custom }: { value: string | undefined; options: ChoiceOption[]; onChange: (v: string | undefined) => void; empty?: string; label: string; className?: string; custom?: boolean }) {
   const v = value ?? "";
   const known = !v || options.some((o) => o.id === v);
+  const [typing, setTyping] = useState(false);
+  if (typing)
+    return (
+      <input
+        className={`choice mono ${className}`}
+        autoFocus
+        defaultValue={known ? "" : v}
+        aria-label={label}
+        placeholder={label}
+        spellCheck={false}
+        onBlur={(e) => {
+          setTyping(false);
+          const t = e.target.value.trim();
+          if (t && t !== v) onChange(t);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setTyping(false);
+        }}
+      />
+    );
   return (
-    <select className={`choice ${className}`} value={v} aria-label={label} title={label} onChange={(e) => onChange(e.target.value || undefined)}>
+    <select className={`choice ${className}`} value={v} aria-label={label} title={label} onChange={(e) => (e.target.value === OTHER ? setTyping(true) : onChange(e.target.value || undefined))}>
       {empty !== undefined && <option value="">{empty}</option>}
       {!known && <option value={v}>{v}</option>}
       {options.map((o) => (
@@ -52,15 +76,21 @@ export function Choice({ value, options, onChange, empty, label, className = "" 
           {o.label}
         </option>
       ))}
+      {custom && <option value={OTHER}>Other…</option>}
     </select>
   );
 }
 
 const modelLists = new Map<string, Promise<ChoiceOption[]>>();
+// An agent saved with other models (or another command or catalog) lists them afresh.
+rpc.on((event) => {
+  if (event === "agents.changed") modelLists.clear();
+});
 
 /** The models an agent's CLI lists (cached per agent for this window). */
 export function useModels(agentId: string | undefined): ChoiceOption[] {
   const [list, setList] = useState<ChoiceOption[]>([]);
+  const agents = useStore((s) => s.agents);
   useEffect(() => {
     if (!agentId) return setList([]);
     let p = modelLists.get(agentId);
@@ -76,7 +106,7 @@ export function useModels(agentId: string | undefined): ChoiceOption[] {
     return () => {
       live = false;
     };
-  }, [agentId]);
+  }, [agentId, agents]);
   return list;
 }
 
@@ -89,7 +119,7 @@ export function AgentSelect({ value, onChange, empty, label = "Agent", agents: g
 export function ModelSelect({ agentId, value, onChange, label = "Model" }: { agentId: string | undefined; value: string | undefined; onChange: (m: string | undefined) => void; label?: string }) {
   const models = useModels(agentId);
   const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
-  return <Choice className="model" value={value} options={models} onChange={onChange} empty={agent?.defaultModel ? `Default (${agent.defaultModel})` : "Default model"} label={label} />;
+  return <Choice className="model" value={value} options={models} onChange={onChange} custom empty={agent?.defaultModel ? `Default (${agent.defaultModel})` : "Default model"} label={label} />;
 }
 
 const GENERIC_EFFORTS: ChoiceOption[] = ["low", "medium", "high"].map((id) => ({ id, label: id }));
