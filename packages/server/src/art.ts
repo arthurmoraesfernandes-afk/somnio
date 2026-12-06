@@ -271,7 +271,15 @@ export class ArtManager {
       Object.assign(item, { status: "failed", error: String(e?.message ?? e), finishedAt: Date.now() });
     }
     delete item.job;
-    if (this.items.includes(item)) this.update(item);
+    if (!this.items.includes(item)) return;
+    try {
+      this.update(item);
+    } catch (e: any) {
+      // The gallery couldn't be written (disk full, say): the card says so instead of the server falling over.
+      for (const f of item.files) void fsp.rm(path.join(this.dir, f), { force: true }).catch(() => undefined);
+      Object.assign(item, { status: "failed", error: String(e?.message ?? e), files: [] });
+      this.deps.emit("art.item", item);
+    }
   }
 
   private update(item: ArtItem): void {
@@ -707,8 +715,12 @@ export class ArtManager {
       // Reference images ride along with -i (from the gallery folder, so the scan below never takes them).
       // --image takes several values, so each goes as --image=<file> and "--" ends the options before the prompt.
       const images = (await this.refs(item)).map((r) => `--image=${r.file}`);
-      await run(resolveCommand(cli.command, cli.env) ?? cli.command, ["exec", "--skip-git-repo-check", "--color", "never", ...images, "--", `$imagegen ${item.prompt}`], { cwd, env: cli.env, timeout: 15 * 60_000 });
-      const fresh = [...(await listFiles(generated)).filter((f) => !before.has(f)), ...(await listFiles(cwd))].filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f));
+      const stdout = await run(resolveCommand(cli.command, cli.env) ?? cli.command, ["exec", "--skip-git-repo-check", "--color", "never", "--json", ...images, "--", `$imagegen ${item.prompt}`], { cwd, env: cli.env, timeout: 15 * 60_000 });
+      // Codex keeps images under generated_images/<thread id>: only this run's thread is taken, so an
+      // image another session makes meanwhile under the same profile never lands on this card.
+      const thread = /"type"\s*:\s*"thread\.started"[^\n]*?"thread_id"\s*:\s*"([\w-]+)"/.exec(stdout)?.[1];
+      const made = thread ? await listFiles(path.join(generated, thread), 1) : (await listFiles(generated)).filter((f) => !before.has(f));
+      const fresh = [...made, ...(await listFiles(cwd))].filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f));
       const out = [];
       for (const f of fresh) out.push(media(await fsp.readFile(f), ART_MIME[path.extname(f).slice(1).toLowerCase().replace("jpeg", "jpg")] ?? "image/png"));
       return out;

@@ -204,6 +204,19 @@ describe("art", () => {
     expect(calls.at(-1)!.body.generationConfig).toBeUndefined();
   });
 
+  it("reports a gallery that can't be saved on the card instead of throwing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { art, dir, events } = setup({ "https://openrouter.ai/api/v1/images": async () => (await gate, json({ data: [{ b64_json: PNG.toString("base64") }] })) });
+    const item = await art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p" });
+    const index = path.join(dir, "art", "index.json");
+    fs.rmSync(index, { force: true });
+    fs.mkdirSync(path.join(index, "x"), { recursive: true });
+    release();
+    expect(await settle(art, item.id)).toMatchObject({ status: "failed" });
+    expect(events.at(-1)).toEqual(["art.item", expect.objectContaining({ id: item.id, status: "failed" })]);
+  });
+
   it("explains a Gemini reply without media", async () => {
     const { art } = setup({ "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ candidates: [{ content: { parts: [{ text: "I can't draw that." }] } }] }) });
     expect(await settle(art, (await art.generate({ provider: "gemini", model: "gemini-x-image", kind: "image", prompt: "p" })).id)).toMatchObject({ status: "failed", error: "I can't draw that." });
@@ -219,18 +232,23 @@ describe("art", () => {
         codex: () => ({ command: "node", env: { ...process.env, CODEX_HOME: home } as Record<string, string> }),
         run: async (_cmd, args) => {
           runs.push(args);
-          fs.mkdirSync(path.join(home, "generated_images", "s1"), { recursive: true });
-          fs.writeFileSync(path.join(home, "generated_images", "s1", "ig_1.png"), PNG);
-          return "";
+          const t = `t${runs.length}`;
+          fs.mkdirSync(path.join(home, "generated_images", t), { recursive: true });
+          fs.writeFileSync(path.join(home, "generated_images", t, "ig_1.png"), PNG);
+          // Another session's image, made during the run, stays out.
+          fs.mkdirSync(path.join(home, "generated_images", "other"), { recursive: true });
+          fs.writeFileSync(path.join(home, "generated_images", "other", `ig_${runs.length}.png`), PNG);
+          return `{"type":"thread.started","thread_id":"${t}"}\n{"type":"turn.completed"}\n`;
         },
       },
     );
     expect(await art.models()).toEqual([expect.objectContaining({ provider: "codex", kind: "image" })]);
     const item = await settle(art, (await art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "a fox" })).id);
     expect(item).toMatchObject({ status: "done", files: [expect.stringMatching(/\.png$/)] });
-    expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "--", "$imagegen a fox"]);
+    expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "--json", "--", "$imagegen a fox"]);
     const edit = await settle(art, (await art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "bluer", images: [{ mediaType: "image/png", data: PNG.toString("base64") }] })).id);
-    expect(runs[1]!.slice(4)).toEqual([`--image=${art.filePath(edit.inputs![0]!)}`, "--", "$imagegen bluer"]);
+    expect(edit.files).toHaveLength(1);
+    expect(runs[1]!.slice(5)).toEqual([`--image=${art.filePath(edit.inputs![0]!)}`, "--", "$imagegen bluer"]);
   });
 
   it("treats local and private hosts as off limits for result files", () => {
