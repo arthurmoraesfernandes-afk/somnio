@@ -159,15 +159,15 @@ export class Reviews {
   }
 
   /**
-   * The tree as a turn found it. A fresh read, unless the agent already answered before git did (slow
-   * machines, big repos): then edits may be in that read, and the tree as the last turn left it is used, so
-   * the turn's work is still reviewed. null: unknown (a first turn that outran git), so changes are reviewed.
+   * The tree as a turn found it. A fresh read, unless the agent called a tool before git finished (slow
+   * machines, big repos): then its edits may be in that read, and the tree as the last turn left it is used,
+   * so the turn's work is still reviewed. null: unknown (a first turn that outran git), so changes are reviewed.
    */
   private async baseline(s: SessionSummary): Promise<string | null | undefined> {
     const last = this.endPrint.get(s.id);
     const mark = this.sessions.itemCount(s.id);
     const fresh = await readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
-    if (!this.sessions.outputSince(s.id, mark)) return fresh;
+    if (!this.sessions.toolSince(s.id, mark)) return fresh;
     return last ? await last : null;
   }
 

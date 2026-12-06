@@ -2216,13 +2216,12 @@ export class SessionManager extends EventEmitter {
     return this.sessions.get(id)?.items.length ?? 0;
   }
 
-  /** Whether the agent produced anything (thinking, text, tool calls) after item number `mark`. */
-  outputSince(id: string, mark: number): boolean {
+  /** Whether the agent called a tool after item number `mark` (only tools change files). */
+  toolSince(id: string, mark: number): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
     for (let i = Math.min(mark, s.items.length); i < s.items.length; i++) {
-      const t = s.items[i]!.type;
-      if (t === "assistant" || t === "thinking" || t === "tool") return true;
+      if (s.items[i]!.type === "tool") return true;
     }
     return false;
   }
