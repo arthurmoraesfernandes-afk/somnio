@@ -195,7 +195,7 @@ function Thinking({ text, live }: { text: string; live: boolean }) {
         <Sparkles size={13} className={live ? "pulse" : ""} />
         {!open && (
           <span className="thinking-peek">
-            <bdi>{text.replace(/\s+/g, " ").slice(-140)}</bdi>
+            <bdi>{text.slice(-600).replace(/\s+/g, " ").slice(-140)}</bdi>
           </span>
         )}
         <ChevronRight size={12} className={`tool-caret ${open ? "open" : ""}`} />

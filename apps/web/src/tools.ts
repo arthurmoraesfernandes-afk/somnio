@@ -38,7 +38,7 @@ export interface DiffRow {
 export function diffRows(d: FileDiff): DiffRow[] {
   // A final newline ends the last line; it does not start an empty one.
   const lines = (t: string) => t.replace(/\n$/, "").split("\n");
-  const oldLines = d.oldText === undefined ? [] : lines(d.oldText);
+  const oldLines = !d.oldText ? [] : lines(d.oldText);
   const newLines = d.newText === "" ? [] : lines(d.newText);
   let head = 0;
   while (head < oldLines.length && head < newLines.length && oldLines[head] === newLines[head]) head++;
