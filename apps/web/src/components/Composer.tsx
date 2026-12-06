@@ -1,9 +1,10 @@
-import { ArrowUp, Braces, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, X } from "lucide-react";
+import { FolderPicker } from "./NewSession";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, Library, SessionOptions, SlashCommand } from "@somnio/protocol";
 
-import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
+import { act, claimSubmit, getState, setView, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
 import { desktop } from "../desktop";
 import { recall } from "../promptHistory";
 import { mentionTokens } from "../tools";
@@ -69,8 +70,10 @@ interface Props {
   leading?: ReactNode;
   /** Env vars sit with the leading chips: for a new session they are part of its environment, beside the folder. */
   envWithLeading?: boolean;
-  /** Extra controls before the send button (the context meter). */
+  /** Extra controls in the box before the send button (the subagents button). */
   trailing?: ReactNode;
+  /** At the end of the row below the box (the context meter). */
+  meter?: ReactNode;
   /**
    * May return a promise. The input is cleared when `clear` is called (once the message is safely
    * queued) or when the promise settles successfully; if it rejects after clearing, it is put back.
@@ -151,7 +154,7 @@ export function Composer(p: Props) {
   const setText = (t: string) => setDraft(p.draftKey, { text: t, images });
   const recalled = useRef<{ key: string; idx: number } | null>(null);
   const setImages = (next: ImageAttachment[]) => setDraft(p.draftKey, { text, images: next });
-  const [menu, setMenu] = useState<null | "model" | "mode" | "effort" | "env">(null);
+  const [menu, setMenu] = useState<null | "model" | "mode" | "effort" | "env" | "plus" | "folder">(null);
   const [cmdIndex, setCmdIndex] = useState(0);
   const [lazyModels, setLazyModels] = useState<ChoiceOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -291,6 +294,22 @@ export function Composer(p: Props) {
     }
   };
 
+  /** Files picked from the + menu: images attach; other files go in as @-mentions of their paths (desktop app). */
+  const addPicked = async (files: FileList) => {
+    const list = Array.from(files);
+    await addFiles(list);
+    const paths = list.filter((f) => !f.type.startsWith("image/")).map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
+    if (paths.length) insertText(mentionTokens(paths, p.cwd) + " ");
+  };
+
+  /** Adds text at the end of the draft (or replaces it), then focuses the box. */
+  const insertText = (t: string, replace = false) => {
+    const cur = getState().drafts[p.draftKey];
+    const now = replace ? "" : cur?.text ?? "";
+    setDraft(p.draftKey, { text: now + (now && !/\s$/.test(now) ? " " : "") + t, images: cur?.images ?? NO_IMAGES });
+    taRef.current?.focus();
+  };
+
   const cycleMode = () => {
     if (!modes.length) return;
     const i = modes.findIndex((m) => m.id === (p.values.mode || shown.mode));
@@ -327,7 +346,25 @@ export function Composer(p: Props) {
     </button>
   );
 
+  const empty = !text.trim() && !images.length;
+  const mic = (
+    <MicButton
+      onText={(t) => {
+        // Transcription finishes after Stop: read the draft as it is now, not as it was then.
+        const cur = getState().drafts[p.draftKey];
+        const now = cur?.text ?? "";
+        const ta = taRef.current;
+        const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
+        const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
+        const before = now.slice(0, at);
+        const pad = before && !/\s$/.test(before) ? " " : "";
+        setDraft(p.draftKey, { text: before + pad + t + now.slice(end), images: cur?.images ?? NO_IMAGES });
+        ta?.focus();
+      }}
+    />
+  );
   return (
+    <div className="composer-wrap">
     <div
       className={`composer ${p.running ? "running" : ""}`}
       onDragOver={(e) => e.preventDefault()}
@@ -392,6 +429,11 @@ export function Composer(p: Props) {
           ))}
         </div>
       )}
+      <div className="composer-line">
+      <button ref={(el) => void (anchors.current.plus = el)} className="chip plus" aria-label="Add" title="Add (files, folder, plugins, MCPs, commands)" aria-expanded={menu === "plus"} onClick={() => openMenu("plus")}>
+        <Plus size={16} />
+      </button>
+      <input ref={fileRef} type="file" multiple hidden onChange={(e) => e.target.files && (void addPicked(e.target.files), (e.target.value = ""))} />
       <textarea
         ref={taRef}
         rows={1}
@@ -416,6 +458,11 @@ export function Composer(p: Props) {
         onKeyDown={(e) => {
           // Keys that drive an IME's own candidate list never reach the composer's shortcuts.
           if (e.nativeEvent.isComposing || composing) return;
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "u") {
+            e.preventDefault();
+            fileRef.current?.click();
+            return;
+          }
           if (mentions.length) {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
@@ -477,33 +524,30 @@ export function Composer(p: Props) {
           }
         }}
       />
+        {p.trailing}
+        {p.running && (
+          <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={p.onStop}>
+            <Square size={13} fill="currentColor" />
+          </button>
+        )}
+        {/* Empty: dictation sits where Send goes; typing brings Send back. */}
+        {empty ? mic : (
+          <button className="send" aria-label="Send" title="Send" disabled={p.disabled} onClick={send}>
+            <ArrowUp size={17} />
+          </button>
+        )}
+      </div>
+    </div>
       <div className="composer-bar" ref={barRef}>
-        <MicButton
-          onText={(t) => {
-            // Transcription finishes after Stop: read the draft as it is now, not as it was then.
-            const cur = getState().drafts[p.draftKey];
-            const now = cur?.text ?? "";
-            const ta = taRef.current;
-            const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
-            const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
-            const before = now.slice(0, at);
-            const pad = before && !/\s$/.test(before) ? " " : "";
-            setDraft(p.draftKey, { text: before + pad + t + now.slice(end), images: cur?.images ?? NO_IMAGES });
-            ta?.focus();
-          }}
-        />
         {p.leading}
         {p.envWithLeading && envChip}
-        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
-          <Paperclip size={14} />
-        </button>
-        <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
+        <div className="grow" />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
           {modelLabel && <span>{modelLabel}</span>}
         </button>
         {(efforts.length > 0 || shown.effort) && (
-          <button ref={(el) => void (anchors.current.effort = el)} className="chip value" aria-label="Effort" title="Effort" onClick={() => openMenu("effort")}>
+          <button ref={(el) => void (anchors.current.effort = el)} className="chip value effort-chip" aria-label="Effort" title="Effort" onClick={() => openMenu("effort")}>
             <Gauge size={14} />
             {shown.effort && <span>{labelOf(efforts, shown.effort)}</span>}
           </button>
@@ -511,44 +555,12 @@ export function Composer(p: Props) {
         <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
           <Shield size={14} />
           {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
-          {!p.envWithLeading && envCount > 0 && (
-            <span className="count" title="Environment">
-              <Braces size={11} />
-              {envCount}
-            </span>
-          )}
         </button>
-        <div className="grow" />
-        {p.trailing}
-        {p.running ? (
-          <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={p.onStop}>
-            <Square size={13} fill="currentColor" />
-          </button>
-        ) : (
-          <button className="send" aria-label="Send" title="Send" disabled={(!text.trim() && !images.length) || p.disabled} onClick={send}>
-            <ArrowUp size={17} />
-          </button>
-        )}
-        {p.running && (text.trim() || images.length > 0) && (
-          <button className="send" aria-label="Send" title="Send" onClick={send}>
-            <ArrowUp size={17} />
-          </button>
-        )}
+        {p.meter}
       </div>
 
       <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
         <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
-        {/* A session's environment sits with its permissions (a new session keeps it beside the folder). */}
-        {!p.envWithLeading && (
-          <>
-            <div className="menu-sep" />
-            <button className="menu-item env-item" onClick={() => setMenu("env")}>
-              <Braces size={14} />
-              <span className="grow">Environment</span>
-              {envCount > 0 && <span className="count">{envCount}</span>}
-            </button>
-          </>
-        )}
       </Popover>
       <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={modelRows.length > 12 ? 440 : 360}>
         <ModelPicker
@@ -564,9 +576,120 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.mode) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.plus) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
         <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
       </Popover>
+      <Popover anchor={anchors.current.plus ?? null} open={menu === "plus" || menu === "folder"} onClose={() => setMenu(null)} width={menu === "folder" ? 380 : 280}>
+        {menu === "folder" ? (
+          <FolderPicker
+            start={p.cwd ?? ""}
+            recent={getState().settings?.recentCwds ?? []}
+            home={getState().home}
+            onPick={(dir) => {
+              insertText(mentionTokens([dir], p.cwd) + " ");
+              setMenu(null);
+            }}
+          />
+        ) : (
+          <PlusMenu
+            commands={p.options.commands ?? []}
+            withFolder={!p.envWithLeading}
+            envCount={envCount}
+            onFiles={() => (setMenu(null), fileRef.current?.click())}
+            onFolder={() => setMenu("folder")}
+            onEnv={() => setMenu("env")}
+            onCommand={(name) => (setMenu(null), insertText(`/${name.replace(/^\//, "")} `, true))}
+          />
+        )}
+      </Popover>
+    </div>
+  );
+}
+
+/** The + menu: files and photos, then (in a session) a folder and the environment, then plugins, MCPs and commands. */
+function PlusMenu({ commands, withFolder, envCount, onFiles, onFolder, onEnv, onCommand }: { commands: SlashCommand[]; withFolder: boolean; envCount: number; onFiles: () => void; onFolder: () => void; onEnv: () => void; onCommand: (name: string) => void }) {
+  const [sub, setSub] = useState<null | "plugins" | "mcps" | "commands">(null);
+  const [lib, setLib] = useState<Library | null>(null);
+  useEffect(() => {
+    if (sub !== "plugins" && sub !== "mcps") return;
+    let live = true;
+    void rpc.call("library.get").then((l) => live && setLib(l), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [sub]);
+  const toggle = (kind: "mcp" | "plugin", name: string, enabled: boolean) => void act(rpc.call("library.toggle", { kind, name, enabled })).then((l) => l && setLib(l));
+  if (sub) {
+    const rows =
+      sub === "commands"
+        ? commands.map((c) => ({ key: c.name, label: `/${c.name.replace(/^\//, "")}`, hint: c.description, on: undefined as boolean | undefined, act: () => onCommand(c.name) }))
+        : sub === "plugins"
+          ? (lib?.plugins ?? []).map((x) => ({ key: x.id, label: x.name, hint: x.description, on: x.enabled, act: () => toggle("plugin", x.id, !x.enabled) }))
+          : (lib?.mcps ?? []).map((x) => ({ key: x.name, label: x.name, hint: x.transport, on: x.enabled, act: () => toggle("mcp", x.name, !x.enabled) }));
+    return (
+      <div className="menu plus-menu">
+        <button className="menu-item" onClick={() => setSub(null)}>
+          <ChevronLeft size={14} />
+          <span className="grow">{sub === "plugins" ? "Plugins" : sub === "mcps" ? "MCPs" : "Commands"}</span>
+        </button>
+        <div className="menu-sep" />
+        <div className="plus-list">
+          {rows.map((r) => (
+            <button key={r.key} className="menu-item" role={r.on === undefined ? undefined : "menuitemcheckbox"} aria-checked={r.on} title={r.hint} onClick={r.act}>
+              <span className="menu-check">{r.on && <Check size={13} />}</span>
+              <span className="grow plus-label">{r.label}</span>
+              {r.hint && <span className="plus-hint">{r.hint}</span>}
+            </button>
+          ))}
+        </div>
+        {sub !== "commands" && (
+          <>
+            <div className="menu-sep" />
+            <button className="menu-item" onClick={() => setView({ kind: "library" })}>
+              <Blocks size={14} />
+              <span className="grow">Library</span>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="menu plus-menu">
+      <button className="menu-item" onClick={onFiles}>
+        <Paperclip size={14} />
+        <span className="grow">Add files or photos</span>
+        <kbd>Ctrl+U</kbd>
+      </button>
+      {withFolder && (
+        <>
+          <button className="menu-item" onClick={onFolder}>
+            <Folder size={14} />
+            <span className="grow">Add folder</span>
+          </button>
+          <button className="menu-item" onClick={onEnv}>
+            <Braces size={14} />
+            <span className="grow">Environment</span>
+            {envCount > 0 && <span className="count">{envCount}</span>}
+          </button>
+        </>
+      )}
+      <div className="menu-sep" />
+      <button className="menu-item" onClick={() => setSub("plugins")}>
+        <Plug size={14} />
+        <span className="grow">Plugins</span>
+        <ChevronRight size={14} />
+      </button>
+      <button className="menu-item" onClick={() => setSub("mcps")}>
+        <Server size={14} />
+        <span className="grow">MCPs</span>
+        <ChevronRight size={14} />
+      </button>
+      <button className="menu-item" onClick={() => setSub("commands")}>
+        <SquareSlash size={14} />
+        <span className="grow">Commands</span>
+        <ChevronRight size={14} />
+      </button>
     </div>
   );
 }
