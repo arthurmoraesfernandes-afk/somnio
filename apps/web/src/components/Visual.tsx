@@ -139,27 +139,23 @@ function VegaChart({ spec, mode }: { spec: string; mode: "vega" | "vega-lite" })
 const MAX_WIDGET = 900;
 
 /**
- * Whether a frame's request follows a real interaction inside it: the app holds a fresh user activation, the
- * frame has focus (so the click or key press was there, not in the composer or another card), and that
- * activation hasn't been used yet. Focus moving into a frame (it blurs this window) or the activation expiring
- * makes a new one usable.
+ * Whether a frame's request follows a real interaction inside it: the app holds a fresh user activation and the
+ * frame has focus (so the click or key press was there, not in the composer or another card). Within one
+ * activation a frame gets one request per REPEAT_MS.
  */
-let activationUsed = false;
-if (typeof window !== "undefined") window.addEventListener("blur", () => (activationUsed = false));
+let used: { frame: HTMLIFrameElement; at: number } | null = null;
+if (typeof window !== "undefined") window.addEventListener("blur", () => (used = null));
+/** A frame waits this long between requests within one activation, so one click can't become a burst. */
+const REPEAT_MS = 2000;
 export function clickedIn(frame: HTMLIFrameElement | null): boolean {
   if (navigator.userActivation && !navigator.userActivation.isActive) {
-    activationUsed = false; // Expired: the next real interaction may be used.
+    used = null; // Expired: the next real interaction may be used.
     return false;
   }
-  if (!frame || document.activeElement !== frame || activationUsed) return false;
-  activationUsed = true;
-  // Freed once this activation expires, whatever the frames do, so the next real click works.
-  const watch = window.setInterval(() => {
-    if (!navigator.userActivation?.isActive) {
-      activationUsed = false;
-      window.clearInterval(watch);
-    }
-  }, 250);
+  if (!frame || document.activeElement !== frame) return false;
+  // Another frame's use doesn't count against this one: focus moved here, so the interaction was here.
+  if (used && used.frame === frame && Date.now() - used.at < REPEAT_MS) return false;
+  used = { frame, at: Date.now() };
   return true;
 }
 
