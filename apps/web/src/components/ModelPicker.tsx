@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentProfile } from "@somnio/protocol";
 
@@ -45,6 +45,14 @@ export function ModelPicker({
   const custom = q.trim() && !shown.some((r) => r.model.id === q.trim() && r.agentId === agentId) ? q.trim() : "";
   const total = shown.length + (custom ? 1 : 0);
   const at = Math.max(0, Math.min(hi, total - 1));
+  const listRef = useRef<HTMLDivElement>(null);
+  // Keyboard moves keep the highlighted row on screen.
+  const keyed = useRef(false);
+  useEffect(() => {
+    if (!keyed.current) return;
+    keyed.current = false;
+    (listRef.current?.children[at] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   const pick = (i: number) => {
     if (i >= 0 && i < shown.length) onPick(shown[i]!.agentId, shown[i]!.model.id);
     else if (i === shown.length && custom) onPick(agentId, custom);
@@ -87,12 +95,15 @@ export function ModelPicker({
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") setHi(Math.max(0, Math.min(at + 1, total - 1)));
             else if (e.key === "ArrowUp") setHi(Math.max(at - 1, 0));
+            else if (e.key === "PageDown") setHi(Math.max(0, Math.min(at + 10, total - 1)));
+            else if (e.key === "PageUp") setHi(Math.max(at - 10, 0));
             else if (e.key === "Enter") pick(at);
             else return;
+            keyed.current = true;
             e.preventDefault();
           }}
         />
-        <div className="picker-list mp-list" role="listbox">
+        <div ref={listRef} className="picker-list mp-list" role="listbox">
           {shown.map((r, i) => (
             <button
               key={`${r.agentId}\n${r.model.id}`}

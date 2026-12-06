@@ -66,6 +66,8 @@ export class Store {
       const have = agents.find((a) => a.id === b.id);
       if (have && !have.glyph) have.glyph = b.glyph;
       if (have && have.builtin && !have.historyFormat && b.historyFormat) have.historyFormat = b.historyFormat;
+      // A catalog added to a builtin after the profile was saved; one the user cleared keeps its headers and stays cleared.
+      if (have && have.builtin && have.modelsUrl === undefined && have.modelsHeaders === undefined && b.modelsUrl) Object.assign(have, { modelsUrl: b.modelsUrl, modelsHeaders: b.modelsHeaders });
       if (removed.has(b.id) || have) continue;
       agents.push({ ...b });
     }

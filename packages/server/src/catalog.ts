@@ -1,24 +1,66 @@
-import type { ChoiceOption } from "@somnio/protocol";
+import { createHash } from "node:crypto";
+
+import type { AgentProfile, ChoiceOption } from "@somnio/protocol";
 
 const TTL = 10 * 60_000;
 const TIMEOUT = 15_000;
 const cache = new Map<string, { at: number; models: ChoiceOption[] }>();
 const inflight = new Map<string, Promise<ChoiceOption[]>>();
 
-const key = (url: string, prefix = "") => `${prefix}\u0000${url}`;
+const key = (url: string, prefix = "", headers?: Record<string, string>) =>
+  `${prefix}\u0000${url}\u0000${headers ? createHash("sha256").update(JSON.stringify(headers)).digest("hex") : ""}`;
 
-/** Parse an OpenAI-style model list (`{ data: [...] }` or a bare array) into picker options. */
+/** Gemini API models that cannot drive an agent turn (speech, images, music, embeddings, live audio). */
+const NOT_CHAT = /(^|[-/])(tts|image|lyria|embedding|transcribe|aqa|live|robotics|imagen|veo|genie)([-/]|$)|banana|native-audio|computer-use|deep-research|translate/;
+
+/** `${VAR}` references in a string, filled from env. Undefined when a referenced variable is unset. */
+export function expandEnv(s: string, env: Record<string, string | undefined>): string | undefined {
+  let missing = false;
+  const out = s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+    const v = env[name];
+    if (!v) missing = true;
+    return v ?? "";
+  });
+  return missing ? undefined : out;
+}
+
+/** Where a profile's live model catalog lives, with its headers filled from env. Undefined when there is none or a header's variable is unset. */
+export function catalogSource(profile: Pick<AgentProfile, "modelsUrl" | "modelPrefix" | "modelsHeaders">, env: Record<string, string | undefined>): { url: string; prefix?: string; headers?: Record<string, string> } | undefined {
+  if (!profile.modelsUrl) return undefined;
+  const url = expandEnv(profile.modelsUrl, env);
+  if (!url) return undefined;
+  let headers: Record<string, string> | undefined;
+  for (const [k, v] of Object.entries(profile.modelsHeaders ?? {})) {
+    if (!k.trim()) continue;
+    const value = expandEnv(v, env);
+    if (value === undefined) return undefined;
+    (headers ??= {})[k.trim()] = value;
+  }
+  return { url, prefix: profile.modelPrefix, headers };
+}
+
+/**
+ * Parse a model list into picker options: OpenAI-style (`{ data: [...] }` or a bare array) or the
+ * Gemini API's `{ models: [{ name: "models/x", displayName, supportedGenerationMethods }] }`, where
+ * only models that can hold a conversation are kept.
+ */
 export function parseCatalog(body: unknown, prefix = ""): ChoiceOption[] {
   const list: unknown[] = Array.isArray(body) ? body : Array.isArray((body as any)?.data) ? (body as any).data : Array.isArray((body as any)?.models) ? (body as any).models : [];
   const out: ChoiceOption[] = [];
   const seen = new Set<string>();
   for (const m of list) {
-    const raw = typeof m === "string" ? m : (m as any)?.id;
+    const gemini = typeof (m as any)?.name === "string" && (m as any).name.startsWith("models/") && !(m as any).id;
+    const raw = typeof m === "string" ? m : gemini ? (m as any).name.slice("models/".length) : (m as any)?.id;
     if (typeof raw !== "string" || !raw) continue;
+    if (gemini) {
+      const methods = (m as any).supportedGenerationMethods;
+      if (!Array.isArray(methods) || !methods.includes("generateContent") || NOT_CHAT.test(raw)) continue;
+    }
     const id = prefix + raw;
     if (seen.has(id)) continue;
     seen.add(id);
-    const name = typeof (m as any)?.name === "string" && (m as any).name ? (m as any).name : raw;
+    const named = gemini ? (m as any).displayName : (m as any)?.name;
+    const name = typeof named === "string" && named ? named : raw;
     const description = typeof (m as any)?.description === "string" ? (m as any).description.slice(0, 300) : undefined;
     out.push({ id, label: name, ...(description ? { description } : {}) });
   }
@@ -26,20 +68,20 @@ export function parseCatalog(body: unknown, prefix = ""): ChoiceOption[] {
 }
 
 /** The catalog from the last successful fetch, if any (never blocks). */
-export function cachedCatalog(url: string, prefix?: string): ChoiceOption[] | undefined {
-  return cache.get(key(url, prefix))?.models;
+export function cachedCatalog(url: string, prefix?: string, headers?: Record<string, string>): ChoiceOption[] | undefined {
+  return cache.get(key(url, prefix, headers))?.models;
 }
 
 /** Fetch a model catalog, cached for ten minutes. A failed fetch falls back to the last good list. */
-export function fetchCatalog(url: string, prefix?: string, fetchImpl: typeof fetch = fetch): Promise<ChoiceOption[]> {
-  const k = key(url, prefix);
+export function fetchCatalog(url: string, prefix?: string, fetchImpl: typeof fetch = fetch, headers?: Record<string, string>): Promise<ChoiceOption[]> {
+  const k = key(url, prefix, headers);
   const hit = cache.get(k);
   if (hit && Date.now() - hit.at < TTL) return Promise.resolve(hit.models);
   const running = inflight.get(k);
   if (running) return running;
   const p = (async () => {
     try {
-      const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT) });
+      const res = await fetchImpl(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(TIMEOUT) });
       if (!res.ok) throw new Error(`Model catalog returned ${res.status}`);
       const models = parseCatalog(await res.json(), prefix);
       if (!models.length) throw new Error("Model catalog is empty");

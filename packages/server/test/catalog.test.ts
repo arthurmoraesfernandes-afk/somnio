@@ -5,9 +5,10 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 
-import { cachedCatalog, clearCatalogCache, fetchCatalog, mergeModels, parseCatalog } from "../src/catalog.js";
+import { cachedCatalog, catalogSource, clearCatalogCache, expandEnv, fetchCatalog, mergeModels, parseCatalog } from "../src/catalog.js";
 import { BUILTIN_AGENTS } from "../src/defaults.js";
 import { startServer } from "../src/server.js";
+import { Store } from "../src/store.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -52,6 +53,61 @@ describe("model catalog", () => {
     expect(parseCatalog(["x", "y"]).map((m) => m.id)).toEqual(["x", "y"]);
     expect(parseCatalog({ unexpected: 1 })).toEqual([]);
     expect(mergeModels([{ id: "a", label: "A" }], [{ id: "a", label: "other" }, { id: "b", label: "B" }]).map((m) => m.label)).toEqual(["A", "B"]);
+  });
+
+  it("parses the Gemini API list, keeping only models that can hold a conversation", () => {
+    const body = {
+      models: [
+        { name: "models/gemini-3.5-flash", displayName: "Gemini 3.5 Flash", supportedGenerationMethods: ["generateContent", "countTokens"] },
+        { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.8-flash-tts", displayName: "TTS", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3-pro-image", displayName: "Nano Banana Pro", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-embedding-2", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
+        { name: "models/gemini-4-live", displayName: "Live", supportedGenerationMethods: ["bidiGenerateContent"] },
+        { name: "models/genie-4", displayName: "Genie" },
+      ],
+    };
+    expect(parseCatalog(body)).toEqual([
+      { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    ]);
+  });
+
+  it("fills catalog headers from the environment and skips the catalog while a variable is unset", async () => {
+    expect(expandEnv("k=${A}", { A: "1" })).toBe("k=1");
+    expect(expandEnv("k=${A}", {})).toBeUndefined();
+    const profile = { modelsUrl: catalogUrl, modelsHeaders: { "x-key": "${KEY}" } };
+    expect(catalogSource(profile, {})).toBeUndefined();
+    expect(catalogSource({ modelsUrl: undefined }, { KEY: "s" })).toBeUndefined();
+    const src = catalogSource(profile, { KEY: "s3cret" })!;
+    expect(src.headers).toEqual({ "x-key": "s3cret" });
+    let sent: Headers | undefined;
+    const spy = (async (url: string, init: RequestInit) => {
+      sent = new Headers(init.headers);
+      return fetch(url, init);
+    }) as unknown as typeof fetch;
+    await fetchCatalog(src.url, src.prefix, spy, src.headers);
+    expect(sent?.get("x-key")).toBe("s3cret");
+    // Different headers (another key) are a separate cache entry.
+    expect(cachedCatalog(src.url, src.prefix, src.headers)).toBeDefined();
+    expect(cachedCatalog(src.url, src.prefix, { "x-key": "other" })).toBeUndefined();
+  });
+
+  it("ships the Gemini CLI with the Gemini API catalog keyed by GEMINI_API_KEY", () => {
+    const g = BUILTIN_AGENTS.find((a) => a.id === "gemini")!;
+    expect(g.modelsUrl).toMatch(/generativelanguage\.googleapis\.com\/v1beta\/models/);
+    expect(g.modelsHeaders).toEqual({ "x-goog-api-key": "${GEMINI_API_KEY}" });
+  });
+
+  it("gives a saved builtin Gemini profile the catalog once, and keeps a cleared one cleared", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cat-"));
+    const g = BUILTIN_AGENTS.find((a) => a.id === "gemini")!;
+    const old = { ...g, modelsUrl: undefined, modelsHeaders: undefined, env: { A: "1" } };
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ version: 1, agents: [old] }));
+    const store = new Store(dir);
+    expect(store.agent("gemini")).toMatchObject({ modelsUrl: g.modelsUrl, modelsHeaders: g.modelsHeaders, env: { A: "1" } });
+    store.saveAgent({ ...store.agent("gemini")!, modelsUrl: undefined });
+    expect(new Store(dir).agent("gemini")?.modelsUrl).toBeUndefined();
   });
 
   it("caches fetches and falls back to the last good list when a refresh fails", async () => {

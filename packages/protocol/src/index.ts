@@ -45,6 +45,8 @@ export interface AgentProfile {
   modelsUrl?: string;
   /** Prefix that turns a catalog id into the id the CLI expects (for example "openrouter/"). */
   modelPrefix?: string;
+  /** Headers sent with the catalog request; `${VAR}` is filled from the agent's environment, and the catalog is skipped while a variable is unset. */
+  modelsHeaders?: Record<string, string>;
   /** Where this agent keeps its on-disk session history (overrides the default). */
   historyDir?: string;
   /** Which on-disk history format to read, when it differs from the driver default. */
