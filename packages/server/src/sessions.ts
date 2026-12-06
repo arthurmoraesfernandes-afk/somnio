@@ -11,6 +11,7 @@ import {
   sessionMatches,
   type AgentProfile,
   type ContextUsage,
+  type HistoryFormat,
   type CreateSessionParams,
   type Draft,
   type ImageAttachment,
@@ -382,13 +383,54 @@ export class SessionManager extends EventEmitter {
     const cli = path.basename(agent.command || "").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
     const format = agent.historyFormat ?? (READERS[cli] ? cli : null);
     if (!format || !READERS[format]?.summarizeAll) return [];
-    const root = path.resolve(agent.historyDir || historyRoot(format as any, buildEnv(this.store.settings().env, agent.env)));
+    return this.historyRoots(agent, format as Exclude<HistoryFormat, "none">).flatMap((root) => {
+      try {
+        // A folder holds the default database and per-channel ones (the reader's own file rule).
+        const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
+        return files.map(storeKey);
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Where a profile's history lives: its own folder when set, else the CLI's usual home (sessions
+   * run outside Somnio) and Somnio's home for it (sessions Somnio ran), when the two differ.
+   */
+  private historyRoots(agent: AgentProfile, format: Exclude<HistoryFormat, "none">): string[] {
+    if (agent.historyDir) return [path.resolve(agent.historyDir)];
+    const roots = [historyRoot(format, this.store.profile.originalEnv(agent)), historyRoot(format, this.store.profile.env(agent))].map((r) => path.resolve(r));
+    return [...new Set(roots)];
+  }
+
+  /**
+   * Somnio's home for a CLI starts without the user's conversations. Before one from the usual
+   * home is resumed there, its transcript (and the folder beside it, such as Claude's subagents)
+   * is copied to the same place in Somnio's home; the original is never written.
+   */
+  private adoptHistory(agent: AgentProfile, nativeId: string): void {
+    if (agent.historyDir) return;
+    const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none");
+    if (format === "none") return;
+    const from = path.resolve(historyRoot(format, this.store.profile.originalEnv(agent)));
+    const to = path.resolve(historyRoot(format, this.store.profile.env(agent)));
+    if (from === to) return;
+    let file: string | undefined;
+    for (const h of this.history.values()) if (h.agentId === agent.id && h.kind === "top" && h.nativeId === nativeId && h.path) file = path.resolve(h.path);
+    if (!file || !file.startsWith(from + path.sep) || !/\.jsonl?$/i.test(file)) return;
+    const rel = path.relative(from, file);
     try {
-      // A folder holds the default database and per-channel ones (the reader's own file rule).
-      const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
-      return files.map(storeKey);
-    } catch {
-      return [];
+      if (!fs.statSync(file).isFile()) return;
+      const dest = path.join(to, rel);
+      if (!fs.existsSync(dest)) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(file, dest);
+      }
+      const side = file.replace(/\.jsonl?$/i, "");
+      if (fs.statSync(side, { throwIfNoEntry: false })?.isDirectory() && !fs.existsSync(path.join(to, path.relative(from, side)))) fs.cpSync(side, path.join(to, path.relative(from, side)), { recursive: true, errorOnExist: false, force: false });
+    } catch (e) {
+      console.warn(`[somnio] couldn't bring ${file} into Somnio's home: ${errorText(e)}`);
     }
   }
 
@@ -572,8 +614,8 @@ export class SessionManager extends EventEmitter {
         if (format === "none") continue;
         const reader = READERS[format];
         if (!reader) continue;
-        const env = buildEnv(settings.env, agent.env);
-        const root = agent.historyDir || historyRoot(format, env);
+        const env = this.store.profile.originalEnv(agent);
+        for (const root of this.historyRoots(agent, format)) {
         if (seenRoots.has(root) || !fs.existsSync(root)) continue;
         seenRoots.add(root);
         try {
@@ -605,6 +647,7 @@ export class SessionManager extends EventEmitter {
           }
         } catch (e) {
           console.warn(`[somnio] history scan failed for ${agent.id}: ${errorText(e)}`);
+        }
         }
       }
       for (const k of [...this.historyCache.keys()]) if (!seenFiles.has(k)) this.historyCache.delete(k);
@@ -847,7 +890,9 @@ export class SessionManager extends EventEmitter {
       const profile = this.profile(s.summary.agentId);
       name = profile.name;
       const settings = this.store.settings();
-      const env = buildEnv(settings.env, profile.env, s.summary.env);
+      const env = this.store.profile.env(profile, s.summary.env);
+      this.store.profile.prepare(profile);
+      if (opts.resume) this.adoptHistory(profile, opts.resume);
       const source = catalogSource(profile, env);
       if (profile.driver !== "claude" && !resolveCommand(profile.command, env)) throw Object.assign(new Error(`${profile.command || profile.name} is not installed or not on PATH`), { bare: true });
       const sink = this.makeSink(s, s, gen);

@@ -6,6 +6,7 @@ import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
 import { Sidebar } from "./components/Sidebar";
 import { QuickEntry } from "./components/QuickEntry";
+import { LoginDialog } from "./components/Profile";
 import { browserCommand, desktop, useBrowser } from "./desktop";
 import { openSearch, openSession, setView, toast as showToast, toggleSidebar, useStore } from "./store";
 
@@ -131,6 +132,7 @@ export function App() {
           <WifiOff size={14} />
         </div>
       )}
+      <LoginDialog />
       {toast && <div className="toast">{toast.text}</div>}
       {shortcutsOpen && (
         <Suspense fallback={null}>
