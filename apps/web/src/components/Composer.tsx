@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import type { AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
 import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, useStore, type ComposerDraft } from "../store";
+import { recall } from "../promptHistory";
 import { rpc } from "../rpc";
 import { prettyModel, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
@@ -74,6 +75,8 @@ interface Props {
   onEffort: (v: string) => void;
   onEnv: (env: Record<string, string>) => void;
   loadModels?: () => Promise<ChoiceOption[]>;
+  /** Earlier prompts of the session, oldest first: Up/Down at the composer's edge brings them back. */
+  history?: string[];
 }
 
 function labelOf(list: ChoiceOption[], id?: string): string | undefined {
@@ -88,6 +91,7 @@ export function Composer(p: Props) {
   const text = draft?.text ?? "";
   const images = draft?.images ?? NO_IMAGES;
   const setText = (t: string) => setDraft(p.draftKey, { text: t, images });
+  const recalled = useRef<{ key: string; idx: number } | null>(null);
   const setImages = (next: ImageAttachment[]) => setDraft(p.draftKey, { text, images: next });
   const [menu, setMenu] = useState<null | "model" | "mode" | "effort" | "env">(null);
   const [cmdIndex, setCmdIndex] = useState(0);
@@ -361,6 +365,21 @@ export function Composer(p: Props) {
                 if (e.key === "Enter" && text === full) send();
                 else setText(full + " ");
               }
+              return;
+            }
+          }
+          if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && p.history?.length) {
+            const el = e.currentTarget;
+            const up = e.key === "ArrowUp";
+            const r = recalled.current;
+            const idx = r && r.key === p.draftKey && text === p.history[r.idx] ? r.idx : null;
+            // Only from an empty composer or an untouched recalled prompt, with the caret on its first (Up) or last (Down) line.
+            const atEdge = up ? !text.slice(0, el.selectionStart).includes("\n") : !text.slice(el.selectionEnd).includes("\n");
+            const next = atEdge && (idx !== null || text === "") ? recall(p.history, idx, up ? "up" : "down") : null;
+            if (next) {
+              e.preventDefault();
+              recalled.current = next.idx === null ? null : { key: p.draftKey, idx: next.idx };
+              setText(next.text);
               return;
             }
           }

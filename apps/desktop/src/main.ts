@@ -7,6 +7,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron"
 
 import { startServer, type RunningServer } from "@somnio/server";
 
+import { DesktopBrowser } from "./browser.js";
 import { initUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -14,6 +15,7 @@ const DESKTOP_PORT = 47317;
 const token = randomBytes(24).toString("hex");
 let server: RunningServer | null = null;
 let win: BrowserWindow | null = null;
+const browser = new DesktopBrowser();
 
 /** GUI apps on macOS/Linux start with a minimal PATH; pick up the login shell's so vendor CLIs resolve. */
 async function adoptShellPath(): Promise<void> {
@@ -50,6 +52,7 @@ async function createWindow(): Promise<void> {
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.once("ready-to-show", () => win?.show());
+  browser.attach(win);
   win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
@@ -96,9 +99,10 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     await adoptShellPath();
+    browser.init();
     // A fixed port keeps the UI's origin, and with it the page's storage (the unsent-message
     // outbox), the same across launches; a taken port falls back to any free one.
-    server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token });
+    server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token, browser });
     void initUpdater();
     await createWindow();
     app.on("activate", () => {

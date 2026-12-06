@@ -21,10 +21,15 @@ export interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
-/** What the tools can do; implemented by the session manager. */
-export interface McpHost {
+/** A tool result part: text, or an image (base64). */
+export type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
+/** A set of tools: the session manager's, the built-in browser's. A string result is one text part. */
+export interface McpHost<R extends string | McpContent[] = string | McpContent[]> {
   tools(): McpTool[];
-  call(callerId: string, name: string, args: Record<string, unknown>): Promise<string>;
+  call(callerId: string, name: string, args: Record<string, unknown>): Promise<R>;
+  /** Added to the server's instructions. */
+  instructions?: string;
 }
 
 /** How a driver adds Somnio's server to its CLI. */
@@ -86,10 +91,20 @@ export class McpServer {
   private tokens = new Map<string, string>();
   url = "";
 
-  constructor(
-    private readonly host: McpHost,
-    private readonly version: string,
-  ) {}
+  private readonly hosts: McpHost[];
+
+  constructor(host: McpHost | McpHost[], private readonly version: string) {
+    this.hosts = Array.isArray(host) ? host : [host];
+  }
+
+  /** Adds a set of tools, e.g. the desktop app's browser. */
+  addHost(host: McpHost): void {
+    this.hosts.push(host);
+  }
+
+  private tools(): McpTool[] {
+    return this.hosts.flatMap((h) => h.tools());
+  }
 
   /** A fresh endpoint for one driver run of a session; undefined until the HTTP server listens. */
   issue(sessionId: string): { endpoint: McpEndpoint; token: string } | undefined {
@@ -196,21 +211,24 @@ export class McpServer {
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: MCP_SERVER_NAME, title: "Somnio", version: this.version },
-          instructions:
+          instructions: [
             "Somnio runs coding agents of every vendor side by side. These tools start nested sessions (any agent, under this session) and message other sessions. A message from another session arrives as a user turn wrapped in <somnio-message>; answer it with send_message.",
+            ...this.hosts.map((h) => h.instructions).filter(Boolean),
+          ].join(" "),
         });
       }
       case "ping":
         return ok({});
       case "tools/list":
-        return ok({ tools: this.host.tools() });
+        return ok({ tools: this.tools() });
       case "tools/call": {
         const name = m.params?.name;
         const args = m.params?.arguments && typeof m.params.arguments === "object" ? m.params.arguments : {};
-        if (!this.host.tools().some((t) => t.name === name)) return fail(-32602, `Unknown tool ${String(name)}`);
+        const host = this.hosts.find((h) => h.tools().some((t) => t.name === name));
+        if (!host) return fail(-32602, `Unknown tool ${String(name)}`);
         try {
-          const text = await this.host.call(callerId, name, args);
-          return ok({ content: [{ type: "text", text }] });
+          const result = await host.call(callerId, name, args);
+          return ok({ content: typeof result === "string" ? [{ type: "text", text: result }] : result });
         } catch (e) {
           return ok({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
         }

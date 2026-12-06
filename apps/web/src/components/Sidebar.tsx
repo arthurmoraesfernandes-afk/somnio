@@ -1,12 +1,13 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
-import { desktop, useUpdateReady } from "../desktop";
+import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
+import { displayTitle } from "../tools";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -60,6 +61,7 @@ export function Sidebar() {
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
+  const browserOpen = useBrowser().open;
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const searchNonce = useStore((s) => s.searchNonce);
@@ -162,6 +164,7 @@ export function Sidebar() {
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
+        {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={SquarePen} label="New session" onClick={() => setView({ kind: "new" })} />
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
@@ -243,6 +246,7 @@ function containsSelected(n: Node, id: string | null): boolean {
 
 function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
   const agents = useStore((s) => s.agents);
+  const home = useStore((s) => s.home);
   const { s, children } = node;
   const [open, setOpen] = useState(false);
   // A search shows every row it returned, hosts found under an ancestor included.
@@ -298,7 +302,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             }}
           />
         ) : (
-          <span className={`sb-title ${active ? "busy" : ""}`}>{s.title || "…"}</span>
+          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}

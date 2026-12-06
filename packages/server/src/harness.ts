@@ -55,6 +55,8 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       user("skill", path.join(dir, "skills"), SKILL);
       user("command", path.join(dir, "commands"), MD);
       user("agent", path.join(dir, "agents"), MD);
+      user("style", path.join(dir, "output-styles"), MD);
+      user("settings", path.join(dir, "keybindings.json"));
       proj("instructions", "CLAUDE.md");
       proj("instructions", path.join(".claude", "CLAUDE.md"));
       proj("instructions", "CLAUDE.local.md");
@@ -65,6 +67,7 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       proj("skill", path.join(".claude", "skills"), SKILL);
       proj("command", path.join(".claude", "commands"), MD);
       proj("agent", path.join(".claude", "agents"), MD);
+      proj("style", path.join(".claude", "output-styles"), MD);
       break;
     }
     case "codex": {
@@ -74,6 +77,8 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       user("settings", path.join(dir, "config.toml"));
       user("agent", path.join(dir, "agents"), { ext: ".toml" });
       user("command", path.join(dir, "prompts"), MD);
+      // Command approval rules (execpolicy) Codex reads at startup.
+      user("rule", path.join(dir, "rules"), { ext: ".rules" });
       // Codex reads AGENTS files from the repository root down to the working folder.
       for (const dir of ancestorsToRoot(cwd)) {
         out.push({ kind: "instructions", scope: "project", path: path.join(dir, "AGENTS.md") });
@@ -90,10 +95,13 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       const dir = env.GEMINI_CLI_HOME ? path.join(env.GEMINI_CLI_HOME, ".gemini") : path.join(home, ".gemini");
       user("instructions", path.join(dir, "GEMINI.md"));
       user("settings", path.join(dir, "settings.json"));
+      // Environment the CLI loads for itself (API keys, model, project).
+      user("settings", path.join(dir, ".env"));
       user("skill", path.join(dir, "skills"), SKILL);
       user("command", path.join(dir, "commands"), { ext: ".toml" });
       proj("instructions", "GEMINI.md");
       proj("settings", path.join(".gemini", "settings.json"));
+      proj("settings", path.join(".gemini", ".env"));
       proj("skill", path.join(".gemini", "skills"), SKILL);
       proj("command", path.join(".gemini", "commands"), { ext: ".toml" });
       sharedSkills();
@@ -103,10 +111,12 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       const dir = env.QWEN_HOME || path.join(home, ".qwen");
       user("instructions", path.join(dir, "QWEN.md"));
       user("settings", path.join(dir, "settings.json"));
+      user("settings", path.join(dir, ".env"));
       user("skill", path.join(dir, "skills"), SKILL);
       user("command", path.join(dir, "commands"), { ext: ".toml" });
       proj("instructions", "QWEN.md");
       proj("settings", path.join(".qwen", "settings.json"));
+      proj("settings", path.join(".qwen", ".env"));
       proj("skill", path.join(".qwen", "skills"), SKILL);
       proj("command", path.join(".qwen", "commands"), { ext: ".toml" });
       sharedSkills();
@@ -314,7 +324,7 @@ export function template(kind: HarnessKind, ext: string, name: string): string {
   if (kind === "skill") return `---\nname: ${name}\ndescription: \n---\n\n`;
   if (ext === ".toml") return kind === "agent" ? `name = "${name}"\ndescription = ""\ndeveloper_instructions = """\n\n"""\n` : `description = ""\nprompt = """\n\n"""\n`;
   if (ext === ".json") return "{\n}\n";
-  if (kind === "agent") return `---\nname: ${name}\ndescription: \n---\n\n`;
+  if (kind === "agent" || kind === "style") return `---\nname: ${name}\ndescription: \n---\n\n`;
   if (ext === ".mdc") return `---\ndescription: \nalwaysApply: false\n---\n\n`;
   return "";
 }

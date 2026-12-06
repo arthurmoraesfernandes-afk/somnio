@@ -13,6 +13,7 @@ import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
 import * as gitOps from "./git.js";
+import { BrowserTools, type BrowserHost } from "./browser.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -31,6 +32,8 @@ export interface ServerOptions {
   webDir?: string;
   /** Optional token required on the WebSocket URL (?token=). */
   token?: string;
+  /** The desktop app's built-in browser, offered to every session as browser_* tools. */
+  browser?: BrowserHost;
 }
 
 export interface RunningServer {
@@ -91,6 +94,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const manager = new SessionManager(store);
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
+  if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
   const clients = new Set<WebSocket>();
 
   const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
