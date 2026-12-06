@@ -6,7 +6,7 @@ import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOri
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
-import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -93,7 +93,8 @@ export function Sidebar() {
   // The server filters; typing waits for a pause before asking again.
   useEffect(() => {
     if (query === (q.query ?? "")) return;
-    const t = setTimeout(() => setListQuery({ query: query || undefined }), 200);
+    // Enter may already have applied it: asking again would supersede (and drop) that load.
+    const t = setTimeout(() => (getState().list.query.query ?? "") !== query && void setListQuery({ query: query || undefined }), 200);
     return () => clearTimeout(t);
   }, [query]);
 
