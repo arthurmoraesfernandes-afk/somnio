@@ -424,6 +424,8 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
     if (res) runProbe();
   };
   const set = (p: Partial<AgentProfile>) => setDraft({ ...draft, ...p });
+  // The Settings tabs save environment variables straight to the agent: keep the draft in step.
+  useEffect(() => setDraft((d) => ({ ...d, env: agent.env })), [agent.env]);
   const hasVendorSettings = !!vendorSettingsFor(agent);
   const [tab, setTab] = useState<"agent" | "settings" | "advanced">("agent");
 

@@ -71,6 +71,20 @@ describe("vendor settings files", () => {
     expect(read(f)).toContain("bash.timeout_secs = 300");
   });
 
+  it("joins dotted keys and refuses inline tables instead of reopening a table", () => {
+    const f = path.join(tmp(), "config.toml");
+    write(f, 'model = "a"\nfeatures.web_search = true\n\n[profiles.x]\nmodel = "b"\n');
+    writeFileValues(VENDOR_SETTINGS.codex!, f, { "features.memories": false });
+    expect(read(f)).toBe('model = "a"\nfeatures.web_search = true\nfeatures.memories = false\n\n[profiles.x]\nmodel = "b"\n');
+    expect(readFileValues(VENDOR_SETTINGS.codex!, f).values["features.memories"]).toBe(false);
+    write(f, "sandbox_workspace_write = { network_access = false }\n");
+    expect(() => writeFileValues(VENDOR_SETTINGS.codex!, f, { "sandbox_workspace_write.network_access": true })).toThrow(/inline table/);
+    expect(read(f)).toBe("sandbox_workspace_write = { network_access = false }\n");
+    write(f, "[toolset]\nbash.timeout_secs = 60\n");
+    writeFileValues(VENDOR_SETTINGS.grok!, f, { "toolset.bash.output_byte_limit": 50000 });
+    expect(read(f)).toBe("[toolset]\nbash.timeout_secs = 60\nbash.output_byte_limit = 50000\n");
+  });
+
   it("refuses a TOML value spread over several lines", () => {
     const f = path.join(tmp(), "config.toml");
     write(f, 'model = """\nx\n"""\n');

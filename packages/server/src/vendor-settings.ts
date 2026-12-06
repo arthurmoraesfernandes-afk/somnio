@@ -251,6 +251,27 @@ function tomlDoc(input: string): Doc {
         lines.splice(at, 0, line);
         return;
       }
+      // The table may already exist without a header: as an inline table (refused, like multi-line
+      // values) or through dotted keys under a parent (the new key joins them as a dotted key).
+      // Adding a [table] header in either case would make the file invalid TOML.
+      for (let i = 0; i < lines.length; i++) {
+        const owner = t[i];
+        if (owner === undefined) continue;
+        const m = /^\s*([A-Za-z0-9_"'. -]+?)\s*=/.exec(lines[i]!);
+        if (!m) continue;
+        const lhs = m[1]!
+          .split(".")
+          .map((p) => p.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1"))
+          .join(".");
+        const full = owner ? `${owner}.${lhs}` : lhs;
+        if (table === full || table.startsWith(`${full}.`)) throw new Error(`${full} is an inline table; edit it in the harness editor`);
+        if (full.startsWith(`${table}.`) && owner.length < table.length && (owner === "" || table.startsWith(`${owner}.`))) {
+          const rel = key.slice(owner ? owner.length + 1 : 0);
+          const indent = /^\s*/.exec(lines[i]!)![0];
+          lines.splice(i + 1, 0, `${indent}${rel.split(".").map(quoteKey).join(".")} = ${scalar(value)}`);
+          return;
+        }
+      }
       const headerAt = lines.findIndex((l, i) => headerName(l) === table && t[i] === undefined);
       if (headerAt >= 0) {
         let end = headerAt + 1;

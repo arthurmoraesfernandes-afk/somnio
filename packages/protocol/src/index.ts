@@ -591,7 +591,6 @@ export interface ChoiceOption {
   price?: string;
 }
 
-/** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
 /** A vendor CLI's settings as Somnio reads them (see VENDOR_SETTINGS). */
 export interface VendorSettingsState {
   vendor: string;
@@ -605,6 +604,7 @@ export interface VendorSettingsState {
   inherited: Record<string, string>;
 }
 
+/** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
 export interface AgentDefaults {
   model?: string;
   mode?: string;
