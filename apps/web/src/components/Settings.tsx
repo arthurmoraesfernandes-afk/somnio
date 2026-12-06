@@ -194,7 +194,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
         <div className="cmdline">
           <input className="mono" value={draft.historyDir ?? ""} onChange={(e) => set({ historyDir: e.target.value || undefined })} spellCheck={false} placeholder="~" />
           <select value={draft.historyFormat ?? (draft.driver === "acp" ? "none" : draft.driver)} onChange={(e) => set({ historyFormat: e.target.value as HistoryFormat })}>
-            {["claude", "codex", "gemini", "opencode", "qwen", "kimi", "grok", "none"].map((f) => (
+            {["claude", "codex", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "cursor", "kiro", "goose", "none"].map((f) => (
               <option key={f} value={f}>
                 {f}
               </option>

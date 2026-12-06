@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 
-import type { AgentProfile, AppSettings } from "@somnio/protocol";
+import type { AgentProfile, AppSettings, HistoryFormat } from "@somnio/protocol";
 
 /**
  * Agents Somnio knows out of the box. Every one of them is a plain profile the user can edit:
@@ -17,12 +17,12 @@ export const BUILTIN_AGENTS: AgentProfile[] = [
   // limited to its OpenRouter provider; OpenCode reads OPENROUTER_API_KEY. The picker adds the live catalog.
   { id: "openrouter", glyph: "Or", name: "OpenRouter", driver: "acp", command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"] }) }, enabled: true, color: "#6467f2", defaultModel: "openrouter/openrouter/auto", modelsUrl: "https://openrouter.ai/api/v1/models", modelPrefix: "openrouter/", builtin: true },
   { id: "grok", glyph: "Gk", name: "Grok Build", driver: "acp", command: "grok", args: ["agent", "stdio"], env: {}, enabled: true, color: "#8b5cf6", historyFormat: "grok", builtin: true },
-  { id: "copilot", glyph: "Co", name: "GitHub Copilot", driver: "acp", command: "copilot", args: ["--acp"], env: {}, enabled: true, color: "#6e7681", builtin: true },
+  { id: "copilot", glyph: "Co", name: "GitHub Copilot", driver: "acp", command: "copilot", args: ["--acp"], env: {}, enabled: true, color: "#6e7681", historyFormat: "copilot", builtin: true },
   { id: "qwen", glyph: "Qw", name: "Qwen Code", driver: "acp", command: "qwen", args: ["--acp"], env: {}, enabled: true, color: "#615ced", historyFormat: "qwen", builtin: true },
-  { id: "cursor", glyph: "Cu", name: "Cursor Agent", driver: "acp", command: "cursor-agent", args: ["acp"], env: {}, enabled: true, color: "#9ca3af", builtin: true },
+  { id: "cursor", glyph: "Cu", name: "Cursor Agent", driver: "acp", command: "cursor-agent", args: ["acp"], env: {}, enabled: true, color: "#9ca3af", historyFormat: "cursor", builtin: true },
   { id: "kimi", glyph: "Km", name: "Kimi Code", driver: "acp", command: "kimi", args: ["acp"], env: {}, enabled: true, color: "#1783ff", historyFormat: "kimi", builtin: true },
-  { id: "kiro", glyph: "Ki", name: "Kiro CLI", driver: "acp", command: "kiro-cli", args: ["acp"], env: {}, enabled: true, color: "#7c3aed", builtin: true },
-  { id: "goose", glyph: "Go", name: "goose", driver: "acp", command: "goose", args: ["acp"], env: {}, enabled: true, color: "#111827", builtin: true },
+  { id: "kiro", glyph: "Ki", name: "Kiro CLI", driver: "acp", command: "kiro-cli", args: ["acp"], env: {}, enabled: true, color: "#7c3aed", historyFormat: "kiro", builtin: true },
+  { id: "goose", glyph: "Go", name: "goose", driver: "acp", command: "goose", args: ["acp"], env: {}, enabled: true, color: "#111827", historyFormat: "goose", builtin: true },
 ];
 
 export function defaultSettings(): AppSettings {
@@ -44,7 +44,7 @@ export function defaultDataDir(): string {
 }
 
 /** Default on-disk history roots, honouring each CLI's own override variable. */
-export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok", env: Record<string, string | undefined>): string {
+export function historyRoot(format: Exclude<HistoryFormat, "none">, env: Record<string, string | undefined>): string {
   const home = os.homedir();
   switch (format) {
     case "claude":
@@ -64,6 +64,24 @@ export function historyRoot(format: "claude" | "codex" | "gemini" | "opencode" |
     case "kimi":
       // Kimi Code's home: KIMI_CODE_HOME, else ~/.kimi-code.
       return path.join(env.KIMI_CODE_HOME || path.join(home, ".kimi-code"), "sessions");
+    case "copilot":
+      // COPILOT_HOME names Copilot's config and state folder itself (default ~/.copilot).
+      return path.join(env.COPILOT_HOME || path.join(home, ".copilot"), "session-state");
+    case "cursor":
+      // Cursor's transcripts live under its data folder: CURSOR_DATA_DIR, else ~/.cursor.
+      return path.join(env.CURSOR_DATA_DIR?.trim() || path.join(home, ".cursor"), "projects");
+    case "kiro":
+      // KIRO_HOME names Kiro's folder itself (default ~/.kiro); the reader also finds its older database.
+      return path.join(env.KIRO_HOME || path.join(home, ".kiro"), "sessions");
+    case "goose": {
+      // GOOSE_PATH_ROOT (absolute) holds data/; otherwise goose's app folders: %APPDATA%\Block\goose\data
+      // on Windows, $XDG_DATA_HOME/goose (~/.local/share/goose) elsewhere, macOS included.
+      const rootDir = env.GOOSE_PATH_ROOT && path.isAbsolute(env.GOOSE_PATH_ROOT) ? path.join(env.GOOSE_PATH_ROOT, "data") : undefined;
+      const data =
+        rootDir ??
+        (process.platform === "win32" ? path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), "Block", "goose", "data") : path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "goose"));
+      return path.join(data, "sessions");
+    }
     case "opencode":
       // OpenCode follows XDG on every OS (Windows included): ~/.local/share/opencode.
     {
