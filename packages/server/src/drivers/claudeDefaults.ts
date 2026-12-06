@@ -16,9 +16,9 @@ function readJson(file: string): Json | undefined {
   }
 }
 
-function managedFile(platform: NodeJS.Platform): string {
+function managedFile(platform: NodeJS.Platform, env: Record<string, string>): string {
   if (platform === "darwin") return "/Library/Application Support/ClaudeCode/managed-settings.json";
-  if (platform === "win32") return "C:\\Program Files\\ClaudeCode\\managed-settings.json";
+  if (platform === "win32") return path.win32.join(env.ProgramFiles || env.PROGRAMFILES || "C:\\Program Files", "ClaudeCode", "managed-settings.json");
   return "/etc/claude-code/managed-settings.json";
 }
 
@@ -30,7 +30,7 @@ export function claudeSettingsLayers(env: Record<string, string>, cwd: string, r
     ["user", path.join(userDir, "settings.json")],
     ["project", path.join(cwd, ".claude", "settings.json")],
     ["local", path.join(cwd, ".claude", "settings.local.json")],
-    ["managed", managedFile(platform)],
+    ["managed", managedFile(platform, env)],
   ];
   const layers: Layer[] = [];
   for (const [scope, file] of files) {

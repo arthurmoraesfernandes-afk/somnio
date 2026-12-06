@@ -861,7 +861,11 @@ export const acpDriver: Driver = {
       await initialize(peer);
       const res: any = await peer.request("session/new", { cwd, mcpServers: [] }, { timeoutMs: SETUP_TIMEOUT });
       if (typeof res?.sessionId === "string" && res.sessionId) onSession?.(res.sessionId);
-      probedDefaults.set(defaultsKey(profile, env, cwd), acpDefaults(res));
+      const key = defaultsKey(profile, env, cwd);
+      probedDefaults.delete(key);
+      probedDefaults.set(key, acpDefaults(res));
+      // Bounded: one entry per agent, folder and environment recently asked about.
+      while (probedDefaults.size > 64) probedDefaults.delete(probedDefaults.keys().next().value!);
       const models = (res?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, label: m.name ?? m.modelId, description: m.description }));
       if (models.length) return models;
       const opt = (res?.configOptions ?? []).find((o: any) => String(o.category ?? o.id).toLowerCase() === "model");
