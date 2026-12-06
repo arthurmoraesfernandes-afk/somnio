@@ -758,6 +758,8 @@ export interface ArtModel {
   images?: boolean;
   /** Video frames the images can pin, in order ("first_frame", "last_frame"). */
   frames?: string[];
+  /** The most images it takes, when it takes fewer than any number. */
+  maxImages?: number;
 }
 
 export interface ArtItem {

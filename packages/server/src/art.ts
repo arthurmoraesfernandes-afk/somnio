@@ -199,20 +199,27 @@ export class ArtManager {
     if (!["image", "video", "audio"].includes(p.kind)) throw new Error(`Unknown kind ${String(p.kind)}`);
     const options: Record<string, string> = {};
     for (const [k, v] of Object.entries(p.options ?? {})) if (typeof v === "string" && v.trim()) options[k] = v.trim();
-    const images = (Array.isArray(p.images) ? p.images : []).filter((i) => i && typeof i.data === "string" && /^image\//.test(String(i.mediaType)));
+    const images = Array.isArray(p.images) ? p.images.filter((i) => i && typeof i.data === "string") : [];
     if (images.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
+    // Sized before decoding: base64 is 4 characters per 3 bytes.
+    if (images.reduce((n, i) => n + i.data.length, 0) * 0.75 > MAX_INPUT_BYTES) throw new Error("Images too large");
+    for (const i of images) if (!/^image\//.test(String(i.mediaType)) || !EXT[String(i.mediaType).toLowerCase()]) throw new Error(`Unsupported image type ${String(i.mediaType)}`);
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
     if (images.length) {
       // References are kept with the item, so "again" can send them once more.
-      const decoded = images.map((img) => Buffer.from(img.data, "base64"));
-      if (decoded.reduce((n, b) => n + b.length, 0) > MAX_INPUT_BYTES) throw new Error("Images too large");
       fs.mkdirSync(this.dir, { recursive: true });
-      item.inputs = images.map((img, i) => {
-        const data = decoded[i]!;
-        const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.mediaType.toLowerCase()] ?? "png"}`;
-        fs.writeFileSync(path.join(this.dir, name), data);
-        return name;
-      });
+      const written: string[] = [];
+      try {
+        images.forEach((img, i) => {
+          const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.mediaType.toLowerCase()]}`;
+          fs.writeFileSync(path.join(this.dir, name), Buffer.from(img.data, "base64"));
+          written.push(name);
+        });
+      } catch (e) {
+        for (const f of written) fs.rmSync(path.join(this.dir, f), { force: true });
+        throw e;
+      }
+      item.inputs = written;
     }
     this.items.push(item);
     this.update(item);
@@ -317,7 +324,7 @@ export class ArtManager {
           ["aspect_ratio", values(m.supported_aspect_ratios)],
           ["generate_audio", m.generate_audio ? ["true", "false"] : []],
         ]),
-        ...(Array.isArray(m.supported_frame_images) && m.supported_frame_images.length ? { frames: m.supported_frame_images.map(String) } : {}),
+        ...(Array.isArray(m.supported_frame_images) && m.supported_frame_images.length ? { frames: m.supported_frame_images.map(String), images: true } : {}),
       });
     }
     if (miss) throw Object.assign(new Error("partial"), { partial: out });
@@ -332,7 +339,7 @@ export class ArtManager {
       const methods: string[] = m.supportedGenerationMethods ?? [];
       const label = String(m.displayName ?? id);
       const description = m.description ? String(m.description) : undefined;
-      const add = (kind: ArtKind, options?: ArtOption[], images = false) => out.push({ provider: "gemini", id, label, kind, options, description, ...(images ? { images, ...(kind === "video" ? { frames: ["first_frame"] } : {}) } : {}) });
+      const add = (kind: ArtKind, options?: ArtOption[], images = false) => out.push({ provider: "gemini", id, label, kind, options, description, ...(images ? { images, ...(kind === "video" ? { frames: ["first_frame"], maxImages: 1 } : {}) } : {}) });
       if (methods.includes("predictLongRunning") && /veo/i.test(id)) add("video", opts([["aspectRatio", ["16:9", "9:16"]], ["durationSeconds", ["4", "6", "8"]], ["resolution", ["720p", "1080p"]]]), true);
       else if (methods.includes("predict") && /imagen/i.test(id)) add("image", opts([["aspectRatio", ["1:1", "3:4", "4:3", "9:16", "16:9"]], ["sampleCount", ["1", "2", "3", "4"]]]));
       else if (!methods.includes("generateContent")) continue;
@@ -349,7 +356,7 @@ export class ArtManager {
     const out: ArtModel[] = [];
     for (const m of data.data ?? []) {
       const id = String(m.id);
-      if (/^(gpt-image|dall-e|chatgpt-image)/.test(id)) out.push({ provider: "openai", id, label: id, kind: "image", images: !/^dall-e-3/.test(id), options: opts([["size", ["auto", "1024x1024", "1536x1024", "1024x1536"]], ["quality", ["auto", "low", "medium", "high"]]]) });
+      if (/^(gpt-image|dall-e|chatgpt-image)/.test(id)) out.push({ provider: "openai", id, label: id, kind: "image", images: !/^dall-e-3/.test(id), ...(/^dall-e-2/.test(id) ? { maxImages: 1 } : {}), options: opts([["size", ["auto", "1024x1024", "1536x1024", "1024x1536"]], ["quality", ["auto", "low", "medium", "high"]]]) });
       else if (/tts/.test(id)) out.push({ provider: "openai", id, label: id, kind: "audio", options: opts([["voice", OPENAI_VOICES]]) });
       else if (/^sora/.test(id)) out.push({ provider: "openai", id, label: id, kind: "video", options: opts([["seconds", ["4", "8", "12"]], ["size", ["1280x720", "720x1280", "1792x1024", "1024x1792"]]]) });
     }
@@ -564,7 +571,9 @@ export class ArtManager {
       form.append("model", item.model);
       form.append("prompt", item.prompt);
       for (const [key, v] of Object.entries(item.options ?? {})) form.append(key, v);
-      refs.forEach((r, i) => form.append("image[]", new Blob([new Uint8Array(r.data)], { type: r.mime }), `ref${i}.${EXT[r.mime] ?? "png"}`));
+      // DALL·E 2 edits one image, in a field named "image"; GPT Image models take several as image[].
+      const field = /^dall-e-2/.test(item.model) ? "image" : "image[]";
+      (field === "image" ? refs.slice(0, 1) : refs).forEach((r, i) => form.append(field, new Blob([new Uint8Array(r.data)], { type: r.mime }), `ref${i}.${EXT[r.mime] ?? "png"}`));
       res = await this.fetch(`${base}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${k}` }, body: form });
       if (!res.ok) throw await failure(res);
     } else res = await this.post(`${base}/images/generations`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["n"]) });

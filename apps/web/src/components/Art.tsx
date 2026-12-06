@@ -98,6 +98,8 @@ export function Art() {
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
+  const [restoring, setRestoring] = useState(false);
+  const restoreSeq = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const addImages = async (files: FileList | File[]) => {
     const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -135,6 +137,7 @@ export function Art() {
   const providers = new Set(ofKind.map((m) => m.provider));
   // A typed model id may take images too; a listed one says whether it does.
   const takesImages = !model || !!model.images;
+  const maxImages = model?.maxImages ?? Infinity;
 
   const setOption = (key: string, value: string) => {
     if (!choice) return;
@@ -147,8 +150,8 @@ export function Art() {
 
   const send = () => {
     const text = prompt.trim();
-    if (!text || !choice) return;
-    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(takesImages && refs.length ? { images: refs } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
+    if (!text || !choice || restoring) return;
+    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(takesImages && refs.length ? { images: refs.slice(0, maxImages) } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
   };
 
   const again = (item: ArtItem) => {
@@ -156,7 +159,20 @@ export function Art() {
     setSaved({ kind: item.kind, models: { ...saved.models, [item.kind]: c }, options: { ...saved.options, [modelKey(c)]: item.options ?? {} } });
     setPrompt(item.prompt);
     // The references it was made from come back too.
-    void Promise.all((item.inputs ?? []).map(async (f) => toAttachment(await (await fetch(mediaUrl(`/art/${f}`))).blob(), f))).then(setRefs, () => setRefs([]));
+    const seq = ++restoreSeq.current;
+    setRefs([]);
+    if (item.inputs?.length) {
+      setRestoring(true);
+      void Promise.all(
+        item.inputs.map(async (f) => {
+          const r = await fetch(mediaUrl(`/art/${f}`));
+          if (!r.ok) throw new Error(String(r.status));
+          return toAttachment(await r.blob(), f);
+        }),
+      )
+        .then((a) => seq === restoreSeq.current && setRefs(a), () => undefined)
+        .finally(() => seq === restoreSeq.current && setRestoring(false));
+    } else setRestoring(false);
     taRef.current?.focus();
   };
 
@@ -191,13 +207,13 @@ export function Art() {
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            void addImages(e.dataTransfer.files);
+            if (takesImages) void addImages(e.dataTransfer.files);
           }}
         >
           {refs.length > 0 && (
             <div className={`art-refs ${takesImages ? "" : "off"}`}>
               {refs.map((r, i) => (
-                <span key={i} className="art-ref">
+                <span key={i} className={`art-ref ${i >= maxImages ? "off" : ""}`}>
                   <img src={`data:${r.mediaType};base64,${r.data}`} alt={r.name ?? ""} />
                   <button type="button" aria-label="Remove" title="Remove" onClick={() => setRefs(refs.filter((_, j) => j !== i))}>
                     <X size={11} />
@@ -209,7 +225,7 @@ export function Art() {
           <textarea
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files);
-              if (files.some((f) => f.type.startsWith("image/"))) {
+              if (takesImages && files.some((f) => f.type.startsWith("image/"))) {
                 e.preventDefault();
                 void addImages(files);
               }
@@ -266,7 +282,7 @@ export function Art() {
               );
             })}
             <div className="grow" />
-            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice} onClick={send}>
+            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring} onClick={send}>
               <ArrowUp size={17} />
             </button>
           </div>

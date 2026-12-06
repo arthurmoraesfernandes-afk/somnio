@@ -240,13 +240,14 @@ describe("art", () => {
     const { art, calls } = setup({
       "https://openrouter.ai/api/v1/images/models": () => json({ data: [] }),
       "https://openrouter.ai/api/v1/audio/speech/models": () => json({ data: [] }),
-      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [{ id: "v/first", input_modalities: [{ type: "text" }, { type: "image" }], supported_frame_images: ["first_frame"] }] }),
+      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [{ id: "v/first", input_modalities: [{ type: "text" }, { type: "image" }], supported_frame_images: ["first_frame"] }, { id: "v/frames-only", supported_frame_images: ["first_frame"] }] }),
       "https://generativelanguage.googleapis.com/v1beta/models?": () => json({ models: [] }),
       "https://openrouter.ai/api/v1/images": () => json({ data: [{ b64_json: PNG.toString("base64") }] }),
       "https://openrouter.ai/api/v1/videos": () => json({ id: "j", status: "failed", error: "stop here", polling_url: "https://openrouter.ai/api/v1/videos/j" }),
       "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG.toString("base64") } }] } }] }),
     });
     expect((await art.models()).find((m) => m.id === "v/first")).toMatchObject({ images: true, frames: ["first_frame"] });
+    expect((await art.models()).find((m) => m.id === "v/frames-only")).toMatchObject({ images: true });
 
     const edited = await settle(art, art.generate({ provider: "openrouter", model: "i/edit", kind: "image", prompt: "p", images: [img] }).id);
     expect(edited.inputs).toEqual([expect.stringMatching(/^[0-9a-f]{8}-r0\.png$/)]);
@@ -264,6 +265,8 @@ describe("art", () => {
     await art.delete(edited.id);
     expect(fs.existsSync(file)).toBe(false);
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: Array(9).fill(img) })).toThrow(/At most 8/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/x-raw", data: "AAAA" }] })).toThrow(/Unsupported image type/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/png", data: "A".repeat(56 * 1024 * 1024) }] })).toThrow(/too large/);
   });
 
   it("builds a valid WAV header", () => {
