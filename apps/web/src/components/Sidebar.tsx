@@ -110,6 +110,27 @@ export function Sidebar() {
   }, [sessions, list.ids, q]);
 
   const tree = useMemo(() => buildTree(visible), [visible]);
+
+  // Alt+Up/Down steps through the rows in the order shown, nested rows that are open included.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      // One-line fields (a rename, the search) keep their keys; the composer does not use these.
+      if ((e.target as HTMLElement).tagName === "INPUT") return;
+      const rows = [...document.querySelectorAll<HTMLElement>(".sb-list [data-session-row]")];
+      const ids = rows.map((r) => r.dataset.sessionRow!);
+      if (!ids.length) return;
+      e.preventDefault();
+      const at = selectedId ? ids.indexOf(selectedId) : -1;
+      const next = at < 0 ? 0 : Math.max(0, Math.min(ids.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
+      if (ids[next] && ids[next] !== selectedId) {
+        void storeOpenSession(ids[next]!);
+        rows[next]!.scrollIntoView({ block: "nearest" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedId]);
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = sentinel.current;
@@ -235,6 +256,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
       <div
         className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
         style={{ paddingLeft: 8 + depth * 14 }}
+        data-session-row={s.id}
         onClick={() => openSession(s.id)}
         onDoubleClick={() => setRenaming(true)}
         role="button"
