@@ -563,15 +563,20 @@ export function Composer(p: Props) {
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
       <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.mode) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
-        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} />
+        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
       </Popover>
     </div>
   );
 }
 
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
-export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
+export function EnvEditor({ value, onChange, compact, autoFocus }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean; autoFocus?: boolean }) {
   const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value));
+  const box = useRef<HTMLDivElement>(null);
+  // Opened from a menu by keyboard: focus goes into the editor, not back to the page.
+  useEffect(() => {
+    if (autoFocus) box.current?.querySelector<HTMLElement>("input, button")?.focus();
+  }, [autoFocus]);
   useEffect(() => setRows(Object.entries(value)), [JSON.stringify(value)]);
   const commit = (next: [string, string][]) => {
     setRows(next);
@@ -580,7 +585,7 @@ export function EnvEditor({ value, onChange, compact }: { value: Record<string, 
     onChange(obj);
   };
   return (
-    <div className={`env-editor ${compact ? "compact" : ""}`}>
+    <div ref={box} className={`env-editor ${compact ? "compact" : ""}`}>
       {rows.map(([k, v], i) => (
         <div key={i} className="env-row">
           <input className="env-key" value={k} placeholder="KEY" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} onBlur={() => commit(rows)} />
