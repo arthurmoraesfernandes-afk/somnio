@@ -493,12 +493,13 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
 const FOLD_LINES = 12;
 function UserBubble({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
+  if (!text) return null; // An image sent on its own.
   const long = text.length > 1200 || text.split("\n", FOLD_LINES + 2).length > FOLD_LINES + 1;
   return (
     <>
       <div className={`bubble ${long && !open ? "folded" : ""}`}>{text}</div>
       {long && (
-        <button className="bubble-fold" aria-label={open ? "Show less" : "Show more"} title={open ? "Show less" : "Show more"} onClick={() => setOpen(!open)}>
+        <button type="button" className="bubble-fold" aria-expanded={open} aria-label={open ? "Show less" : "Show more"} title={open ? "Show less" : "Show more"} onClick={() => setOpen(!open)}>
           {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
       )}
