@@ -53,6 +53,46 @@ async function rpc<T>(url: string, method: string, params: unknown): Promise<T> 
 }
 
 describe("council", () => {
+  it("drops a seat that asks for a sign-in and goes on with the rest", async () => {
+    const loginFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-login-")), "ok");
+    const gamma = fake("gamma", "FAIL 1");
+    gamma.env = { ...gamma.env, FAKE_ACP_LOGIN_FILE: loginFile, FAKE_ACP_LOGIN_ASK: "1" };
+    const agents = [fake("alpha", "PASS 8"), fake("beta", "PASS 9"), gamma];
+    const { url } = await setup({ enabled: true, members: agents.map((a) => ({ agentId: a.id })) }, agents);
+    await rpc<CouncilRun>(url, "council.start", { use: "decision", subject: "Which cache?", cwd: os.tmpdir() });
+    const run = await waitFor(async () => {
+      const r = (await rpc<CouncilRun[]>(url, "council.list", {}))[0];
+      return r?.status !== "running" ? r : undefined;
+    }, 20000);
+    expect(run.status).toBe("done");
+    const first = run.rounds[0]!.passes[0]!.entries;
+    expect(first[2]).toMatchObject({ status: "error", dropped: true });
+    expect(first[2]!.error).toMatch(/sign-in/);
+    expect(run.verdict).toBe("PASS");
+    expect(run.summary).toBeTruthy();
+  });
+
+  it("drops a judge that never starts; the judge that answered decides", async () => {
+    process.env.SOMNIO_SEAT_START_MS = "1500";
+    try {
+      const beta = fake("beta", "FAIL 1");
+      beta.env = { ...beta.env, FAKE_ACP_HANG_INIT: "1" };
+      const agents = [fake("alpha", "PASS 8"), beta];
+      const { url } = await setup({ enabled: true, members: agents.map((a) => ({ agentId: a.id })) }, agents);
+      await rpc<CouncilRun>(url, "council.start", { use: "plan", subject: "The plan", cwd: os.tmpdir() });
+      const run = await waitFor(async () => {
+        const r = (await rpc<CouncilRun[]>(url, "council.list", {}))[0];
+        return r?.status !== "running" ? r : undefined;
+      }, 20000);
+      expect(run.mode).toBe("judges");
+      expect(run.rounds[0]!.passes[0]!.entries[1]).toMatchObject({ status: "error", dropped: true });
+      expect(run.rounds[0]!.passes[0]!.entries[1]!.error).toMatch(/did not start/);
+      expect(run.verdict).toBe("PASS");
+    } finally {
+      delete process.env.SOMNIO_SEAT_START_MS;
+    }
+  });
+
   it("runs three passes across three vendors and sends the chair's outcome to the session", async () => {
     const agents = [fake("alpha", "NEEDS_IMPROVEMENT 6", "Alpha thinks the cache is wrong"), fake("beta", "PASS 8"), fake("gamma", "FAIL 3")];
     const { m, url } = await setup({ enabled: true, members: agents.map((a) => ({ agentId: a.id })) }, agents);
@@ -184,6 +224,7 @@ describe("council helpers", () => {
     expect(combine("judges", [e("PASS", 9), e("FAIL", 2)])).toEqual({ verdict: "FAIL", score: 5.5 });
     // A judge without a verdict keeps the pair from passing.
     expect(combine("judges", [e("PASS", 9), { seat: { agentId: "b" }, label: "b", status: "error" as const }]).verdict).toBe("NEEDS_IMPROVEMENT");
+    expect(combine("judges", [e("PASS", 9), { seat: { agentId: "b" }, label: "b", status: "error" as const, dropped: true }]).verdict).toBe("PASS");
     expect(combine("council", [e("PASS", 9), e("FAIL", 2), e("NEEDS_IMPROVEMENT", 6)])).toEqual({ verdict: "NEEDS_IMPROVEMENT", score: 5.7 });
   });
 

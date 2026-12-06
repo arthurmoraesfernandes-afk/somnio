@@ -32,7 +32,7 @@ import type {
 } from "@somnio/protocol";
 import { COUNCIL_USES } from "@somnio/protocol";
 
-import { family, follow, runSeat } from "./seats.js";
+import { family, follow, runSeat, SeatStartError } from "./seats.js";
 import type { SessionManager } from "./sessions.js";
 
 /** How long one seat turn may take. */
@@ -87,7 +87,8 @@ export function seatLabel(seat: CouncilSeat, agents: AgentProfile[]): string {
 export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSettings | undefined, available: AgentProfile[], all: AgentProfile[] = available): CouncilLineup {
   const byId = new Map(all.map((a) => [a.id, a]));
   const avail = new Set(available.map((a) => a.id));
-  const chosen = (use?.members?.length ? use.members : settings?.members ?? []).filter((s) => s.agentId && byId.has(s.agentId));
+  // Chosen members whose agent is off, not installed or signed out sit out; with none left, the ranking picks.
+  const chosen = (use?.members?.length ? use.members : settings?.members ?? []).filter((s) => s.agentId && byId.has(s.agentId) && avail.has(s.agentId));
   let members: (CouncilSeat & { label: string; score?: number })[];
   if (chosen.length) {
     members = chosen.map((s) => ({ ...s, label: seatLabel(s, all), score: COUNCIL_RANKING.find((r) => r.agentId === s.agentId && r.model === s.model)?.score }));
@@ -117,7 +118,7 @@ export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSet
   const mode: CouncilMode = vendors.length >= 3 ? "council" : "judges";
   if (mode === "judges" && !chosen.length) members = members.slice(0, vendors.length);
   const chairSeat = use?.chair ?? settings?.chair;
-  const chair = mode === "council" ? (chairSeat && byId.has(chairSeat.agentId) ? { ...chairSeat, label: seatLabel(chairSeat, all) } : members[0] && { ...members[0] }) : undefined;
+  const chair = mode === "council" ? (chairSeat && byId.has(chairSeat.agentId) && avail.has(chairSeat.agentId) ? { ...chairSeat, label: seatLabel(chairSeat, all) } : members[0] && { ...members[0] }) : undefined;
   return { mode, members, chair: chair ? { agentId: chair.agentId, model: chair.model, effort: chair.effort, mode: chair.mode, label: chair.label } : undefined, vendors: [...new Set(available.map(seatVendor))] };
 }
 
@@ -177,8 +178,10 @@ export function combine(mode: CouncilMode, entries: CouncilEntry[]): { verdict?:
   const verdicts = entries.flatMap((e) => (e.verdict ? [e.verdict] : [])).sort((a, b) => SEVERITY[a] - SEVERITY[b]);
   const scores = entries.flatMap((e) => (e.score !== undefined ? [e.score] : []));
   let verdict = !verdicts.length ? undefined : mode === "judges" ? verdicts[verdicts.length - 1] : verdicts[Math.floor(verdicts.length / 2)];
-  // Every judge must pass: one that gave no verdict (failed, stopped, unparsable) keeps it from passing.
-  if (mode === "judges" && verdict === "PASS" && verdicts.length < entries.length) verdict = "NEEDS_IMPROVEMENT";
+  // Every judge that answered must pass: one that answered without a verdict (stopped, unparsable)
+  // keeps it from passing. A judge whose seat never started (signed out, sign-in asked) sits out.
+  const sat = entries.filter((e) => !e.dropped).length;
+  if (mode === "judges" && verdict === "PASS" && verdicts.length < sat) verdict = "NEEDS_IMPROVEMENT";
   const score = scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : undefined;
   return { verdict, score };
 }
@@ -420,7 +423,7 @@ export class Council {
       let last = p1;
       // Pass 2: anonymous peer review (council), the other judge's verdict, or a pre-mortem (one judge).
       if (o.passes >= 2 && p1.entries.some((e) => e.status === "done")) {
-        const p2: CouncilPass = { kind: "review", entries: o.members.map((seat, i) => ({ seat, label: p1.entries[i]!.label, sessionId: seatIds[i], status: p1.entries[i]!.status === "done" ? "running" : p1.entries[i]!.status, error: p1.entries[i]!.error })) };
+        const p2: CouncilPass = { kind: "review", entries: o.members.map((seat, i) => ({ seat, label: p1.entries[i]!.label, sessionId: seatIds[i], status: p1.entries[i]!.status === "done" ? "running" : p1.entries[i]!.status, error: p1.entries[i]!.error, dropped: p1.entries[i]!.dropped })) };
         round.passes.push(p2);
         this.changed(run);
         await Promise.all(
@@ -504,6 +507,7 @@ export class Council {
       entry.sessionId = sessionOf();
       entry.status = signal.aborted ? "stopped" : "error";
       entry.error = e instanceof Error ? e.message : String(e);
+      if (e instanceof SeatStartError) entry.dropped = true;
     }
     this.changed(run);
   }

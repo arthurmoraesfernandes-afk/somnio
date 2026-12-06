@@ -6080,3 +6080,7 @@ kbd {
 .picker-row:has(.picker-price) .picker-id {
   max-width: 30%;
 }
+.cn-entry.dropped .cn-label {
+  color: var(--text-3);
+  text-decoration: line-through;
+}

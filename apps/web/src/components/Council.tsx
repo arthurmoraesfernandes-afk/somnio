@@ -28,6 +28,7 @@ import {
   X,
   ArrowUpRight,
   type LucideIcon,
+  UserX,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -352,14 +353,14 @@ function EntryView({ entry }: { entry: CouncilEntry }) {
   const agents = useStore((s) => s.agents);
   const [open, setOpen] = useState(false);
   return (
-    <div className={`cn-entry ${open ? "open" : ""}`}>
+    <div className={`cn-entry ${open ? "open" : ""} ${entry.dropped ? "dropped" : ""}`}>
       <div className="cn-entry-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => setOpen(!open)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setOpen(!open))}>
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <AgentMark agent={agents.find((a) => a.id === entry.seat.agentId)} id={entry.seat.agentId} size={13} />
         <span className="cn-label" title={entry.label}>
           {entry.label}
         </span>
-        <VerdictIcon verdict={entry.verdict} status={entry.status} size={12} />
+        {entry.dropped ? <UserX size={12} className="cn-v stopped" aria-label="sat out" /> : <VerdictIcon verdict={entry.verdict} status={entry.status} size={12} />}
         {entry.score !== undefined && <span className="sa-chip">{entry.score}</span>}
         <span className="grow" />
         {entry.sessionId && <IconButton icon={ArrowUpRight} label="Open" size={12} onClick={(ev) => (ev.stopPropagation(), void openSession(entry.sessionId!))} />}
