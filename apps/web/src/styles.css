@@ -2027,12 +2027,22 @@ select {
   .app.with-sidebar .main {
     display: none;
   }
+  /* Icon rails stay narrow; text-only entries (Settings sections, Library tabs) keep room for their names. */
   .settings {
-    grid-template-columns: 64px 1fr;
+    grid-template-columns: fit-content(150px) 1fr;
+  }
+  .settings-nav {
+    min-width: 64px;
+    /* The column is sized to its names: a scrollbar would eat into it and cut them. It still scrolls. */
+    scrollbar-width: none;
   }
   /* Labels go; agent logos (also spans) stay. */
   /* Text-only entries (Settings sections) keep their names. */
   .snav:has(> svg, > .agent-mark) > span:not(.agent-mark) {
+    display: none;
+  }
+  /* A 64px rail has no room for a search field: it would show as an empty sliver. */
+  .settings-nav .artifacts-search {
     display: none;
   }
 }
