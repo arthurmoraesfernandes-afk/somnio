@@ -5,7 +5,7 @@ import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { act, loadMoreSessions, openSession, setListQuery, setView, toggleSidebar, useStore } from "../store";
+import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
@@ -35,6 +35,15 @@ function buildTree(list: SessionSummary[]): Node[] {
 }
 
 let seenSearch = 0;
+
+const openSession = (id: string) => {
+  void storeOpenSession(id);
+  leaveNarrowSidebar();
+};
+const setView = (v: Parameters<typeof storeSetView>[0]) => {
+  storeSetView(v);
+  leaveNarrowSidebar();
+};
 
 /** Re-render every minute so relative times stay right. */
 function useMinuteTick(): void {
