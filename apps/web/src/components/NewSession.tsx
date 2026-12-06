@@ -37,6 +37,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   const home = useStore((s) => s.home);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
+  // A folder the list is narrowed to is where a new session most likely belongs.
+  const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
   const [cwd, setCwd] = useState<string>("");
   const [values, setValues] = useState<ComposerValues>({});
@@ -52,8 +54,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
   useEffect(() => {
-    if (!cwd && settings) setCwd(host?.cwd || settings.recentCwds[0] || settings.defaultCwd || home);
-  }, [settings, home, cwd, host?.cwd]);
+    if (!cwd && settings) setCwd(host?.cwd || folderFilter || settings.recentCwds[0] || settings.defaultCwd || home);
+  }, [settings, home, cwd, host?.cwd, folderFilter]);
 
   useEffect(() => {
     if (!agent) return;

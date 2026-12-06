@@ -485,6 +485,17 @@ export interface SessionQuery {
   subagents?: boolean;
   /** Only the direct subagents of this session (other filters except query are ignored). */
   parentId?: string;
+  /** Only sessions that ran in this folder. */
+  cwd?: string;
+}
+
+/** Whether two folder paths name the same folder: trailing separators aside, and case aside for Windows paths. */
+export function sameFolder(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const t = p.replace(/[\\/]+$/, "") || p;
+    return /^([a-zA-Z]:|\\)/.test(t) ? t.replace(/\//g, "\\").toLowerCase() : t;
+  };
+  return norm(a) === norm(b);
 }
 
 /** The session a row is listed under: a subagent's parent, or the session a nested session was started from. */
@@ -534,6 +545,7 @@ export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
   // origin rules apply to that root, through branchRoot and originAllowed.
   if (s.kind !== "subagent" && !originAllowed(s, q)) return false;
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
+  if (q.cwd && s.kind !== "subagent" && (!s.cwd || !sameFolder(s.cwd, q.cwd))) return false;
   if (!!s.archived !== !!q.archived) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();

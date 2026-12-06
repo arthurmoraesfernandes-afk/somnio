@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { sessionMatches } from "@somnio/protocol";
+import { sameFolder, sessionMatches } from "@somnio/protocol";
 
 import { scanHistory } from "../src/history/common.js";
 import { codexHistory } from "../src/history/codex.js";
@@ -53,6 +53,16 @@ describe("session list paging", () => {
     const p3 = m.page({ after: p2.next, limit: 3 });
     expect(p3.sessions.map((s) => s.nativeId)).toEqual(["s0"]);
     expect(p3.next).toBeUndefined();
+  });
+
+  it("narrows the list to one folder", async () => {
+    const m = manager(history(3, () => "claude-desktop"));
+    await m.refreshHistory();
+    expect(m.page({ cwd: "c:\\PROJ\\" }).total).toBe(3);
+    expect(m.page({ cwd: "C:\\other" }).total).toBe(0);
+    expect(sameFolder("/home/a/p/", "/home/a/p")).toBe(true);
+    expect(sameFolder("/home/a/P", "/home/a/p")).toBe(false);
+    expect(sameFolder("C:/proj", "c:\\proj")).toBe(true);
   });
 
   it("continues after the last row seen even when an earlier row leaves the list", async () => {

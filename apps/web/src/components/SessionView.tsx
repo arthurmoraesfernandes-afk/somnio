@@ -1,10 +1,10 @@
 import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setView, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
@@ -17,6 +17,7 @@ export function SessionView({ id }: { id: string }) {
   const agent = useStore((s) => s.agents.find((a) => a.id === summary?.agentId));
   const agents = useStore((s) => s.agents);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const folderFilter = useStore((s) => s.list.query.cwd);
   const [infoOpen, setInfoOpen] = useState(false);
   const [logs, setLogs] = useState<string[] | null>(null);
   const infoRef = useRef<HTMLButtonElement>(null);
@@ -60,10 +61,10 @@ export function SessionView({ id }: { id: string }) {
         </h1>
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
         {summary.cwd && (
-          <span className="cwd" title={summary.cwd}>
+          <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
             <FolderOpen size={13} />
             {baseName(summary.cwd)}
-          </span>
+          </button>
         )}
         <div className="grow" />
         {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
