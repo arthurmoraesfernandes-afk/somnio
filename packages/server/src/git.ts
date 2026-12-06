@@ -246,8 +246,9 @@ async function copyIncluded(repo: string, root: string): Promise<void> {
     return;
   }
   for (const raw of list.split(/\r?\n/)) {
-    const rel = raw.trim().replace(/^\/+/, "");
-    if (!rel || rel.startsWith("#") || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) continue;
+    const rel = raw.trim().replace(/^\/+/, "").replace(/[\\/]+$/, "");
+    const parts = rel.split(/[\\/]/);
+    if (!rel || rel.startsWith("#") || path.isAbsolute(rel) || parts.includes("..") || parts[0] === "." || parts[0] === ".git") continue;
     const from = path.join(repo, rel);
     const to = path.join(root, rel);
     if (!fs.existsSync(from) || fs.existsSync(to)) continue;
