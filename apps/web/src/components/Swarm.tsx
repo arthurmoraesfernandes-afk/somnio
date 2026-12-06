@@ -1,4 +1,4 @@
-import { ArrowUp, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, PanelRightOpen, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, PanelRightOpen, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import type { AgentProfile, AppSettings, ChoiceOption, SeatChoice, SwarmPattern, SwarmRecipe, SwarmRun, SwarmSettings, SwarmTask } from "@somnio/protocol";
@@ -88,6 +88,7 @@ function RunState({ r, size = 13 }: { r: Pick<SwarmRun, "state">; size?: number 
 }
 
 function TaskState({ t, size = 12 }: { t: SwarmTask; size?: number }) {
+  if (t.state === "running" && t.awaiting) return <CircleDot size={size} className="sa-st s-awaiting" aria-label="awaiting" />;
   if (t.state === "running") return <Loader2 size={size} className="sa-st spin s-running" aria-label={t.state} />;
   if (t.state === "done") return <CircleCheck size={size} className="sa-st s-done" aria-label={t.state} />;
   if (t.state === "error") return <CircleAlert size={size} className="sa-st s-error" aria-label={t.state} />;
@@ -254,7 +255,15 @@ function SeatLine({ icon: Icon, agentId, model, state, seatId, label }: { icon: 
 function RunCard({ r, recipes, now }: { r: SwarmRun; recipes: SwarmRecipe[]; now: number }) {
   const agents = useStore((s) => s.agents);
   const [open, setOpen] = useState(swarmLive(r));
+  const waiting = r.tasks.filter((t) => t.awaiting).length;
   const [showTasks, setShowTasks] = useState(false);
+  // A worker waiting on a prompt is shown at once, so it can be opened and answered.
+  useEffect(() => {
+    if (waiting) {
+      setOpen(true);
+      setShowTasks(true);
+    }
+  }, [waiting]);
   const rec = recipes.find((x) => x.id === r.recipe);
   const Icon = recipeIcon(rec ?? { id: r.recipe, pattern: r.pattern });
   const live = swarmLive(r);
@@ -283,6 +292,12 @@ function RunCard({ r, recipes, now }: { r: SwarmRun; recipes: SwarmRecipe[]; now
       </div>
       <div className="sa-card-foot">
         <Progress r={r} />
+        {waiting > 0 && (
+          <span className="sa-chip s-awaiting" title={`${waiting}`}>
+            <CircleDot size={11} />
+            {waiting}
+          </span>
+        )}
         {r.rounds > 1 && (
           <span className="sa-chip" title={`${r.round}/${r.rounds}`}>
             <RotateCcw size={11} />

@@ -16,6 +16,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { CouncilPane } from "./Council";
+import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
@@ -350,6 +351,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {sidePane === "subagents" && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "council" && !changesOpen && !viewing && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "swarm" && !changesOpen && !viewing && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>

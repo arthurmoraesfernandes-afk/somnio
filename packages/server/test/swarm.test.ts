@@ -94,7 +94,17 @@ describe("swarm runs", () => {
     expect(r.tasks.every((t) => t.state === "stopped")).toBe(true);
   });
 
-  it("refuses swarms from seats and when off", async () => {
+  it("shows a worker waiting on a permission prompt, with its seat linked while it runs", async () => {
+    const { m, sw, cwd } = await setup();
+    // The fake agent asks permission before its "tool".
+    const run = await sw.start({ task: "run the tool", recipe: "map", cwd, items: ["one"] });
+    const t = await waitFor(() => sw.get(run.id).tasks.find((x) => x.awaiting), 10000);
+    expect(t.state).toBe("running");
+    expect(m.summaryOf(t.seatId!)?.status).toBe("awaiting");
+    sw.stop(run.id);
+  });
+
+    it("refuses swarms from seats and when off", async () => {
     const { m, sw, cwd } = await setup({}, { enabled: false });
     await expect(sw.start({ task: "x", cwd })).rejects.toThrow(/off/);
     const seat = await m.startSeat({ agentId: "alpha", cwd, prompt: "hi", title: "w", role: "worker" });

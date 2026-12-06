@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Landmark, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
+import { ArrowUpRight, Boxes, Check, Landmark, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
@@ -7,6 +7,7 @@ import { rpc } from "../rpc";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
+import { SwarmBranch, swarmLive, useSwarmRuns } from "./Swarm";
 import { AgentMark, IconButton, Popover, relTime } from "./ui";
 
 const WORKING: readonly SessionStatus[] = ["running", "starting", "awaiting"];
@@ -176,7 +177,7 @@ function Meta({ a, now }: { a: SubagentInfo; now: number }) {
 }
 
 /** A side pane a session's button opens. */
-export type SidePane = "subagents" | "council";
+export type SidePane = "subagents" | "council" | "swarm";
 
 type BranchProps = { id: string; paneOpen: boolean; onPane: () => void };
 
@@ -184,6 +185,7 @@ type BranchProps = { id: string; paneOpen: boolean; onPane: () => void };
 const BRANCHES: { key: SidePane; icon: typeof Workflow; label: string }[] = [
   { key: "subagents", icon: Workflow, label: "Subagents" },
   { key: "council", icon: Landmark, label: "Council" },
+  { key: "swarm", icon: Boxes, label: "Swarm" },
 ];
 
 /**
@@ -200,7 +202,10 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const runs = useCouncilRuns(id, councilOn);
   const working = list.filter((s) => isWorking(s.status)).length;
   const deliberating = runs.filter((r) => r.status === "running").length;
-  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : (councilOn && !isSeat) || runs.length > 0));
+  const swarmOn = useStore((s) => s.settings?.swarm?.enabled !== false);
+  const swarms = useSwarmRuns(id);
+  const swarming = swarms.filter(swarmLive).length;
+  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && !isSeat) || swarms.length > 0));
   const [branch, setBranch] = useState<SidePane | null>(null);
   const active = shown.find((b) => b.key === branch) ?? shown[0];
 
@@ -210,7 +215,7 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
 
   if (!shown.length) return null;
   const Icon = shown.length === 1 ? shown[0]!.icon : Workflow;
-  const busy = working + deliberating;
+  const busy = working + deliberating + swarming;
   return (
     <>
       <button ref={ref} className={`icon-btn subagents-btn ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={shown.map((b) => b.label).join(" · ")} title={shown.map((b) => b.label).join(" · ")} onClick={() => setOpen(!open)}>
@@ -226,12 +231,14 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
                 <b.icon size={14} />
                 {b.key === "subagents" && working > 0 && <span className="badge">{working}</span>}
                 {b.key === "council" && deliberating > 0 && <span className="badge">{deliberating}</span>}
+                {b.key === "swarm" && swarming > 0 && <span className="badge">{swarming}</span>}
               </button>
             ))}
           </div>
         )}
         {active?.key === "subagents" && <SubagentsBranch id={id} list={list} close={() => setOpen(false)} paneOpen={pane === "subagents"} onPane={() => (setOpen(false), onPane("subagents"))} />}
         {active?.key === "council" && <CouncilBranch id={id} paneOpen={pane === "council"} onPane={() => (setOpen(false), onPane("council"))} />}
+        {active?.key === "swarm" && <SwarmBranch id={id} paneOpen={pane === "swarm"} onPane={() => (setOpen(false), onPane("swarm"))} />}
       </Popover>
     </>
   );

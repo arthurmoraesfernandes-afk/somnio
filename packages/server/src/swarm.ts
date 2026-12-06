@@ -152,6 +152,19 @@ export class Swarm {
       }
     } catch {}
     sessions.toolProviders.push({ tools: TOOLS, call: (callerId, name, args) => this.callTool(callerId, name, args) });
+    // A worker that stops on a permission prompt or a question is shown as waiting, so it can be answered.
+    sessions.on("event", (event: string, data: unknown) => {
+      if (event !== "session.summary") return;
+      const s = data as SessionSummary;
+      const run = s.swarm ? this.runs.get(s.swarm) : undefined;
+      const t = run && this.live.has(run.id) ? run.tasks.find((x) => x.seatId === s.id && x.state === "running") : undefined;
+      if (!t) return;
+      const awaiting = s.status === "awaiting" || undefined;
+      if (t.awaiting !== awaiting) {
+        t.awaiting = awaiting;
+        this.changed(run!);
+      }
+    });
   }
 
   settings(): SwarmSettings {
@@ -339,10 +352,15 @@ export class Swarm {
         t.startedAt = Date.now();
         this.changed(run);
         try {
-          const a = await runSeat(this.sessions, { ...seat, parentId: run.sessionId, cwd: run.cwd, prompt: brief, title: `Swarm · ${clip(t.item ?? recipe.name, 60).split("\n")[0]}`, role: "worker", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal: live.abort.signal });
+          const a = await runSeat(this.sessions, { ...seat, parentId: run.sessionId, cwd: run.cwd, prompt: brief, title: `Swarm · ${clip(t.item ?? recipe.name, 60).split("\n")[0]}`, role: "worker", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal: live.abort.signal, onStart: (id) => {
+            t.seatId = id;
+            live.seats.add(id);
+            this.changed(run);
+          } });
           t.seatId = a.sessionId;
           live.seats.add(a.sessionId);
           t.text = clip(a.text || "(no answer)", ANSWER_LIMIT);
+          t.awaiting = undefined;
           t.state = "done";
           // Close each worker as it finishes: a big run should not keep a dozen CLIs open.
           void this.sessions.close(a.sessionId).catch(() => {});
@@ -352,6 +370,7 @@ export class Swarm {
             live.seats.add(e.sessionId);
             if (e.text) t.text = clip(e.text, ANSWER_LIMIT);
           }
+          t.awaiting = undefined;
           t.state = live.abort.signal.aborted ? "stopped" : "error";
           t.error = (e as Error).message;
         }
@@ -449,10 +468,8 @@ export class Swarm {
     const id = str("run_id");
     if (!id) throw new Error("run_id is required");
     const run = this.get(id);
-    if (caller && run.sessionId && run.sessionId !== callerId && !caller.role) {
-      // Any session may look; only the one that started a run (or the app) stops it.
-      if (name === "swarm_stop") throw new Error("Only the session that started a swarm can stop it");
-    }
+    // Any session may look; only the one that started a run stops it (the app stops any).
+    if (name === "swarm_stop" && run.sessionId !== callerId) throw new Error("Only the session that started a swarm can stop it");
     if (name === "swarm_stop") return this.status(this.stop(id));
     if (name === "swarm_status") {
       const wait = Math.max(0, Math.min(600, typeof a.wait_seconds === "number" ? a.wait_seconds : 0));

@@ -397,6 +397,8 @@ export interface SwarmTask {
   model?: string;
   seatId?: string;
   state: "queued" | "running" | "done" | "error" | "stopped";
+  /** Its seat waits on a permission prompt or a question: open it to answer. */
+  awaiting?: boolean;
   /** Its answer (clipped). */
   text?: string;
   error?: string;
