@@ -13,6 +13,7 @@ import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
 import * as gitOps from "./git.js";
+import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
@@ -261,6 +262,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
+    "git.pr": ({ cwd }) => prOps.prStatus(cwd),
+    "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
     "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
