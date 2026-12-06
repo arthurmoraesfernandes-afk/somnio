@@ -67,6 +67,14 @@ describe("artifact store", () => {
     await expect(again.delete("../etc")).rejects.toThrow();
   });
 
+  it("numbers concurrent versions of one artifact in order", async () => {
+    const store = new ArtifactStore(tmp());
+    const a = await store.publish({ title: "A", content: "# 1" });
+    const all = await Promise.all([2, 3, 4, 5].map((n) => store.publish({ id: a.id, title: "A", content: `# ${n}` })));
+    expect(all.map((m) => m.version)).toEqual([2, 3, 4, 5]);
+    expect((await new ArtifactStore(store.dir).get(a.id, 5)).content).toBe("# 5");
+  });
+
   it("wraps non-html kinds in a page that cannot close its script tag early", () => {
     const page = artifactPage({ title: "<T>", kind: "markdown" }, "</script><script>alert(1)</script>");
     expect(page.type).toMatch(/text\/html/);

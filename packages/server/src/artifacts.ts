@@ -122,7 +122,16 @@ export class ArtifactStore {
     return { meta, version: v, content, versions: [...versions] };
   }
 
-  async publish(input: PublishInput): Promise<ArtifactMeta> {
+  /** Publishes run one at a time, so two versions of one artifact never take the same number. */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  publish(input: PublishInput): Promise<ArtifactMeta> {
+    const run = this.queue.then(() => this.publishNow(input));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async publishNow(input: PublishInput): Promise<ArtifactMeta> {
     const title = String(input.title ?? "").trim().slice(0, 200);
     if (!title) throw new Error("A title is required");
     const content = String(input.content ?? "");
@@ -155,7 +164,7 @@ export class ArtifactStore {
       size,
       versions: [...(prev?.versions ?? []), { version, at: now, size, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }],
     };
-    const tmp = path.join(dir, `meta.json.${process.pid}.tmp`);
+    const tmp = path.join(dir, `meta.json.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
     await fsp.writeFile(tmp, JSON.stringify(next, null, 2));
     await fsp.rename(tmp, path.join(dir, "meta.json"));
     index.set(id, next);
@@ -247,7 +256,7 @@ export function artifactPage(meta: Pick<ArtifactMeta, "title" | "kind">, content
         body: shell(
           meta.title,
           `<style>body{display:grid;place-items:center;min-height:100vh}</style>`,
-          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script type="module">import mermaid from "${CDN.mermaid}"; const dark = matchMedia("(prefers-color-scheme: dark)").matches; mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" }); const { svg } = await mermaid.render("m", JSON.parse(document.getElementById("src").textContent)); document.getElementById("out").innerHTML = svg;</script>`,
+          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script type="module">import mermaid from "${CDN.mermaid}"; const dark = matchMedia("(prefers-color-scheme: dark)").matches; mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" }); try { const { svg } = await mermaid.render("m", JSON.parse(document.getElementById("src").textContent)); document.getElementById("out").innerHTML = svg; } catch (e) { document.getElementById("out").textContent = String(e && e.message || e); }</script>`,
         ),
       };
     case "vega-lite":
@@ -257,7 +266,7 @@ export function artifactPage(meta: Pick<ArtifactMeta, "title" | "kind">, content
         body: shell(
           meta.title,
           `<script src="${CDN.vega}"></script><script src="${CDN.vegaLite}"></script><script src="${CDN.vegaEmbed}"></script><style>body{padding:24px}</style>`,
-          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script>const dark = matchMedia("(prefers-color-scheme: dark)").matches; vegaEmbed("#out", JSON.parse(JSON.parse(document.getElementById("src").textContent)), { mode: ${json(meta.kind)}, theme: dark ? "dark" : undefined, actions: true }).catch((e) => { document.getElementById("out").textContent = String(e); });</script>`,
+          `<div id="out"></div><script type="application/json" id="src">${json(content)}</script><script>const dark = matchMedia("(prefers-color-scheme: dark)").matches; const fail = (e) => { document.getElementById("out").textContent = String(e); }; try { vegaEmbed("#out", JSON.parse(JSON.parse(document.getElementById("src").textContent)), { mode: ${json(meta.kind)}, theme: dark ? "dark" : undefined, actions: true }).catch(fail); } catch (e) { fail(e); }</script>`,
         ),
       };
   }
