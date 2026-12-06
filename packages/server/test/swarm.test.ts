@@ -19,7 +19,7 @@ afterEach(async () => {
 async function setup(env: Record<string, string> = {}, swarm: Record<string, unknown> = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-swarm-"));
   const store = new Store(dataDir);
-  store.saveSettings({ scanHistory: false, review: { enabled: false }, swarm: { workers: [{ agentId: "alpha", model: "fake-small" }, { agentId: "beta" }], synth: { agentId: "beta", model: "fake-large" }, ...swarm } });
+  store.saveSettings({ scanHistory: false, systemPrompt: "native", review: { enabled: false }, swarm: { workers: [{ agentId: "alpha", model: "fake-small" }, { agentId: "beta" }], synth: { agentId: "beta", model: "fake-large" }, ...swarm } });
   const fake = (id: string): AgentProfile => ({ id, name: id[0]!.toUpperCase() + id.slice(1), driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env, enabled: true });
   store.saveAgent(fake("alpha"));
   store.saveAgent(fake("beta"));

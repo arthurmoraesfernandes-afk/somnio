@@ -51,6 +51,8 @@ export interface DriverContext extends Sink {
   readonly library?: LaunchLibrary;
   /** True when the session already shows its conversation, so a vendor replay of it would duplicate it. */
   readonly hasTranscript?: boolean;
+  /** The CLI's own sign-in command (run in its Somnio home), for agents that ask for sign-in without naming one. */
+  signInCommand?(): { command: string; args: string[]; env: Record<string, string> } | undefined;
   setOptions(patch: Partial<SessionOptions>): void;
   /** Get (or create) the child session for a subagent. Stable per key. */
   child(key: string, info: ChildInfo): Sink;

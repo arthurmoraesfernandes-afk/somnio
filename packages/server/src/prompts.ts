@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -26,7 +27,9 @@ export async function harnessLaunch(profile: AgentProfile, dataDir: string): Pro
   const sys = h.systemPrompt?.trim();
   if (sys && h.systemPromptMode === "replace") {
     await fsp.mkdir(dir, { recursive: true });
-    const file = path.join(dir, "system.md");
+    // Named by content: sessions of one agent can start with different prompts at the same time, and
+    // Gemini CLI rereads its file while it runs, so files are kept (a few KB each).
+    const file = path.join(dir, `system-${createHash("sha256").update(sys).digest("hex").slice(0, 16)}.md`);
     await writeAtomic(file, `${sys}\n`);
     out.env.GEMINI_SYSTEM_MD = file;
   }

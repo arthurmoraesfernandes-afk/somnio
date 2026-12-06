@@ -2,6 +2,9 @@ import {
   Boxes,
   Brain,
   Bell,
+  CircleDollarSign,
+  MessageSquare,
+  Palette,
   Mic,
   Newspaper,
   Smile,
@@ -47,6 +50,7 @@ import {
   Trash2,
   X,
   type LucideIcon,
+  TextQuote,
 } from "lucide-react";
 import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
@@ -278,6 +282,9 @@ function General({ settings }: { settings: AppSettings }) {
       <Field icon={History} label="Read CLI, desktop and IDE history">
         <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
       </Field>
+      <Field icon={TextQuote} label="Somnio's system prompt (off: each CLI's own)">
+        <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
+      </Field>
       <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
         <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
       </Field>
@@ -308,6 +315,14 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={Bell} label="Notifications">
         <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
+      </Field>
+      <Field icon={CircleDollarSign} label="Prices in model pickers">
+        <div className="pair-toggles">
+          <MessageSquare size={14} strokeWidth={1.8} aria-hidden />
+          <Toggle on={!!settings.prices?.chat} onChange={(v) => save({ prices: { ...settings.prices, chat: v } })} label="Chat model prices" />
+          <Palette size={14} strokeWidth={1.8} aria-hidden />
+          <Toggle on={!!settings.prices?.media} onChange={(v) => save({ prices: { ...settings.prices, media: v } })} label="Media model prices" />
+        </div>
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />

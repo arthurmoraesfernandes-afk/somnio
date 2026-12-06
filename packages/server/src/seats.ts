@@ -22,6 +22,11 @@ export interface SeatParams extends SeatChoice {
   swarm?: string;
   /** How long one turn may take (default 30 minutes). */
   timeoutMs?: number;
+  /**
+   * How long the seat may stay starting (default 3 minutes). A seat that is still starting then, or
+   * that asks for a sign-in, fails at once and is closed: nobody is there to sign it in.
+   */
+  startTimeoutMs?: number;
   /** Aborting interrupts the seat's turn and rejects. */
   signal?: AbortSignal;
   /** Called with the seat's id as soon as it exists (before its turn ends). */
@@ -62,13 +67,86 @@ async function settle(sessions: SessionManager, seatId: string, wait: Promise<{ 
   }
 }
 
+/** A seat that never got going: its agent is signed out, would not start, or asked for a sign-in. */
+export class SeatStartError extends SeatError {}
+
 /** Start a seat and wait for its first turn to end. Rejects with SeatError when the turn fails. */
 export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<SeatAnswer> {
   if (p.signal?.aborted) throw new Error("Stopped");
-  const created = await sessions.startSeat(p);
+  let created: Awaited<ReturnType<SessionManager["startSeat"]>>;
+  try {
+    created = await sessions.startSeat(p);
+  } catch (e) {
+    throw new SeatStartError((e as Error).message, "");
+  }
   p.onStart?.(created.id);
   const wait = sessions.waitTurn(created.id, p.timeoutMs, { sent: true });
-  return settle(sessions, created.id, wait, p.signal);
+  wait.catch(() => {});
+  const start = startWatch(sessions, created.id, p.startTimeoutMs ?? startTimeout());
+  try {
+    return await settle(sessions, created.id, Promise.race([wait, start.failed]), p.signal);
+  } catch (e) {
+    let out = e;
+    if (!p.signal?.aborted && !(e instanceof SeatStartError)) {
+      const msg = (e as Error).message;
+      // Never got going, or the agent refused the first prompt for want of a sign-in before saying anything.
+      if (!start.started() || (!(e instanceof SeatError && e.text) && SIGNED_OUT.test(msg))) out = new SeatStartError(msg, created.id);
+    }
+    // A seat that never got going is closed, so no agent process stays behind.
+    if (out instanceof SeatStartError) void sessions.close(created.id).catch(() => {});
+    throw out;
+  } finally {
+    start.stop();
+  }
+}
+
+const SIGNED_OUT = /auth|sign(ed)?[- ]?in|log(ged)?[- ]?in|credential|api[ _-]?key|(bearer|access) token|token expired|invalid token/i;
+const startTimeout = () => Number(process.env.SOMNIO_SEAT_START_MS) || 3 * 60_000;
+
+/**
+ * Fails when a new seat cannot start: it is still starting after `ms`, or its agent asks for a sign-in
+ * (a seat runs unattended, so a sign-in would wait for nobody).
+ */
+function startWatch(sessions: SessionManager, seatId: string, ms: number): { failed: Promise<never>; stop: () => void; tripped: () => boolean; started: () => boolean } {
+  let tripped = false;
+  let started = false;
+  const live = (st: string | undefined) => st === "idle" || st === "running" || st === "awaiting";
+  let fail!: (e: Error) => void;
+  const failed = new Promise<never>((_, reject) => (fail = reject));
+  failed.catch(() => {});
+  const name = () => {
+    const s = sessions.summaryOf(seatId);
+    return s?.agentId ?? "The agent";
+  };
+  const trip = (why: string) => {
+    if (tripped) return;
+    tripped = true;
+    stop();
+    fail(new SeatStartError(why, seatId));
+  };
+  const onEvent = (event: string, data: any) => {
+    if (event === "session.item" && data?.sessionId === seatId && data.item?.type === "signin" && data.item.state === "active") trip(`${name()} needs a sign-in`);
+    // Once it is up, the turn timeout takes over.
+    if (event === "session.summary" && data?.id === seatId && live(data.status)) {
+      started = true;
+      stop();
+    }
+  };
+  const timer = setTimeout(() => {
+    if (!live(sessions.summaryOf(seatId)?.status)) trip(`${name()} did not start in ${Math.round(ms / 60_000) || 1} min (signed out?)`);
+    else stop();
+  }, ms);
+  timer.unref?.();
+  sessions.on("event", onEvent);
+  function stop() {
+    clearTimeout(timer);
+    sessions.off("event", onEvent);
+  }
+  if (live(sessions.summaryOf(seatId)?.status)) {
+    started = true;
+    stop();
+  }
+  return { failed, stop, tripped: () => tripped, started: () => started };
 }
 
 /** Give a seat its next round (a delta re-review, a second pass) and wait for that turn to end. */

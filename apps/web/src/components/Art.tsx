@@ -114,6 +114,12 @@ export function Art() {
   const agents = useStore((s) => s.agents);
   const [items, setItems] = useState<ArtItem[]>([]);
   const [models, setModels] = useState<ArtModel[] | null>(null);
+  const showPrices = useStore((s) => !!s.settings?.prices?.media);
+  const openModels = () => {
+    setMenu("model");
+    // Image prices still being looked up when the list first came fill in on the server: ask again.
+    if (showPrices) void rpc.call("art.models", {}).then(setModels, () => undefined);
+  };
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
@@ -195,7 +201,7 @@ export function Art() {
 
   const kind = saved.kind;
   const ofKind = useMemo(() => (models ?? []).filter((m) => m.kind === kind), [models, kind]);
-  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
+  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description, ...(m.price ? { price: m.price } : {}) }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
   // Until one is picked, the first model in the picker's own (vendor) order.
   const first = useMemo(() => groupByVendor(rows)[0]?.rows[0], [rows]);
   const choice: Choice | undefined = saved.models[kind] ?? (first && { provider: first.agentId as ArtProvider, id: first.model.id });
@@ -237,6 +243,14 @@ export function Art() {
     taRef.current?.focus();
   };
 
+  // The prompt grows with its text, as the session composer's does.
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 320) + "px";
+  }, [prompt]);
+
   const noModels = models !== null && models.length === 0;
 
   return (
@@ -260,6 +274,7 @@ export function Art() {
       </div>
 
       <div className="art-dock">
+        <div className="composer-wrap">
         <div
           className="composer art-composer"
           onDragOver={(e) => e.preventDefault()}
@@ -288,38 +303,10 @@ export function Art() {
               ))}
             </div>
           )}
-          <textarea
-            onPaste={(e) => {
-              const files = Array.from(e.clipboardData.files);
-              if (takesImages && files.some((f) => f.type.startsWith("image/"))) {
-                e.preventDefault();
-                addImages(files);
-              }
-            }}
-            ref={taRef}
-            rows={2}
-            value={prompt}
-            placeholder="…"
-            aria-label="Prompt"
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
-          <div className="composer-bar" ref={barRef}>
-            <div className="art-kinds" role="tablist">
-              {KINDS.map(([k, Icon, label]) => (
-                <button key={k} role="tab" aria-selected={kind === k} className={`chip ${kind === k ? "on" : ""}`} title={label} aria-label={label} onClick={() => setSaved({ ...saved, kind: k })}>
-                  <Icon size={14} />
-                </button>
-              ))}
-            </div>
+          <div className="composer-line">
             {takesImages && (
-              <button className="chip" aria-label="Add image" title="Add image" onClick={() => fileRef.current?.click()}>
-                <ImagePlus size={14} />
+              <button className="chip plus" aria-label="Add image" title="Add image" onClick={() => fileRef.current?.click()}>
+                <ImagePlus size={16} />
               </button>
             )}
             <input
@@ -333,26 +320,31 @@ export function Art() {
                 e.target.value = "";
               }}
             />
-            <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={choice ? `${choice.id}` : "Model"} onClick={() => setMenu("model")} disabled={!models}>
-              {choice ? <VendorLogo vendor={artVendor(choice.id, model?.label ?? "", choice.provider)} size={14} /> : models ? <SlidersHorizontal size={14} /> : <Loader2 size={14} className="spin" />}
-              {choice && <span>{model?.label ?? choice.id}</span>}
-              {choice && providers.size > 1 && <AgentMark agent={agents.find((a) => a.id === choice.provider)} id={choice.provider} size={12} />}
-            </button>
-            {(model?.options ?? []).map((o) => {
-              const Icon = OPTION_ICONS[o.key] ?? SlidersHorizontal;
-              return (
-                <button key={o.key} ref={(el) => void (anchors.current[`o:${o.key}`] = el)} className={`chip value ${options[o.key] ? "" : "unset"}`} title={o.key} aria-label={o.key} onClick={() => setMenu(`o:${o.key}`)}>
-                  <Icon size={14} />
-                  {options[o.key] && <span>{options[o.key]}</span>}
-                </button>
-              );
-            })}
-            <div className="grow" />
+          <textarea
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (takesImages && files.some((f) => f.type.startsWith("image/"))) {
+                e.preventDefault();
+                addImages(files);
+              }
+            }}
+            ref={taRef}
+            rows={1}
+            value={prompt}
+            placeholder=""
+            aria-label="Prompt"
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
             <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || pending > 0 || lost || !refsFit} onClick={send}>
               <ArrowUp size={17} />
             </button>
           </div>
-
           <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={460}>
             <ModelPicker
               rows={rows}
@@ -361,6 +353,7 @@ export function Art() {
               value={choice?.id}
               showAgent={providers.size > 1}
               noDefault
+              prices={showPrices}
               onPick={(provider, id) => {
                 setSaved({ ...saved, models: { ...saved.models, [kind]: { provider: provider as ArtProvider, id } } });
                 setMenu(null);
@@ -379,6 +372,32 @@ export function Art() {
               />
             </Popover>
           ))}
+        </div>
+          <div className="composer-bar" ref={barRef}>
+            <div className="art-kinds" role="tablist">
+              {KINDS.map(([k, Icon, label]) => (
+                <button key={k} role="tab" aria-selected={kind === k} className={`chip ${kind === k ? "on" : ""}`} title={label} aria-label={label} onClick={() => setSaved({ ...saved, kind: k })}>
+                  <Icon size={14} />
+                </button>
+              ))}
+            </div>
+            <div className="grow" />
+            <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={choice ? `${choice.id}` : "Model"} onClick={openModels} disabled={!models}>
+              {choice ? <VendorLogo vendor={artVendor(choice.id, model?.label ?? "", choice.provider)} size={14} /> : models ? <SlidersHorizontal size={14} /> : <Loader2 size={14} className="spin" />}
+              {choice && <span>{model?.label ?? choice.id}</span>}
+              {choice && providers.size > 1 && <AgentMark agent={agents.find((a) => a.id === choice.provider)} id={choice.provider} size={12} />}
+            </button>
+            {(model?.options ?? []).map((o) => {
+              const Icon = OPTION_ICONS[o.key] ?? SlidersHorizontal;
+              return (
+                <button key={o.key} ref={(el) => void (anchors.current[`o:${o.key}`] = el)} className={`chip value ${options[o.key] ? "" : "unset"}`} title={o.key} aria-label={o.key} onClick={() => setMenu(`o:${o.key}`)}>
+                  <Icon size={14} />
+                  {options[o.key] && <span>{options[o.key]}</span>}
+                </button>
+              );
+            })}
+          </div>
+
         </div>
       </div>
 

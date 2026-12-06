@@ -320,6 +320,22 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pair-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.pair-toggles .toggle + svg {
+  margin-left: 10px;
+}
+.picker-price {
+  flex: none;
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .plus {
   color: var(--accent);
   font-weight: 700;
@@ -4552,7 +4568,7 @@ kbd {
   display: flex;
   justify-content: center;
 }
-.art-composer {
+.art-dock > .composer-wrap {
   width: min(760px, 100%);
 }
 .art-kinds {
@@ -6009,4 +6025,62 @@ kbd {
   .harness > :nth-child(3) {
     min-height: 0;
   }
+}
+/* Harness: Somnio's system prompt sections */
+.sp-row .hn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.sp-row .sp-used {
+  color: var(--accent);
+}
+.sp-pv {
+  flex-wrap: wrap;
+}
+.sp-pv select,
+.sp-model,
+.sp-title,
+.sp-order {
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.sp-model {
+  width: 180px;
+}
+.sp-title {
+  flex: 1;
+  min-width: 120px;
+  max-width: 360px;
+}
+.sp-order {
+  width: 72px;
+}
+.sp-via {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sp-when {
+  max-height: 34%;
+  overflow: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.picker-row:has(.picker-price) .picker-id {
+  max-width: 30%;
+}
+.cn-entry.dropped .cn-label {
+  color: var(--text-3);
+  text-decoration: line-through;
 }

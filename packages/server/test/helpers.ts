@@ -13,7 +13,8 @@ export const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), 
 export function tempStore(): Store {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-test-"));
   const store = new Store(dir);
-  store.saveSettings({ scanHistory: false });
+  // Tests check what the agent receives, so Somnio's own system prompt stays out unless a test turns it on.
+  store.saveSettings({ scanHistory: false, systemPrompt: "native" });
   return store;
 }
 

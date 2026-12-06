@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, councilTools, sessionSeats } from "./council.js";
@@ -25,6 +25,7 @@ import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
+import { onPlan, PriceIndex } from "./prices.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -41,7 +42,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.3";
 
 export interface ServerOptions {
   port?: number;
@@ -147,6 +148,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
   /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
+  const prices = new PriceIndex();
   async function agentModels(id: string, folder: unknown) {
     const agent = store.agent(id);
     if (!agent) throw new Error("Unknown agent");
@@ -159,7 +161,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
       source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
     ]);
-    return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    const models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    if (!store.settings().prices?.chat) return models;
+    if (onPlan(agent, env)) return models.map((m) => ({ ...m, price: "plan" }));
+    await prices.ready();
+    return models.map((m) => {
+      const price = m.id ? prices.chat(m.resolved || m.id) : undefined;
+      return price ? { ...m, price } : m;
+    });
   }
   manager.modelsFor = (id, cwd) => agentModels(id, cwd);
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
@@ -198,6 +207,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
+    prices: () => (store.settings().prices?.media ? prices : undefined),
     codex: () => {
       // The Codex CLI generates images on the user's plan; any profile driving it counts.
       const agent = store.agents().find((a) => a.enabled && a.driver === "codex");
@@ -267,6 +277,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     emitRemoved: (id) => broadcast("council.removed", { id }),
   }, sessionSeats(manager));
   manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
+  // Which Somnio features a session's prompt sections may describe.
+  manager.promptFeatures = () => {
+    const st = store.settings();
+    const on: PromptFeature[] = ["artifacts"];
+    if (opts.browser) on.push("browser");
+    if (st.review?.enabled !== false) on.push("review");
+    if (st.swarm?.enabled !== false) on.push("swarm");
+    if (council.enabled()) on.push("council");
+    return on;
+  };
   manager.on("event", (event: ServerEvent, data: any) => {
     if (event === "session.item") council.onItem(data.sessionId, data.item);
     else if (event === "session.summary" && data?.review?.streak) council.onReview(data);
@@ -406,6 +426,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await deleteHarness(t, rev);
     },
     "settings.get": () => store.settings(),
+    "prompt.get": () => manager.prompts.list(),
+    "prompt.save": ({ sections }) => manager.prompts.save(sections),
+    "prompt.preview": (p) => manager.previewPrompt(p),
     "settings.save": (p) => {
       // Each agent's last picks merge in, so a save for one agent never drops another's.
       if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };

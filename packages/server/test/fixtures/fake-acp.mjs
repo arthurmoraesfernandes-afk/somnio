@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import { createInterface } from "node:readline";
 
+let sessionCwd = process.cwd();
+
 // Terminal sign-in: with FAKE_ACP_LOGIN_FILE set, the agent needs a login until that file exists,
 // and `--login` runs a device-code style sign-in that creates it.
 const loginFile = process.env.FAKE_ACP_LOGIN_FILE;
@@ -43,12 +45,13 @@ rl.on("line", async (line) => {
   switch (method) {
     case "initialize":
       if (process.env.FAKE_ACP_HANG_INIT) return; // never answers
-      return send({ id, result: { protocolVersion: 1, agentCapabilities: caps, authMethods: needsLogin() ? [{ id: "login", name: "Log in", type: "terminal", args: ["--login"] }] : [] } });
+      return send({ id, result: { protocolVersion: 1, agentCapabilities: caps, authMethods: needsLogin() ? [process.env.FAKE_ACP_AGENT_AUTH ? { id: "agent.com", name: "Agent" } : { id: "login", name: "Log in", type: "terminal", args: ["--login"] }] : [] } });
     case "session/new":
     case "session/load": {
       if (needsLogin()) return send({ id, error: { code: -32000, message: "Authentication required" } });
       const sessionId = params.sessionId ?? "fake-session-1";
       mcpServers = params.mcpServers ?? [];
+      if (params.cwd) sessionCwd = params.cwd;
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
       return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
@@ -70,6 +73,15 @@ rl.on("line", async (line) => {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
+      }
+      if (text.startsWith("write:")) {
+        // Edits files like a real agent: a tool call first, then the write. "write:" + JSON {path: content}.
+        const files = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
+        update(sid, { sessionUpdate: "tool_call", toolCallId: "tw", title: "Write files", kind: "edit", status: "in_progress" });
+        for (const [f, body] of Object.entries(files)) fs.writeFileSync(`${sessionCwd}/${f}`, body);
+        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "tw", status: "completed" });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
+        return send({ id, result: { stopReason: "end_turn" } });
       }
       if (text === "hang") {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").

@@ -17,6 +17,7 @@ export function ModelPicker({
   showAgent,
   loading,
   noDefault,
+  prices,
   onPick,
 }: {
   rows: ModelRow[];
@@ -28,6 +29,8 @@ export function ModelPicker({
   loading?: boolean;
   /** No row for the CLI's own default (lists where a model must be picked). */
   noDefault?: boolean;
+  /** Show each row's short price, when it has one. */
+  prices?: boolean;
   onPick: (agentId: string, model: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -121,6 +124,7 @@ export function ModelPicker({
               {r.vendor ? <VendorLogo vendor={r.vendor} size={15} /> : <span className="logo none" style={{ width: 15, height: 15 }} />}
               <span className="picker-label">{r.model.label}</span>
               {r.model.id && r.model.id !== r.model.label && <span className="picker-id">{r.model.id}</span>}
+              {prices && r.model.price && <span className="picker-price">{r.model.price}</span>}
               {showAgent && <AgentMark agent={agents.find((a) => a.id === r.agentId)} id={r.agentId} size={14} />}
             </button>
           ))}

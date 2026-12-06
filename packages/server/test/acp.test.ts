@@ -32,6 +32,18 @@ describe("ACP driver", () => {
     expect(fs.existsSync(loginFile)).toBe(true);
   });
 
+  it("runs the CLI's own sign-in when the agent only offers one it handles out of sight", async () => {
+    const store = tempStore();
+    const script = path.join(fixtures, "fake-acp.mjs");
+    store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [script], login: [script, "--login"], env: {}, enabled: true });
+    const m = (mgr = new SessionManager(store));
+    const loginFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-login-")), "token");
+    const s = await m.create({ agentId: "fake", cwd: process.cwd(), env: { FAKE_ACP_LOGIN_FILE: loginFile, FAKE_ACP_AGENT_AUTH: "1" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await m.open(s.id)).items.find((i) => i.type === "signin")).toMatchObject({ state: "done" });
+    expect(fs.existsSync(loginFile)).toBe(true);
+  });
+
   it("streams, asks permission, and reports modes/models/commands", async () => {
     const m = setup();
     const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "please use a tool" });

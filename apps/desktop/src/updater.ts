@@ -51,10 +51,15 @@ function broadcast(version: string | null): void {
  * quit; the UI may offer an immediate restart. Only packaged builds update, and
  * SOMNIO_DISABLE_AUTO_UPDATE=1 turns it off.
  */
-export async function initUpdater(): Promise<void> {
+export async function initUpdater(beforeInstall: () => Promise<void>): Promise<void> {
   ipcMain.handle("somnio:update-state", () => ready);
-  ipcMain.handle("somnio:update-install", () => {
-    if (ready) autoUpdater.quitAndInstall(true, true);
+  ipcMain.handle("somnio:update-install", async () => {
+    if (!ready) return;
+    // Some installers start the new build at once (the Linux AppImage): this one has to be closed first.
+    await beforeInstall();
+    autoUpdater.quitAndInstall(true, true);
+    // The app is already shut down: if the installer couldn't start, exit rather than stay open without a server.
+    setTimeout(() => app.quit(), 3000);
   });
   if (!app.isPackaged || process.env.SOMNIO_DISABLE_AUTO_UPDATE === "1") return;
   if (!(await canSelfUpdate())) return;
