@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths: ["apps/desktop/package.json"]
+  # For a bump that landed before this workflow did, or to retry: tags main's head the same way.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +22,11 @@ jobs:
       contents: write
       actions: write
     steps:
+      - name: Only main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run this on main"
+          exit 1
       - uses: actions/checkout@v5
       - name: Tag the new version and start its release
         env:
