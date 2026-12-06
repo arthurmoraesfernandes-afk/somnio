@@ -16,7 +16,6 @@ import {
   Braces,
   Eye,
   Fingerprint,
-  LogIn,
   KeyRound,
   Landmark,
   Check,
@@ -47,7 +46,6 @@ import {
   SlidersHorizontal,
   Sun,
   Terminal,
-  Trash2,
   X,
   type LucideIcon,
   TextQuote,
@@ -56,7 +54,7 @@ import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS } from "@somnio/protocol";
+import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS, vendorSettingsFor } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
@@ -67,6 +65,7 @@ import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
+import { VendorSettingsPanel } from "./VendorSettings";
 import { ProfilePanel } from "./ProfileSettings";
 import { ReviewSettingsPanel } from "./Review";
 import { AgentMark, IconButton, Logo, whileDialog } from "./ui";
@@ -428,6 +427,10 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
     if (res) runProbe();
   };
   const set = (p: Partial<AgentProfile>) => setDraft({ ...draft, ...p });
+  // The Settings tabs save environment variables straight to the agent: keep the draft in step.
+  useEffect(() => setDraft((d) => ({ ...d, env: agent.env })), [agent.env]);
+  const hasVendorSettings = !!vendorSettingsFor(agent);
+  const [tab, setTab] = useState<"agent" | "settings" | "advanced">("agent");
 
   return (
     <div className="panel">
@@ -443,80 +446,104 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           {probe?.version && <span>{probe.version}</span>}
         </span>
         <div className="grow" />
-        <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />
+        <button className="btn ghost" onClick={() => void startLogin(agent)} title={`Sign in to ${agent.name}`}>
+          Sign in
+        </button>
         <Toggle on={draft.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />
       </div>
-      <Field icon={Power} label="Driver">
-        <div className="seg text">
-          {(["claude", "codex", "acp"] as DriverKind[]).map((d) => (
-            <button key={d} className={draft.driver === d ? "on" : ""} onClick={() => set({ driver: d })}>
-              {d}
+      {hasVendorSettings && (
+        <div className="seg text vs-tabs" role="tablist">
+          {(
+            [
+              ["agent", "Agent"],
+              ["settings", "Settings"],
+              ["advanced", "Advanced settings"],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+              {label}
             </button>
           ))}
         </div>
-      </Field>
-      <Field icon={Terminal} label="Command and arguments">
-        <div className="cmdline">
-          <input className="mono cmd" value={draft.command} onChange={(e) => set({ command: e.target.value })} spellCheck={false} />
-          <input className="mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="…" spellCheck={false} />
-        </div>
-      </Field>
-      <Field icon={Cpu} label="Default model">
-        <Suggest value={draft.defaultModel ?? ""} options={models} onChange={(v) => set({ defaultModel: v || undefined })} />
-      </Field>
-      <Field icon={Shield} label="Default permission mode">
-        <Suggest value={draft.defaultMode ?? ""} options={DRIVER_MODES[draft.driver] ?? []} onChange={(v) => set({ defaultMode: v || undefined })} />
-      </Field>
-      <Field icon={Gauge} label="Default effort">
-        <Suggest value={draft.defaultEffort ?? ""} options={DRIVER_EFFORTS[draft.driver] ?? []} onChange={(v) => set({ defaultEffort: v || undefined })} />
-      </Field>
-      <Field icon={ListPlus} label="Extra models (comma separated)">
-        <ListInput value={draft.extraModels ?? []} onChange={(v) => set({ extraModels: v })} />
-      </Field>
-      <Field icon={Globe} label="Live model catalog URL and id prefix">
-        <div className="cmdline">
-          <input className="mono" value={draft.modelsUrl ?? ""} onChange={(e) => set({ modelsUrl: e.target.value.trim() || undefined })} spellCheck={false} placeholder="https://…/models" />
-          <input className="mono cmd" value={draft.modelPrefix ?? ""} onChange={(e) => set({ modelPrefix: e.target.value || undefined })} spellCheck={false} placeholder="—" />
-        </div>
-      </Field>
-      <Field icon={KeyRound} label="Catalog request headers (${VAR} reads the environment)">
-        <EnvEditor value={draft.modelsHeaders ?? {}} onChange={(h) => set({ modelsHeaders: h })} />
-      </Field>
-      <Field icon={History} label="History folder and format">
-        <div className="cmdline">
-          <input className="mono" value={draft.historyDir ?? ""} onChange={(e) => set({ historyDir: e.target.value || undefined })} spellCheck={false} placeholder="~" />
-          <select value={draft.historyFormat ?? (draft.driver === "acp" ? "none" : draft.driver)} onChange={(e) => set({ historyFormat: e.target.value as HistoryFormat })}>
-            {["claude", "codex", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "cursor", "kiro", "goose", "none"].map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Field>
-      <Field icon={Braces} label="Environment">
-        <EnvEditor value={draft.env} onChange={(env) => set({ env })} />
-      </Field>
-      <div className="panel-actions">
-        <button
-          className="btn ghost danger"
-          title="Delete"
-          onClick={async () => {
-            if (await act(rpc.call("agents.delete", { id: agent.id }))) onDeleted();
-          }}
-        >
-          <Trash2 size={14} />
-        </button>
-        <div className="grow" />
-        {dirty && (
-          <button className="btn ghost" onClick={() => (setDraft(agent), setArgsText(joinArgs(agent.args)))} title="Revert">
-            <X size={14} />
-          </button>
-        )}
-        <button className="btn primary" disabled={!dirty} onClick={save} title="Save">
-          <Check size={14} />
-        </button>
-      </div>
+      )}
+      {tab !== "agent" && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} />}
+      {tab === "agent" && (
+        <>
+          {/* Built-in vendors run on the one driver their CLI supports; only custom agents choose. */}
+          {!agent.builtin && (
+            <Field icon={Power} label="Driver">
+              <div className="seg text">
+                {(["claude", "codex", "acp"] as DriverKind[]).map((d) => (
+                  <button key={d} className={draft.driver === d ? "on" : ""} onClick={() => set({ driver: d })}>
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+          <Field icon={Terminal} label="Command and arguments">
+            <div className="cmdline">
+              <input className="mono cmd" value={draft.command} onChange={(e) => set({ command: e.target.value })} spellCheck={false} />
+              <input className="mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="…" spellCheck={false} />
+            </div>
+          </Field>
+          <Field icon={Cpu} label="Default model">
+            <Suggest value={draft.defaultModel ?? ""} options={models} onChange={(v) => set({ defaultModel: v || undefined })} />
+          </Field>
+          <Field icon={Shield} label="Default permission mode">
+            <Suggest value={draft.defaultMode ?? ""} options={DRIVER_MODES[draft.driver] ?? []} onChange={(v) => set({ defaultMode: v || undefined })} />
+          </Field>
+          <Field icon={Gauge} label="Default effort">
+            <Suggest value={draft.defaultEffort ?? ""} options={DRIVER_EFFORTS[draft.driver] ?? []} onChange={(v) => set({ defaultEffort: v || undefined })} />
+          </Field>
+          <Field icon={ListPlus} label="Extra models (comma separated)">
+            <ListInput value={draft.extraModels ?? []} onChange={(v) => set({ extraModels: v })} />
+          </Field>
+          <Field icon={Globe} label="Live model catalog URL and id prefix">
+            <div className="cmdline">
+              <input className="mono" value={draft.modelsUrl ?? ""} onChange={(e) => set({ modelsUrl: e.target.value.trim() || undefined })} spellCheck={false} placeholder="https://…/models" />
+              <input className="mono cmd" value={draft.modelPrefix ?? ""} onChange={(e) => set({ modelPrefix: e.target.value || undefined })} spellCheck={false} placeholder="—" />
+            </div>
+          </Field>
+          <Field icon={KeyRound} label="Catalog request headers (${VAR} reads the environment)">
+            <EnvEditor value={draft.modelsHeaders ?? {}} onChange={(h) => set({ modelsHeaders: h })} />
+          </Field>
+          <Field icon={History} label="History folder and format">
+            <div className="cmdline">
+              <input className="mono" value={draft.historyDir ?? ""} onChange={(e) => set({ historyDir: e.target.value || undefined })} spellCheck={false} placeholder="~" />
+              <select value={draft.historyFormat ?? (draft.driver === "acp" ? "none" : draft.driver)} onChange={(e) => set({ historyFormat: e.target.value as HistoryFormat })}>
+                {["claude", "codex", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "cursor", "kiro", "goose", "none"].map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </Field>
+          <Field icon={Braces} label="Environment">
+            <EnvEditor value={draft.env} onChange={(env) => set({ env })} />
+          </Field>
+          <div className="panel-actions">
+            <button
+              className="btn ghost danger"
+              onClick={async () => {
+                if (await act(rpc.call("agents.delete", { id: agent.id }))) onDeleted();
+              }}
+            >
+              Delete
+            </button>
+            <div className="grow" />
+            {dirty && (
+              <button className="btn ghost" onClick={() => (setDraft(agent), setArgsText(joinArgs(agent.args)))}>
+                Revert
+              </button>
+            )}
+            <button className="btn primary" disabled={!dirty} onClick={save}>
+              Save
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
