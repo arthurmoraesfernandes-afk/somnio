@@ -65,6 +65,7 @@ import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
 import type { Helpers } from "./helper-models.js";
+import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -125,6 +126,8 @@ interface Session {
   startGen?: number;
   /** The driver generation that last got the harness system prompt inline. */
   harnessGen?: number;
+  /** The driver generation that last got Passive Memory's notes. */
+  memoryGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -259,6 +262,8 @@ export class SessionManager extends EventEmitter {
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
   helpers?: Helpers;
+  /** Passive Memory: captures finished turns and adds notes to each agent process's first prompt. */
+  memory?: PassiveMemory;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
 
@@ -771,6 +776,13 @@ export class SessionManager extends EventEmitter {
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle") this.noteTurnEnd(s, s.summary.status);
     if (s.summary.status === "idle" && before.status !== "idle") {
+      if (this.memory && !s.ephemeral && (before.status === "running" || before.status === "awaiting")) {
+        try {
+          this.memory.turnEnded(s.summary, s.items);
+        } catch (e) {
+          console.warn(`[somnio] memory capture failed: ${errorText(e)}`);
+        }
+      }
       // A nested session an agent started finished a turn: report it to that session.
       if (s.summary.nestedUnder && s.summary.wakeParent && (before.status === "running" || before.status === "awaiting")) this.noteTurnEnd(s);
       // A turn ended: hand over the next message another session sent meanwhile, or the waiting reports.
@@ -1391,11 +1403,21 @@ export class SessionManager extends EventEmitter {
    * the driver separately. Call after the user item is recorded.
    */
   private harnessWire(s: Session, wire: string): { text: string; context?: string } {
+    const parts: string[] = [];
+    // Passive Memory's notes ride with the first prompt each agent process receives.
+    if (this.memory && s.memoryGen !== s.gen && s.summary.kind !== "subagent") {
+      s.memoryGen = s.gen;
+      try {
+        const notes = this.memory.inject(s.summary.cwd, wire);
+        if (notes) parts.push(notes);
+      } catch (e) {
+        console.warn(`[somnio] memory injection failed: ${errorText(e)}`);
+      }
+    }
     const profile = this.store.agent(s.summary.agentId);
     const h = profile?.harness;
-    if (!profile || !h) return { text: wire };
+    if (!profile || !h) return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire };
     const sup = harnessSupport(profile);
-    const parts: string[] = [];
     const sys = h.systemPrompt?.trim();
     const inlineSys = h.systemPromptMode === "replace" ? sup.replace === "none" : sup.append === "inline";
     if (sys && inlineSys && s.harnessGen !== s.gen) {
@@ -1448,10 +1470,12 @@ export class SessionManager extends EventEmitter {
     this.upsertItem(s, item);
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
+    const memGen = s.memoryGen;
     const wire = this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
-      // Not delivered: the next prompt carries the inline system prompt again.
+      // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
+      if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       extra.onReject?.();
       this.fail(s, e, gen);
     });

@@ -20,6 +20,8 @@ import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { cleanName, LibraryStore, SkillTools } from "./library.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
+import { MemoryTools, PassiveMemory } from "./memory.js";
+import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
@@ -178,6 +180,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
+  const memory = new PassiveMemory(dataDir, {
+    settings: () => store.settings().memory,
+    env: () => buildEnv(store.settings().env),
+    onChange: (status) => broadcast("memory.changed", status),
+  });
+  manager.memory = memory;
+  mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     codex: () => {
@@ -384,6 +393,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (p.scanHistory === false) manager.hideHistory();
       if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
       if ("profile" in p) broadcast("profile.changed", {});
+      if ("memory" in p || "env" in p) memory.refresh();
       return s;
     },
     "sessions.list": () => manager.list(),
@@ -443,6 +453,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "helpers.status": () => helpers.status(),
     "helpers.ask": ({ task, input, maxTokens }) => helpersOn() && helpers.ask(String(task ?? ""), String(input ?? ""), Math.min(Math.max(Number(maxTokens) || 200, 1), 4000)),
     "helpers.classify": ({ question, input, options }) => helpersOn() && helpers.classify(String(question ?? ""), String(input ?? ""), options ?? {}),
+    "memory.status": () => memory.status(),
+    "memory.search": ({ query, cwd, limit, includeRetired }) => memory.search(String(query ?? ""), { cwd: typeof cwd === "string" && cwd ? cwd : undefined, limit: Number(limit) || 30, includeRetired: includeRetired === true }),
+    "memory.forget": ({ id, reason }) => memory.forget(String(id ?? ""), typeof reason === "string" ? reason : undefined),
+    "memory.consolidate": ({ cwd }) => memory.consolidate(typeof cwd === "string" && cwd ? cwd : undefined),
+    "memory.import": ({ path: p }) => importMemctl(memory, typeof p === "string" && p.trim() ? p.trim() : defaultMemctlPath()),
     "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
@@ -701,6 +716,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       council.shutdown();
       art.close();
       terminals.shutdown();
+      memory.stop();
       await manager.shutdown();
       for (const ws of clients) ws.close();
       wss.close();
