@@ -4552,7 +4552,7 @@ kbd {
   display: flex;
   justify-content: center;
 }
-.art-composer {
+.art-dock > .composer-wrap {
   width: min(760px, 100%);
 }
 .art-kinds {
