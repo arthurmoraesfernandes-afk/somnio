@@ -1,4 +1,4 @@
-import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -160,14 +160,31 @@ export function Sidebar() {
     <aside className="sidebar">
       <div className="sb-top">
         <button className="brand" onClick={() => setView({ kind: "new" })} title="Somnio" aria-label="Somnio">
-          <Logo size={20} />
+          <Logo size={28} />
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
         {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
-        <IconButton icon={SquarePen} label="New session" onClick={() => setView({ kind: "new" })} />
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
+      <nav className="sb-nav" aria-label="Somnio">
+        <button className={`sb-nav-item ${view.kind === "new" ? "on" : ""}`} onClick={() => setView({ kind: "new" })}>
+          <Plus size={16} />
+          <span>New</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "artifacts" ? "on" : ""}`} onClick={() => setView({ kind: "artifacts" })}>
+          <Shapes size={16} />
+          <span>Artifacts</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "settings" ? "on" : ""}`} onClick={() => setView({ kind: "settings" })}>
+          <Settings size={16} />
+          <span>Settings</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "harness" ? "on" : ""}`} onClick={() => setView({ kind: "harness" })}>
+          <Layers size={16} />
+          <span>Harness</span>
+        </button>
+      </nav>
       {searching && (
         <div className="sb-search">
           <Search size={14} />
@@ -230,8 +247,6 @@ export function Sidebar() {
         </div>
       )}
       <div className="sb-bottom">
-        <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
-        <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
         <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
