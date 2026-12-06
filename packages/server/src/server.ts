@@ -221,6 +221,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     availableMemo = { at: Date.now(), list };
     return list;
   };
+  swarm.available = available;
   const council = new Council(dataDir, {
     agents: () => store.agents(),
     available,

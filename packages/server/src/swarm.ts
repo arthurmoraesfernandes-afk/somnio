@@ -185,20 +185,23 @@ export class Swarm {
     return r;
   }
 
-  private workers(p: SwarmStartParams): SeatChoice[] {
+  /** Agents that can run here (installed, enabled, not signed out); the server sets it. */
+  available?: () => Promise<AgentProfile[]>;
+
+  private async workers(p: SwarmStartParams): Promise<SeatChoice[]> {
     const pool = (p.workers?.length ? p.workers : this.settings().workers)?.filter((w) => w?.agentId);
     if (pool?.length) return pool;
-    const d = defaultWorkers(this.store.agents());
+    const d = defaultWorkers(this.available ? await this.available() : this.store.agents());
     if (!d.length) throw new Error("No agent is enabled for swarm workers");
     return d;
   }
 
   /** The synthesizer: chosen, else the calling session's own agent and model (the bigger one), else the first worker's agent at its default model. */
-  private synthSeat(p: SwarmStartParams, caller?: SessionSummary): SeatChoice {
+  private synthSeat(p: SwarmStartParams, workers: SeatChoice[], caller?: SessionSummary): SeatChoice {
     const s = p.synth?.agentId ? p.synth : this.settings().synth;
     if (s?.agentId) return s;
     if (caller) return { agentId: caller.agentId, model: caller.model };
-    return { agentId: this.workers(p)[0]!.agentId };
+    return { agentId: workers[0]!.agentId };
   }
 
   async start(p: SwarmStartParams): Promise<SwarmRun> {
@@ -210,12 +213,15 @@ export class Swarm {
     if (!recipe) throw new Error(`Unknown swarm recipe ${p.recipe}`);
     const caller = p.sessionId ? this.sessions.summaryOf(p.sessionId) : undefined;
     if (p.sessionId && !caller) throw new Error(`Unknown session ${p.sessionId}`);
+    // Seats nest under the caller: it must be a session Somnio can host them under.
+    if (caller && !this.sessions.canHost(caller.id)) throw new Error("Swarms start from a top-level Somnio session (open or resume it first)");
     const cwd = p.cwd || caller?.cwd || this.store.settings().defaultCwd || os.homedir();
-    const workers = this.workers(p);
-    const synth = this.synthSeat(p, caller);
+    const workers = await this.workers(p);
+    const synth = this.synthSeat(p, workers, caller);
     const planner = st.planner?.agentId ? st.planner : synth;
     const maxTasks = Math.max(1, Math.min(64, st.maxTasks ?? 12));
-    const items = Array.isArray(p.items) ? p.items.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()).slice(0, maxTasks) : [];
+    const items = Array.isArray(p.items) ? p.items.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [];
+    if (items.length > maxTasks) throw new Error(`${items.length} items, but a run takes at most ${maxTasks} (Settings > Swarm): split them over several runs`);
     const rounds = Math.max(1, Math.min(5, Math.round(p.rounds ?? recipe.rounds ?? 1)));
     const now = Date.now();
     const run: SwarmRun = { id: `sw_${now.toString(36)}${randomUUID().slice(0, 6)}`, sessionId: caller?.id, recipe: recipe.id, pattern: recipe.pattern, task, cwd, state: "running", round: 0, rounds, tasks: [], createdAt: now, updatedAt: now };
@@ -265,6 +271,10 @@ export class Swarm {
         await this.fanOut(run, live, fresh, recipe, o.concurrency, o.instructions);
         if (signal.aborted) return;
         answers.push(...fresh);
+        if (!fresh.some((t) => t.state === "done")) {
+          const why = [...new Set(fresh.map((t) => t.error).filter(Boolean))].slice(0, 3).join("; ");
+          throw new Error(`No worker answered${why ? `: ${why}` : ""}`);
+        }
         if (!recipe.synth) {
           run.result = this.joined(run.tasks);
           break;
@@ -278,7 +288,11 @@ export class Swarm {
         try {
           a = synthId
             ? await follow(this.sessions, synthId, digest, { timeoutMs: TURN_TIMEOUT, signal })
-            : await runSeat(this.sessions, { ...o.synth, parentId: run.sessionId, cwd: run.cwd, prompt: digest, title: `Swarm · synthesis`, role: "synthesizer", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal });
+            : await runSeat(this.sessions, { ...o.synth, parentId: run.sessionId, cwd: run.cwd, prompt: digest, title: `Swarm · synthesis`, role: "synthesizer", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal, onStart: (id) => {
+                live.seats.add(id);
+                run.synth!.seatId = id;
+                this.changed(run);
+              } });
         } catch (e) {
           if (e instanceof SeatError) run.synth.seatId = e.sessionId;
           run.synth.state = "error";
@@ -316,7 +330,11 @@ export class Swarm {
     const what = pattern === "research" ? "independent angles or sub-questions, each one a worker can research on its own" : pattern === "sweep" ? "shards (folders, file groups, documents or sources), together covering everything and not overlapping" : "items to act on, one per worker (a file path, a ticket, a row)";
     const prompt = `Split this task into at most ${max} ${what}. Look at the folder if the task is about it, but do not do the task itself and change nothing.\n\nTask:\n${run.task}\n\nReply with only the list, one per line, each starting with "- ".`;
     try {
-      const a = await runSeat(this.sessions, { ...seat, parentId: run.sessionId, cwd: run.cwd, prompt, title: "Swarm · plan", role: "planner", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal: live.abort.signal });
+      const a = await runSeat(this.sessions, { ...seat, parentId: run.sessionId, cwd: run.cwd, prompt, title: "Swarm · plan", role: "planner", swarm: run.id, timeoutMs: TURN_TIMEOUT, signal: live.abort.signal, onStart: (id) => {
+          live.seats.add(id);
+          run.planner!.seatId = id;
+          this.changed(run);
+        } });
       live.seats.add(a.sessionId);
       run.planner = { seatId: a.sessionId, agentId: seat.agentId, model: seat.model, state: "done" };
       this.changed(run);

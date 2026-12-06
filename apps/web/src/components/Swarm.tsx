@@ -448,7 +448,7 @@ function RecipeEditor({ r, onSave, onReset, onDelete }: { r: SwarmRecipe; onSave
   const Icon = recipeIcon(r);
   const text = (k: "name" | "description" | "worker" | "synth", rows?: number) =>
     rows ? (
-      <textarea key={`${k}:${r[k] ?? ""}`} defaultValue={r[k] ?? ""} rows={rows} aria-label={k} title={k} spellCheck={false} placeholder={k === "synth" ? "—" : k} onBlur={(e) => e.target.value !== (r[k] ?? "") && onSave({ ...r, [k]: e.target.value || (k === "synth" ? undefined : "") })} />
+      <textarea key={`${k}:${r[k] ?? ""}`} defaultValue={r[k] ?? ""} rows={rows} aria-label={k} title={k} spellCheck={false} placeholder={k === "synth" ? "—" : k} onBlur={(e) => e.target.value !== (r[k] ?? "") && onSave({ ...r, [k]: e.target.value })} />
     ) : (
       <input key={`${k}:${r[k] ?? ""}`} defaultValue={r[k] ?? ""} aria-label={k} title={k} placeholder={k} spellCheck={false} onBlur={(e) => e.target.value !== (r[k] ?? "") && onSave({ ...r, [k]: e.target.value })} />
     );

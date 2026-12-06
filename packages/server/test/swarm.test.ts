@@ -84,7 +84,8 @@ describe("swarm runs", () => {
 
   it("caps tasks, runs explicit items without a planner, and stops", async () => {
     const { sw, cwd } = await setup({ FAKE_ACP_SWARM_SLOW: "4000" }, { maxTasks: 3, concurrency: 1 });
-    const run = await sw.start({ task: "touch", recipe: "map", cwd, items: ["a", "b", "c", "d", "e"] });
+    await expect(sw.start({ task: "touch", recipe: "map", cwd, items: ["a", "b", "c", "d", "e"] })).rejects.toThrow(/at most 3/);
+    const run = await sw.start({ task: "touch", recipe: "map", cwd, items: ["a", "b", "c"] });
     await waitFor(() => sw.get(run.id).tasks.some((t) => t.state === "running"), 10000);
     expect(sw.get(run.id).tasks.map((t) => t.item)).toEqual(["a", "b", "c"]);
     expect(sw.get(run.id).planner).toBeUndefined();
@@ -102,6 +103,15 @@ describe("swarm runs", () => {
     expect(t.state).toBe("running");
     expect(m.summaryOf(t.seatId!)?.status).toBe("awaiting");
     sw.stop(run.id);
+  });
+
+    it("fails a run whose workers all fail, without a digest", async () => {
+    const { sw, cwd } = await setup();
+    const run = await sw.start({ task: "x", recipe: "research", cwd, workers: [{ agentId: "ghost" }] });
+    const r = await waitFor(() => { const x = sw.get(run.id); return finished(x) ? x : undefined; }, 10000);
+    expect(r.state).toBe("error");
+    expect(r.error).toMatch(/No worker answered/);
+    expect(r.synth).toBeUndefined();
   });
 
     it("refuses swarms from seats and when off", async () => {

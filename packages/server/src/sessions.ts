@@ -2207,6 +2207,12 @@ export class SessionManager extends EventEmitter {
     return clip([first, ...rest].join("\n\n---\n\n"), max);
   }
 
+  /** Whether seats can nest under this session (a top-level session Somnio holds, not a history row or a subagent). */
+  canHost(id: string): boolean {
+    const s = this.sessions.get(id);
+    return !!s && !s.ephemeral && !s.removed && s.summary.kind !== "subagent";
+  }
+
   /**
    * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): `text` is what
    * the transcript shows, `wire` what the agent gets (default the same). Right away
