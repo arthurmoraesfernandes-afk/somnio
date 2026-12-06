@@ -98,8 +98,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
-  manager.on("event", (event: ServerEvent, data: unknown) => broadcast(event, data as never));
   const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  manager.on("event", (event: ServerEvent, data: unknown) => {
+    broadcast(event, data as never);
+    // A deleted session takes its terminals with it.
+    const d = data as { id?: string; removed?: string[] } | undefined;
+    const gone = event === "session.removed" ? [d?.id] : event === "sessions.invalidated" ? (d?.removed ?? []) : [];
+    for (const id of gone) if (typeof id === "string") for (const t of terminals.list(id)) terminals.close(t.id);
+  });
 
   /** A project folder must be an existing absolute directory; free text is fine otherwise. */
   const projectDir = (cwd?: string): string | undefined => {

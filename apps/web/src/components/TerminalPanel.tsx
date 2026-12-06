@@ -142,13 +142,14 @@ function TerminalView({ id }: { id: string }) {
       };
       try {
         const { buffer } = await rpc.call("terminal.attach", { id });
-        if (!disposed) term.write(buffer);
+        if (disposed) return;
+        term.write(buffer);
+        attached = true;
+        resize();
+        term.focus();
       } catch {
         // Closed meanwhile: its exit event removes the tab.
       }
-      attached = true;
-      resize();
-      term.focus();
     })();
     return () => {
       disposed = true;

@@ -63,7 +63,11 @@ export class TerminalManager {
     const pty = await loadPty();
     if (!pty) throw new Error("Terminal unavailable on this platform");
     let cwd = p.cwd ? path.resolve(p.cwd) : os.homedir();
-    if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) cwd = os.homedir();
+    try {
+      if (!fs.statSync(cwd).isDirectory()) cwd = os.homedir();
+    } catch {
+      cwd = os.homedir();
+    }
     const shell = defaultShell(p.env);
     const id = `t${Date.now().toString(36)}${(++this.seq).toString(36)}`;
     const proc = pty.spawn(shell.file, shell.args, {
@@ -128,7 +132,7 @@ export class TerminalManager {
     try {
       t.pty.kill();
     } catch {
-      this.terms.delete(id);
+      if (this.terms.delete(id)) this.emit("terminal.exit", { id, code: -1 });
     }
   }
 
