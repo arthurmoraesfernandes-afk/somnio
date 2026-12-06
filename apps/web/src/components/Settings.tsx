@@ -1,4 +1,5 @@
 import {
+  Bell,
   Braces,
   Check,
   Cpu,
@@ -114,6 +115,9 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={History} label="Read CLI, desktop and IDE history">
         <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
+      </Field>
+      <Field icon={Bell} label="Notifications">
+        <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />

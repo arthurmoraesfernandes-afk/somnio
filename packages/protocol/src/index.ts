@@ -310,6 +310,17 @@ export interface AppSettings {
   showSubagents: boolean;
   /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
+  /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
+  notifications?: boolean;
+  /** Last app used to open a folder or file (an Opener id or a command). */
+  opener?: string;
+}
+
+/** An app that can open a path on the server's machine. */
+export interface Opener {
+  /** "files", "terminal", or the editor's launcher command. */
+  id: string;
+  name: string;
 }
 
 export interface ServerInfo {
@@ -433,6 +444,9 @@ export interface RpcMethods {
   "harness.delete": { params: { path: string; cwd?: string; rev: string }; result: void };
   "fs.list": { params: { path: string }; result: { path: string; parent: string | null; entries: DirEntry[] } };
   /** Paths under a folder (relative, folders end with "/") ranked against a query, for @-mentions. */
+  "system.openers": { params: void; result: Opener[] };
+  /** Open a file or folder with an Opener id, or any command given the path. */
+  "system.open": { params: { path: string; with?: string }; result: void };
   "files.search": { params: { cwd: string; query: string; limit?: number }; result: string[] };
 }
 
