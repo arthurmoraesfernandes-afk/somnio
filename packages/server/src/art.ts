@@ -341,10 +341,17 @@ export class ArtManager {
       else if (maker[m.provider]) m.price = prices.media(m.id, m.kind, maker[m.provider]!);
       if (!m.price) delete m.price;
     }
-    await pool(images, 8, async (m) => {
-      const price = await prices.image(m.id);
-      if (price) m.price = price;
-    });
+    // Image prices take one request per model: the list doesn't wait more than a few seconds for
+    // them, and lookups still running fill the cached list (and their own cache) for the next load.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      pool(images, 8, async (m) => {
+        const price = await prices.image(m.id);
+        if (price) m.price = price;
+      }),
+      new Promise<void>((r) => (timer = setTimeout(r, 3000))),
+    ]);
+    clearTimeout(timer);
   }
 
   private async getJson(url: string, headers: Record<string, string> = {}): Promise<any> {

@@ -41,12 +41,12 @@ describe("prices", () => {
         { billable: "output_image", unit: "image", cost_usd: 0.02, variant: "2k" },
         { billable: "output_image", unit: "image", cost_usd: 0.0075, variant: "1k" },
       ])
-    ).toBe("$0.0075/img");
+    ).toBe("from $0.0075/img");
   });
 
   it("prices video per second of output", () => {
-    expect(videoPrice({ cents_per_image_input: "1", cents_per_video_output_second_480p: "2", cents_per_video_output_second_720p: "3" })).toBe("$0.02/s");
-    expect(videoPrice({ duration_seconds_480p: "0.05", duration_seconds_720p: "0.1", reference_input_images: "0.01" })).toBe("$0.05/s");
+    expect(videoPrice({ cents_per_image_input: "1", cents_per_video_output_second_480p: "2", cents_per_video_output_second_720p: "3" })).toBe("from $0.02/s");
+    expect(videoPrice({ duration_seconds: "0.05", reference_input_images: "0.01" })).toBe("$0.05/s");
     expect(videoPrice({ video_tokens: "0.000007", video_tokens_with_video_input: "0.0000043" })).toBe("$7/M tok");
     expect(videoPrice({})).toBeUndefined();
   });

@@ -67,17 +67,19 @@ export function imagePrice(list: unknown): string | undefined {
   if (!Array.isArray(list)) return undefined;
   const out = list.filter((x) => x?.billable === "output_image" && num(x?.cost_usd) !== undefined);
   if (!out.length) return undefined;
-  const pick = out.find((x) => !x.variant) ?? out.reduce((a, b) => (num(b.cost_usd)! < num(a.cost_usd)! ? b : a));
+  const pick = out.reduce((a, b) => (num(b.cost_usd)! < num(a.cost_usd)! ? b : a));
   const cost = num(pick.cost_usd)!;
+  // Tiers (resolution, quality) priced differently: the cheapest one, marked as a floor.
+  const from = out.some((x) => x.unit === pick.unit && num(x.cost_usd)! > cost) ? "from " : "";
   switch (pick.unit) {
     case "image":
-      return `${money(cost)}/img`;
+      return `${from}${money(cost)}/img`;
     case "megapixel":
-      return `${money(cost)}/MP`;
+      return `${from}${money(cost)}/MP`;
     case "token":
-      return `${money(cost * 1e6)}/M tok`;
+      return `${from}${money(cost * 1e6)}/M tok`;
     case "request":
-      return money(cost);
+      return `${from}${money(cost)}`;
     default:
       return undefined;
   }
@@ -89,17 +91,20 @@ export function videoPrice(skus: unknown): string | undefined {
   let perSecond: number | undefined;
   let perToken: number | undefined;
   let perMpSecond: number | undefined;
+  const seen = { s: new Set<number>(), t: new Set<number>(), m: new Set<number>() };
   for (const [k, v] of Object.entries(skus as Record<string, unknown>)) {
     let n = num(v);
     if (n === undefined || /input|reference|minimum|continuation|^long_/.test(k)) continue;
     if (k.startsWith("cents_")) n /= 100;
-    if (/megapixel/.test(k)) perMpSecond = Math.min(perMpSecond ?? n, n);
-    else if (/second/.test(k)) perSecond = Math.min(perSecond ?? n, n);
-    else if (/^video_tokens/.test(k)) perToken = Math.min(perToken ?? n, n);
+    if (/megapixel/.test(k)) (perMpSecond = Math.min(perMpSecond ?? n, n)), seen.m.add(n);
+    else if (/second/.test(k)) (perSecond = Math.min(perSecond ?? n, n)), seen.s.add(n);
+    else if (/^video_tokens/.test(k)) (perToken = Math.min(perToken ?? n, n)), seen.t.add(n);
   }
-  if (perSecond !== undefined) return `${money(perSecond)}/s`;
-  if (perToken !== undefined) return `${money(perToken * 1e6)}/M tok`;
-  if (perMpSecond !== undefined) return `${money(perMpSecond)}/MP·s`;
+  // Several tiers (resolution, audio): the cheapest, marked as a floor.
+  const from = (set: Set<number>) => (set.size > 1 ? "from " : "");
+  if (perSecond !== undefined) return `${from(seen.s)}${money(perSecond)}/s`;
+  if (perToken !== undefined) return `${from(seen.t)}${money(perToken * 1e6)}/M tok`;
+  if (perMpSecond !== undefined) return `${from(seen.m)}${money(perMpSecond)}/MP·s`;
   return undefined;
 }
 

@@ -171,6 +171,8 @@ export function Composer(p: Props) {
   const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
   const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
   const showPrices = useStore((s) => !!s.settings?.prices?.chat);
+  // Prices only come with a list asked for while they're on: a toggle asks again.
+  useEffect(() => setLazyModels([]), [showPrices]);
   const models = useMemo(() => {
     if (!p.options.models.length) return lazyModels;
     // The live process lists models without prices: take them from the CLI's catalog by id.
