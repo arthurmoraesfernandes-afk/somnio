@@ -431,7 +431,7 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
   const { command, rest } = inputView(item, diffs.length > 0);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
   // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
-  const quiet = diffs.length > 0 && item.status === "done" && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n");
+  const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
   return (
     <>
       {diffs.map((d, i) => (

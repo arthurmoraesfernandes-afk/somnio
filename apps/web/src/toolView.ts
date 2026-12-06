@@ -143,6 +143,16 @@ export function shapeOf(value: unknown, depth = 0): Shape {
 const SHOWN_ELSEWHERE = new Set(["old_string", "new_string", "content", "edits", "file_path", "path", "filePath", "absolute_path"]);
 
 const PATH_KEYS = ["file_path", "path", "filePath", "absolute_path"];
+/** Built-in tool flags whose false is the default anyway. */
+const OFF_BY_DEFAULT = ["replace_all", "run_in_background"];
+
+/** Whether a title shows this file as a whole path segment ("Read src/a.ts" for /p/src/a.ts, not for /p/sa.ts). */
+function namesFile(title: string, file: string): boolean {
+  const base = file.split(/[\\/]/).pop();
+  if (!base) return false;
+  const at = title.lastIndexOf(base);
+  return at >= 0 && at + base.length === title.trimEnd().length && (at === 0 || /[\s\\/]/.test(title[at - 1]!));
+}
 
 /** A tool's input for display: a shell command, or the arguments as fields. */
 export function inputView(item: ToolItem, hasDiff: boolean): { command?: string; rest: unknown } {
@@ -152,12 +162,12 @@ export function inputView(item: ToolItem, hasDiff: boolean): { command?: string;
   if (input == null || typeof input !== "object" || Array.isArray(input)) return { rest: input };
   const i = { ...(input as Record<string, unknown>) };
   if (hasDiff) for (const k of SHOWN_ELSEWHERE) delete i[k];
-  // A path the row's title already names ("Read src/a.ts"), and flags left off, add nothing.
+  // A path the row's title already names ("Read src/a.ts"), and built-in flags left off, add nothing.
   for (const k of PATH_KEYS) {
     const v = i[k];
-    if (typeof v === "string" && v && item.title.includes(v.split(/[\\/]/).pop()!)) delete i[k];
+    if (typeof v === "string" && v && namesFile(item.title, v)) delete i[k];
   }
-  for (const [k, v] of Object.entries(i)) if (v === false) delete i[k];
+  for (const k of OFF_BY_DEFAULT) if (i[k] === false) delete i[k];
   let command: string | undefined;
   if (item.kind === "execute") {
     const c = i.command ?? i.cmd;
