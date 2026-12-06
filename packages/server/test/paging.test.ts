@@ -45,12 +45,12 @@ describe("session list paging", () => {
   it("pages top-level rows newest first and reports facets", async () => {
     const m = manager(history(7, () => "claude-desktop"));
     await m.refreshHistory();
-    const p1 = m.page({ limit: 3 });
+    const p1 = m.page({ origins: ["desktop"], limit: 3 });
     expect(p1.sessions.map((s) => s.nativeId)).toEqual(["s6", "s5", "s4"]);
     expect(p1).toMatchObject({ total: 7, origins: ["desktop"], agents: ["claude"] });
-    const p2 = m.page({ after: p1.next, limit: 3 });
+    const p2 = m.page({ origins: ["desktop"], after: p1.next, limit: 3 });
     expect(p2.sessions.map((s) => s.nativeId)).toEqual(["s3", "s2", "s1"]);
-    const p3 = m.page({ after: p2.next, limit: 3 });
+    const p3 = m.page({ origins: ["desktop"], after: p2.next, limit: 3 });
     expect(p3.sessions.map((s) => s.nativeId)).toEqual(["s0"]);
     expect(p3.next).toBeUndefined();
   });
@@ -58,8 +58,8 @@ describe("session list paging", () => {
   it("narrows the list to one folder", async () => {
     const m = manager(history(3, () => "claude-desktop"));
     await m.refreshHistory();
-    expect(m.page({ cwd: "c:\\PROJ\\" }).total).toBe(3);
-    expect(m.page({ cwd: "C:\\other" }).total).toBe(0);
+    expect(m.page({ origins: ["desktop"], cwd: "c:\\PROJ\\" }).total).toBe(3);
+    expect(m.page({ origins: ["desktop"], cwd: "C:\\other" }).total).toBe(0);
     expect(sameFolder("/home/a/p/", "/home/a/p")).toBe(true);
     expect(sameFolder("/home/a/P", "/home/a/p")).toBe(false);
     expect(sameFolder("C:/proj", "c:\\proj")).toBe(true);
@@ -68,10 +68,10 @@ describe("session list paging", () => {
   it("continues after the last row seen even when an earlier row leaves the list", async () => {
     const m = manager(history(6, () => "claude-desktop"));
     await m.refreshHistory();
-    const p1 = m.page({ limit: 3 });
+    const p1 = m.page({ origins: ["desktop"], limit: 3 });
     await m.update("h:claude:s5", { archived: true });
-    expect(m.page({ after: p1.next, limit: 3 }).sessions.map((s) => s.nativeId)).toEqual(["s2", "s1", "s0"]);
-    expect(m.page({ after: "not json", limit: 1 }).sessions.map((s) => s.nativeId)).toEqual(["s4"]);
+    expect(m.page({ origins: ["desktop"], after: p1.next, limit: 3 }).sessions.map((s) => s.nativeId)).toEqual(["s2", "s1", "s0"]);
+    expect(m.page({ origins: ["desktop"], after: "not json", limit: 1 }).sessions.map((s) => s.nativeId)).toEqual(["s4"]);
   });
 
   it("finds the last message time behind a final record larger than the tail window", async () => {
@@ -88,10 +88,13 @@ describe("session list paging", () => {
     expect(m.list().find((s) => s.nativeId === "big")!.updatedAt).toBe(Date.parse(iso(30)));
   });
 
-  it("lists only desktop-app and Somnio sessions unless asked for all", async () => {
+  it("lists only Somnio sessions unless asked for all or a source", async () => {
     const m = manager(history(6, (i) => ["sdk-cli", "cli", "claude-desktop"][i % 3]!));
     await m.refreshHistory();
-    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s5", "s2"]);
+    expect(m.page({}).sessions).toEqual([]);
+    expect(m.page({ origins: ["desktop"] }).sessions.map((s) => s.nativeId)).toEqual(["s5", "s2"]);
+    // A picked source shows without the all toggle.
+    expect(m.page({ origins: ["cli"] }).sessions.map((s) => s.nativeId)).toEqual(["s4", "s1"]);
     expect(m.page({ all: true }).total).toBe(6);
     expect(m.page({ all: true, origins: ["cli"] }).sessions.map((s) => s.nativeId)).toEqual(["s4", "s1"]);
   });
@@ -105,12 +108,12 @@ describe("session list paging", () => {
       }),
     );
     await m.refreshHistory();
-    const all = m.page({});
+    const all = m.page({ origins: ["desktop"] });
     expect(all.total).toBe(3);
     expect(all.sessions.map((s) => s.id)).toContain("h:claude:s0:agent-1");
-    const found = m.page({ query: "needle" });
+    const found = m.page({ origins: ["desktop"], query: "needle" });
     expect(found.sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
-    expect(m.page({ subagents: false }).sessions.some((s) => s.kind === "subagent")).toBe(false);
+    expect(m.page({ origins: ["desktop"], subagents: false }).sessions.some((s) => s.kind === "subagent")).toBe(false);
   });
 
   it("takes recency from the last message, not from a later touch of the file", async () => {
@@ -122,7 +125,7 @@ describe("session list paging", () => {
     await m.refreshHistory();
     const s0 = m.list().find((s) => s.nativeId === "s0")!;
     expect(s0.updatedAt).toBe(Date.parse(iso(0)));
-    expect(m.page({}).sessions[0]!.nativeId).toBe("s1");
+    expect(m.page({ origins: ["desktop"] }).sessions[0]!.nativeId).toBe("s1");
   });
 
   it("takes Codex recency from the last record too", async () => {
@@ -255,18 +258,18 @@ describe("session list paging", () => {
     expect(by.cron!.origin).toBe("desktop");
     expect(by.tailrc!.origin).toBe("cloud");
     expect(by.tailtab!.origin).toBe("desktop");
-    expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab", "tailtab"]);
+    expect(m.page({ origins: ["desktop"] }).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab", "tailtab"]);
   });
 
   it("judges a branch by the origin of the session it hangs from", () => {
     const m = manager(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-br-")));
     const row = (id: string, origin: string, parentId?: string, extra: object = {}) =>
       ({ id, agentId: "claude", nativeId: id, title: id, cwd: "/p", origin, kind: parentId || id.startsWith("lost") ? "subagent" : "top", parentId, status: "idle", createdAt: 0, updatedAt: 100 - id.length, ...extra }) as any;
-    const all = [row("top", "desktop"), row("mid", "unknown", "top"), row("leaf", "unknown", "mid"), row("cli", "cli"), row("clisub", "unknown", "cli"), row("orphan", "unknown", "gone"), row("lost", "unknown")];
+    const all = [row("top", "somnio"), row("mid", "unknown", "top"), row("leaf", "unknown", "mid"), row("cli", "cli"), row("clisub", "unknown", "cli"), row("orphan", "unknown", "gone"), row("lost", "unknown")];
     (m as any).list = () => all;
     const ids = (q: object) => m.page(q).sessions.map((s) => s.id);
     expect(ids({})).toEqual(["top", "mid", "leaf"]);
-    expect(ids({ origins: ["desktop"] })).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ origins: ["somnio"] })).toEqual(["top", "mid", "leaf"]);
     expect(ids({ query: "leaf" })).toEqual(["top", "mid", "leaf"]);
     expect(ids({ query: "clisub" })).toEqual([]);
     expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
@@ -281,7 +284,7 @@ describe("session list paging", () => {
     expect(m.page({}).sessions.map((s) => s.id)).toEqual(["kid", "kidsub"]);
     expect(m.page({ all: true }).sessions.map((s) => s.id)).toEqual(["host", "kid", "kidsub"]);
     // The deepest supported branch (32 links) keeps its root when only the leaf matches.
-    const deep = [row("root", "desktop")];
+    const deep = [row("root", "somnio")];
     for (let i = 1; i <= 32; i++) deep.push(row(`d${i}`, "unknown", i === 1 ? "root" : `d${i - 1}`, { title: i === 32 ? "needle" : `d${i}` }));
     (m as any).list = () => deep;
     (m as any).listMemo = null;
@@ -297,7 +300,9 @@ describe("session list paging", () => {
     expect(sessionMatches(base, { all: true, query: "PARSER" })).toBe(true);
     expect(sessionMatches({ ...base, origin: "cli", archived: true }, {})).toBe(false);
     expect(sessionMatches({ ...base, origin: "cli" }, {})).toBe(false);
-    expect(sessionMatches({ ...base, origin: "desktop" }, {})).toBe(true);
+    expect(sessionMatches({ ...base, origin: "desktop" }, {})).toBe(false);
+    expect(sessionMatches({ ...base, origin: "somnio" }, {})).toBe(true);
+    expect(sessionMatches({ ...base, origin: "desktop" }, { origins: ["desktop"] })).toBe(true);
   });
 });
 

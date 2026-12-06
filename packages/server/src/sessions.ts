@@ -14,6 +14,7 @@ import {
   sessionMatches,
   type AgentProfile,
   type ContextUsage,
+  type HistoryFormat,
   type CreateSessionParams,
   type Draft,
   type ImageAttachment,
@@ -28,6 +29,7 @@ import {
   type SessionQuery,
   type SessionSummary,
   type SubagentInfo,
+  type SlashCommand,
   type TranscriptItem,
   type UserResponse,
 } from "@somnio/protocol";
@@ -53,10 +55,12 @@ import { cursorHistory } from "./history/cursor.js";
 import { gooseHistory } from "./history/goose.js";
 import { kiroHistory } from "./history/kiro.js";
 import { qwenHistory } from "./history/qwen.js";
+import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibraryStore } from "./library.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
+import type { Helpers } from "./helper-models.js";
 import { promptTitle } from "./toolinfo.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -131,6 +135,10 @@ interface Session {
   notes?: { sessionId: string; text: string }[];
   /** Token of Somnio's MCP server for the current driver run. */
   mcpToken?: string;
+  /** What the library gave the current driver run (skills and commands Somnio serves itself). */
+  library?: LaunchLibrary;
+  /** The CLI's own slash commands (options.commands also lists the library's). */
+  cliCommands?: SlashCommand[];
   /** Sends being dispatched by item id, so a retried frame shares the original's outcome. */
   inflight: Map<string, Promise<void>>;
   /** Source conversation of a fork that has no native id of its own yet. */
@@ -243,6 +251,10 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** MCP servers, skills and plugins given to every agent. */
+  library?: LibraryStore;
+  /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
+  helpers?: Helpers;
 
   constructor(private readonly store: Store) {
     super();
@@ -392,13 +404,54 @@ export class SessionManager extends EventEmitter {
     const cli = path.basename(agent.command || "").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
     const format = agent.historyFormat ?? (READERS[cli] ? cli : null);
     if (!format || !READERS[format]?.summarizeAll) return [];
-    const root = path.resolve(agent.historyDir || historyRoot(format as any, buildEnv(this.store.settings().env, agent.env)));
+    return this.historyRoots(agent, format as Exclude<HistoryFormat, "none">).flatMap((root) => {
+      try {
+        // A folder holds the default database and per-channel ones (the reader's own file rule).
+        const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
+        return files.map(storeKey);
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Where a profile's history lives: its own folder when set, else the CLI's usual home (sessions
+   * run outside Somnio) and Somnio's home for it (sessions Somnio ran), when the two differ.
+   */
+  private historyRoots(agent: AgentProfile, format: Exclude<HistoryFormat, "none">): string[] {
+    if (agent.historyDir) return [path.resolve(agent.historyDir)];
+    const roots = [historyRoot(format, this.store.profile.originalEnv(agent)), historyRoot(format, this.store.profile.env(agent))].map((r) => path.resolve(r));
+    return [...new Set(roots)];
+  }
+
+  /**
+   * Somnio's home for a CLI starts without the user's conversations. Before one from the usual
+   * home is resumed there, its transcript (and the folder beside it, such as Claude's subagents)
+   * is copied to the same place in Somnio's home; the original is never written.
+   */
+  private adoptHistory(agent: AgentProfile, nativeId: string): void {
+    if (agent.historyDir) return;
+    const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none");
+    if (format === "none") return;
+    const from = path.resolve(historyRoot(format, this.store.profile.originalEnv(agent)));
+    const to = path.resolve(historyRoot(format, this.store.profile.env(agent)));
+    if (from === to) return;
+    let file: string | undefined;
+    for (const h of this.history.values()) if (h.agentId === agent.id && h.kind === "top" && h.nativeId === nativeId && h.path) file = path.resolve(h.path);
+    if (!file || !file.startsWith(from + path.sep) || !/\.jsonl?$/i.test(file)) return;
+    const rel = path.relative(from, file);
     try {
-      // A folder holds the default database and per-channel ones (the reader's own file rule).
-      const files = fs.statSync(root).isDirectory() ? fs.readdirSync(root).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(root, f)) : [root];
-      return files.map(storeKey);
-    } catch {
-      return [];
+      if (!fs.statSync(file).isFile()) return;
+      const dest = path.join(to, rel);
+      if (!fs.existsSync(dest)) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(file, dest);
+      }
+      const side = file.replace(/\.jsonl?$/i, "");
+      if (fs.statSync(side, { throwIfNoEntry: false })?.isDirectory() && !fs.existsSync(path.join(to, path.relative(from, side)))) fs.cpSync(side, path.join(to, path.relative(from, side)), { recursive: true, errorOnExist: false, force: false });
+    } catch (e) {
+      console.warn(`[somnio] couldn't bring ${file} into Somnio's home: ${errorText(e)}`);
     }
   }
 
@@ -584,8 +637,8 @@ export class SessionManager extends EventEmitter {
         if (format === "none") continue;
         const reader = READERS[format];
         if (!reader) continue;
-        const env = buildEnv(settings.env, agent.env);
-        const root = agent.historyDir || historyRoot(format, env);
+        const env = this.store.profile.originalEnv(agent);
+        for (const root of this.historyRoots(agent, format)) {
         if (seenRoots.has(root) || !fs.existsSync(root)) continue;
         seenRoots.add(root);
         try {
@@ -617,6 +670,7 @@ export class SessionManager extends EventEmitter {
           }
         } catch (e) {
           console.warn(`[somnio] history scan failed for ${agent.id}: ${errorText(e)}`);
+        }
         }
       }
       for (const k of [...this.historyCache.keys()]) if (!seenFiles.has(k)) this.historyCache.delete(k);
@@ -660,6 +714,11 @@ export class SessionManager extends EventEmitter {
   /** A session's summary, or undefined when the manager holds no such session. */
   summaryOf(id: string): SessionSummary | undefined {
     return this.sessions.get(id)?.summary;
+  }
+
+  /** Library skills Somnio serves to a session's current driver run (agents without native plugins). */
+  librarySkills(id: string): LaunchLibrary["skills"] | undefined {
+    return this.sessions.get(id)?.library?.skills;
   }
 
   private get(id: string): Session {
@@ -730,8 +789,30 @@ export class SessionManager extends EventEmitter {
       s.items.push(item);
     } else s.items[i] = item;
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
-    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) this.patch(s, { title: promptTitle(item.text) || s.summary.title });
-    else this.persist(s);
+    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
+      this.patch(s, { title: promptTitle(item.text) || s.summary.title });
+      if (item.text) this.autoName(s, item.text);
+    } else this.persist(s);
+  }
+
+  /**
+   * With helper models on, a Somnio session's first prompt gets a short generated title and a task
+   * tag, in the background. A title the user set meanwhile is kept.
+   */
+  private autoName(s: Session, prompt: string, retitle = true): void {
+    const h = this.helpers;
+    const cfg = this.store.settings().helpers;
+    if (!h || !cfg?.enabled || s.ephemeral || s.summary.origin !== "somnio" || s.summary.side || s.summary.kind !== "top" || !prompt.trim()) return;
+    const placeholder = s.summary.title;
+    const fail = (what: string) => (e: unknown) => console.warn(`[somnio] helper ${what} failed: ${errorText(e)}`);
+    if (retitle && cfg.titles !== false)
+      h.title(prompt).then((title) => {
+        if (title && this.current(s) && s.summary.title === placeholder) this.patch(s, { title }, false);
+      }, fail("title"));
+    if (cfg.topics !== false && !s.summary.topic)
+      h.topic(prompt).then((topic) => {
+        if (this.current(s) && !s.summary.topic) this.patch(s, { topic }, false);
+      }, fail("topic"));
   }
 
   private appendText(s: Session, itemId: string, kind: "assistant" | "thinking" | "tool-output", text: string, parentToolId?: string): void {
@@ -864,7 +945,9 @@ export class SessionManager extends EventEmitter {
       let profile = this.profile(s.summary.agentId);
       name = profile.name;
       const settings = this.store.settings();
-      const env = buildEnv(settings.env, profile.env, s.summary.env);
+      const env = this.store.profile.env(profile, s.summary.env);
+      this.store.profile.prepare(profile);
+      if (opts.resume) this.adoptHistory(profile, opts.resume);
       // Harness parts the CLI reads at startup (files, flags, variables).
       const launch = await harnessLaunch(profile, this.store.dataDir);
       if (!this.owns(s, gen)) return false;
@@ -878,6 +961,8 @@ export class SessionManager extends EventEmitter {
       this.mcp?.revoke(s.mcpToken);
       const issued = this.mcp?.issue(s.summary.id);
       s.mcpToken = issued?.token;
+      const library = this.library?.forLaunch(profile, env);
+      s.library = library;
       const ctx: DriverContext = Object.assign(Object.create(null), sink, {
         get sessionId() {
           return s.summary.id;
@@ -891,11 +976,15 @@ export class SessionManager extends EventEmitter {
         resumeNativeId: opts.resume,
         fork: opts.fork,
         mcp: issued?.endpoint,
+        library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         setOptions: (p: Partial<SessionOptions>) => {
           if (!mgr.owns(s, gen)) return;
           // A live catalog (e.g. every OpenRouter model) extends whatever the CLI itself lists.
           if (p.models && source) p = { ...p, models: mergeModels(p.models, cachedCatalog(source.url, source.prefix, source.headers)) };
+          // Library commands Somnio expands itself sit beside the CLI's own.
+          if (p.commands) s.cliCommands = p.commands;
+          if (p.commands && library?.commands.length) p = { ...p, commands: withLibraryCommands(p.commands, library.commands) };
           s.options = { ...s.options, ...p };
           mgr.emitEvent("session.options", { sessionId: s.summary.id, options: s.options });
           mgr.persist(s);
@@ -918,6 +1007,8 @@ export class SessionManager extends EventEmitter {
         retireRequests: () => mgr.cancelPending(s.summary.id, gen),
       }) as DriverContext;
       this.patch(s, { status: "starting", live: true, error: undefined });
+      // Library commands show at once; the CLI's own join when it lists them.
+      if (library?.commands.length) ctx.setOptions({ commands: s.cliCommands ?? [] });
       driver = this.driverFor(profile).create(ctx);
       s.driver = driver;
       if (source) {
@@ -1075,6 +1166,7 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] could not save settings: ${errorText(e)}`);
     }
     this.emitEvent("session.summary", s.summary);
+    if (params.prompt) this.autoName(s, params.prompt, !params.title);
     this.ensureStarted(s).then(
       (ok) => {
         const draft = s.draft;
@@ -1305,6 +1397,11 @@ export class SessionManager extends EventEmitter {
     const refused = driver.refuseSend?.();
     if (refused) throw new Error(refused);
     const item: TranscriptItem = { type: "user", id: itemId, text, images: images?.length ? images : undefined, at: Date.now(), ...(extra.from ? { from: extra.from } : {}) };
+    // A library slash command the CLI doesn't know itself goes out expanded; the transcript keeps what was typed.
+    if (extra.wire === undefined && !extra.peer) {
+      const expanded = libraryCommand(s.library?.commands ?? [], s.cliCommands ?? [], text);
+      if (expanded !== undefined) extra = { ...extra, wire: expanded };
+    }
     const draft = s.draft;
     // A message from another session is not the composer's draft: it leaves the draft alone.
     if (!extra.peer && (durable || draft)) {

@@ -1,12 +1,13 @@
-import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
+import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
-import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
+import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
@@ -16,7 +17,7 @@ interface Node {
   children: Node[];
 }
 
-function buildTree(list: SessionSummary[]): Node[] {
+function buildTree(list: SessionSummary[], order: ListSort): Node[] {
   const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [] }]));
   const roots: Node[] = [];
   for (const n of nodes.values()) {
@@ -27,8 +28,9 @@ function buildTree(list: SessionSummary[]): Node[] {
     if (parent) parent.children.push(n);
     else roots.push(n);
   }
+  const cmp = compareSessions(order);
   const sort = (a: Node[]) => {
-    a.sort((x, y) => Number(!!y.s.pinned) - Number(!!x.s.pinned) || y.s.updatedAt - x.s.updatedAt || (x.s.id < y.s.id ? -1 : 1));
+    a.sort((x, y) => cmp(x.s, y.s));
     a.forEach((n) => sort(n.children));
   };
   sort(roots);
@@ -111,7 +113,10 @@ export function Sidebar() {
     return rows.filter((s) => keep.has(s.id));
   }, [sessions, list.ids, q]);
 
-  const tree = useMemo(() => buildTree(visible), [visible]);
+  const listView = useListView();
+  const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
+  const groups = useMemo(() => groupRows(tree, listView.group, (id) => agents.find((a) => a.id === id)?.name ?? id), [tree, listView.group, agents]);
+  const filtersBtn = useRef<HTMLSpanElement>(null);
 
   // Alt+Up/Down steps through the rows in the order shown, nested rows that are open included.
   useEffect(() => {
@@ -143,11 +148,11 @@ export function Sidebar() {
     return () => io.disconnect();
   }, [list.next, list.ids.size]);
   // A selected chip stays until cleared, even when its last row is gone.
-  const usedOrigins = useMemo(() => ORIGINS.filter((o) => q.origins?.includes(o) || (list.origins.includes(o) && (PRIMARY_ORIGINS.includes(o) || q.all))), [list.origins, q.all, q.origins]);
+  const usedOrigins = useMemo(() => ORIGINS.filter((o) => o !== "somnio" && (q.origins?.includes(o) || list.origins.includes(o))), [list.origins, q.origins]);
   const usedAgents = useMemo(() => agents.filter((a) => q.agents?.includes(a.id) || list.agents.includes(a.id)), [agents, list.agents, q.agents]);
   const originFilter = new Set(q.origins ?? []);
   const agentFilter = new Set(q.agents ?? []);
-  const filtered = !!q.all || !!q.archived || originFilter.size > 0 || agentFilter.size > 0;
+  const filtered = !!q.all || !!q.archived || originFilter.size > 0 || agentFilter.size > 0 || listView.sort !== "recent" || listView.group !== "none";
 
   const toggle = <T,>(set: Set<T>, v: T, apply: (s: Set<T>) => void) => {
     const next = new Set(set);
@@ -160,14 +165,35 @@ export function Sidebar() {
     <aside className="sidebar">
       <div className="sb-top">
         <button className="brand" onClick={() => setView({ kind: "new" })} title="Somnio" aria-label="Somnio">
-          <Logo size={20} />
+          <Logo size={28} />
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
         {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
-        <IconButton icon={SquarePen} label="New session" onClick={() => setView({ kind: "new" })} />
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
+      <nav className="sb-nav" aria-label="Somnio">
+        <button className={`sb-nav-item ${view.kind === "new" ? "on" : ""}`} onClick={() => setView({ kind: "new" })}>
+          <Plus size={16} />
+          <span>New</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "artifacts" ? "on" : ""}`} onClick={() => setView({ kind: "artifacts" })}>
+          <Shapes size={16} />
+          <span>Artifacts</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "settings" ? "on" : ""}`} onClick={() => setView({ kind: "settings" })}>
+          <Settings size={16} />
+          <span>Settings</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "harness" ? "on" : ""}`} onClick={() => setView({ kind: "harness" })}>
+          <Layers size={16} />
+          <span>Harness</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "library" ? "on" : ""}`} onClick={() => setView({ kind: "library" })}>
+          <Blocks size={16} />
+          <span>Library</span>
+        </button>
+      </nav>
       {searching && (
         <div className="sb-search">
           <Search size={14} />
@@ -183,61 +209,122 @@ export function Sidebar() {
         </div>
       )}
       <nav className="sb-list" aria-label="Sessions">
-        {tree.map((n) => (
-          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} searching={!!q.query} />
-        ))}
+        {groups.map((g) => {
+          const folded = !!g.key && listView.folded.includes(`${listView.group}:${g.key}`) && !g.rows.some((n) => n.s.id === selectedId || containsSelected(n, selectedId));
+          return (
+            <div key={g.key} className="sb-group">
+              {g.key && (
+                <button type="button" className={`sb-group-head ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
+                  <ChevronRight size={12} />
+                  <span className="sb-group-name">{listView.group === "folder" ? baseName(g.key) || g.key : g.key}</span>
+                  <span className="sb-group-count">{g.rows.length}</span>
+                </button>
+              )}
+              {!folded && g.rows.map((n) => <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} searching={!!q.query} />)}
+            </div>
+          );
+        })}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
-      {filtersOpen && (
-        <div className="sb-filters">
-          <button className={`chip-icon ${q.all ? "on" : ""}`} title="All sessions" aria-label="All sessions" onClick={() => act(rpc.call("settings.save", { showAll: !q.all }))}>
-            <Bot size={14} />
-          </button>
-          <button className={`chip-icon ${q.archived ? "on" : ""}`} title="Archived" aria-label="Archived" onClick={() => setListQuery({ archived: !q.archived || undefined })}>
-            <Archive size={14} />
-          </button>
+      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} width={240}>
+        <div className="menu sb-menu">
+          <div className="menu-head">Show</div>
+          <MenuItem on={!q.all && originFilter.size === 0} onClick={() => (setListQuery({ origins: undefined }), q.all && act(rpc.call("settings.save", { showAll: false })))}>
+            Somnio
+          </MenuItem>
+          <MenuItem on={!!q.all && originFilter.size === 0} onClick={() => (setListQuery({ origins: undefined }), !q.all && act(rpc.call("settings.save", { showAll: true })))}>
+            All sources
+          </MenuItem>
+          {usedOrigins.length > 0 && (
+            <>
+              <div className="menu-sep" />
+              {usedOrigins.map((o) => (
+                <MenuItem key={o} on={originFilter.has(o)} icon={<OriginIcon origin={o} size={13} />} onClick={() => toggle(originFilter, o, (n) => setListQuery({ origins: n.size ? [...n] : undefined }))}>
+                  {ORIGIN_NAMES[o]}
+                </MenuItem>
+              ))}
+            </>
+          )}
+          {(usedAgents.length > 1 || agentFilter.size > 0) && (
+            <>
+              <div className="menu-head">Agent</div>
+              {usedAgents.map((a) => (
+                <MenuItem key={a.id} on={agentFilter.has(a.id)} icon={<AgentMark agent={a} size={14} />} onClick={() => toggle(agentFilter, a.id, (n) => setListQuery({ agents: n.size ? [...n] : undefined }))}>
+                  {a.name}
+                </MenuItem>
+              ))}
+              {[...agentFilter].filter((id) => !agents.some((a) => a.id === id)).map((id) => (
+                <MenuItem key={id} on icon={<AgentMark id={id} size={14} />} onClick={() => toggle(agentFilter, id, (n) => setListQuery({ agents: n.size ? [...n] : undefined }))}>
+                  {id}
+                </MenuItem>
+              ))}
+            </>
+          )}
+          <div className="menu-sep" />
+          <MenuItem on={!!q.archived} icon={<Archive size={14} />} onClick={() => setListQuery({ archived: !q.archived || undefined })}>
+            Archived
+          </MenuItem>
+          <div className="menu-head">Sort</div>
+          {SORTS.map(([id, label]) => (
+            <MenuItem key={id} on={listView.sort === id} onClick={() => setListView({ sort: id })}>
+              {label}
+            </MenuItem>
+          ))}
+          <div className="menu-head">Group</div>
+          {GROUPS.map(([id, label]) => (
+            <MenuItem key={id} on={listView.group === id} onClick={() => setListView({ group: id })}>
+              {label}
+            </MenuItem>
+          ))}
+          <div className="menu-sep" />
           <button
-            className={`chip-icon ${refreshing ? "spin" : ""}`}
-            title="Rescan history"
-            aria-label="Rescan history"
+            type="button"
+            className="menu-item"
             onClick={async () => {
               setRefreshing(true);
               await act(rpc.call("sessions.refreshHistory"));
               setRefreshing(false);
             }}
           >
-            <RefreshCw size={14} />
+            <span className="menu-check">
+              <RefreshCw size={13} className={refreshing ? "spin" : ""} />
+            </span>
+            <span>Rescan history</span>
           </button>
-          {(usedOrigins.length > 1 || originFilter.size > 0) && <span className="sep" />}
-          {(usedOrigins.length > 1 || originFilter.size > 0) &&
-            usedOrigins.map((o) => (
-              <button key={o} className={`chip-icon ${originFilter.has(o) ? "on" : ""}`} onClick={() => toggle(originFilter, o, (n) => setListQuery({ origins: [...n] }))}>
-                <OriginIcon origin={o} size={13} />
-              </button>
-            ))}
-          {(usedAgents.length > 1 || agentFilter.size > 0) && <span className="sep" />}
-          {(usedAgents.length > 1 || agentFilter.size > 0) &&
-            usedAgents.map((a) => (
-              <button key={a.id} className={`chip-icon ${agentFilter.has(a.id) ? "on" : ""}`} onClick={() => toggle(agentFilter, a.id, (n) => setListQuery({ agents: [...n] }))}>
-                <AgentMark agent={a} size={14} />
-              </button>
-            ))}
-          {[...agentFilter].filter((id) => !agents.some((a) => a.id === id)).map((id) => (
-            <button key={id} className="chip-icon on" onClick={() => toggle(agentFilter, id, (n) => setListQuery({ agents: [...n] }))}>
-              <AgentMark id={id} size={14} />
-            </button>
-          ))}
         </div>
-      )}
+      </Popover>
       <div className="sb-bottom">
-        <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
-        <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
         <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
-        <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
+        <span ref={filtersBtn} className="anchor">
+          <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
+        </span>
       </div>
     </aside>
+  );
+}
+
+const SORTS: [ListSort, string][] = [
+  ["recent", "Last activity"],
+  ["created", "Created"],
+  ["name", "Name"],
+];
+const GROUPS: [ListGroup, string][] = [
+  ["none", "None"],
+  ["status", "Status"],
+  ["folder", "Folder"],
+  ["agent", "Agent"],
+  ["source", "Source"],
+];
+
+function MenuItem({ on, icon, onClick, children }: { on?: boolean; icon?: ReactNode; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" role="menuitemcheckbox" aria-checked={!!on} className={`menu-item ${on ? "on" : ""}`} onClick={onClick}>
+      <span className="menu-check">{on && <Check size={13} />}</span>
+      {icon && <span className="menu-icon">{icon}</span>}
+      <span>{children}</span>
+    </button>
   );
 }
 

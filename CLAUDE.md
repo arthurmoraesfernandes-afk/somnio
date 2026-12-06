@@ -23,5 +23,6 @@ One desktop app for every coding agent CLI (Claude, Codex, Gemini, OpenCode, Gro
 - Anything the CLI lets a user do (models, modes, effort, env vars, answering prompts, slash commands) must be doable in the app. Pickers accept free text.
 - UI is minimalist and icon-only: no explanatory or labelling lines of text in the app.
 - Keep session origins distinct: desktop, CLI, IDE, SDK, cloud, Somnio; and top-level vs subagent sessions (subagents nest under their parent).
+- Somnio's profile: each CLI runs from its own home under `<dataDir>/homes/<vendor>` (`packages/server/src/profile.ts`, via the CLI's home variable). Usual homes are only read: first-run settings copy, "Import your settings", and history, which scans both homes.
 - History scans must stay bounded and cached: real machines have tens of thousands of session files.
 - Tests use the fake agents in `packages/server/test/fixtures`, never real CLIs or network.

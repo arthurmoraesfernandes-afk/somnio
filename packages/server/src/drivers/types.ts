@@ -1,4 +1,5 @@
 import type {
+  AgentDefaults,
   AgentProfile,
   ChoiceOption,
   ContextUsage,
@@ -11,6 +12,7 @@ import type {
   UserResponse,
 } from "@somnio/protocol";
 
+import type { LaunchLibrary } from "../library.js";
 import type { McpEndpoint } from "../mcp.js";
 
 /** Where a driver writes transcript output for one session (top-level or child). */
@@ -45,6 +47,8 @@ export interface DriverContext extends Sink {
   readonly fork?: boolean;
   /** Somnio's own MCP server (nested sessions, messaging), to add to the CLI's MCP servers. */
   readonly mcp?: McpEndpoint;
+  /** Somnio's library for this launch: MCP servers to add, and plugin folders for CLIs that load plugins. */
+  readonly library?: LaunchLibrary;
   /** True when the session already shows its conversation, so a vendor replay of it would duplicate it. */
   readonly hasTranscript?: boolean;
   setOptions(patch: Partial<SessionOptions>): void;
@@ -88,6 +92,8 @@ export interface Driver {
    * session the CLI had to create to answer, so it can be kept out of the history list.
    */
   listModels?(profile: AgentProfile, env: Record<string, string>, cwd: string, onSession?: (nativeId: string) => void): Promise<ChoiceOption[]>;
+  /** What a new session runs with when Somnio passes no model, mode or effort. models: listModels' answer. */
+  defaults?(profile: AgentProfile, env: Record<string, string>, cwd: string, models: ChoiceOption[]): Promise<AgentDefaults>;
 }
 
 /** Async queue usable as an AsyncIterable input stream. */

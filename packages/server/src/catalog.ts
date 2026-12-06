@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { AgentProfile, ChoiceOption } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption } from "@somnio/protocol";
 
 const TTL = 10 * 60_000;
 const TIMEOUT = 15_000;
@@ -137,6 +137,18 @@ export function cachedModels(key: string, load: () => Promise<ChoiceOption[]>, n
   return p;
 }
 
+const defaultsCache = new Map<string, { at: number; value: Promise<AgentDefaults> }>();
+
+/** A driver's defaults, kept for 30 seconds: they follow config files the user may edit at any time. */
+export function cachedDefaults(key: string, load: () => Promise<AgentDefaults>, now = Date.now): Promise<AgentDefaults> {
+  const hit = defaultsCache.get(key);
+  if (hit && now() - hit.at < 30_000) return hit.value;
+  const value = Promise.resolve().then(load).catch(() => ({}) as AgentDefaults);
+  defaultsCache.set(key, { at: now(), value });
+  return value;
+}
+
 export function clearModelCache(): void {
+  defaultsCache.clear();
   modelCache.clear();
 }

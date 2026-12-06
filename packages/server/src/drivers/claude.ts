@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
+import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
 import { resolveCommand } from "../proc.js";
+import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
 
@@ -348,7 +349,13 @@ class ClaudeSession implements DriverSession {
     }
     if (executable) options.pathToClaudeCodeExecutable = executable;
     // Somnio's session tools (nested sessions, messaging), next to the user's own MCP servers.
-    if (ctx.mcp) options.mcpServers = { [ctx.mcp.name]: { type: "http", url: ctx.mcp.url, headers: ctx.mcp.headers } };
+    const servers: Record<string, unknown> = {};
+    // Library servers first, so Somnio's own server always keeps its name.
+    for (const m of ctx.library?.servers ?? []) servers[m.name] = m.transport === "stdio" ? { type: "stdio", command: m.command, args: m.args, env: m.env } : { type: m.transport, url: m.url, headers: m.headers };
+    if (ctx.mcp) servers[ctx.mcp.name] = { type: "http", url: ctx.mcp.url, headers: ctx.mcp.headers };
+    if (Object.keys(servers).length) options.mcpServers = servers;
+    // Library plugins (and its standalone skills as one plugin), loaded natively.
+    if (ctx.library?.plugins.length) options.plugins = ctx.library.plugins.map((p) => ({ type: "local", path: p }));
     if (ctx.model) options.model = ctx.model;
     if (ctx.mode) options.permissionMode = ctx.mode;
     if (ctx.mode === "bypassPermissions") options.allowDangerouslySkipPermissions = true;
@@ -368,10 +375,11 @@ class ClaudeSession implements DriverSession {
       const efforts = new Set<string>();
       for (const m of models as any[]) for (const e of m.supportedEffortLevels ?? []) efforts.add(e);
       this.ctx.setOptions({
-        models: (models as any[]).map((m) => ({ id: m.value, label: m.displayName || m.value, description: m.description })),
+        models: (models as any[]).map(modelRow),
         commands: (commands as any[]).map((c) => ({ name: c.name, description: c.description, argumentHint: c.argumentHint })),
         modes: CLAUDE_MODES,
         efforts: efforts.size ? [...efforts].map((e) => ({ id: e, label: e })) : CLAUDE_EFFORTS,
+        ...(this.ctx.effort ? {} : { current: { effort: resolveDefaults(this.ctx.env, this.ctx.cwd, (models as any[]).map(modelRow), this.ctx.profile.args, this.ctx.model).effort } }),
       });
     } catch (e) {
       this.ctx.log(`could not read Claude options: ${errorText(e)}`);
@@ -547,6 +555,22 @@ const CLAUDE_ALIASES: ChoiceOption[] = [
   { id: "haiku", label: "Haiku" },
 ];
 
+/** A supportedModels() row as a picker option, keeping the concrete model an alias resolves to. */
+function modelRow(m: any): ChoiceOption {
+  const id = String(m.value);
+  const resolved = typeof m.resolvedModel === "string" && m.resolvedModel && m.resolvedModel !== id ? m.resolvedModel : undefined;
+  return { id, label: String(m.displayName || m.value), ...(m.description ? { description: String(m.description) } : {}), ...(resolved ? { resolved } : {}) };
+}
+
+/** Claude's effective defaults; flags in the agent profile's args (and a picked model) win over settings files. */
+function resolveDefaults(env: Record<string, string>, cwd: string, models: ChoiceOption[], args: string[] | undefined, model?: string): AgentDefaults {
+  const flags = argsToFlagMap(args ?? []);
+  const flag = (k: string) => (typeof flags[k] === "string" && flags[k] ? String(flags[k]) : undefined);
+  const d = claudeDefaults(claudeSettingsLayers(env, cwd), env, models, model || flag("model"));
+  const envEffort = env.CLAUDE_CODE_EFFORT_LEVEL?.trim();
+  return { ...d, mode: flag("permission-mode") || d.mode, effort: (!envEffort && flag("effort")) || d.effort };
+}
+
 export const claudeDriver: Driver = {
   create: (ctx) => new ClaudeSession(ctx),
   /** Ask the installed CLI for its models without sending anything: start it, read the list, stop it. */
@@ -561,7 +585,7 @@ export const claudeDriver: Driver = {
     try {
       const q: any = sdk.query({ prompt: input, options: options as any });
       const models: any[] = await Promise.race([q.supportedModels(), new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("timeout")), 20_000)))]);
-      const list = (models ?? []).filter((m) => m?.value).map((m) => ({ id: String(m.value), label: String(m.displayName || m.value), ...(m.description ? { description: String(m.description) } : {}) }));
+      const list = (models ?? []).filter((m) => m?.value).map(modelRow);
       return list.length ? list : CLAUDE_ALIASES;
     } catch {
       return CLAUDE_ALIASES;
@@ -570,5 +594,8 @@ export const claudeDriver: Driver = {
       input.end();
       abort.abort();
     }
+  },
+  async defaults(profile, env, cwd, models) {
+    return resolveDefaults(env, cwd, models, profile.args);
   },
 };
