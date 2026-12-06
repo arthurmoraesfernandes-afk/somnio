@@ -1,7 +1,7 @@
 import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { rpc } from "../rpc";
@@ -9,6 +9,7 @@ import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
 import { Composer, type ComposerValues } from "./Composer";
+import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
@@ -153,6 +154,7 @@ export function NewSession({ under }: { under?: string } = {}) {
     return rows;
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
+  const homeInfo = useHomeInfo();
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
 
   return (
@@ -162,10 +164,25 @@ export function NewSession({ under }: { under?: string } = {}) {
           <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
         </div>
       )}
-      <div className="new-center">
-        <div className="hero">
-          <Logo size={44} />
+      <div className="new-stage">
+        <div className="new-hero">
+          <Logo size={56} />
+          <Greeting name={homeInfo?.name} />
+          {!host && (
+            <RecentFolders
+              recent={settings?.recentCwds ?? []}
+              current={cwd}
+              home={home}
+              onPick={(p) => {
+                setCwd(p);
+                document.querySelector<HTMLTextAreaElement>(".new-dock .composer textarea")?.focus();
+              }}
+            />
+          )}
         </div>
+        {homeInfo && homeInfo.news.length > 0 && <Headlines items={homeInfo.news} />}
+      </div>
+      <div className="composer-dock new-dock">
         {agent && (
           <Composer
             draftKey={under ? `new:${under}` : "new"}
@@ -249,7 +266,8 @@ export function NewSession({ under }: { under?: string } = {}) {
           onPick={(p) => {
             setCwd(p);
             setFolderOpen(false);
-            if (settings && settings.recentCwds[0] !== p) void rpc.call("settings.save", { recentCwds: [p, ...settings.recentCwds.filter((c) => c !== p)].slice(0, 12) }).catch(() => undefined);
+            const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
+            if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
           }}
         />
       </Popover>

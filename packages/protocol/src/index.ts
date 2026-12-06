@@ -645,6 +645,8 @@ export interface AppSettings {
   env: Record<string, string>;
   defaultCwd: string;
   defaultAgentId: string;
+  /** The session list's filters (sources, agents, time range, folder), kept across restarts. */
+  listFilters?: Pick<SessionQuery, "origins" | "agents" | "updatedWithin" | "cwd">;
   /** The model, permission and effort last used for a new session of each agent, picked again next time. */
   lastPicks?: Record<string, { model?: string; mode?: string; effort?: string }>;
   theme: "system" | "light" | "dark";
@@ -693,6 +695,43 @@ export interface AppSettings {
   swarm?: SwarmSettings;
   /** A council of the strongest models that judges plans, adjudicates review deadlocks and reviews releases. Off by default. */
   council?: CouncilSettings;
+  /** The New page: greeting name and news headlines. */
+  home?: HomeSettings;
+}
+
+// ---------------------------------------------------------------------------
+// Home (the New page)
+// ---------------------------------------------------------------------------
+
+/** News topics the New page can show, from Google News' keyless RSS feeds. */
+export type NewsTopic = "top" | "world" | "nation" | "business" | "technology" | "science" | "health" | "sports" | "entertainment";
+export const NEWS_TOPICS: readonly NewsTopic[] = ["top", "world", "nation", "business", "technology", "science", "health", "sports", "entertainment"];
+export const DEFAULT_NEWS_TOPICS: readonly NewsTopic[] = ["top", "technology"];
+
+export interface HomeSettings {
+  /** Name the greeting uses; empty falls back to the Claude account's name, if any. */
+  name?: string;
+  /** Topics shown; [] shows no news. Default DEFAULT_NEWS_TOPICS. */
+  news?: NewsTopic[];
+  /** Google News edition as "COUNTRY:lang" (e.g. "US:en", "BR:pt-419"); default "US:en". */
+  edition?: string;
+}
+
+export interface NewsItem {
+  title: string;
+  source?: string;
+  url: string;
+  topic: NewsTopic;
+  /** ms since epoch. */
+  at?: number;
+}
+
+export interface HomeInfo {
+  /** Greeting name: the setting, else the Claude account's first name. */
+  name?: string;
+  news: NewsItem[];
+  /** When the news was fetched (ms), 0 when none yet. */
+  fetchedAt: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1328,6 +1367,8 @@ export interface RpcMethods {
   "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
   "helpers.status": { params: void; result: HelperStatus };
+  /** The New page's greeting name and headlines (fetched at most about twice a day). */
+  "home.get": { params: void; result: HomeInfo };
   "memory.status": { params: void; result: MemoryStatus };
   /** Search memories; empty query lists the newest. cwd narrows to a folder (and its parents and children). */
   "memory.search": { params: { query?: string; cwd?: string; limit?: number; includeRetired?: boolean }; result: MemoryHit[] };
