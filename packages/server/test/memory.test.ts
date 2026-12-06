@@ -55,6 +55,8 @@ describe("passive memory: pieces", () => {
     expect(out).not.toMatch(/abcdefghijklmnop|supersecret/);
     expect(out).toContain("Bearer [REDACTED]");
     expect(out).toContain("api_key=[REDACTED]");
+    const more = redact("DATABASE_URL=postgres://admin:hunter2pass@db/x DB_PASSWORD=letmein99 my value LONGSECRETVALUE1", ["LONGSECRETVALUE1"]);
+    expect(more).not.toMatch(/hunter2|letmein|LONGSECRET/);
   });
 
   it("excerpts a turn: prompt, reply, tools and changed files; skips subagent internals", () => {
@@ -131,6 +133,38 @@ describe("passive memory: engine", () => {
     expect(mem.status().pending).toBe(0);
   });
 
+  it("starts a session it never saw at its current turn, and drops buffers of folders excluded meanwhile", async () => {
+    const { fetcher, calls } = fakeOpenRouter(() => ({ memories: [] }));
+    const { mem, s, now } = engine({ enabled: true }, fetcher);
+    mems.push(mem);
+    mem.turnEnded(summary(), [...turn(1, "OLD-BEFORE-OPT-IN"), ...turn(2, "fresh")]);
+    s.exclude = ["/work/app"];
+    now.t += 3 * 60_000;
+    mem.refresh();
+    await waitFor(() => mem.status().pending === 0);
+    expect(calls.length).toBe(0);
+    s.exclude = [];
+    mem.turnEnded(summary({ id: "s9" }), [...turn(1, "OLD-BEFORE-OPT-IN"), ...turn(2, "fresh")]);
+    now.t += 3 * 60_000;
+    mem.refresh();
+    await waitFor(() => calls.length === 1);
+    expect(calls[0]!.prompt).toContain("fresh");
+    expect(calls[0]!.prompt).not.toContain("OLD-BEFORE-OPT-IN");
+  });
+
+  it("falls back when a model answers JSON of the wrong shape", async () => {
+    const { fetcher, calls } = fakeOpenRouter(() => ({ memories: [{}] }));
+    const { mem, now } = engine({ enabled: true }, fetcher);
+    mems.push(mem);
+    mem.turnEnded(summary(), turn(1));
+    now.t += 3 * 60_000;
+    mem.refresh();
+    await waitFor(() => mem.status().lastError);
+    expect(calls.length).toBe(1);
+    // The turn is kept for a retry, not dropped.
+    expect(mem.status().pending).toBe(1);
+  });
+
   it("skips subagents, side chats, excluded folders and turns without a reply", () => {
     const { fetcher } = fakeOpenRouter(() => ({ memories: [] }));
     const { mem } = engine({ enabled: true, exclude: ["/work/secret"] }, fetcher);
@@ -178,7 +212,7 @@ describe("passive memory: engine", () => {
         { op: "update", target: "f_unknown", title: "x", claim: "y", sources: ["o1"] },
       ],
     }, "test");
-    expect(res).toEqual({ added: 1, updated: 1, retired: 1 });
+    expect(res).toEqual({ added: 1, updated: 1, retired: 1, marked: 3 });
     expect(mem.store.get("f_old")!.status).toBe("superseded");
     const next = mem.store.get(mem.store.get("f_old")!.supersededBy!)!;
     expect(next.title).toBe("Tests use vitest");
@@ -187,6 +221,23 @@ describe("passive memory: engine", () => {
     expect(mem.store.get("f_gone")!.status).toBe("retracted");
     expect([...mem.store.records.values()].filter((r) => r.title === "Invented")).toEqual([]);
     expect(["o1", "o2", "o3"].every((id) => mem.store.get(id)!.consolidatedAt)).toBe(true);
+  });
+
+  it("doesn't bring back a memory forgotten during consolidation, and leaves uncited ones for later", () => {
+    const { fetcher } = fakeOpenRouter(() => ({}));
+    const { mem, now } = engine({ enabled: true }, fetcher);
+    mems.push(mem);
+    const base = { project: "/work/app", kind: "fact" as const, confidence: 0.9, status: "active" as const, createdAt: now.t, updatedAt: now.t, level: "observation" as const };
+    const a: MemoryRecord = { ...base, id: "a", title: "A", claim: "a" };
+    const b: MemoryRecord = { ...base, id: "b", title: "B", claim: "b" };
+    const c: MemoryRecord = { ...base, id: "c", title: "C", claim: "c" };
+    mem.store.put(a, b, c);
+    mem.forget("a");
+    const r = mem.apply("/work/app", [a, b, c], [], { ops: [{ op: "add", title: "From A", claim: "a", sources: ["a", "c"] }, { op: "add", title: "From B", claim: "b", sources: ["b"] }] }, "test");
+    expect(r.added).toBe(1);
+    expect(mem.store.get("a")!.status).toBe("retracted");
+    expect(mem.store.get("b")!.consolidatedAt).toBeTruthy();
+    expect(mem.store.get("c")!.consolidatedAt).toBeUndefined();
   });
 
   it("runs consolidation through the model once enough observations wait", async () => {
