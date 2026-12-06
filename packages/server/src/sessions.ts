@@ -43,6 +43,10 @@ import { geminiHistory } from "./history/gemini.js";
 import { opencodeHistory } from "./history/opencode.js";
 import { grokHistory } from "./history/grok.js";
 import { kimiHistory } from "./history/kimi.js";
+import { copilotHistory } from "./history/copilot.js";
+import { cursorHistory } from "./history/cursor.js";
+import { gooseHistory } from "./history/goose.js";
+import { kiroHistory } from "./history/kiro.js";
 import { qwenHistory } from "./history/qwen.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
@@ -65,7 +69,7 @@ function storeKey(file: string): string {
 }
 
 export const DRIVERS: Record<string, Driver> = { claude: claudeDriver, codex: codexDriver, acp: acpDriver };
-const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory, grok: grokHistory };
+const READERS: Record<string, HistoryReader> = { claude: claudeHistory, codex: codexHistory, gemini: geminiHistory, opencode: opencodeHistory, qwen: qwenHistory, kimi: kimiHistory, grok: grokHistory, copilot: copilotHistory, cursor: cursorHistory, kiro: kiroHistory, goose: gooseHistory };
 
 interface Pending {
   /** Session showing the card (a subagent's own session, or the owner). */
