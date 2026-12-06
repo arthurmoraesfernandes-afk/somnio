@@ -556,7 +556,7 @@ export function Composer(p: Props) {
 /** Values of variables named like credentials stay masked until their field is focused. */
 const SECRET_KEY = /KEY|TOKEN|SECRET|PASSW|AUTH|CREDENTIAL/i;
 /** …and so do URLs that carry a user and password. */
-const SECRET_URL = /:\/\/[^/\s:@]+:[^/\s@]+@/;
+const SECRET_URL = /:\/\/[^/\s:@]*:[^/\s@]+@/;
 
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
 export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
