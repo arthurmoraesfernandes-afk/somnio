@@ -630,6 +630,9 @@ export const VENDORS: Record<string, Vendor> = {
       plugins: files([{ rel: "plugins", each: true }]),
     },
     login: ["login"],
+    // No grok command reports sign-in (unknown words become a prompt); `grok login` writes auth.json.
+    // Without it Grok may still run on a provider from config.toml, so that stays unknown.
+    signedIn: (s) => (exists(path.join(s.dir, "auth.json")) || anyEnv(s, ["XAI_API_KEY"]) ? true : undefined),
   },
   kimi: {
     vars: (h) => ({ KIMI_CODE_HOME: h }),

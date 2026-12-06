@@ -82,6 +82,18 @@ describe("Somnio profile", () => {
     expect(found[0]?.installed).toBeUndefined();
   });
 
+  it("reads Grok's sign-in from auth.json in its home", async () => {
+    const store = tempStore();
+    const bin = path.join(tmp(), process.platform === "win32" ? "grok.cmd" : "grok");
+    write(bin, "");
+    fs.chmodSync(bin, 0o755);
+    store.saveAgent({ ...store.agent("grok")!, command: bin });
+    const grok = store.agent("grok")!;
+    expect((await store.profile.homes([grok]))[0]?.signedIn).toBeUndefined();
+    write(path.join(store.profile.env(grok).GROK_HOME!, "auth.json"), "{}");
+    expect((await store.profile.homes([grok]))[0]).toMatchObject({ vendor: "grok", signedIn: true });
+  });
+
   it("copies settings on first run, never plugins, skills, MCP servers, memory or sign-ins", () => {
     const usual = claudeHome();
     setEnv("CLAUDE_CONFIG_DIR", usual);
