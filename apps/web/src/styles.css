@@ -6366,3 +6366,183 @@ html.pop-open * {
 .lib-readme img {
   max-width: 100%;
 }
+
+/* Text-based settings: sections, hover hints, dropdowns, text buttons */
+.set-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.set-section:last-child {
+  border-bottom: 0;
+}
+.set-section-title {
+  margin: 6px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.field-label.has-hint {
+  position: relative;
+  cursor: help;
+  text-decoration: underline dotted var(--line-2);
+  text-underline-offset: 3px;
+}
+.field-label.has-hint:hover::after {
+  content: attr(data-hint);
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-decoration: none;
+  white-space: normal;
+  pointer-events: none;
+}
+select.choice {
+  height: 32px;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  padding: 0 8px;
+  outline: 0;
+}
+select.choice:focus {
+  border-color: var(--accent);
+}
+.text-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.text-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.text-btn.on {
+  color: var(--accent);
+}
+.text-btn.danger:hover {
+  color: var(--err);
+}
+.cn-seat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.cn-seat .choice {
+  width: 100%;
+}
+.cn-seat .choice.model {
+  grid-column: span 2;
+}
+.cn-seats {
+  gap: 8px;
+}
+.cn-seats-foot {
+  gap: 4px;
+}
+.cn-tag {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--muted);
+}
+.cn-use-title > span:first-child {
+  font-size: 13.5px;
+}
+.sw-seat-row .choice {
+  flex: 1;
+  min-width: 0;
+}
+.sw-seat-row .choice:first-child {
+  flex: 0 1 170px;
+}
+.sw-label {
+  flex-direction: column;
+  align-items: stretch;
+}
+.sw-label-name {
+  font-size: 12px;
+}
+.sw-recipe-row {
+  flex-wrap: wrap;
+}
+.seat-picker {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.seat-picker .choice {
+  flex: 1 1 180px;
+}
+.field-body > .cmdline {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+.field-body > .cmdline .choice {
+  flex: 1;
+}
+.home-state {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.home-state.ok {
+  color: var(--ok, #2f9e6a);
+}
+.home-state.bad {
+  color: var(--err);
+}
+.import-vendor-name {
+  min-width: 140px;
+  text-align: left;
+  font-size: 13px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.import-vendor-name:hover {
+  background: var(--hover);
+}
+.import-row {
+  flex-wrap: wrap;
+}
+.import-chip:disabled {
+  opacity: 0.6;
+}
+.import-kind,
+.import-act {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* Harness and system prompt editors: keep their header buttons clear of the window controls. */
+:root[data-platform="win32"] .harness-head,
+:root[data-platform="linux"] .harness-head {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
+}

@@ -60,6 +60,7 @@ import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
+import { agentLogo } from "../vendors";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { startLogin } from "../profile";
@@ -68,7 +69,10 @@ import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
 import { ProfilePanel } from "./ProfileSettings";
 import { ReviewSettingsPanel } from "./Review";
-import { AgentMark, IconButton, Logo } from "./ui";
+import { AgentMark, IconButton, Logo, whileDialog } from "./ui";
+import { AgentSelect, Choice, Field, NumberChoice, Section, TextButton } from "./SettingsKit";
+
+export { Field };
 
 export function parseArgs(s: string): string[] {
   const out: string[] = [];
@@ -80,15 +84,6 @@ export function parseArgs(s: string): string[] {
 
 export function joinArgs(a: string[]): string {
   return a.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-}
-
-export function Field({ label, children }: { icon?: LucideIcon; label: string; children: ReactNode }) {
-  return (
-    <label className="field" title={label}>
-      <span className="field-label">{label}</span>
-      <div className="field-body">{children}</div>
-    </label>
-  );
 }
 
 /** Free text with the values the CLI is known to take offered as suggestions. */
@@ -179,31 +174,6 @@ const MONO_FONTS: ChoiceOption[] = ["Cascadia Code", "JetBrains Mono", "Fira Cod
 const TEXT_SIZES = [13, 14, 15, 16, 18];
 
 /** A font family, free text with common fonts offered; saved on Enter or leaving the field, Escape puts it back. */
-function FontInput({ value, options, onCommit, mono }: { value: string; options: ChoiceOption[]; onCommit: (v: string) => void; mono?: boolean }) {
-  const id = useId();
-  const commit = (v: string) => v.trim() !== value && onCommit(v.trim());
-  return (
-    <>
-      <input
-        defaultValue={value}
-        list={id}
-        spellCheck={false}
-        placeholder="—"
-        style={{ fontFamily: value || (mono ? "var(--mono)" : undefined) }}
-        onBlur={(e) => commit(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit(e.currentTarget.value);
-          if (e.key === "Escape") e.currentTarget.value = value;
-        }}
-      />
-      <datalist id={id}>
-        {options.map((o) => (
-          <option key={o.id} value={o.id} />
-        ))}
-      </datalist>
-    </>
-  );
-}
 const WIDTHS: [number, string][] = [
   [680, "Narrow"],
   [780, "Normal"],
@@ -211,146 +181,135 @@ const WIDTHS: [number, string][] = [
   [0, "Full"],
 ];
 
+const THEMES: ChoiceOption[] = [
+  { id: "system", label: "Same as the system" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+const SHORTCUTS: ChoiceOption[] = ["CommandOrControl+Shift+Space", "CommandOrControl+Alt+Space", "Alt+Space", "CommandOrControl+Shift+K", "CommandOrControl+Shift+J"].map((id) => ({ id, label: id.replace("CommandOrControl", navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl") }));
+const DICTATION: ChoiceOption[] = [
+  { id: "auto", label: "Automatic (first one with a key)" },
+  { id: "openai", label: "OpenAI" },
+  { id: "groq", label: "Groq" },
+  { id: "gemini", label: "Gemini" },
+  { id: "openrouter", label: "OpenRouter" },
+  { id: "whisper", label: "Local Whisper" },
+];
+
 function General({ settings }: { settings: AppSettings }) {
-  const agents = useStore((s) => s.agents);
   const save = (p: Partial<AppSettings>) => act(rpc.call("settings.save", p));
-  const themes: [AppSettings["theme"], LucideIcon][] = [
-    ["light", Sun],
-    ["dark", MoonStar],
-    ["system", Laptop],
-  ];
+  const folders = [...new Set([settings.defaultCwd, ...settings.recentCwds].filter(Boolean))];
   return (
     <div className="panel">
-      <div className="panel-hero">
-        <Logo size={30} />
-      </div>
-      <Field icon={Sun} label="Theme">
-        <div className="seg text">
-          {themes.map(([t]) => (
-            <button key={t} className={settings.theme === t ? "on" : ""} onClick={() => save({ theme: t })} title={t} aria-label={t}>
-              {t[0]!.toUpperCase() + t.slice(1)}
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field icon={ScrollText} label="Transcript view">
-        <div className="seg text">
-          {TRANSCRIPT_VIEWS.map(([v, label]) => (
-            <button key={v} className={(settings.transcriptView ?? "normal") === v ? "on" : ""} onClick={() => save({ transcriptView: v })}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field icon={CaseSensitive} label="Font">
-        <FontInput key={settings.fontUi ?? ""} value={settings.fontUi ?? ""} options={UI_FONTS} onCommit={(v) => save({ fontUi: v })} />
-      </Field>
-      <Field icon={Code} label="Code font">
-        <FontInput key={settings.fontMono ?? ""} value={settings.fontMono ?? ""} options={MONO_FONTS} onCommit={(v) => save({ fontMono: v })} mono />
-      </Field>
-      <Field icon={ALargeSmall} label="Text size">
-        <div className="seg text">
-          {TEXT_SIZES.map((n) => (
-            <button key={n} className={(settings.textSize ?? 14) === n ? "on" : ""} onClick={() => save({ textSize: n })}>
-              {n}
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field icon={MoveHorizontal} label="Transcript width">
-        <div className="seg text">
-          {WIDTHS.map(([w, label]) => (
-            <button key={w} className={(settings.transcriptWidth ?? 780) === w ? "on" : ""} onClick={() => save({ transcriptWidth: w })}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field icon={FolderOpen} label="Default folder">
-        <input defaultValue={settings.defaultCwd} onBlur={(e) => e.target.value !== settings.defaultCwd && save({ defaultCwd: e.target.value })} spellCheck={false} />
-      </Field>
-      <Field icon={Bot} label="Default agent">
-        <div className="seg">
-          {agents
-            .filter((a) => a.enabled)
-            .map((a) => (
-              <button key={a.id} className={settings.defaultAgentId === a.id ? "on" : ""} onClick={() => save({ defaultAgentId: a.id })} title={a.name} aria-label={a.name}>
-                <AgentMark agent={a} size={16} />
-              </button>
-            ))}
-        </div>
-      </Field>
-      <Field icon={History} label="Read CLI, desktop and IDE history">
-        <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
-      </Field>
-      <Field icon={TextQuote} label="Somnio's system prompt (off: each CLI's own)">
-        <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
-      </Field>
-      <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
-        <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
-      </Field>
+      <Section title="Appearance">
+        <Field label="Theme" hint="Light, dark, or follow the system's setting.">
+          <Choice value={settings.theme} options={THEMES} onChange={(t) => t && save({ theme: t as AppSettings["theme"] })} label="Theme" />
+        </Field>
+        <Field label="Font" hint="The font for text across the app.">
+          <Choice value={settings.fontUi || undefined} options={UI_FONTS} onChange={(v) => save({ fontUi: v ?? "" })} empty="Default" label="Font" />
+        </Field>
+        <Field label="Code font" hint="The font for code, paths and terminal output.">
+          <Choice value={settings.fontMono || undefined} options={MONO_FONTS} onChange={(v) => save({ fontMono: v ?? "" })} empty="Default" label="Code font" />
+        </Field>
+        <Field label="Text size" hint="Base text size in pixels.">
+          <NumberChoice value={settings.textSize ?? 14} values={TEXT_SIZES} onChange={(n) => n && save({ textSize: n })} label="Text size" />
+        </Field>
+        <Field label="Transcript view" hint="Normal hides thinking and folds tool calls. Thinking shows the model's reasoning too. Verbose opens every tool call.">
+          <Choice value={settings.transcriptView ?? "normal"} options={TRANSCRIPT_VIEWS.map(([id, label]) => ({ id, label }))} onChange={(v) => v && save({ transcriptView: v as AppSettings["transcriptView"] })} label="Transcript view" />
+        </Field>
+        <Field label="Transcript width" hint="How wide the conversation column gets on large windows.">
+          <Choice value={String(settings.transcriptWidth ?? 780)} options={WIDTHS.map(([w, label]) => ({ id: String(w), label }))} onChange={(v) => save({ transcriptWidth: Number(v ?? 780) })} label="Transcript width" />
+        </Field>
+      </Section>
+      <Section title="Sessions">
+        <Field label="Default agent" hint="The agent a new session starts with.">
+          <AgentSelect value={settings.defaultAgentId} onChange={(id) => id && save({ defaultAgentId: id })} />
+        </Field>
+        <Field label="Default folder" hint="Where a new session works when no folder is picked.">
+          <div className="cmdline">
+            <Choice value={settings.defaultCwd || undefined} options={folders.map((f) => ({ id: f, label: f }))} onChange={(v) => save({ defaultCwd: v ?? "" })} empty="Home folder" label="Default folder" custom />
+            {desktop?.pickFolder && <TextButton onClick={() => void whileDialog(() => desktop!.pickFolder!(settings.defaultCwd)).then((p) => void (p && save({ defaultCwd: p })), () => {})}>Browse…</TextButton>}
+          </div>
+        </Field>
+        <Field label="Show sessions from other apps" hint="Also list sessions started in the vendors' CLIs, IDEs, desktop apps, cloud and automated scripts. Off: only Somnio's own.">
+          <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
+        </Field>
+        <Field label="Read CLI, desktop and IDE history" hint="Imports past conversations from each vendor's own history files so you can read and resume them here.">
+          <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
+        </Field>
+        <Field label="Notifications" hint="A system notification when a session finishes or needs you while Somnio isn't focused.">
+          <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
+        </Field>
+        <Field label="Somnio's system prompt" hint="On: sessions get Somnio's system prompt (edit it in Harness). Off: each CLI uses its own.">
+          <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
+        </Field>
+      </Section>
+      <HomeFields settings={settings} save={save} />
       {desktop?.applyShell && (
-        <>
-          <Field icon={Keyboard} label="Quick entry shortcut">
-            <input
-              className="mono"
-              defaultValue={settings.quickEntry ?? "CommandOrControl+Shift+Space"}
-              onBlur={(e) => e.target.value.trim() !== (settings.quickEntry ?? "CommandOrControl+Shift+Space") && save({ quickEntry: e.target.value.trim() })}
-              spellCheck={false}
-            />
+        <Section title="Desktop app">
+          <Field label="Quick entry shortcut" hint="A system-wide shortcut that opens a small window to start a session from anywhere.">
+            <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => save({ quickEntry: v ?? "" })} empty="Off" label="Quick entry shortcut" />
           </Field>
-          <Field icon={PanelBottomClose} label="Keep running in the tray when closed">
+          <Field label="Keep running in the tray when closed" hint="Closing the window keeps Somnio and its sessions running in the system tray.">
             <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
           </Field>
           {!navigator.platform.startsWith("Mac") && (
-            <Field icon={Minimize2} label="Hide in the tray when minimized">
+            <Field label="Hide in the tray when minimized" hint="Minimizing hides the window to the tray instead of the taskbar.">
               <Toggle on={settings.minimizeToTray !== false} onChange={(v) => save({ minimizeToTray: v })} label="Minimize to tray" />
             </Field>
           )}
-        </>
+        </Section>
       )}
-      <HomeFields settings={settings} save={save} />
       <Helpers settings={settings} save={save} />
-      <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
-        <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
-      </Field>
-      <Field icon={Bell} label="Notifications">
-        <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
-      </Field>
-      <Field icon={CircleDollarSign} label="Prices in model pickers">
-        <div className="pair-toggles">
-          <MessageSquare size={14} strokeWidth={1.8} aria-hidden />
+      <Section title="Prices">
+        <Field label="Prices for chat models" hint="Shows each model's price per million tokens in the model pickers.">
           <Toggle on={!!settings.prices?.chat} onChange={(v) => save({ prices: { ...settings.prices, chat: v } })} label="Chat model prices" />
-          <Palette size={14} strokeWidth={1.8} aria-hidden />
+        </Field>
+        <Field label="Prices for image, video and audio models" hint="Shows prices in the Art model pickers.">
           <Toggle on={!!settings.prices?.media} onChange={(v) => save({ prices: { ...settings.prices, media: v } })} label="Media model prices" />
-        </div>
-      </Field>
-      <Field icon={Braces} label="Environment for every agent">
-        <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
-      </Field>
+        </Field>
+      </Section>
+      <Section title="Environment">
+        <Field label="Environment for every agent" hint="Variables passed to every agent's CLI, such as API keys. An agent's own environment wins over these.">
+          <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
+        </Field>
+      </Section>
     </div>
   );
 }
 
-const EDITIONS: ChoiceOption[] = ["US:en", "GB:en", "IN:en", "AU:en", "CA:en", "BR:pt-419", "PT:pt-150", "ES:es", "MX:es-419", "FR:fr", "DE:de", "IT:it", "JP:ja"].map((id) => ({ id, label: id }));
+const EDITIONS: ChoiceOption[] = [
+  ["US:en", "United States"],
+  ["GB:en", "United Kingdom"],
+  ["IN:en", "India"],
+  ["AU:en", "Australia"],
+  ["CA:en", "Canada"],
+  ["BR:pt-419", "Brazil"],
+  ["PT:pt-150", "Portugal"],
+  ["ES:es", "Spain"],
+  ["MX:es-419", "Mexico"],
+  ["FR:fr", "France"],
+  ["DE:de", "Germany"],
+  ["IT:it", "Italy"],
+  ["JP:ja", "Japan"],
+].map(([id, label]) => ({ id: id!, label: label! }));
 
 /** The New page: greeting name, which headline topics show (none hides them), and the news edition. */
 function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
-  const editionsId = useId();
   const h = settings.home ?? {};
   const topics = h.news ?? DEFAULT_NEWS_TOPICS;
   const set = (p: Partial<NonNullable<AppSettings["home"]>>) => save({ home: { ...h, ...p } });
   return (
-    <>
-      <Field icon={Smile} label="Name">
+    <Section title="New page">
+      <Field label="Name" hint="The name the New page greets you with.">
         <input key={h.name ?? ""} defaultValue={h.name ?? ""} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value.trim() !== (h.name ?? "") && set({ name: e.target.value.trim() })} />
       </Field>
-      <Field icon={Newspaper} label="Headlines">
+      <Field label="Headlines" hint="News topics shown on the New page, from Google News. None selected hides headlines.">
         <div className="seg multi text wrap">
           {NEWS_TOPICS.map((t) => {
             const on = topics.includes(t);
             return (
-              <button key={t} className={on ? "on" : ""} aria-pressed={on} title={t} aria-label={t} onClick={() => set({ news: on ? topics.filter((x) => x !== t) : NEWS_TOPICS.filter((x) => x === t || topics.includes(x)) })}>
+              <button key={t} className={on ? "on" : ""} aria-pressed={on} onClick={() => set({ news: on ? topics.filter((x) => x !== t) : NEWS_TOPICS.filter((x) => x === t || topics.includes(x)) })}>
                 {t[0]!.toUpperCase() + t.slice(1)}
               </button>
             );
@@ -358,25 +317,11 @@ function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Parti
         </div>
       </Field>
       {topics.length > 0 && (
-        <Field icon={Earth} label="News edition">
-          <input
-            key={h.edition ?? ""}
-            className="mono"
-            defaultValue={h.edition ?? ""}
-            list={editionsId}
-            placeholder="US:en"
-            spellCheck={false}
-            onBlur={(e) => e.target.value.trim() !== (h.edition ?? "") && set({ edition: e.target.value.trim() })}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          />
-          <datalist id={editionsId}>
-            {EDITIONS.map((o) => (
-              <option key={o.id} value={o.id} />
-            ))}
-          </datalist>
+        <Field label="News edition" hint="Which country's Google News edition the headlines come from.">
+          <Choice value={h.edition || undefined} options={EDITIONS} onChange={(v) => set({ edition: v ?? "" })} empty="United States (default)" label="News edition" />
         </Field>
       )}
-    </>
+    </Section>
   );
 }
 
@@ -423,31 +368,30 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
   }, [settings.env, h.llm, h.classifier, h.enabled]);
   const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
   return (
-    <>
-      <Field icon={Sparkles} label="Helper models for titles and tags">
+    <Section title="Helper models">
+      <Field label="Helper models for titles and tags" hint="Small, cheap models name sessions and tag them by kind of work. They run only when this is on.">
         <Toggle on={!!h.enabled} onChange={(v) => set({ enabled: v })} label="Helper models" />
       </Field>
       {h.enabled && (
         <>
-          <Field icon={Zap} label="Fast model">
-            <Lazy value={h.llm && h.llm !== "auto" ? h.llm : ""} commit={(v) => set({ llm: v || undefined })}>
-              {(v, onChange) => <Suggest value={v} options={LLM_OPTIONS} onChange={onChange} placeholder={status?.llm.join(" › ") || "—"} />}
-            </Lazy>
+          <Field label="Fast model" hint="The model that writes titles. Automatic tries the cheapest one you have a key or sign-in for.">
+            <Choice value={h.llm && h.llm !== "auto" ? h.llm : undefined} options={LLM_OPTIONS} onChange={(v) => set({ llm: v })} empty={`Automatic${status?.llm.length ? ` (${status.llm[0]})` : ""}`} label="Fast model" />
           </Field>
-          <Field icon={Split} label="Classifier">
-            <Lazy value={h.classifier && h.classifier !== "auto" ? h.classifier : ""} commit={(v) => set({ classifier: v || undefined })}>
-              {(v, onChange) => <Suggest value={v} options={CLASSIFIER_OPTIONS} onChange={onChange} placeholder={status?.classifier ?? "—"} />}
-            </Lazy>
+          <Field label="Classifier" hint="What tags sessions by kind of work.">
+            <Choice value={h.classifier && h.classifier !== "auto" ? h.classifier : undefined} options={CLASSIFIER_OPTIONS} onChange={(v) => set({ classifier: v })} empty={`Automatic${status?.classifier ? ` (${status.classifier})` : ""}`} label="Classifier" />
           </Field>
-          <Field icon={Type} label="Generated session titles">
+          <Field label="Generated session titles" hint="Replaces a session's first-prompt title with a short generated one.">
             <Toggle on={h.titles !== false} onChange={(v) => set({ titles: v })} label="Titles" />
           </Field>
-          <Field icon={Tag} label="Tag sessions by kind of work">
+          <Field label="Tag sessions by kind of work" hint="Adds tags such as bug fix, feature or research, used by filters.">
             <Toggle on={h.topics !== false} onChange={(v) => set({ topics: v })} label="Tags" />
           </Field>
         </>
       )}
-    </>
+      <Field label="Dictation engine" hint="Turns speech from the microphone button into text. Automatic uses the first engine you have a key for.">
+        <Choice value={settings.dictation ?? "auto"} options={DICTATION} onChange={(v) => save({ dictation: v ?? "auto" })} label="Dictation engine" custom />
+      </Field>
+    </Section>
   );
 }
 
@@ -489,7 +433,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           <AgentMark agent={draft} size={36} />
           <input type="color" value={draft.color ?? "#888888"} onChange={(e) => set({ color: e.target.value })} />
         </label>
-        <input className="agent-glyph" value={draft.glyph ?? ""} maxLength={2} onChange={(e) => set({ glyph: e.target.value || undefined })} placeholder="Aa" title="Glyph" />
+        {!agentLogo(draft) && <input className="agent-glyph" value={draft.glyph ?? ""} maxLength={2} onChange={(e) => set({ glyph: e.target.value || undefined })} placeholder="Aa" title="Letters shown when the agent has no logo" />}
         <input className="agent-title" value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         <span className={`probe ${probe ? (probe.ok ? "ok" : "bad") : ""}`} title={probe ? probe.resolvedPath ?? probe.error : ""}>
           {probe ? probe.ok ? <Check size={14} /> : <X size={14} /> : <RotateCw size={13} className="spin" />}
