@@ -66,7 +66,9 @@ export interface State {
   sidebarOpen: boolean;
   /** Bumped to open and focus the sidebar's search. */
   searchNonce: number;
-  toast: { id: number; text: string } | null;
+  toast: { id: number; text: string; undo?: () => void } | null;
+  /** Sessions the user deleted that are still waiting out their undo window: hidden, not gone yet. */
+  pendingDelete: Record<string, true>;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
@@ -93,6 +95,7 @@ let state: State = {
   sidebarOpen: sidebarPref() && !narrowWindow?.matches,
   searchNonce: 0,
   toast: null,
+  pendingDelete: {},
   home: "",
   unseen: {},
   backend: null,
@@ -120,12 +123,39 @@ export function useStore<T>(selector: (s: State) => T): T {
 }
 
 let toastSeq = 0;
-export function toast(text: string): void {
+export function toast(text: string, undo?: () => void, ms = 4000): void {
   const id = ++toastSeq;
-  set({ toast: { id, text } });
+  set({ toast: { id, text, ...(undo ? { undo } : {}) } });
   setTimeout(() => {
     if (state.toast?.id === id) set({ toast: null });
-  }, 4000);
+  }, ms);
+}
+
+export function dismissToast(): void {
+  set({ toast: null });
+}
+
+const UNDO_MS = 6000;
+
+/**
+ * Delete a session after an undo window: the row disappears now, the delete happens when the
+ * window ends. Closing Somnio inside the window keeps the session.
+ */
+export function deleteSession(id: string, title: string): void {
+  if (state.pendingDelete[id]) return;
+  set({ pendingDelete: { ...state.pendingDelete, [id]: true } });
+  const restore = () => {
+    const { [id]: _, ...rest } = state.pendingDelete;
+    set({ pendingDelete: rest });
+  };
+  const timer = setTimeout(() => {
+    void act(rpc.call("sessions.delete", { id })).finally(restore);
+  }, UNDO_MS);
+  toast(title, () => {
+    clearTimeout(timer);
+    restore();
+    dismissToast();
+  }, UNDO_MS);
 }
 
 /** Run an RPC and surface failures as a toast. */

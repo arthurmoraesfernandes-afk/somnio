@@ -1,4 +1,4 @@
-import { WifiOff } from "lucide-react";
+import { Trash2, Undo2, WifiOff } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 
 import { BrowserPane, browserWidth } from "./components/Browser";
@@ -111,7 +111,7 @@ export function App() {
     return (
       <>
         <QuickEntry />
-        {toast && <div className="toast">{toast.text}</div>}
+        {toast && <Toast toast={toast} />}
       </>
     );
 
@@ -150,11 +150,25 @@ export function App() {
         </div>
       )}
       <LoginDialog />
-      {toast && <div className="toast">{toast.text}</div>}
+      {toast && <Toast toast={toast} />}
       {shortcutsOpen && (
         <Suspense fallback={null}>
           <Shortcuts onClose={() => setShortcutsOpen(false)} />
         </Suspense>
+      )}
+    </div>
+  );
+}
+
+function Toast({ toast }: { toast: { text: string; undo?: () => void } }) {
+  return (
+    <div className="toast">
+      {toast.undo && <Trash2 size={14} />}
+      <span className="toast-text">{toast.text}</span>
+      {toast.undo && (
+        <button type="button" className="toast-undo" title="Undo" aria-label="Undo" onClick={toast.undo}>
+          <Undo2 size={15} />
+        </button>
       )}
     </div>
   );

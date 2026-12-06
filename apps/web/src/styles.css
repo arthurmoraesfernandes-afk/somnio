@@ -3864,3 +3864,27 @@ kbd {
 .sb-group-count {
   opacity: 0.7;
 }
+.toast:has(.toast-undo) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 6px;
+}
+.toast:has(.toast-undo) .toast-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-decoration: line-through;
+  opacity: 0.8;
+}
+.toast-undo {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: inherit;
+}
+.toast-undo:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
