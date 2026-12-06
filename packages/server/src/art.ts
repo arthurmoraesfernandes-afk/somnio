@@ -781,7 +781,12 @@ function runCommand(command: string, args: string[], opts: { cwd: string; env: R
     let out = "";
     let err = "";
     const keep = (s: string, d: Buffer) => (s + d.toString()).slice(-64 * 1024);
-    child.stdout?.on("data", (d: Buffer) => (out = keep(out, d)));
+    // The start is kept too: Codex's thread.started event comes first and names where its images go.
+    let head = "";
+    child.stdout?.on("data", (d: Buffer) => {
+      if (head.length < 64 * 1024) head = (head + d.toString()).slice(0, 64 * 1024);
+      out = keep(out, d);
+    });
     child.stderr?.on("data", (d: Buffer) => (err = keep(err, d)));
     const timer = setTimeout(() => child.kill(), opts.timeout);
     child.once("error", (e) => {
@@ -790,7 +795,7 @@ function runCommand(command: string, args: string[], opts: { cwd: string; env: R
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      if (code === 0) resolve(out);
+      if (code === 0) resolve(head === out ? out : `${head}\n${out}`);
       else reject(new Error((err || out).trim().split(/\r?\n/).slice(-3).join("\n") || `exit ${code}`));
     });
   });
