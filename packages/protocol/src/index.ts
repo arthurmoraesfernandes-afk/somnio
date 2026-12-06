@@ -353,6 +353,25 @@ export interface GitStatus {
   files: GitFile[];
 }
 
+export interface GitCheck {
+  name: string;
+  state: "pass" | "fail" | "pending" | "skip";
+  url?: string;
+}
+
+/** The current branch's pull request, read through the user's own `gh` CLI. */
+export interface GitPullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "closed" | "merged";
+  draft?: boolean;
+  /** approved, changes_requested, review_required. */
+  review?: string;
+  checks: GitCheck[];
+  summary: "pass" | "fail" | "pending" | "none";
+}
+
 /** A prompt Somnio sends to a new session on a schedule. */
 export interface ScheduledTask {
   id: string;
@@ -530,6 +549,10 @@ export interface RpcMethods {
   "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
   "git.push": { params: { cwd: string }; result: void };
   "git.pull": { params: { cwd: string }; result: void };
+  /** null when gh is missing or can't read the repo; pr null when the branch has none. */
+  "git.pr": { params: { cwd: string }; result: { pr: GitPullRequest | null } | null };
+  /** Push if needed, then `gh pr create --fill`. */
+  "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
   "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
