@@ -1,5 +1,12 @@
 import {
+  BadgeCheck,
   Bot,
+  Compass,
+  Flame,
+  Github,
+  LayoutGrid,
+  Star,
+  TrendingUp,
   Check,
   Download,
   ExternalLink,
@@ -25,16 +32,18 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import type { Library as LibraryData, LibraryMcp, LibraryPlugin, RegistryMcp } from "@somnio/protocol";
+import type { CatalogItem, CatalogSource, Library as LibraryData, LibraryCatalog, LibraryMcp, LibraryPlugin, RegistryMcp } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
+import { compact, filterCatalog, type Sort } from "../catalog";
 import { act, toggleSidebar, useStore } from "../store";
 import { EnvEditor } from "./Composer";
 import { Field, joinArgs, parseArgs, Toggle } from "./Settings";
-import { IconButton } from "./ui";
+import { IconButton, VendorLogo } from "./ui";
 
-type Tab = "mcp" | "skills" | "plugins";
+type Tab = "discover" | "mcp" | "skills" | "plugins";
 const TABS: [Tab, string, LucideIcon][] = [
+  ["discover", "Discover", Compass],
   ["mcp", "MCP servers", Plug],
   ["skills", "Skills", Sparkles],
   ["plugins", "Plugins", Puzzle],
@@ -42,7 +51,7 @@ const TABS: [Tab, string, LucideIcon][] = [
 
 /** Where an item came from, as an icon. */
 function SourceIcon({ source }: { source?: string }) {
-  const [Icon, label]: [LucideIcon, string] = source?.startsWith("registry:") ? [Globe, source.slice(9)] : source?.startsWith("plugin:") ? [Puzzle, source.slice(7)] : source?.startsWith("import:") ? [Download, source.slice(7)] : [Pencil, source ?? "manual"];
+  const [Icon, label]: [LucideIcon, string] = source?.startsWith("catalog:") ? [Compass, source.slice(8)] : source?.startsWith("registry:") ? [Globe, source.slice(9)] : source?.startsWith("plugin:") ? [Puzzle, source.slice(7)] : source?.startsWith("import:") ? [Download, source.slice(7)] : [Pencil, source ?? "manual"];
   return (
     <span className="lib-src" title={label} aria-label={label}>
       <Icon size={12} />
@@ -72,7 +81,7 @@ function BusyButton({ icon, label, busy, onClick, disabled }: { icon: LucideIcon
 export function Library() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
-  const [tab, setTab] = useState<Tab>("mcp");
+  const [tab, setTab] = useState<Tab>("discover");
   const [lib, setLib] = useState<LibraryData | null>(null);
 
   useEffect(() => {
@@ -90,11 +99,12 @@ export function Library() {
         {TABS.map(([t, label, Icon]) => (
           <button key={t} className={`snav ${tab === t ? "on" : ""}`} onClick={() => setTab(t)} title={label} aria-label={label}>
             <Icon size={16} />
-            <span className="lib-count">{lib ? (t === "mcp" ? lib.mcps.length : t === "skills" ? lib.skills.length : lib.plugins.length) : ""}</span>
+            <span className="lib-count">{lib && t !== "discover" ? (t === "mcp" ? lib.mcps.length : t === "skills" ? lib.skills.length : lib.plugins.length) : ""}</span>
           </button>
         ))}
       </div>
       <div className="settings-body">
+        {lib && tab === "discover" && <DiscoverTab lib={lib} onChange={setLib} />}
         {lib && tab === "mcp" && <McpTab lib={lib} onChange={setLib} />}
         {lib && tab === "skills" && <SkillsTab lib={lib} onChange={setLib} />}
         {lib && tab === "plugins" && <PluginsTab lib={lib} onChange={setLib} />}
@@ -415,6 +425,178 @@ function PluginsTab({ lib, onChange }: { lib: LibraryData; onChange: (l: Library
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Discover: the catalog of ready-to-install plugins, MCP servers and skills
+// ---------------------------------------------------------------------------
+
+const SOURCES: [CatalogSource, string][] = [
+  ["anthropic", "Anthropic"],
+  ["openai", "OpenAI"],
+  ["google", "Google"],
+  ["registry", "MCP registry"],
+  ["github", "GitHub"],
+];
+const KINDS: [CatalogItem["kind"], string, LucideIcon][] = [
+  ["plugin", "Plugins", Puzzle],
+  ["mcp", "MCP servers", Plug],
+  ["skills", "Skills", Sparkles],
+  ["marketplace", "Marketplaces", Store],
+];
+const SORTS: [Sort, string, LucideIcon][] = [
+  ["score", "Rank", Flame],
+  ["stars", "Stars", Star],
+  ["growth", "Stars this month", TrendingUp],
+];
+const PAGE = 60;
+
+function SourceMark({ source }: { source: CatalogSource }) {
+  if (source === "anthropic" || source === "openai" || source === "google") return <VendorLogo vendor={source} size={15} />;
+  const Icon = source === "github" ? Github : Globe;
+  return <Icon size={15} className="muted" />;
+}
+
+function DiscoverTab({ lib, onChange }: { lib: LibraryData; onChange: (l: LibraryData) => void }) {
+  const [catalog, setCatalog] = useState<LibraryCatalog | null>(null);
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState<CatalogSource | null>(null);
+  const [kind, setKind] = useState<CatalogItem["kind"] | null>(null);
+  const [sort, setSort] = useState<Sort>("score");
+  const [limit, setLimit] = useState(PAGE);
+  const [editing, setEditing] = useState<{ server: LibraryMcp; inputs: RegistryMcp["inputs"] } | null>(null);
+  const [busy, run] = useBusy();
+
+  const refresh = () => run("refresh", async () => setCatalog(await rpc.call("library.catalog", { refresh: true })));
+  // The installed marks follow the library.
+  useEffect(() => {
+    void rpc.call("library.catalog", {}).then(setCatalog, () => undefined);
+  }, [lib]);
+  useEffect(() => setLimit(PAGE), [query, source, kind, sort]);
+
+  const shown = useMemo(() => (catalog ? filterCatalog(catalog.items, { query, source, kind, sort }) : []), [catalog, query, source, kind, sort]);
+  const unique = (name: string) => {
+    let n = name;
+    for (let i = 2; lib.mcps.some((m) => m.name === n); i++) n = `${name}-${i}`;
+    return n;
+  };
+  const install = (it: CatalogItem) => {
+    if (it.install.type === "mcp") return setEditing({ server: { ...it.install.server, name: unique(it.install.server.name) }, inputs: it.install.inputs });
+    void run(`i:${it.id}`, async () => onChange(await rpc.call("library.installCatalog", { id: it.id })));
+  };
+
+  return (
+    <div className="panel lib-panel">
+      <div className="lib-bar">
+        <Search size={15} className="muted" />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} spellCheck={false} aria-label="Search the catalog" />
+        <BusyButton icon={RefreshCw} label={catalog ? `${new Date(catalog.at).toLocaleDateString()}${catalog.stale ? " ⚠" : ""}` : "Refresh"} busy={busy === "refresh"} onClick={() => void refresh()} />
+      </div>
+      <div className="lib-bar lib-filters">
+        <div className="seg">
+          <button className={!source ? "on" : ""} onClick={() => setSource(null)} title="All" aria-label="All">
+            <LayoutGrid size={14} />
+          </button>
+          {SOURCES.map(([s, label]) => (
+            <button key={s} className={source === s ? "on" : ""} onClick={() => setSource(source === s ? null : s)} title={label} aria-label={label}>
+              <SourceMark source={s} />
+            </button>
+          ))}
+        </div>
+        <div className="seg">
+          {KINDS.map(([k, label, Icon]) => (
+            <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(kind === k ? null : k)} title={label} aria-label={label}>
+              <Icon size={14} />
+            </button>
+          ))}
+        </div>
+        <div className="seg">
+          {SORTS.map(([k, label, Icon]) => (
+            <button key={k} className={sort === k ? "on" : ""} onClick={() => setSort(k)} title={label} aria-label={label}>
+              <Icon size={14} />
+            </button>
+          ))}
+        </div>
+        <span className="lib-count">{catalog ? shown.length : ""}</span>
+      </div>
+      {editing && (
+        <McpEditor
+          key={editing.server.name}
+          {...editing}
+          onCancel={() => setEditing(null)}
+          onSave={(server) =>
+            act(rpc.call("library.saveMcp", { server })).then((l) => {
+              if (!l) return;
+              onChange(l);
+              setEditing(null);
+            })
+          }
+        />
+      )}
+      <div className="lib-list">
+        {shown.slice(0, limit).map((it) => (
+          <div key={it.id} className="lib-row">
+            <SourceMark source={it.source} />
+            <div className="lib-main">
+              <div className="lib-name">
+                {it.title || it.name}
+                {it.official && (
+                  <span className="lib-src" title="Official" aria-label="Official">
+                    <BadgeCheck size={12} />
+                  </span>
+                )}
+                {(() => {
+                  const K = KINDS.find(([k]) => k === it.kind);
+                  if (!K) return null;
+                  const Icon = K[2];
+                  return (
+                    <span className="lib-src" title={K[1]} aria-label={K[1]}>
+                      <Icon size={12} />
+                    </span>
+                  );
+                })()}
+                <span className="lib-counts">
+                  {it.stars != null && (
+                    <span title={`${it.stars.toLocaleString()} stars`}>
+                      <Star size={11} />
+                      {compact(it.stars)}
+                    </span>
+                  )}
+                  {!!it.growth && (
+                    <span title={`${it.growthEstimated ? "~" : ""}+${it.growth.toLocaleString()} stars in 30 days`}>
+                      <TrendingUp size={11} />
+                      {it.growthEstimated ? "~" : ""}
+                      {compact(it.growth)}
+                    </span>
+                  )}
+                  {!!it.buzz && (
+                    <span title={`Hacker News: ${it.buzz.toLocaleString()} points and comments`}>
+                      <Flame size={11} />
+                      {compact(it.buzz)}
+                    </span>
+                  )}
+                </span>
+              </div>
+              {it.description && (
+                <div className="lib-desc" title={it.description}>
+                  {it.description}
+                </div>
+              )}
+            </div>
+            {(it.homepage || it.repo) && <IconButton icon={ExternalLink} label={it.homepage || `https://github.com/${it.repo}`} onClick={() => window.open(it.homepage || `https://github.com/${it.repo}`, "_blank")} />}
+            {it.installed ? (
+              <span className="lib-installed" title="Installed" aria-label="Installed">
+                <Check size={15} />
+              </span>
+            ) : (
+              <BusyButton icon={it.install.type === "mcp" ? Plus : Download} label="Install" busy={busy === `i:${it.id}`} disabled={!!busy?.startsWith("i:")} onClick={() => install(it)} />
+            )}
+          </div>
+        ))}
+        {shown.length > limit && <IconButton icon={Download} label="More" onClick={() => setLimit(limit + PAGE)} />}
+      </div>
     </div>
   );
 }

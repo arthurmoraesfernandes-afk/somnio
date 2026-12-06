@@ -6235,3 +6235,13 @@ html.pop-open * {
     display: none;
   }
 }
+.lib-filters {
+  flex-wrap: wrap;
+}
+.lib-filters .lib-count {
+  margin-left: auto;
+}
+.lib-filters .seg button {
+  display: inline-grid;
+  place-items: center;
+}

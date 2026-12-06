@@ -19,6 +19,7 @@ import * as gitOps from "./git.js";
 import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { cleanName, LibraryStore, SkillTools } from "./library.js";
+import { CatalogCache, markInstalled } from "./library-catalog.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { MemoryTools, PassiveMemory } from "./memory.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
@@ -43,7 +44,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.6";
+export const VERSION = "0.1.7";
 
 export interface ServerOptions {
   port?: number;
@@ -191,6 +192,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const artifacts = new ArtifactStore(path.join(dataDir, "artifacts"));
   mcp.addHost(new ArtifactTools(artifacts, () => mcp.url.replace(/\/mcp$/, ""), (id) => manager.summaryOf(id)?.agentId));
   const library = new LibraryStore(path.join(dataDir, "library"));
+  const catalog = new CatalogCache(path.join(dataDir, "library"));
   manager.library = library;
   mcp.addHost(new SkillTools((callerId) => manager.librarySkills(callerId)));
   const clients = new Set<WebSocket>();
@@ -405,6 +407,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
     "library.addPlugin": ({ source }) => library.addPlugin(source),
     "library.deletePlugin": ({ id }) => library.deletePlugin(id),
+    "library.catalog": async ({ refresh }) => {
+      const c = await catalog.get(!!refresh);
+      return { ...c, items: markInstalled(c.items, library.get()) };
+    },
+    "library.installCatalog": async ({ id }) => {
+      const item = (await catalog.get()).items.find((i) => i.id === id);
+      if (!item) throw new Error("Not in the catalog");
+      return library.installCatalog(item);
+    },
     "harness.list": ({ cwd }) => harness(cwd),
     "harness.read": ({ path: p, cwd }) => readHarness(harnessTarget(p, cwd).path),
     "harness.write": async ({ path: p, content, cwd, rev }) => {

@@ -6,3 +6,4 @@ release/
 .DS_Store
 .somnio-dev/
 coverage/
+catalog-out/

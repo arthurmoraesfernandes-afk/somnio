@@ -1,0 +1,40 @@
+name: library-catalog
+# Rebuilds the Library's catalog weekly and publishes it on the `catalog` branch, which the app reads.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: library-catalog
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Previous history
+        run: |
+          mkdir -p out
+          git fetch --depth 1 origin catalog && git show FETCH_HEAD:history.json > prev-history.json || echo '{}' > prev-history.json
+      - name: Build
+        run: npx tsx scripts/library-catalog.ts --out out --history prev-history.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        run: |
+          node -e "const c=require('./out/library-catalog.json'); if (!Array.isArray(c.items) || c.items.length < 200) { console.error('catalog too small:', c.items?.length); process.exit(1) }"
+          cd out
+          git init -q -b catalog
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add library-catalog.json history.json
+          git commit -qm "Library catalog $(date -u +%F)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" catalog
