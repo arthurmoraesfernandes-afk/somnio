@@ -25,6 +25,7 @@ import {
   type SessionPage,
   type SessionQuery,
   type SessionSummary,
+  type SlashCommand,
   type TranscriptItem,
   type UserResponse,
 } from "@somnio/protocol";
@@ -50,6 +51,7 @@ import { cursorHistory } from "./history/cursor.js";
 import { gooseHistory } from "./history/goose.js";
 import { kiroHistory } from "./history/kiro.js";
 import { qwenHistory } from "./history/qwen.js";
+import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibraryStore } from "./library.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
@@ -126,6 +128,10 @@ interface Session {
   notes?: { sessionId: string; text: string }[];
   /** Token of Somnio's MCP server for the current driver run. */
   mcpToken?: string;
+  /** What the library gave the current driver run (skills and commands Somnio serves itself). */
+  library?: LaunchLibrary;
+  /** The CLI's own slash commands (options.commands also lists the library's). */
+  cliCommands?: SlashCommand[];
   /** Sends being dispatched by item id, so a retried frame shares the original's outcome. */
   inflight: Map<string, Promise<void>>;
   /** Source conversation of a fork that has no native id of its own yet. */
@@ -235,6 +241,8 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** MCP servers, skills and plugins given to every agent. */
+  library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
   helpers?: Helpers;
 
@@ -696,6 +704,11 @@ export class SessionManager extends EventEmitter {
     return this.sessions.get(id)?.summary;
   }
 
+  /** Library skills Somnio serves to a session's current driver run (agents without native plugins). */
+  librarySkills(id: string): LaunchLibrary["skills"] | undefined {
+    return this.sessions.get(id)?.library?.skills;
+  }
+
   private get(id: string): Session {
     const s = this.sessions.get(id);
     if (!s) throw new Error(`Unknown session ${id}`);
@@ -926,6 +939,8 @@ export class SessionManager extends EventEmitter {
       this.mcp?.revoke(s.mcpToken);
       const issued = this.mcp?.issue(s.summary.id);
       s.mcpToken = issued?.token;
+      const library = this.library?.forLaunch(profile, env);
+      s.library = library;
       const ctx: DriverContext = Object.assign(Object.create(null), sink, {
         get sessionId() {
           return s.summary.id;
@@ -939,11 +954,15 @@ export class SessionManager extends EventEmitter {
         resumeNativeId: opts.resume,
         fork: opts.fork,
         mcp: issued?.endpoint,
+        library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         setOptions: (p: Partial<SessionOptions>) => {
           if (!mgr.owns(s, gen)) return;
           // A live catalog (e.g. every OpenRouter model) extends whatever the CLI itself lists.
           if (p.models && source) p = { ...p, models: mergeModels(p.models, cachedCatalog(source.url, source.prefix, source.headers)) };
+          // Library commands Somnio expands itself sit beside the CLI's own.
+          if (p.commands) s.cliCommands = p.commands;
+          if (p.commands && library?.commands.length) p = { ...p, commands: withLibraryCommands(p.commands, library.commands) };
           s.options = { ...s.options, ...p };
           mgr.emitEvent("session.options", { sessionId: s.summary.id, options: s.options });
           mgr.persist(s);
@@ -966,6 +985,8 @@ export class SessionManager extends EventEmitter {
         retireRequests: () => mgr.cancelPending(s.summary.id, gen),
       }) as DriverContext;
       this.patch(s, { status: "starting", live: true, error: undefined });
+      // Library commands show at once; the CLI's own join when it lists them.
+      if (library?.commands.length) ctx.setOptions({ commands: s.cliCommands ?? [] });
       driver = this.driverFor(profile).create(ctx);
       s.driver = driver;
       if (source) {
@@ -1329,6 +1350,11 @@ export class SessionManager extends EventEmitter {
     const refused = driver.refuseSend?.();
     if (refused) throw new Error(refused);
     const item: TranscriptItem = { type: "user", id: itemId, text, images: images?.length ? images : undefined, at: Date.now(), ...(extra.from ? { from: extra.from } : {}) };
+    // A library slash command the CLI doesn't know itself goes out expanded; the transcript keeps what was typed.
+    if (extra.wire === undefined && !extra.peer) {
+      const expanded = libraryCommand(s.library?.commands ?? [], s.cliCommands ?? [], text);
+      if (expanded !== undefined) extra = { ...extra, wire: expanded };
+    }
     const draft = s.draft;
     // A message from another session is not the composer's draft: it leaves the draft alone.
     if (!extra.peer && (durable || draft)) {

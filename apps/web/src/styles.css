@@ -3514,6 +3514,141 @@ kbd {
   color: var(--text);
 }
 
+/* Library: MCP servers, skills and plugins for every agent */
+.library .snav {
+  justify-content: space-between;
+}
+.lib-count {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.lib-panel {
+  max-width: 760px;
+  gap: 10px;
+}
+.lib-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lib-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  padding: 0 11px;
+  outline: 0;
+}
+.lib-bar input:focus {
+  border-color: var(--accent);
+}
+.lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lib-list.nested {
+  padding-left: 26px;
+}
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  min-height: 40px;
+}
+.lib-row:hover {
+  background: var(--hover);
+}
+.lib-row.off .lib-main {
+  opacity: 0.5;
+}
+.lib-row > svg {
+  flex: none;
+}
+.lib-main {
+  flex: 1;
+  min-width: 0;
+}
+.lib-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lib-desc {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lib-desc.err {
+  color: var(--err);
+}
+.lib-ver,
+.lib-src,
+.lib-counts {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.lib-counts {
+  gap: 8px;
+}
+.lib-counts > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.lib-market-head {
+  cursor: pointer;
+}
+.lib-installed {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  color: var(--accent);
+}
+.lib-editor {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lib-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.lib-missing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 36px;
+}
+.lib-missing span {
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+.lib-panel svg.muted {
+  color: var(--muted);
+  flex: none;
 /* Settings > Profile: each CLI's Somnio home, sign-in and imports. */
 .homes {
   display: flex;

@@ -28,6 +28,8 @@ interface Importer {
   list(src: Side): string[];
   present(dst: Side): string[];
   run(src: Side, dst: Side, items: Set<string>): string[];
+  /** MCP importers: the raw server entries by name, for Somnio's library. */
+  entries?(src: Side): Record<string, unknown>;
 }
 
 interface Side {
@@ -342,6 +344,7 @@ function jsonMap(file: (s: Side) => string, key: string): Importer {
   return {
     list: (s) => Object.keys(read(s)),
     present: (s) => Object.keys(read(s)),
+    entries: read,
     run(src, dst, items) {
       const from = read(src);
       const target = file(dst);
@@ -363,6 +366,7 @@ function tomlTables(rel: string, head: string): Importer {
   return {
     list: (s) => tomlNames(read(s), head),
     present: (s) => tomlNames(read(s), head),
+    entries: (s) => tomlTablesOf(read(s), head),
     run(src, dst, items) {
       const have = new Set(tomlNames(read(dst), head));
       const names = new Set([...items].filter((n) => !have.has(n) && tomlNames(read(src), head).includes(n)));
@@ -372,6 +376,104 @@ function tomlTables(rel: string, head: string): Importer {
       return [...names];
     },
   };
+}
+
+/** One TOML value as JSON: strings, numbers, booleans, arrays and inline tables (enough for MCP server entries). */
+export function tomlValue(raw: string): unknown {
+  const t = raw.trim();
+  let i = 0;
+  const ws = () => {
+    for (;;) {
+      while (i < t.length && /[\s,]/.test(t[i]!)) i++;
+      if (t[i] !== "#") return;
+      while (i < t.length && t[i] !== "\n") i++;
+    }
+  };
+  const value = (): unknown => {
+    ws();
+    const c = t[i];
+    if (c === '"') {
+      const m = /^"(?:[^"\\]|\\.)*"/.exec(t.slice(i));
+      if (!m) throw new Error("bad string");
+      i += m[0].length;
+      return JSON.parse(m[0]);
+    }
+    if (c === "'") {
+      const end = t.indexOf("'", i + 1);
+      if (end < 0) throw new Error("bad string");
+      const v = t.slice(i + 1, end);
+      i = end + 1;
+      return v;
+    }
+    if (c === "[") {
+      i++;
+      const out: unknown[] = [];
+      for (ws(); t[i] !== "]"; ws()) {
+        if (i >= t.length) throw new Error("bad array");
+        out.push(value());
+      }
+      i++;
+      return out;
+    }
+    if (c === "{") {
+      i++;
+      const out: Record<string, unknown> = {};
+      for (ws(); t[i] !== "}"; ws()) {
+        const k = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*=/.exec(t.slice(i));
+        if (!k) throw new Error("bad table");
+        i += k[0].length;
+        out[k[1] !== undefined ? JSON.parse(`"${k[1]}"`) : (k[2] ?? k[3])!] = value();
+      }
+      i++;
+      return out;
+    }
+    const m = /^[^,\]}\s#]+/.exec(t.slice(i));
+    if (!m) throw new Error("bad value");
+    i += m[0].length;
+    if (m[0] === "true" || m[0] === "false") return m[0] === "true";
+    const n = Number(m[0].replace(/_/g, ""));
+    if (Number.isNaN(n)) throw new Error("bad value");
+    return n;
+  };
+  const v = value();
+  ws();
+  if (i < t.length) throw new Error("trailing text");
+  return v;
+}
+
+/** Tables `[head.<name>]` (and `[head.<name>.<sub>]`) of a TOML file as objects by name; unreadable ones are left out. */
+export function tomlTablesOf(text: string, head: string): Record<string, unknown> {
+  const out: Record<string, Record<string, unknown>> = {};
+  const bad = new Set<string>();
+  for (const b of tomlBlocks(text)) {
+    if (b.header === undefined || tomlHead(b.header) !== head) continue;
+    const [, name, ...sub] = splitTomlKey(b.header);
+    if (!name) continue;
+    let target = (out[name] ??= {});
+    for (const k of sub) target = (target[k] ??= {}) as Record<string, unknown>;
+    let pending = "";
+    for (const line of b.lines.slice(1)) {
+      pending = pending ? `${pending}\n${line}` : line;
+      const m = /^\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*=\s*([\s\S]*)$/.exec(pending);
+      if (!m) {
+        if (!pending.trim() || pending.trim().startsWith("#")) pending = "";
+        continue;
+      }
+      try {
+        target[m[1] ?? m[2] ?? m[3]!] = tomlValue(m[4]!);
+        pending = "";
+      } catch {
+        // A multi-line array or table continues on the next line.
+        if ((m[4]!.match(/[[{]/g)?.length ?? 0) <= (m[4]!.match(/[\]}]/g)?.length ?? 0)) {
+          bad.add(name);
+          pending = "";
+        }
+      }
+    }
+    if (pending.trim()) bad.add(name);
+  }
+  for (const n of bad) delete out[n];
+  return out;
 }
 
 /** Children of a top-level YAML mapping (goose extensions). */
@@ -778,6 +880,37 @@ export class SomnioProfile {
       }
     }
     return out;
+  }
+
+  /**
+   * What an import would bring, in the form Somnio's library takes (skill and plugin folders, MCP
+   * server entries), or undefined when the kind has no library form for this CLI and is copied
+   * into Somnio's home instead.
+   */
+  librarySource(agents: AgentProfile[], vendor: string, kind: ImportKind, items?: string[]): { dirs?: string[]; mcps?: Record<string, unknown> } | undefined {
+    const entry = this.vendors(agents).get(vendor);
+    const imp = VENDORS[vendor]?.imports[kind];
+    if (!entry || !imp || kind === "memory") return undefined;
+    const want = new Set(items ?? imp.list(entry.src));
+    if (kind === "mcp") {
+      if (!imp.entries) return undefined;
+      const all = imp.entries(entry.src);
+      return { mcps: Object.fromEntries(Object.entries(all).filter(([n]) => want.has(n))) };
+    }
+    if (kind === "skills") return { dirs: imp.list(entry.src).filter((rel) => want.has(rel) && exists(path.join(entry.src.dir, rel, "SKILL.md"))).map((rel) => path.join(entry.src.dir, rel)) };
+    if (vendor === "claude") {
+      // Installed plugins: their folders, from Claude's own index of installs.
+      const index = readJson(path.join(entry.src.dir, "plugins", "installed_plugins.json"))?.plugins ?? {};
+      const dirs: string[] = [];
+      for (const [id, installs] of Object.entries<any>(index)) {
+        if (!want.has(id) && !want.has("plugins")) continue;
+        const list = Array.isArray(installs) ? installs : [installs];
+        const p = list.map((x: any) => x?.installPath).find((x: unknown): x is string => typeof x === "string" && exists(x));
+        if (p) dirs.push(p);
+      }
+      return { dirs };
+    }
+    return undefined;
   }
 
   import(agents: AgentProfile[], vendor: string, kind: ImportKind, items?: string[]): string[] {

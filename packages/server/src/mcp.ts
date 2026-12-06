@@ -26,7 +26,8 @@ export type McpContent = { type: "text"; text: string } | { type: "image"; data:
 
 /** A set of tools: the session manager's, the built-in browser's. A string result is one text part. */
 export interface McpHost<R extends string | McpContent[] = string | McpContent[]> {
-  tools(): McpTool[];
+  /** callerId: the session asking, for tools that depend on who calls. */
+  tools(callerId?: string): McpTool[];
   call(callerId: string, name: string, args: Record<string, unknown>): Promise<R>;
   /** Added to the server's instructions. */
   instructions?: string;
@@ -86,6 +87,59 @@ process.stdin.on("data", (d) => {
 });
 `;
 
+/**
+ * Forwards stdio JSON-RPC lines to any streamable-HTTP MCP server (a library server, for CLIs that
+ * only launch stdio ones). Keeps the server's Mcp-Session-Id and reads JSON or event-stream answers.
+ * Headers come as JSON in SOMNIO_MCP_HEADERS.
+ */
+export const REMOTE_BRIDGE = `"use strict";
+const url = process.env.SOMNIO_MCP_URL;
+let headers = {};
+try { headers = JSON.parse(process.env.SOMNIO_MCP_HEADERS || "{}"); } catch {}
+let session;
+let buf = "";
+let chain = Promise.resolve();
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const fail = (id, message) => { if (id !== undefined && id !== null) out({ jsonrpc: "2.0", id, error: { code: -32000, message } }); };
+async function forward(line) {
+  let id;
+  try { id = JSON.parse(line).id; } catch { return; }
+  try {
+    const h = { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    if (session) h["mcp-session-id"] = session;
+    const res = await fetch(url, { method: "POST", headers: h, body: line });
+    const sid = res.headers.get("mcp-session-id");
+    if (sid) session = sid;
+    const type = res.headers.get("content-type") || "";
+    const text = await res.text();
+    if (!res.ok && !text.trim()) return fail(id, "Server answered " + res.status);
+    const msgs = [];
+    if (type.includes("text/event-stream")) {
+      for (const block of text.split(/\\r?\\n\\r?\\n/)) {
+        const data = block.split(/\\r?\\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\\n");
+        if (data.trim()) { try { msgs.push(JSON.parse(data)); } catch {} }
+      }
+    } else if (text.trim()) {
+      try { msgs.push(JSON.parse(text)); } catch { return fail(id, "Server answered " + res.status); }
+    }
+    for (const m of msgs.flat()) out(m);
+  } catch (e) {
+    fail(id, "Server not reachable: " + (e && e.message ? e.message : String(e)));
+  }
+}
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    // In order, so initialize settles the session before later requests go out.
+    if (line) chain = chain.then(() => forward(line));
+  }
+});
+`;
+
 export class McpServer {
   /** Bearer token -> calling session id. Tokens live as long as one driver run. */
   private tokens = new Map<string, string>();
@@ -102,8 +156,8 @@ export class McpServer {
     this.hosts.push(host);
   }
 
-  private tools(): McpTool[] {
-    return this.hosts.flatMap((h) => h.tools());
+  private tools(callerId?: string): McpTool[] {
+    return this.hosts.flatMap((h) => h.tools(callerId));
   }
 
   /** A fresh endpoint for one driver run of a session; undefined until the HTTP server listens. */
@@ -220,11 +274,11 @@ export class McpServer {
       case "ping":
         return ok({});
       case "tools/list":
-        return ok({ tools: this.tools() });
+        return ok({ tools: this.tools(callerId) });
       case "tools/call": {
         const name = m.params?.name;
         const args = m.params?.arguments && typeof m.params.arguments === "object" ? m.params.arguments : {};
-        const host = this.hosts.find((h) => h.tools().some((t) => t.name === name));
+        const host = this.hosts.find((h) => h.tools(callerId).some((t) => t.name === name));
         if (!host) return fail(-32602, `Unknown tool ${String(name)}`);
         try {
           const result = await host.call(callerId, name, args);
@@ -241,4 +295,9 @@ export class McpServer {
         return fail(-32601, `Method not found: ${m.method}`);
     }
   }
+}
+
+/** A remote library server as a stdio command, for CLIs that can't reach HTTP MCP servers themselves. */
+export function remoteBridge(url: string, headers: Record<string, string>): { command: string; args: string[]; env: Record<string, string> } {
+  return { command: process.execPath, args: ["-e", REMOTE_BRIDGE], env: { SOMNIO_MCP_URL: url, SOMNIO_MCP_HEADERS: JSON.stringify(headers), ELECTRON_RUN_AS_NODE: "1" } };
 }

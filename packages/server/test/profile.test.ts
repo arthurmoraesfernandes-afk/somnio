@@ -184,3 +184,42 @@ describe("Somnio profile", () => {
     expect(fs.existsSync(path.join(usual, "projects", "C--proj", "old.jsonl"))).toBe(true);
   });
 });
+
+describe("Import your settings into the library", () => {
+  it("reads skills, plugins and MCP servers in the library's form", async () => {
+    const usual = claudeHome();
+    write(path.join(usual, "plugins", "cache", "kit", "skills", "k", "SKILL.md"), "---\nname: k\n---\nK");
+    setEnv("CLAUDE_CONFIG_DIR", usual);
+    const store = tempStore();
+    const agents = store.agents();
+    expect(store.profile.librarySource(agents, "claude", "memory")).toBeUndefined();
+    expect(store.profile.librarySource(agents, "claude", "skills")).toEqual({ dirs: [path.join(usual, "skills", "lint")] });
+    expect(store.profile.librarySource(agents, "claude", "plugins", ["kit@market"])).toEqual({ dirs: [path.join(usual, "plugins", "cache", "kit")] });
+    expect(store.profile.librarySource(agents, "claude", "mcp")).toEqual({ mcps: { docs: { command: "docs-mcp" } } });
+
+    const { LibraryStore } = await import("../src/library.js");
+    const lib = new LibraryStore(path.join(store.dataDir, "library"));
+    expect(await lib.importMcps({ docs: { command: "docs-mcp" }, web: { type: "http", url: "https://x/mcp" }, bad: { foo: 1 } }, "import:claude")).toEqual(["docs", "web"]);
+    expect(await lib.importMcps({ docs: { command: "other" } }, "import:claude")).toEqual([]);
+    await lib.addSkills(path.join(usual, "skills", "lint"), "import:claude");
+    await lib.addPlugin(path.join(usual, "plugins", "cache", "kit"), "import:claude");
+    const got = lib.get();
+    expect(got.mcps.map((m) => [m.name, m.source])).toEqual([["docs", "import:claude"], ["web", "import:claude"]]);
+    expect(got.skills.map((s) => s.name).sort()).toEqual(["k", "lint"]);
+    expect(got.plugins.map((p) => p.id)).toEqual(["kit"]);
+  });
+
+  it("reads Codex MCP tables and OpenCode entries", async () => {
+    const { tomlTablesOf, tomlValue } = await import("../src/profile.js");
+    const { parseMcpMap } = await import("../src/library.js");
+    const toml = ['[mcp_servers.docs]', 'command = "docs"', 'args = [', '  "-y", # comment', "  'pkg'", "]", 'enabled = false', "", "[mcp_servers.docs.env]", 'A = "1"', "", "[mcp_servers.web]", 'url = "https://x/mcp"', 'bearer_token_env_var = "TOK"', 'env_http_headers = { "X-Key" = "KEY" }', "", "[mcp_servers.broken]", "command = [unterminated", "", "[other]", "x = 1"].join("\n");
+    const tables = tomlTablesOf(toml, "mcp_servers");
+    expect(tables).toEqual({ docs: { command: "docs", args: ["-y", "pkg"], enabled: false, env: { A: "1" } }, web: { url: "https://x/mcp", bearer_token_env_var: "TOK", env_http_headers: { "X-Key": "KEY" } } });
+    expect(tomlValue('{ a = "b", c = [1, true] }')).toEqual({ a: "b", c: [1, true] });
+    const servers = parseMcpMap({ ...tables, oc: { type: "local", command: ["npx", "-y", "oc"], environment: { B: "2" } }, rem: { type: "remote", url: "https://y" } }, "import:x");
+    expect(servers.docs).toMatchObject({ enabled: false, command: "docs", args: ["-y", "pkg"], env: { A: "1" } });
+    expect(servers.web).toMatchObject({ transport: "http", headers: { "X-Key": "${KEY}", Authorization: "Bearer ${TOK}" } });
+    expect(servers.oc).toMatchObject({ command: "npx", args: ["-y", "oc"], env: { B: "2" } });
+    expect(servers.rem).toMatchObject({ transport: "http", url: "https://y" });
+  });
+});

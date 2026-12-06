@@ -5,6 +5,8 @@ import path from "node:path";
 import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
+import type { ResolvedMcp } from "../library.js";
+import { remoteBridge } from "../mcp.js";
 import { killTree, spawnAgent, spawnOwned } from "../proc.js";
 import { toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./types.js";
@@ -471,7 +473,7 @@ class AcpSession implements DriverSession {
     const authMethods: any[] = init?.authMethods ?? [];
 
     const open = async (): Promise<any> => {
-      const base = { cwd: ctx.cwd, mcpServers: somnioMcp(ctx.mcp, this.caps) };
+      const base = { cwd: ctx.cwd, mcpServers: [...libraryMcp(ctx.library?.servers ?? [], this.caps), ...somnioMcp(ctx.mcp, this.caps)] };
       const opts = { timeoutMs: SETUP_TIMEOUT };
       if (ctx.resumeNativeId) {
         if (ctx.fork) {
@@ -878,6 +880,19 @@ export const acpDriver: Driver = {
     return probedDefaults.get(defaultsKey(profile, env, cwd)) ?? {};
   },
 };
+
+/** Library servers as ACP MCP server entries: remote ones natively where the agent supports the transport, else HTTP ones through a stdio bridge. */
+export function libraryMcp(servers: ResolvedMcp[], caps: any): unknown[] {
+  const pairs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
+  return servers.flatMap((m): unknown[] => {
+    if (m.transport === "stdio") return [{ name: m.name, command: m.command, args: m.args, env: pairs(m.env) }];
+    if (caps?.mcpCapabilities?.[m.transport]) return [{ type: m.transport, name: m.name, url: m.url, headers: pairs(m.headers) }];
+    // The bridge speaks streamable HTTP only; a legacy SSE server needs the agent's own support.
+    if (m.transport !== "http") return [];
+    const b = remoteBridge(m.url, m.headers);
+    return [{ name: m.name, command: b.command, args: b.args, env: pairs(b.env) }];
+  });
+}
 
 /** Somnio's session tools as an ACP MCP server entry: HTTP where the agent supports it, stdio otherwise. */
 export function somnioMcp(mcp: DriverContext["mcp"], caps: any): unknown[] {

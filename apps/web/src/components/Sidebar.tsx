@@ -1,4 +1,4 @@
-import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Archive, Blocks, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -183,6 +183,10 @@ export function Sidebar() {
         <button className={`sb-nav-item ${view.kind === "harness" ? "on" : ""}`} onClick={() => setView({ kind: "harness" })}>
           <Layers size={16} />
           <span>Harness</span>
+        </button>
+        <button className={`sb-nav-item ${view.kind === "library" ? "on" : ""}`} onClick={() => setView({ kind: "library" })}>
+          <Blocks size={16} />
+          <span>Library</span>
         </button>
       </nav>
       {searching && (
