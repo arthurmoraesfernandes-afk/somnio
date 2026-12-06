@@ -6,7 +6,7 @@ import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOri
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
-import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -39,14 +39,8 @@ function buildTree(list: SessionSummary[], order: ListSort): Node[] {
 
 let seenSearch = 0;
 
-const openSession = (id: string) => {
-  void storeOpenSession(id);
-  leaveNarrowSidebar();
-};
-const setView = (v: Parameters<typeof storeSetView>[0]) => {
-  storeSetView(v);
-  leaveNarrowSidebar();
-};
+const openSession = (id: string) => void storeOpenSession(id);
+const setView = storeSetView;
 
 /** Re-render every minute so relative times stay right. */
 function useMinuteTick(): number {
@@ -74,8 +68,11 @@ export function Sidebar() {
     if (searchNonce <= seenSearch) return;
     seenSearch = searchNonce;
     setSearching(true);
-    searchInput.current?.focus();
-    searchInput.current?.select();
+    // The field may only mount on this render: select what it holds once it is there, so typing replaces it.
+    requestAnimationFrame(() => {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    });
   }, [searchNonce]);
   const [refreshing, setRefreshing] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -96,7 +93,8 @@ export function Sidebar() {
   // The server filters; typing waits for a pause before asking again.
   useEffect(() => {
     if (query === (q.query ?? "")) return;
-    const t = setTimeout(() => setListQuery({ query: query || undefined }), 200);
+    // Enter may already have applied it: asking again would supersede (and drop) that load.
+    const t = setTimeout(() => (getState().list.query.query ?? "") !== query && void setListQuery({ query: query || undefined }), 200);
     return () => clearTimeout(t);
   }, [query]);
 
@@ -202,7 +200,28 @@ export function Sidebar() {
       {searching && (
         <div className="sb-search">
           <Search size={14} />
-          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false))} />
+          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                setSearching(false);
+                leaveNarrowSidebar();
+              } else if ((e.key === "Enter" || e.key === "ArrowDown") && !e.nativeEvent.isComposing) {
+                // Enter opens the top match; Down moves into the list. Both act on the rows for what is typed now,
+                // so a query still waiting for its pause (or its answer) is applied first.
+                e.preventDefault();
+                const key = e.key;
+                const stale = query !== (q.query ?? "") || list.loading;
+                void (stale ? setListQuery({ query: query || undefined }) : Promise.resolve()).then(() =>
+                  requestAnimationFrame(() => {
+                    const row = document.querySelector<HTMLElement>(".sb-list [data-session-row]");
+                    if (!row) return;
+                    if (key === "Enter") openSession(row.dataset.sessionRow!);
+                    else row.focus();
+                  }),
+                );
+              }
+            }}
+          />
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
         </div>
       )}

@@ -70,7 +70,7 @@ function Row({ name, value, shape, depth, onChange, onRemove }: { name: string; 
         <span className="jf-key" title={name} onClick={() => nested && setOpen(!open)}>
           {name}
         </span>
-        {nested ? !open && <span className="jf-count">{count}</span> : <Scalar value={value} shape={shape} onChange={onChange} />}
+        {nested ? !open && <span className="jf-count">{count}</span> : <Scalar label={name} value={value} shape={shape} onChange={onChange} />}
         <button type="button" className="jf-x" aria-label="Remove" title="Remove" onClick={onRemove}>
           <X size={12} />
         </button>
@@ -99,7 +99,7 @@ function ArrayRows({ value, shape, onChange, depth }: { value: Json[]; shape?: S
           </div>
         ) : (
           <div key={i} className="jf-item">
-            <Scalar value={v} shape={item} onChange={(nv) => set(i, nv)} />
+            <Scalar label={String(i + 1)} value={v} shape={item} onChange={(nv) => set(i, nv)} />
             <button type="button" className="jf-x" aria-label="Remove" title="Remove" onClick={() => set(i, undefined)}>
               <X size={12} />
             </button>
@@ -113,13 +113,13 @@ function ArrayRows({ value, shape, onChange, depth }: { value: Json[]; shape?: S
   );
 }
 
-function Scalar({ value, shape, onChange }: { value: Json; shape?: Shape; onChange: (v: Json) => void }) {
+function Scalar({ label, value, shape, onChange }: { label: string; value: Json; shape?: Shape; onChange: (v: Json) => void }) {
   const listId = useId();
-  if (typeof value === "boolean") return <button type="button" role="switch" aria-checked={value} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)} />;
+  if (typeof value === "boolean") return <button type="button" role="switch" aria-checked={value} aria-label={label} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)} />;
   if (typeof value === "number") return <NumberInput value={value} onChange={onChange} />;
   return (
     <>
-      <input className="jf-val mono" value={typeof value === "string" ? value : ""} placeholder={value === null ? "null" : ""} list={shape?.e ? listId : undefined} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+      <input className="jf-val mono" aria-label={label} value={typeof value === "string" ? value : ""} placeholder={value === null ? "null" : ""} list={shape?.e ? listId : undefined} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
       {shape?.e && (
         <datalist id={listId}>
           {shape.e.map((o) => (

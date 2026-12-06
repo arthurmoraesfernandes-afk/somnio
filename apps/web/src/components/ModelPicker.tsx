@@ -77,6 +77,8 @@ export function ModelPicker({
               className={`mp-vendor ${vendor === g.vendor.id ? "on" : ""}`}
               title={g.vendor.name}
               aria-label={g.vendor.name}
+              // Keep the caret in the search box so typing and arrow keys still work after picking a maker.
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setVendor(vendor === g.vendor.id ? null : g.vendor.id);
                 setHi(0);

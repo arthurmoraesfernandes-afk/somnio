@@ -2735,6 +2735,10 @@ select {
   flex: none;
   object-fit: contain;
 }
+/* Black parts turn light; inverting then rotating the hue keeps the brand colours close. */
+:root[data-theme="dark"] .logo.themed {
+  filter: invert(1) hue-rotate(180deg);
+}
 .logo.mono {
   background: currentColor;
   -webkit-mask-repeat: no-repeat;

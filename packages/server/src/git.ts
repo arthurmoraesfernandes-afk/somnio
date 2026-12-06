@@ -127,7 +127,35 @@ export async function status(cwd: string): Promise<GitStatus | null> {
       f.del = (x?.del ?? 0) + (y?.del ?? 0);
     }
   }
+  await countUntracked(root, parsed.files);
   return { root: path.normalize(root), ...parsed };
+}
+
+const UNTRACKED_FILES = 200;
+const UNTRACKED_BYTES = 512 * 1024;
+
+/** New files count as added lines, like a diff against nothing. Bounded: big, binary and unreadable files stay uncounted. */
+async function countUntracked(root: string, files: GitFile[]): Promise<void> {
+  const fresh = files.filter((f) => f.index === "?").slice(0, UNTRACKED_FILES);
+  await Promise.all(
+    fresh.map(async (f) => {
+      try {
+        const p = path.join(root, f.path);
+        // lstat: a symlink (maybe to a device or pipe) stays uncounted, as git counts the link, not its target.
+        const st = await fs.promises.lstat(p);
+        if (!st.isFile() || st.size > UNTRACKED_BYTES) return;
+        const buf = await fs.promises.readFile(p);
+        if (buf.includes(0)) return;
+        let n = 0;
+        for (const b of buf) if (b === 10) n++;
+        if (buf.length && buf[buf.length - 1] !== 10) n++;
+        f.add = n;
+        f.del = 0;
+      } catch {
+        /* gone or unreadable: leave it uncounted */
+      }
+    }),
+  );
 }
 
 export async function rootOf(cwd: string): Promise<string> {
