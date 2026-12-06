@@ -579,7 +579,135 @@ export interface AppSettings {
   transcriptWidth?: number;
   /** Review before ready: reviewers, their seats and rounds. */
   review?: ReviewSettings;
+  /** A council of the strongest models that judges plans, adjudicates review deadlocks and reviews releases. Off by default. */
+  council?: CouncilSettings;
 }
+
+// ---------------------------------------------------------------------------
+// Council
+// ---------------------------------------------------------------------------
+
+/**
+ * What a council is asked to do. plan: judge a plan before work starts. hillclimb: score the work,
+ * send the top fixes back, repeat until the score plateaus. ui: improve an interface. tension:
+ * adjudicate when reviews keep failing. release: go / no-go before a release. decision: an
+ * architecture or design fork. debug: root cause of a failure. custom: the prompt given.
+ */
+export type CouncilUse = "plan" | "hillclimb" | "ui" | "tension" | "release" | "decision" | "debug" | "custom";
+export const COUNCIL_USES: readonly CouncilUse[] = ["plan", "hillclimb", "ui", "tension", "release", "decision", "debug", "custom"];
+
+/** One member (or the chair) of a council: an agent profile and, optionally, its model, effort and mode. */
+export type CouncilSeat = SeatChoice;
+
+export interface CouncilUseSettings {
+  /** The use can run at all (from the panel or automatically). Default on. */
+  enabled?: boolean;
+  /** Run without being asked when its trigger fires (plan: a plan waits for approval; tension: reviews deadlock). */
+  auto?: boolean;
+  /** 1: independent opinions; 2: plus anonymous peer review; 3: plus the chair's synthesis. Default: the council's. */
+  passes?: number;
+  /** Replaces the built-in brief for this use. */
+  prompt?: string;
+  /** Members for this use; empty uses the council's. */
+  members?: CouncilSeat[];
+  chair?: CouncilSeat;
+  /** Send the outcome to the session as a message. Default on. */
+  deliver?: boolean;
+  /** hillclimb: most rounds (default 3). */
+  rounds?: number;
+  /** hillclimb: stop once the score reaches this (0-10, default 8.5). */
+  target?: number;
+}
+
+export interface CouncilSettings {
+  enabled?: boolean;
+  /** Members; empty picks the strongest available model of each vendor by the Artificial Analysis ranking. */
+  members?: CouncilSeat[];
+  /** Writes the synthesis; default the strongest member. */
+  chair?: CouncilSeat;
+  /** Default passes (1-3, default 3). */
+  passes?: number;
+  /** Peer review sees answers as "Response A, B, C", not by model. Default on. */
+  anonymize?: boolean;
+  /** Consecutive failing reviews that call a tension council (default 3). */
+  tensionAfter?: number;
+  uses?: Partial<Record<CouncilUse, CouncilUseSettings>>;
+}
+
+/** council: three or more vendors deliberate; judges: one or two judges score against a rubric. */
+export type CouncilMode = "council" | "judges";
+export type CouncilVerdict = "PASS" | "NEEDS_IMPROVEMENT" | "FAIL";
+
+export interface CouncilEntry {
+  seat: CouncilSeat;
+  /** "Response A"... in anonymous peer review. */
+  label: string;
+  sessionId?: string;
+  status: "running" | "done" | "error" | "stopped";
+  text?: string;
+  verdict?: CouncilVerdict;
+  /** 0-10. */
+  score?: number;
+  error?: string;
+}
+
+export interface CouncilPass {
+  /** opinions (pass 1), review (pass 2, anonymous peer review or a second look), synthesis (pass 3, the chair). */
+  kind: "opinions" | "review" | "synthesis";
+  entries: CouncilEntry[];
+}
+
+export interface CouncilRound {
+  passes: CouncilPass[];
+  verdict?: CouncilVerdict;
+  score?: number;
+  summary?: string;
+}
+
+export interface CouncilRun {
+  id: string;
+  use: CouncilUse;
+  mode: CouncilMode;
+  /** The session it judges, if any. */
+  sessionId?: string;
+  cwd: string;
+  /** What the council was shown (shortened). */
+  subject: string;
+  trigger: "manual" | "auto";
+  status: "running" | "done" | "error" | "stopped";
+  createdAt: number;
+  updatedAt: number;
+  /** Hill climbing runs several rounds; every other use runs one. */
+  rounds: CouncilRound[];
+  verdict?: CouncilVerdict;
+  score?: number;
+  /** The outcome: the chair's synthesis, or the combined verdicts. */
+  summary?: string;
+  /** The strongest disagreement, kept word for word. */
+  dissent?: string;
+  error?: string;
+}
+
+/** Who would sit on a council right now. */
+export interface CouncilLineup {
+  mode: CouncilMode;
+  members: (CouncilSeat & { label: string; score?: number })[];
+  chair?: CouncilSeat & { label: string };
+  /** Vendors available on this machine. */
+  vendors: string[];
+}
+
+export interface CouncilStartParams {
+  use: CouncilUse;
+  sessionId?: string;
+  cwd?: string;
+  /** What to judge; empty takes it from the session (its plan, last answer, review findings). */
+  subject?: string;
+  passes?: number;
+  members?: CouncilSeat[];
+  chair?: CouncilSeat;
+}
+
 
 export interface HelperSettings {
   enabled?: boolean;
@@ -1062,6 +1190,13 @@ export interface RpcMethods {
   "artifacts.list": { params: { sessionId?: string } | undefined; result: ArtifactMeta[] };
   "artifacts.get": { params: { id: string; version?: number }; result: ArtifactContent };
   "artifacts.delete": { params: { id: string }; result: void };
+  /** Who would sit on a council for a use right now. */
+  "council.lineup": { params: { use?: CouncilUse }; result: CouncilLineup };
+  /** Runs, newest first; sessionId narrows to one session's. */
+  "council.list": { params: { sessionId?: string }; result: CouncilRun[] };
+  "council.start": { params: CouncilStartParams; result: CouncilRun };
+  "council.stop": { params: { id: string }; result: void };
+  "council.delete": { params: { id: string }; result: void };
   /** Every reviewer kind: built-ins (with edits) and custom kinds. */
   "reviews.kinds": { params: void; result: ReviewerKind[] };
   /** Reviewer kinds ranked for a session's current change. */
@@ -1165,6 +1300,8 @@ export interface ServerEvents {
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;
   "art.removed": { id: string };
+  "council.run": CouncilRun;
+  "council.removed": { id: string };
   /** A session's reviews did not pass `rounds` times in a row: the tension goes to the council. */
   "review.tension": { sessionId: string; rounds: number; findings: string };
 }

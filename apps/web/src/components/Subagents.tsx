@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
+import { ArrowUpRight, Check, Landmark, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
@@ -6,6 +6,7 @@ import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protoc
 import { rpc } from "../rpc";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
+import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
 import { AgentMark, IconButton, Popover, relTime } from "./ui";
 
 const WORKING: readonly SessionStatus[] = ["running", "starting", "awaiting"];
@@ -42,7 +43,7 @@ function nestedOf(sessions: Record<string, SessionSummary>, id: string): string[
   if (!idx) {
     idx = new Map();
     for (const v of Object.values(sessions)) {
-      if (!v.nestedUnder || v.side || v.parentId) continue;
+      if (!v.nestedUnder || v.side || v.parentId || v.role) continue;
       const l = idx.get(v.nestedUnder);
       if (l) l.push(v.id);
       else idx.set(v.nestedUnder, [v.id]);
@@ -174,71 +175,96 @@ function Meta({ a, now }: { a: SubagentInfo; now: number }) {
   );
 }
 
-/** The session's subagents, beside the context meter. Hidden while it has none. */
-export function SubagentsButton({ id, paneOpen, onPane, placement = "top" }: { id: string; paneOpen: boolean; onPane: () => void; placement?: "top" | "bottom" }) {
-  const home = useStore((s) => s.home);
+/** A side pane a session's button opens. */
+export type SidePane = "subagents" | "council";
+
+type BranchProps = { id: string; paneOpen: boolean; onPane: () => void };
+
+/** The button's top-level branches, each with its own list and side pane. */
+const BRANCHES: { key: SidePane; icon: typeof Workflow; label: string }[] = [
+  { key: "subagents", icon: Workflow, label: "Subagents" },
+  { key: "council", icon: Landmark, label: "Council" },
+];
+
+/**
+ * The session's subagents and council, beside the context meter: one button whose popover has a
+ * branch for each (shown while it has something). Hidden while none has.
+ */
+export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: string; pane: SidePane | null; onPane: (p: SidePane) => void; placement?: "top" | "bottom" }) {
   const connected = useStore((s) => s.connected);
-  const agents = useStore((s) => s.agents);
+  const councilOn = useCouncilOn();
+  const isSeat = useStore((s) => !!s.sessions[id]?.role);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const list = useSubagents(id, open);
+  const runs = useCouncilRuns(id, councilOn);
   const working = list.filter((s) => isWorking(s.status)).length;
-  const now = useTick(open && working > 0);
+  const deliberating = runs.filter((r) => r.status === "running").length;
+  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : (councilOn && !isSeat) || runs.length > 0));
+  const [branch, setBranch] = useState<SidePane | null>(null);
+  const active = shown.find((b) => b.key === branch) ?? shown[0];
 
   useEffect(() => {
     if (connected) void loadChildren(id).catch(() => undefined);
   }, [id, connected]);
 
-  if (!list.length) return null;
+  if (!shown.length) return null;
+  const Icon = shown.length === 1 ? shown[0]!.icon : Workflow;
+  const busy = working + deliberating;
   return (
     <>
-      <button ref={ref} className={`icon-btn subagents-btn ${open || paneOpen ? "active" : ""} ${working ? "busy" : ""}`} aria-label="Subagents" title="Subagents" onClick={() => setOpen(!open)}>
-        <Workflow size={16} strokeWidth={1.8} />
-        <span className="badge">{working || list.length}</span>
+      <button ref={ref} className={`icon-btn subagents-btn ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={shown.map((b) => b.label).join(" · ")} title={shown.map((b) => b.label).join(" · ")} onClick={() => setOpen(!open)}>
+        <Icon size={16} strokeWidth={1.8} />
+        {shown.length > 1 && <Landmark size={9} className="badge-icon" aria-hidden />}
+        {(busy || list.length > 0) && <span className="badge">{busy || list.length}</span>}
       </button>
       <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement={placement} width={400}>
-        <div className="subagents" role="list">
-          <div className="sa-pop-head">
-            <Workflow size={13} />
-            <span className="sa-count">{working ? `${working}/${list.length}` : list.length}</span>
-            <span className="grow" />
-            <IconButton
-              icon={PanelRightOpen}
-              label="Side pane"
-              size={14}
-              active={paneOpen}
-              onClick={() => {
-                setOpen(false);
-                onPane();
-              }}
-            />
+        {shown.length > 1 && (
+          <div className="branch-tabs" role="tablist">
+            {shown.map((b) => (
+              <button key={b.key} role="tab" aria-selected={active?.key === b.key} className={`icon-btn ${active?.key === b.key ? "active" : ""}`} title={b.label} aria-label={b.label} onClick={() => setBranch(b.key)}>
+                <b.icon size={14} />
+                {b.key === "subagents" && working > 0 && <span className="badge">{working}</span>}
+                {b.key === "council" && deliberating > 0 && <span className="badge">{deliberating}</span>}
+              </button>
+            ))}
           </div>
-          {list.map((s) => (
-            <button
-              key={s.id}
-              role="listitem"
-              className="sub-row"
-              onClick={() => {
-                setOpen(false);
-                void openSession(s.id);
-              }}
-              title={s.title}
-            >
-              <span className="sb-mark">
-                <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
-              </span>
-              <span className="sub-text">
-                <span className="sub-line">
-                  <StatusIcon status={s.status} size={12} />
-                  <span className={`sub-title ${isWorking(s.status) ? "busy" : ""}`}>{displayTitle(s.title, "", home) || "…"}</span>
-                </span>
-                <Meta a={s} now={now} />
-              </span>
-            </button>
-          ))}
-        </div>
+        )}
+        {active?.key === "subagents" && <SubagentsBranch id={id} list={list} close={() => setOpen(false)} paneOpen={pane === "subagents"} onPane={() => (setOpen(false), onPane("subagents"))} />}
+        {active?.key === "council" && <CouncilBranch id={id} paneOpen={pane === "council"} onPane={() => (setOpen(false), onPane("council"))} />}
       </Popover>
     </>
+  );
+}
+
+function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentInfo[]; close: () => void }) {
+  const home = useStore((s) => s.home);
+  const agents = useStore((s) => s.agents);
+  const working = list.filter((s) => isWorking(s.status)).length;
+  const now = useTick(working > 0);
+  return (
+    <div className="subagents" role="list">
+      <div className="sa-pop-head">
+        <Workflow size={13} />
+        <span className="sa-count">{working ? `${working}/${list.length}` : list.length}</span>
+        <span className="grow" />
+        <IconButton icon={PanelRightOpen} label="Side pane" size={14} active={paneOpen} onClick={onPane} />
+      </div>
+      {list.map((s) => (
+        <button key={s.id} role="listitem" className="sub-row" onClick={() => (close(), void openSession(s.id))} title={s.title}>
+          <span className="sb-mark">
+            <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
+          </span>
+          <span className="sub-text">
+            <span className="sub-line">
+              <StatusIcon status={s.status} size={12} />
+              <span className={`sub-title ${isWorking(s.status) ? "busy" : ""}`}>{displayTitle(s.title, "", home) || "…"}</span>
+            </span>
+            <Meta a={s} now={now} />
+          </span>
+        </button>
+      ))}
+    </div>
   );
 }
 
