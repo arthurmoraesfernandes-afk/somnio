@@ -5674,6 +5674,7 @@ kbd {
   background: var(--accent-soft);
   border-radius: 6px;
   padding: 0 5px;
+}
 /* ---------------------------------------------------------------- reviews */
 
 .icon-btn.review-btn.ok {
