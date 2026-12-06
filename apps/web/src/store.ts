@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts" } | { kind: "library" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -52,6 +52,8 @@ export interface State {
   connected: boolean;
   agents: AgentProfile[];
   settings: AppSettings | null;
+  /** Published artifacts, newest first; null until loaded. */
+  artifacts: ArtifactMeta[] | null;
   sessions: Record<string, SessionSummary>;
   list: ListState;
   /** Subagent ids per session, for the sessions whose subagents were asked for (newest first). */
@@ -82,6 +84,7 @@ let state: State = {
   connected: false,
   agents: [],
   settings: null,
+  artifacts: null,
   sessions: {},
   list: { query: { subagents: false }, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
   children: {},
@@ -399,6 +402,9 @@ rpc.on((event, data: any) => {
     case "agents.changed":
       set({ agents: data });
       break;
+    case "artifacts.changed":
+      set({ artifacts: data });
+      break;
     case "settings.changed": {
       const q = state.list.query;
       set({ settings: data });
@@ -536,6 +542,7 @@ async function bootstrap(): Promise<void> {
   if (v.kind === "session") void openSession(v.id, true);
   if (state.split) void loadSession(state.split, true);
   void replayOutbox(backend);
+  void rpc.call("artifacts.list", {}).then((artifacts) => set({ artifacts }), () => undefined);
 }
 
 rpc.onStatus((connected) => {
@@ -695,7 +702,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
-  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "artifacts" || view.kind === "library" ? `#${view.kind}` : "#");
+  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "library" ? `#${view.kind}` : view.kind === "artifacts" ? `#artifacts${view.id ? `/${view.id}` : ""}` : "#");
 }
 
 narrowWindow?.addEventListener("change", (e) => set({ sidebarOpen: !e.matches && sidebarPref() }));
@@ -728,7 +735,7 @@ export function agentById(id: string): AgentProfile | undefined {
   if (h === "settings") state.view = { kind: "settings" };
   else if (h === "harness") state.view = { kind: "harness" };
   else if (h === "tasks") state.view = { kind: "tasks" };
-  else if (h === "artifacts") state.view = { kind: "artifacts" };
+  else if (h === "artifacts" || h.startsWith("artifacts/")) state.view = { kind: "artifacts", id: h.slice("artifacts/".length) || undefined };
   else if (h === "library") state.view = { kind: "library" };
   else if (h) state.view = { kind: "session", id: h };
 }
