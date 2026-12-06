@@ -1,0 +1,39 @@
+name: tag
+# Arthur's choice (2026-12-06): when a version bump lands on main, tag that commit v<version> and
+# start the release for the tag, so a release needs no tag pushed by hand. An existing tag is left alone.
+on:
+  push:
+    branches: [main]
+    paths: ["apps/desktop/package.json"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag the new version and start its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          tag="v${version}"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+            echo "$tag already exists"
+            exit 0
+          fi
+          # An annotated tag, like the ones cut by hand.
+          obj=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="Somnio $version" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$obj" --silent
+          gh workflow run release.yml --ref "$tag" -f publish=true
+          echo "tagged $tag at $GITHUB_SHA and started its release"
