@@ -390,6 +390,7 @@ async function cloneInto(parent: string, url: string, opts: { ref?: string; sha?
   const sub = opts.subdir?.replace(/^\.?\/+/, "").replace(/\/+$/, "");
   if (!gitUrl(url)) throw new Error(`Not a repository URL: ${url}`);
   if (sub?.startsWith("-") || ref?.startsWith("-")) throw new Error("Invalid plugin source");
+  if (opts.sha && !/^[0-9a-f]{7,40}$/i.test(String(opts.sha))) throw new Error(`Invalid commit ${opts.sha}`);
   // Marketplace data is untrusted: no ext:: transport, and the URL can never read as an option.
   await gitRun(parent, ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--filter=blob:none", ...(sub ? ["--sparse"] : []), ...(ref ? ["--branch", ref] : []), "--", url, root]);
   if (sub) await gitRun(root, ["sparse-checkout", "set", "--", sub]);
@@ -653,7 +654,7 @@ export class LibraryStore {
           const info = readSkill(dir)!;
           const name = cleanName(info.name) || cleanName(path.basename(dir));
           if (!NAME.test(name)) continue;
-          await copyDir(dir, this.skillDir(name), clone?.root);
+          await copyDir(dir, this.skillDir(name), clone?.root ?? path.resolve(src));
           const have = this.data.skills.find((s) => s.name === name);
           if (have) have.source = origin ?? src;
           else this.data.skills.push({ name, enabled: true, source: origin ?? src });
