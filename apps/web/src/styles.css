@@ -3285,3 +3285,19 @@ html[data-quick] body {
   max-width: none;
   margin: 0;
 }
+
+/* Dictation button: red and pulsing while recording. */
+.chip.mic.rec {
+  color: #fff;
+  background: var(--err);
+  border-color: var(--err);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--err) 25%, transparent);
+  }
+}
+.chip.mic .spin {
+  animation: spin 0.9s linear infinite;
+}

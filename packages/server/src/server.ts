@@ -21,6 +21,7 @@ import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
 import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
+import { transcribe } from "./voice.js";
 
 export const VERSION = "0.1.0";
 
@@ -254,6 +255,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
+    "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
     "tasks.delete": ({ id }) => scheduler.delete(id),

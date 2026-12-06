@@ -1,5 +1,6 @@
 import {
   Bell,
+  Mic,
   Keyboard,
   PanelBottomClose,
   Bot,
@@ -171,6 +172,9 @@ function General({ settings }: { settings: AppSettings }) {
           </Field>
         </>
       )}
+      <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
+        <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
+      </Field>
       <Field icon={Bell} label="Notifications">
         <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
       </Field>

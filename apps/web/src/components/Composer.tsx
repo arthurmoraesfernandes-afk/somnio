@@ -1,11 +1,12 @@
-import { ArrowUp, Braces, File, Folder, Gauge, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Braces, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
-import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, useStore, type ComposerDraft } from "../store";
+import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
 import { recall } from "../promptHistory";
 import { rpc } from "../rpc";
+import { record, type Recording } from "../voice";
 import { prettyModel, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
 import { AgentMark, Picker, Popover, VendorLogo, type PickItem } from "./ui";
@@ -85,6 +86,57 @@ function labelOf(list: ChoiceOption[], id?: string): string | undefined {
 }
 
 const NO_IMAGES: ImageAttachment[] = [];
+
+/** Dictation: click to record, click again to transcribe into the prompt; Esc while recording drops it. */
+function MicButton({ onText }: { onText: (text: string) => void }) {
+  const [state, setState] = useState<"idle" | "rec" | "busy">("idle");
+  const rec = useRef<Recording | null>(null);
+  useEffect(() => () => rec.current?.cancel(), []);
+  useEffect(() => {
+    if (state !== "rec") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      rec.current?.cancel();
+      rec.current = null;
+      setState("idle");
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [state]);
+  if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return null;
+  const click = async () => {
+    if (state === "busy") return;
+    if (state === "idle") {
+      try {
+        rec.current = await record();
+        setState("rec");
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
+    const r = rec.current;
+    rec.current = null;
+    setState("busy");
+    try {
+      const audio = await r?.stop();
+      if (audio) {
+        const { text } = await rpc.call("voice.transcribe", { audio, language: navigator.language?.split("-")[0] });
+        if (text.trim()) onText(text.trim());
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setState("idle");
+    }
+  };
+  return (
+    <button className={`chip mic ${state}`} aria-label="Dictate" title="Dictate" aria-pressed={state === "rec"} onClick={() => void click()}>
+      {state === "busy" ? <LoaderCircle size={14} className="spin" /> : <Mic size={14} />}
+    </button>
+  );
+}
 
 export function Composer(p: Props) {
   const draft = useStore((s) => s.drafts[p.draftKey]);
@@ -399,6 +451,17 @@ export function Composer(p: Props) {
         <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
           <Paperclip size={14} />
         </button>
+        <MicButton
+          onText={(t) => {
+            const ta = taRef.current;
+            const at = ta ? ta.selectionStart : text.length;
+            const end = ta ? ta.selectionEnd : text.length;
+            const before = text.slice(0, at);
+            const pad = before && !/\s$/.test(before) ? " " : "";
+            setText(before + pad + t + text.slice(end));
+            ta?.focus();
+          }}
+        />
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={p.values.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
