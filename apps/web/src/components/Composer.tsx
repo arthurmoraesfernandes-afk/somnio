@@ -97,7 +97,7 @@ function labelOf(list: ChoiceOption[], id?: string): string | undefined {
 const NO_IMAGES: ImageAttachment[] = [];
 
 /** Dictation: click to record, click again to transcribe into the prompt; Esc while recording drops it. */
-function MicButton({ onText }: { onText: (text: string) => void }) {
+function MicButton({ onText, hide }: { onText: (text: string) => void; hide?: boolean }) {
   const [state, setState] = useState<"idle" | "rec" | "busy">("idle");
   const rec = useRef<Recording | null>(null);
   useEffect(() => () => rec.current?.cancel(), []);
@@ -113,7 +113,9 @@ function MicButton({ onText }: { onText: (text: string) => void }) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [state]);
-  if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return null;
+  if (!canDictate()) return null;
+  // Hidden once there's text, but kept mounted (and shown) while a recording or transcription runs.
+  if (hide && state === "idle") return null;
   const click = async () => {
     if (state === "busy") return;
     if (state === "idle") {
@@ -146,6 +148,8 @@ function MicButton({ onText }: { onText: (text: string) => void }) {
     </button>
   );
 }
+
+const canDictate = () => typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
 export function Composer(p: Props) {
   const draft = useStore((s) => s.drafts[p.draftKey]);
@@ -310,6 +314,14 @@ export function Composer(p: Props) {
     taRef.current?.focus();
   };
 
+  /** A command from the + menu goes in front of the draft, which becomes its arguments. */
+  const prependCommand = (name: string) => {
+    const cur = getState().drafts[p.draftKey];
+    const rest = (cur?.text ?? "").replace(/^\/\S+\s*/, "");
+    setDraft(p.draftKey, { text: `/${name.replace(/^\//, "")} ${rest}`, images: cur?.images ?? NO_IMAGES });
+    taRef.current?.focus();
+  };
+
   const cycleMode = () => {
     if (!modes.length) return;
     const i = modes.findIndex((m) => m.id === (p.values.mode || shown.mode));
@@ -349,6 +361,7 @@ export function Composer(p: Props) {
   const empty = !text.trim() && !images.length;
   const mic = (
     <MicButton
+      hide={!empty}
       onText={(t) => {
         // Transcription finishes after Stop: read the draft as it is now, not as it was then.
         const cur = getState().drafts[p.draftKey];
@@ -433,7 +446,7 @@ export function Composer(p: Props) {
       <button ref={(el) => void (anchors.current.plus = el)} className="chip plus" aria-label="Add" title="Add (files, folder, plugins, MCPs, commands)" aria-expanded={menu === "plus"} onClick={() => openMenu("plus")}>
         <Plus size={16} />
       </button>
-      <input ref={fileRef} type="file" multiple hidden onChange={(e) => e.target.files && (void addPicked(e.target.files), (e.target.value = ""))} />
+      <input ref={fileRef} type="file" accept={desktop?.pathForFile ? undefined : "image/*"} multiple hidden onChange={(e) => e.target.files && (void addPicked(e.target.files), (e.target.value = ""))} />
       <textarea
         ref={taRef}
         rows={1}
@@ -531,8 +544,9 @@ export function Composer(p: Props) {
           </button>
         )}
         {/* Empty: dictation sits where Send goes; typing brings Send back. */}
-        {empty ? mic : (
-          <button className="send" aria-label="Send" title="Send" disabled={p.disabled} onClick={send}>
+        {mic}
+        {(!empty || !canDictate()) && (
+          <button className="send" aria-label="Send" title="Send" disabled={empty || p.disabled} onClick={send}>
             <ArrowUp size={17} />
           </button>
         )}
@@ -598,7 +612,7 @@ export function Composer(p: Props) {
             onFiles={() => (setMenu(null), fileRef.current?.click())}
             onFolder={() => setMenu("folder")}
             onEnv={() => setMenu("env")}
-            onCommand={(name) => (setMenu(null), insertText(`/${name.replace(/^\//, "")} `, true))}
+            onCommand={(name) => (setMenu(null), prependCommand(name))}
           />
         )}
       </Popover>
