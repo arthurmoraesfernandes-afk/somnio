@@ -6768,8 +6768,4 @@ select.choice:focus {
   color: var(--muted);
   white-space: nowrap;
 }
-/* Harness and system prompt editors: keep their header buttons clear of the window controls. */
-:root[data-platform="win32"] .harness-head,
-:root[data-platform="linux"] .harness-head {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
-}
+/* Harness: its top bar (.sp-top) keeps clear of the window controls; the heads below it need no room. */
