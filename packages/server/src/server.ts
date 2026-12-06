@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
-import { Council, sessionSeats } from "./council.js";
+import { Council, councilTools, sessionSeats } from "./council.js";
 import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
@@ -247,6 +247,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     emit: (event, run) => broadcast(event, run),
     emitRemoved: (id) => broadcast("council.removed", { id }),
   }, sessionSeats(manager));
+  manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
   manager.on("event", (event: ServerEvent, data: any) => {
     if (event === "session.item") council.onItem(data.sessionId, data.item);
     // Raised by the reviewers when a session's reviews keep failing.

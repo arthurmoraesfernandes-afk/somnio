@@ -306,6 +306,19 @@ export class Council {
     }
   }
 
+  /** Resolves when the run stops working, or after `ms`. */
+  settled(id: string, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const tick = () => {
+        const run = this.runs.get(id);
+        if (!run || run.status !== "running" || Date.now() - started >= ms) return resolve();
+        setTimeout(tick, 250).unref?.();
+      };
+      tick();
+    });
+  }
+
   /** Seat session ids of a run. */
   seatsOf(id: string): string[] {
     return this.seats.get(id) ?? [];
@@ -591,5 +604,75 @@ export function sessionSeats(sessions: SessionManager): SeatRunner {
   return {
     run: (o) => runSeat(sessions, { parentId: o.parentId, agentId: o.agentId, model: o.model, effort: o.effort, mode: o.mode, prompt: o.prompt, title: o.title, role: "judge", cwd: o.cwd, council: o.council, signal: o.signal, timeoutMs }),
     follow: async (seatId, prompt, signal) => ({ text: (await follow(sessions, seatId, prompt, { signal, timeoutMs })).text }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tools: any session can call the council through Somnio's MCP server
+// ---------------------------------------------------------------------------
+
+export const COUNCIL_TOOLS = [
+  {
+    name: "council",
+    description:
+      "Ask Somnio's council: the strongest available models from different vendors answer on their own, review each other anonymously, and a chair writes the outcome (with fewer than three vendors, one or two judges). Uses: plan (judge a plan before work), hillclimb (score your work, send fixes, repeat until it plateaus), ui, tension (adjudicate review findings that keep failing), release (go / no-go), decision (a design fork), debug (root cause), custom. The outcome comes back to you as a message when it is done; pass wait_seconds to wait for it here instead. Works only while the council is on in Settings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        use: { type: "string", enum: [...COUNCIL_USES] },
+        subject: { type: "string", description: "What to judge: the plan, the question, the findings. Empty takes it from your session (your plan, latest answer and task list)." },
+        passes: { type: "number", minimum: 1, maximum: 3, description: "1 answers, 2 plus peer review, 3 plus the chair's synthesis (default from Settings)." },
+        wait_seconds: { type: "number", minimum: 0, maximum: 1800, description: "Wait up to this long for the outcome and return it here." },
+      },
+      required: ["use"],
+    },
+  },
+  {
+    name: "council_result",
+    description: "The state and outcome of a council run you started (its id came back from the council tool).",
+    inputSchema: { type: "object", properties: { run_id: { type: "string" } }, required: ["run_id"] },
+  },
+];
+
+export function runReport(run: CouncilRun): string {
+  return JSON.stringify(
+    {
+      id: run.id,
+      use: run.use,
+      mode: run.mode,
+      status: run.status,
+      verdict: run.verdict,
+      score: run.score,
+      rounds: run.rounds.length,
+      members: run.rounds[0]?.passes[0]?.entries.map((e) => e.label),
+      outcome: run.summary,
+      dissent: run.dissent,
+      error: run.error,
+    },
+    null,
+    2,
+  );
+}
+
+/** The council tools for Somnio's MCP server. */
+export function councilTools(council: Council, summary: (id: string) => SessionSummary | undefined) {
+  return {
+    tools: COUNCIL_TOOLS,
+    call: async (callerId: string, name: string, a: Record<string, unknown>): Promise<string> => {
+      const caller = summary(callerId);
+      if (!caller) throw new Error("Unknown calling session");
+      if (caller.role) throw new Error("Seats cannot call the council");
+      if (name === "council_result") {
+        const run = council.list(callerId).find((r) => r.id === a.run_id);
+        if (!run) throw new Error(`No council run ${String(a.run_id)} for this session`);
+        return runReport(run);
+      }
+      const use = a.use as CouncilUse;
+      const run = await council.start({ use, sessionId: callerId, subject: typeof a.subject === "string" ? a.subject : undefined, passes: typeof a.passes === "number" ? a.passes : undefined });
+      const wait = Math.max(0, Math.min(1800, Number(a.wait_seconds) || 0));
+      if (wait > 0) await council.settled(run.id, wait * 1000);
+      if (run.status === "running") return `${runReport(run)}\n\nThe council is working; its outcome comes to you as a message when it is done (or read it with council_result).`;
+      return runReport(run);
+    },
   };
 }

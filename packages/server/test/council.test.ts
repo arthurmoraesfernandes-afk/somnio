@@ -107,11 +107,30 @@ describe("council", () => {
     expect(run.rounds[0]!.passes.map((p) => p.kind)).toEqual(["opinions", "review"]);
   });
 
+  it("is a tool every session can call", async () => {
+    const agents = [fake("alpha", "PASS 9"), fake("beta", "PASS 7")];
+    const { m } = await setup({ enabled: true, members: agents.map((a) => ({ agentId: a.id })), passes: 1 }, agents);
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-cwd-"));
+    const host = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(host.id)).summary.status === "idle");
+    const names = m.mcpHost.tools(host.id).map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["council", "council_result"]));
+    const out = JSON.parse(await m.mcpHost.call(host.id, "council", { use: "custom", subject: "Is 2+2 4?", wait_seconds: 20 }) as string);
+    expect(out).toMatchObject({ status: "done", mode: "judges", verdict: "PASS", score: 8 });
+    expect(JSON.parse(await m.mcpHost.call(host.id, "council_result", { run_id: out.id }) as string).id).toBe(out.id);
+    const seat = (await rpcList(m, host.id))[0]!;
+    await expect(m.mcpHost.call(seat, "council", { use: "custom", subject: "x" })).rejects.toThrow(/Seats/);
+  });
+
   it("refuses to run while off", async () => {
     const { url } = await setup({}, [fake("alpha", "PASS 9")]);
     await expect(rpc(url, "council.start", { use: "custom", cwd: os.tmpdir(), subject: "x" })).rejects.toThrow(/off/);
   });
 });
+
+async function rpcList(m: RunningServer["manager"], hostId: string): Promise<string[]> {
+  return m.list().filter((s) => s.nestedUnder === hostId && s.role).map((s) => s.id);
+}
 
 describe("council lineup", () => {
   const p = (id: string, driver: AgentProfile["driver"] = "acp", extra: Partial<AgentProfile> = {}): AgentProfile => ({ id, name: id, driver, command: id, args: [], env: {}, enabled: true, builtin: true, ...extra });
