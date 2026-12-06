@@ -138,5 +138,5 @@ async function callMcp(tool, args) {
   const res = await call(2, "tools/call", { name: tool, arguments: args });
   child.stdin.end();
   if (res.error) return `error: ${res.error.message}`;
-  return (res.result.isError ? "tool error: " : "") + res.result.content.map((c) => c.text).join("");
+  return (res.result.isError ? "tool error: " : "") + res.result.content.map((c) => (c.type === "image" ? `[image ${c.mimeType} ${c.data.length}]` : c.text)).join("");
 }

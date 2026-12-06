@@ -1,9 +1,9 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
-import { desktop, useUpdateReady } from "../desktop";
+import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
@@ -60,6 +60,7 @@ export function Sidebar() {
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
+  const browserOpen = useBrowser().open;
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const searchNonce = useStore((s) => s.searchNonce);
@@ -162,6 +163,7 @@ export function Sidebar() {
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
+        {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={SquarePen} label="New session" onClick={() => setView({ kind: "new" })} />
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
