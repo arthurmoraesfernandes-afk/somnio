@@ -1,4 +1,4 @@
-import { ArrowUp, ArrowUpRight, Boxes, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, PanelRightOpen, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Boxes, Gauge, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, PanelRightOpen, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import type { AgentProfile, AppSettings, ChoiceOption, SeatChoice, SwarmPattern, SwarmRecipe, SwarmRun, SwarmSettings, SwarmTask } from "@somnio/protocol";
@@ -547,7 +547,7 @@ export function SwarmSettingsPanel({ settings }: { settings: AppSettings }) {
           {sw.planner ? <SeatRow seat={sw.planner} agents={agents} onChange={(s) => void save({ planner: s })} onRemove={() => void save({ planner: undefined })} /> : <IconButton icon={Plus} label="Planner" size={14} onClick={() => void save({ planner: { agentId: first } })} />}
         </div>
       </Row>
-      <Row icon={Layers} label="Workers at once">
+      <Row icon={Gauge} label="Workers at once">
         <div className="seg text">
           {CONCURRENCY.map((n) => (
             <button key={n} type="button" className={(sw.concurrency ?? 4) === n ? "on" : ""} onClick={() => void save({ concurrency: n })}>
