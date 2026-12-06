@@ -10,12 +10,12 @@ import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, 
 
 /** Claude Code's own permission modes (as of the CLI the user has installed; free text is accepted too). */
 export const CLAUDE_MODES: ChoiceOption[] = [
-  { id: "default", label: "Ask before edits", description: "Prompt for anything not already allowed" },
+  { id: "default", label: "Ask", description: "Prompt for anything not already allowed" },
   { id: "acceptEdits", label: "Accept edits", description: "Auto-approve file edits" },
-  { id: "plan", label: "Plan mode", description: "Read-only until a plan is approved" },
+  { id: "plan", label: "Plan", description: "Read-only until a plan is approved" },
   { id: "auto", label: "Auto", description: "A classifier approves or asks" },
   { id: "dontAsk", label: "Don't ask", description: "Deny anything not pre-approved" },
-  { id: "bypassPermissions", label: "Bypass permissions", description: "Run everything without asking" },
+  { id: "bypassPermissions", label: "Bypass", description: "Run everything without asking" },
 ];
 
 const CLAUDE_EFFORTS: ChoiceOption[] = ["low", "medium", "high", "xhigh", "max"].map((e) => ({ id: e, label: e }));
