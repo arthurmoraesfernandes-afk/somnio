@@ -132,6 +132,79 @@ export function stripHarness(text: string): string {
   return text.replace(new RegExp(`\\s*<${HARNESS_TAG}>[\\s\\S]*?</${HARNESS_TAG}>\\s*`, "g"), "\n\n").trim();
 }
 
+/**
+ * Somnio's own system prompt, built per session from sections. Each section loads when its
+ * condition matches the session (vendor, model, session kind, seat role, enabled features and how
+ * the prompt reaches the CLI). Built-in sections ship with Somnio; any can be edited, turned off
+ * or added to in Harness. See packages/server/src/sysprompt.ts.
+ */
+export interface PromptSection {
+  /** Stable id; a stored section with a built-in id replaces that built-in. */
+  id: string;
+  title: string;
+  /** Text, with {{variables}} (see PROMPT_VARS). A line whose variables are all empty is dropped. */
+  body: string;
+  /** Loads only when every given part matches; absent loads always. */
+  when?: PromptCondition;
+  /** Sections load in ascending order (ties by id). */
+  order: number;
+  off?: boolean;
+}
+
+/** How Somnio's prompt reaches the CLI: in place of the CLI's own (replace) or added to it (append). */
+export type PromptDelivery = "replace" | "append";
+/** What a session is: one the person started, one an agent nested under itself, or a side chat. */
+export type PromptKind = "top" | "nested" | "side";
+/** Somnio features a section can depend on. */
+export type PromptFeature = "sessions" | "browser" | "artifacts" | "skills" | "memory" | "review" | "swarm" | "council";
+export const PROMPT_FEATURES: readonly PromptFeature[] = ["sessions", "browser", "artifacts", "skills", "memory", "review", "swarm", "council"];
+export const PROMPT_FAMILIES = ["claude", "codex", "gemini", "other"] as const;
+export const PROMPT_KINDS: readonly PromptKind[] = ["top", "nested", "side"];
+export const PROMPT_ROLES = ["none", "reviewer", "judge", "worker", "synthesizer", "planner"] as const;
+export const PROMPT_OS = ["windows", "mac", "linux"] as const;
+
+export interface PromptCondition {
+  /** The CLI family (harnessFamily). */
+  family?: (typeof PROMPT_FAMILIES)[number][];
+  /** Agent profile ids. */
+  agent?: string[];
+  /** Case-insensitive regular expression tested on the model id ("" or unknown model never matches). */
+  model?: string;
+  /** Like model, but the section loads when it does NOT match (an unknown model counts as not matching). */
+  notModel?: string;
+  kind?: PromptKind[];
+  /** Seat role; "none" is a session that is not a seat. */
+  role?: (typeof PROMPT_ROLES)[number][];
+  /** Every listed feature must be on. */
+  features?: PromptFeature[];
+  /** Loads when none of these features is on. */
+  without?: PromptFeature[];
+  delivery?: PromptDelivery[];
+  os?: (typeof PROMPT_OS)[number][];
+}
+
+/** Variables a section body can use as {{name}}. */
+export const PROMPT_VARS = ["agent", "family", "model", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
+
+/** A section as Harness shows it. */
+export interface PromptSectionView extends PromptSection {
+  builtin: boolean;
+  /** A built-in whose stored version differs from what Somnio ships. */
+  edited: boolean;
+  /** The shipped version of a built-in, for reset. */
+  base?: PromptSection;
+}
+
+export interface PromptPreview {
+  text: string;
+  /** Sections that loaded, in order. */
+  ids: string[];
+  /** native: Settings chose each CLI's own prompt; own: the agent's harness replaces it. */
+  delivery: PromptDelivery | "native" | "own";
+  /** How the text reaches this CLI: its own mechanism, or added to the first prompt. */
+  via: "native" | "inline";
+}
+
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
 
 export interface AgentProbe {
@@ -703,6 +776,8 @@ export interface AppSettings {
   prices?: { chat?: boolean; media?: boolean };
   /** The New page: greeting name and news headlines. */
   home?: HomeSettings;
+  /** "somnio" (default): sessions run with Somnio's own system prompt (built from Harness sections); "native": each CLI's own. */
+  systemPrompt?: "somnio" | "native";
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,6 +1369,10 @@ export interface RpcMethods {
   /** What a new session would run with if nothing is picked, so the UI can name it. */
   "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
   "settings.get": { params: void; result: AppSettings };
+  "prompt.get": { params: void; result: PromptSectionView[] };
+  /** The whole list as edited; built-ins left as shipped are not stored. */
+  "prompt.save": { params: { sections: PromptSection[] }; result: PromptSectionView[] };
+  "prompt.preview": { params: { agentId: string; model?: string; kind?: PromptKind; role?: SeatRole; cwd?: string; sections?: PromptSection[] }; result: PromptPreview };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
   /** One page of the session list: top-level rows newest first, each with its subagents. */

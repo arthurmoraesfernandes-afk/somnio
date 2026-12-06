@@ -50,6 +50,7 @@ import {
   Trash2,
   X,
   type LucideIcon,
+  TextQuote,
 } from "lucide-react";
 import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
@@ -280,6 +281,9 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={History} label="Read CLI, desktop and IDE history">
         <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
+      </Field>
+      <Field icon={TextQuote} label="Somnio's system prompt (off: each CLI's own)">
+        <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
       </Field>
       <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
         <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />

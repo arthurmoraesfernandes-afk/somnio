@@ -20,7 +20,7 @@ afterEach(async () => {
 async function setup() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nested-"));
   const store = new Store(dataDir);
-  store.saveSettings({ scanHistory: false });
+  store.saveSettings({ scanHistory: false, systemPrompt: "native" });
   // Two different "vendors", both fakes: nesting and messaging cross agent boundaries.
   store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });

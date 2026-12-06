@@ -272,7 +272,7 @@ describe("library in sessions", () => {
   it("gives an ACP agent the library's servers, skill tool and commands", async () => {
     const dataDir = tmp("srv");
     const store = new Store(dataDir);
-    store.saveSettings({ scanHistory: false });
+    store.saveSettings({ scanHistory: false, systemPrompt: "native" });
     store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     store.flush();
     server = await startServer({ dataDir, port: 0 });

@@ -76,7 +76,7 @@ rl.on("line", async (line) => {
       }
       if (text.startsWith("write:")) {
         // Edits files like a real agent: a tool call first, then the write. "write:" + JSON {path: content}.
-        const files = JSON.parse(text.slice(6));
+        const files = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
         update(sid, { sessionUpdate: "tool_call", toolCallId: "tw", title: "Write files", kind: "edit", status: "in_progress" });
         for (const [f, body] of Object.entries(files)) fs.writeFileSync(`${sessionCwd}/${f}`, body);
         update(sid, { sessionUpdate: "tool_call_update", toolCallId: "tw", status: "completed" });

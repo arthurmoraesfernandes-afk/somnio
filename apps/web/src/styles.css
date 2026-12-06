@@ -6026,6 +6026,57 @@ kbd {
     min-height: 0;
   }
 }
+/* Harness: Somnio's system prompt sections */
+.sp-row .hn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.sp-row .sp-used {
+  color: var(--accent);
+}
+.sp-pv {
+  flex-wrap: wrap;
+}
+.sp-pv select,
+.sp-model,
+.sp-title,
+.sp-order {
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.sp-model {
+  width: 180px;
+}
+.sp-title {
+  flex: 1;
+  min-width: 120px;
+  max-width: 360px;
+}
+.sp-order {
+  width: 72px;
+}
+.sp-via {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sp-when {
+  max-height: 34%;
+  overflow: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
 .picker-row:has(.picker-price) .picker-id {
   max-width: 30%;
 }

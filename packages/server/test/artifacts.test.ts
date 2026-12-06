@@ -119,7 +119,7 @@ describe("artifacts over the local server", () => {
   it("an agent publishes through Somnio's MCP server; the page is served sandboxed", async () => {
     const dataDir = tmp();
     const store = new Store(dataDir);
-    store.saveSettings({ scanHistory: false });
+    store.saveSettings({ scanHistory: false, systemPrompt: "native" });
     store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     store.flush();
     server = await startServer({ dataDir, port: 0 });

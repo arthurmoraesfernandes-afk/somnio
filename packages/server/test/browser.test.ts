@@ -164,7 +164,7 @@ describe("browser tools in sessions", () => {
   it("reach any agent through Somnio's MCP server when the desktop app provides a browser", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-browser-"));
     const store = new Store(dataDir);
-    store.saveSettings({ scanHistory: false });
+    store.saveSettings({ scanHistory: false, systemPrompt: "native" });
     store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     store.flush();
     const host = new FakeBrowser();
