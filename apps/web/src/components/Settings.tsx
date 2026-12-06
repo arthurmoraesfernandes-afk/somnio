@@ -1,4 +1,5 @@
 import {
+  Bell,
   Bot,
   Braces,
   Eye,
@@ -151,6 +152,9 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
         <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
+      </Field>
+      <Field icon={Bell} label="Notifications">
+        <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />

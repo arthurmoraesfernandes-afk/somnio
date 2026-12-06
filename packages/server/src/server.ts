@@ -16,6 +16,7 @@ import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
+import { listOpeners, openPath } from "./system.js";
 
 export const VERSION = "0.1.0";
 
@@ -230,6 +231,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
+    "system.openers": () => listOpeners(),
+    "system.open": async ({ path: p, with: opener }) => {
+      await openPath(String(p ?? ""), typeof opener === "string" ? opener : undefined);
+      if (typeof opener === "string" && opener.trim() && store.settings().opener !== opener.trim()) broadcast("settings.changed", store.saveSettings({ opener: opener.trim() }));
+    },
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
     "files.read": ({ path: p, cwd }) => readFile(String(p ?? ""), cwd || undefined),
     "files.open": ({ path: p, cwd, reveal }) => openFile(String(p ?? ""), cwd || undefined, !!reveal),
