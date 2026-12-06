@@ -41,11 +41,19 @@ async function setup(review: Record<string, unknown> = {}) {
   // The built-in agents (claude, codex...) are configured too: reviews pick the fakes explicitly.
   store.saveSettings({ scanHistory: false, review: { seat: { agentId: "beta" }, ...review } });
   const fake = (id: string): AgentProfile => ({ id, name: id[0]!.toUpperCase() + id.slice(1), driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { FAKE_ACP_VERDICT_FILE: verdictFile }, enabled: true });
-  store.saveAgent(fake("alpha"));
+  // The author takes a moment per turn, so a test can edit files while the turn runs.
+  store.saveAgent({ ...fake("alpha"), env: { ...fake("alpha").env, FAKE_ACP_SLOW_PROMPT: "400" } });
   store.saveAgent(fake("beta"));
   store.flush();
   server = await startServer({ dataDir, port: 0 });
   return { m: server.manager, verdictFile };
+}
+
+/** Send a prompt and make `edit` while that turn runs, as the agent would. */
+async function duringTurn(m: RunningServer["manager"], id: string, prompt: string, edit: () => void) {
+  await m.send(id, prompt);
+  await new Promise((r) => setTimeout(r, 150));
+  edit();
 }
 
 const users = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "user" }> => i.type === "user");
@@ -57,9 +65,16 @@ describe("review before ready", () => {
     fs.writeFileSync(verdictFile, "FAIL\n- a.txt:1 · critical · drops the second line · any edit · keep it");
     const a = await m.create({ agentId: "alpha", cwd });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
-    fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\n");
-    fs.writeFileSync(path.join(cwd, "new.txt"), "fresh\n");
-    await m.send(a.id, "edit the file");
+    // Edits already in the folder before a turn are not this turn's: no review.
+    fs.writeFileSync(path.join(cwd, "stray.txt"), "left over\n");
+    await m.send(a.id, "just a question");
+    await waitFor(async () => (await m.open(a.id)).items.some((i) => i.type === "assistant" && i.text.includes("just a question")) && (await m.open(a.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await m.open(a.id)).summary.review?.state).toBeUndefined();
+    await duringTurn(m, a.id, "edit the file", () => {
+      fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\n");
+      fs.writeFileSync(path.join(cwd, "new.txt"), "fresh\n");
+    });
 
     // The author gets the findings as a message from the reviewer seat.
     const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("## Correctness")), 15000).catch(async (e) => {
@@ -148,8 +163,7 @@ describe("reviewer seats that cannot run", () => {
     const cwd = repo();
     const a = await m.create({ agentId: "alpha", cwd });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
-    fs.writeFileSync(path.join(cwd, "a.txt"), "two\n");
-    await m.send(a.id, "edit");
+    await duringTurn(m, a.id, "edit", () => fs.writeFileSync(path.join(cwd, "a.txt"), "two\n"));
     const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
     expect(done.review!.runs![0]).toMatchObject({ agentId: "beta", verdict: "PASS" });
   });

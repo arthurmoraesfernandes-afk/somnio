@@ -92,6 +92,8 @@ export class Reviews {
   private status = new Map<string, string>();
   private active = new Map<string, Active>();
   private baseLookups = new Set<string>();
+  /** Fingerprint of the tree when each session's current turn started. */
+  private turnStart = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly sessions: SessionManager,
@@ -135,11 +137,20 @@ export class Reviews {
     this.status.set(s.id, s.status);
     if (before === s.status || s.role || s.kind !== "top") return;
     const working = s.status === "running" || s.status === "awaiting";
+    const wasWorking = before === "running" || before === "awaiting";
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
+    // The tree as the turn found it: only what the turn itself changes is reviewed automatically.
+    if (working && !wasWorking && this.reviewed(s)) {
+      const start = readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
+      this.turnStart.set(s.id, start);
+    }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
     const auto = this.settings().trigger !== "ready" || openFindings(s.review);
-    if (s.status === "idle" && (before === "running" || before === "awaiting") && this.reviewed(s) && auto && s.review?.state !== "stopped") {
-      void this.request(s.id, { force: false }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
+    if (s.status === "idle" && wasWorking) {
+      const since = this.turnStart.get(s.id);
+      this.turnStart.delete(s.id);
+      if (!this.reviewed(s) || !auto || s.review?.state === "stopped") return;
+      void this.request(s.id, { force: false, since }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
   }
 
@@ -195,7 +206,7 @@ export class Reviews {
    * Review the session's change. force: even when this change was reviewed already (the user asked, or
    * the agent called ready). Resolves once the review is started or skipped, not when it ends.
    */
-  async request(id: string, opts: { force: boolean; kinds?: string[] }): Promise<{ started: boolean; why?: string }> {
+  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | undefined> }): Promise<{ started: boolean; why?: string }> {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
@@ -207,6 +218,11 @@ export class Reviews {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
+      // A turn that changed nothing is not reviewed for edits already in the folder (findings waiting aside).
+      if (opts.since && !openFindings(s.review)) {
+        const start = await opts.since;
+        if (start === undefined || start === ch.fingerprint) return { started: false, why: "This turn changed nothing" };
+      }
     }
     // A review that started meanwhile wins.
     if (this.active.has(id)) return this.request(id, opts);
@@ -396,7 +412,10 @@ export class Reviews {
     const prompt = fullBrief(kind, round, ch, task, report, r.instructions);
     const title = `Review · ${kind.name}`;
     const start = async (c: SeatChoice) => {
-      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort: c.effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
+      // Reviews run often: the review effort setting (medium unless changed) applies where the CLI takes one and the seat names none.
+      const driver = this.store.agent(c.agentId)?.driver;
+      const effort = c.effort || ((driver === "claude" || driver === "codex") && r.effort !== "" ? (r.effort ?? "medium") : undefined);
+      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
       act.seats.push(created.id);
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
