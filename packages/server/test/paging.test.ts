@@ -262,6 +262,12 @@ describe("session list paging", () => {
     expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
     expect(ids({ all: true })).not.toContain("orphan");
     expect(ids({ all: true })).not.toContain("lost");
+    // A nested session under a host the rules hide lists as its own root, without the host.
+    const nested = [row("host", "sdk"), row("kid", "somnio", undefined, { nestedUnder: "host" }), row("kidsub", "unknown", "kid")];
+    (m as any).list = () => nested;
+    (m as any).listMemo = null;
+    expect(m.page({}).sessions.map((s) => s.id)).toEqual(["kid", "kidsub"]);
+    expect(m.page({ all: true }).sessions.map((s) => s.id)).toEqual(["host", "kid", "kidsub"]);
     // The deepest supported branch (32 links) keeps its root when only the leaf matches.
     const deep = [row("root", "desktop")];
     for (let i = 1; i <= 32; i++) deep.push(row(`d${i}`, "unknown", i === 1 ? "root" : `d${i - 1}`, { title: i === 32 ? "needle" : `d${i}` }));

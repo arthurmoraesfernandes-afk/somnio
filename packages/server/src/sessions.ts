@@ -297,8 +297,15 @@ export class SessionManager extends EventEmitter {
       // left behind by one, would show as a flat row), and that root's origin must pass.
       const root = branchRoot(s, (id) => byId.get(id));
       if (!root || !originAllowed(root, query)) continue;
-      // A match keeps its ancestors, so the tree stays intact.
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth <= 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) keep.add(cur.id);
+      // A match keeps its ancestors, so the tree stays intact, up to a host the origin rules hide (a
+      // nested session started from it then lists as a root of its own).
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth <= 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) {
+        if (cur !== s) {
+          const r = branchRoot(cur, (id) => byId.get(id));
+          if (!r || !originAllowed(r, query)) break;
+        }
+        keep.add(cur.id);
+      }
     }
     const children = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];

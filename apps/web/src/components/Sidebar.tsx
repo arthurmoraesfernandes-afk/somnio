@@ -73,7 +73,7 @@ export function Sidebar() {
     // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
     const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
     for (const id of [...keep]) {
-      for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
+      for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && !hidden(sessions[p]!) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
   }, [sessions, list.ids, q]);
