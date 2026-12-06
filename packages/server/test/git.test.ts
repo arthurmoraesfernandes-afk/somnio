@@ -15,6 +15,7 @@ function repo(): string {
   run(dir, "config", "user.email", "t@example.com");
   run(dir, "config", "user.name", "T");
   run(dir, "config", "commit.gpgsign", "false");
+  run(dir, "config", "core.autocrlf", "false");
   fs.writeFileSync(path.join(dir, "a.txt"), "one\ntwo\nthree\n");
   fs.writeFileSync(path.join(dir, "b.txt"), "bee\n");
   run(dir, "add", "-A");
@@ -58,7 +59,7 @@ describe("git operations", () => {
     fs.writeFileSync(path.join(dir, "sub", "n.txt"), "x\n");
     const s = (await status(path.join(dir, "sub")))!;
     expect(s.branch).toBe("main");
-    expect(fs.realpathSync(s.root)).toBe(fs.realpathSync(dir));
+    expect(fs.realpathSync.native(s.root)).toBe(fs.realpathSync.native(dir));
     expect(s.files).toEqual([
       { path: "a.txt", index: ".", worktree: "M", add: 2, del: 1 },
       { path: "sub/n.txt", index: "?", worktree: "?" },
