@@ -76,8 +76,9 @@ button {
 /* One focus ring for keyboard users, in the accent color, everywhere. */
 button:focus-visible,
 [role="button"]:focus-visible,
+[tabindex="0"]:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent-2);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
