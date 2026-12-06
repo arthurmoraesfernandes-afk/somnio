@@ -237,6 +237,7 @@ export class Swarm {
     try {
       let items = o.items;
       if (!items.length && recipe.plan) items = await this.plan(run, live, o.planner, recipe.pattern, o.maxTasks);
+      else if (!items.length && recipe.angles?.length) items = recipe.angles.filter((x) => x.trim()).slice(0, o.maxTasks);
       if (!items.length && recipe.pattern !== "research") throw new Error("Nothing to split the work into: give items, or a task the planner can split");
       let synthId: string | undefined;
       const answers: SwarmTask[] = [];
