@@ -948,7 +948,8 @@ select {
   overflow-anchor: none;
 }
 .transcript-inner {
-  max-width: 780px;
+  max-width: var(--transcript-width, 780px);
+  font-size: var(--transcript-size, 14px);
   margin: 0 auto;
   padding: 12px 28px 40px;
   display: flex;
@@ -956,7 +957,7 @@ select {
   gap: 6px;
 }
 .composer-dock {
-  max-width: 780px;
+  max-width: var(--transcript-width, 780px);
   width: 100%;
   margin: 0 auto;
   padding: 0 20px 18px;
@@ -3649,6 +3650,7 @@ kbd {
 .lib-panel svg.muted {
   color: var(--muted);
   flex: none;
+}
 /* Settings > Profile: each CLI's Somnio home, sign-in and imports. */
 .homes {
   display: flex;
@@ -3746,6 +3748,7 @@ kbd {
   min-height: 0;
   padding: 8px 4px 6px 12px;
   background: var(--bg);
+}
 /* Left nav: New, Artifacts, Settings, Harness above the sessions. */
 .sb-nav {
   display: flex;

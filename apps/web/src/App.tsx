@@ -45,6 +45,19 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
 
+  const fontUi = useStore((s) => s.settings?.fontUi);
+  const fontMono = useStore((s) => s.settings?.fontMono);
+  const textSize = useStore((s) => s.settings?.textSize);
+  const transcriptWidth = useStore((s) => s.settings?.transcriptWidth);
+  useEffect(() => {
+    const root = document.documentElement.style;
+    const set = (name: string, v: string | undefined) => (v ? root.setProperty(name, v) : root.removeProperty(name));
+    set("--font", fontUi?.trim() || undefined);
+    set("--mono", fontMono?.trim() || undefined);
+    set("--transcript-size", textSize && textSize >= 10 && textSize <= 24 ? `${textSize}px` : undefined);
+    set("--transcript-width", transcriptWidth === 0 ? "none" : transcriptWidth && transcriptWidth >= 480 ? `${transcriptWidth}px` : undefined);
+  }, [fontUi, fontMono, textSize, transcriptWidth]);
+
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const quickEntry = useStore((s) => s.settings?.quickEntry);
   const closeToTray = useStore((s) => s.settings?.closeToTray);

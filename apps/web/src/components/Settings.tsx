@@ -27,6 +27,11 @@ import {
   Split,
   Tag,
   Type,
+  ScrollText,
+  CaseSensitive,
+  Code,
+  ALargeSmall,
+  MoveHorizontal,
   Zap,
   SlidersHorizontal,
   Sun,
@@ -129,6 +134,48 @@ export function Settings() {
   );
 }
 
+const TRANSCRIPT_VIEWS: [NonNullable<AppSettings["transcriptView"]>, string][] = [
+  ["normal", "Normal"],
+  ["thinking", "Thinking"],
+  ["verbose", "Verbose"],
+];
+const UI_FONTS: ChoiceOption[] = ["Inter", "Segoe UI", "SF Pro Text", "Roboto", "IBM Plex Sans", "Georgia", "Charter"].map((f) => ({ id: f, label: f }));
+const MONO_FONTS: ChoiceOption[] = ["Cascadia Code", "JetBrains Mono", "Fira Code", "SF Mono", "Consolas", "IBM Plex Mono", "Menlo"].map((f) => ({ id: f, label: f }));
+const TEXT_SIZES = [13, 14, 15, 16, 18];
+
+/** A font family, free text with common fonts offered; saved on Enter or leaving the field, Escape puts it back. */
+function FontInput({ value, options, onCommit, mono }: { value: string; options: ChoiceOption[]; onCommit: (v: string) => void; mono?: boolean }) {
+  const id = useId();
+  const commit = (v: string) => v.trim() !== value && onCommit(v.trim());
+  return (
+    <>
+      <input
+        defaultValue={value}
+        list={id}
+        spellCheck={false}
+        placeholder="—"
+        style={{ fontFamily: value || (mono ? "var(--mono)" : undefined) }}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit(e.currentTarget.value);
+          if (e.key === "Escape") e.currentTarget.value = value;
+        }}
+      />
+      <datalist id={id}>
+        {options.map((o) => (
+          <option key={o.id} value={o.id} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+const WIDTHS: [number, string][] = [
+  [680, "Narrow"],
+  [780, "Normal"],
+  [960, "Wide"],
+  [0, "Full"],
+];
+
 function General({ settings }: { settings: AppSettings }) {
   const agents = useStore((s) => s.agents);
   const save = (p: Partial<AppSettings>) => act(rpc.call("settings.save", p));
@@ -147,6 +194,39 @@ function General({ settings }: { settings: AppSettings }) {
           {themes.map(([t, Icon]) => (
             <button key={t} className={settings.theme === t ? "on" : ""} onClick={() => save({ theme: t })} title={t} aria-label={t}>
               <Icon size={14} />
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={ScrollText} label="Transcript view">
+        <div className="seg text">
+          {TRANSCRIPT_VIEWS.map(([v, label]) => (
+            <button key={v} className={(settings.transcriptView ?? "normal") === v ? "on" : ""} onClick={() => save({ transcriptView: v })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={CaseSensitive} label="Font">
+        <FontInput key={settings.fontUi ?? ""} value={settings.fontUi ?? ""} options={UI_FONTS} onCommit={(v) => save({ fontUi: v || undefined })} />
+      </Field>
+      <Field icon={Code} label="Code font">
+        <FontInput key={settings.fontMono ?? ""} value={settings.fontMono ?? ""} options={MONO_FONTS} onCommit={(v) => save({ fontMono: v || undefined })} mono />
+      </Field>
+      <Field icon={ALargeSmall} label="Text size">
+        <div className="seg text">
+          {TEXT_SIZES.map((n) => (
+            <button key={n} className={(settings.textSize ?? 14) === n ? "on" : ""} onClick={() => save({ textSize: n === 14 ? undefined : n })}>
+              {n}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={MoveHorizontal} label="Transcript width">
+        <div className="seg text">
+          {WIDTHS.map(([w, label]) => (
+            <button key={w} className={(settings.transcriptWidth ?? 780) === w ? "on" : ""} onClick={() => save({ transcriptWidth: w === 780 ? undefined : w })}>
+              {label}
             </button>
           ))}
         </div>

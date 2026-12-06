@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffRows, diffStat, displayTitle, inputDiffs, mentionTokens, parsePatch, relativeTo } from "../src/tools";
+import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, mentionTokens, parsePatch, relativeTo } from "../src/tools";
 
 describe("tool display helpers", () => {
   it("reads edits from tool inputs", () => {
@@ -64,5 +64,14 @@ describe("mentionTokens", () => {
   it("turns dropped paths into @-mentions", () => {
     expect(mentionTokens(["/srv/app/src/a.ts", "/tmp/my notes.md"], "/srv/app")).toBe('@src/a.ts @"/tmp/my notes.md"');
     expect(mentionTokens(["C:\\Users\\v\\app\\b.ts"], "C:\\Users\\v\\app")).toBe("@b.ts");
+  });
+});
+
+describe("formatUsd", () => {
+  it("shows a tenth of a cent below a dollar and cents above", () => {
+    expect(formatUsd(0.0943)).toBe("$0.094");
+    expect(formatUsd(2.5)).toBe("$2.50");
+    expect(formatUsd(0.0004)).toBe("<$0.001");
+    expect(formatUsd(0)).toBe("$0");
   });
 });

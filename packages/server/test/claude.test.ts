@@ -60,6 +60,32 @@ describe("Claude mapper", () => {
     expect(sessions.get("root")!.summary.status).toBe("idle");
   });
 
+  it("prices each turn as the change in the SDK's running total", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    const results = () => sessions.get("root")!.items.filter((i) => i.type === "result") as any[];
+    m.handle({ type: "result", subtype: "success", uuid: "r1", total_cost_usd: 0.05, is_error: false });
+    m.handle({ type: "result", subtype: "success", uuid: "r2", total_cost_usd: 0.08, is_error: false });
+    // A lower total: the running total restarted (/clear), so it is this turn's own price.
+    m.handle({ type: "result", subtype: "success", uuid: "r3", total_cost_usd: 0.02, is_error: false });
+    expect(results().map((r) => [r.costUsd && Number(r.costUsd.toFixed(4)), r.sessionCostUsd])).toEqual([
+      [0.05, 0.05],
+      [0.03, 0.08],
+      [0.02, 0.02],
+    ]);
+  });
+
+  it("leaves a resumed session's first turn unpriced, since its total carries earlier turns", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any, true);
+    m.handle({ type: "result", subtype: "success", uuid: "r1", total_cost_usd: 1.5, is_error: false });
+    m.handle({ type: "result", subtype: "success", uuid: "r2", total_cost_usd: 1.6, is_error: false });
+    const [a, b] = sessions.get("root")!.items.filter((i) => i.type === "result") as any[];
+    expect(a.costUsd).toBeUndefined();
+    expect(a.sessionCostUsd).toBe(1.5);
+    expect(b.costUsd).toBeCloseTo(0.1);
+  });
+
   it("keeps a turn running when init arrives after the prompt", () => {
     const { ctx, sessions } = fakeCtx();
     const m = new ClaudeMapper(ctx as any);

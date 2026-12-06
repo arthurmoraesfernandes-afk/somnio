@@ -28,7 +28,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -38,7 +38,7 @@ import type { TranscriptItem } from "@somnio/protocol";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
-import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
+import { diffRows, diffStat, formatUsd, inputDiffs, relativeTo } from "../tools";
 import { AgentMark } from "./ui";
 
 const KIND_ICON: Record<string, LucideIcon> = {
@@ -231,6 +231,19 @@ function StatusIcon({ status }: { status: string }) {
 }
 
 /** Something just expanded below the fold: scroll it up into view, keeping its head on screen. */
+/**
+ * A fold that starts the way the transcript view setting says and stays the user's once toggled.
+ * Only a fold the user opened scrolls itself into view.
+ */
+function useFold(level: "thinking" | "verbose"): [boolean, () => void, RefObject<HTMLDivElement | null>] {
+  const view = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const byDefault = view === "verbose" || (level === "thinking" && view === "thinking");
+  const [user, setUser] = useState<boolean | null>(null);
+  const open = user ?? byDefault;
+  const ref = useReveal(user === true);
+  return [open, () => setUser(!open), ref];
+}
+
 function useReveal(open: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -251,7 +264,7 @@ function useReveal(open: boolean) {
 }
 
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
-  const [open, setOpen] = useState(false);
+  const [open, toggleOpen, ref] = useFold("verbose");
   const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
   const isAgent = item.kind === "agent" && item.childSessionId;
   const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input ? String(item.input) : "";
@@ -259,14 +272,13 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
   const stat = diffs.length ? diffStat(diffs) : null;
   const links = useFileLinks();
   const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
-  const ref = useReveal(open);
   return (
     <div ref={ref} className={`tool ${item.status} ${open ? "open" : ""}`}>
       <button
         className="tool-head"
         onClick={() => {
           if (isAgent) void openSession(item.childSessionId!);
-          else setOpen(!open);
+          else toggleOpen();
         }}
       >
         <Icon size={14} strokeWidth={1.8} className="tool-icon" />
@@ -294,7 +306,7 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
           {item.output && <pre className="tool-out">{item.output.length > 20000 ? item.output.slice(0, 20000) + "\n…" : item.output}</pre>}
         </div>
       )}
-      {isAgent && item.status === "done" && item.output && <div className="agent-result" onClick={() => setOpen(!open)}>{open ? null : <span>{item.output.slice(0, 220)}</span>}</div>}
+      {isAgent && item.status === "done" && item.output && <div className="agent-result" onClick={() => toggleOpen()}>{open ? null : <span>{item.output.slice(0, 220)}</span>}</div>}
     </div>
   );
 }
@@ -336,11 +348,10 @@ function Diff({ path, oldText, newText }: { path: string; oldText?: string; newT
 }
 
 function Thinking({ text, live }: { text: string; live: boolean }) {
-  const [open, setOpen] = useState(false);
-  const ref = useReveal(open);
+  const [open, toggleOpen, ref] = useFold("thinking");
   return (
     <div ref={ref} className={`thinking ${open ? "open" : ""}`}>
-      <button className="thinking-head" onClick={() => setOpen(!open)} aria-label="Thinking">
+      <button className="thinking-head" onClick={toggleOpen} aria-label="Thinking" aria-expanded={open}>
         <Sparkles size={13} className={live ? "pulse" : ""} />
         {!open && (
           <span className="thinking-peek">
@@ -588,8 +599,12 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
     }
     case "result":
       if (!item.text && !item.isError) {
-        const bits = [item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "", item.costUsd ? `$${item.costUsd.toFixed(3)}` : ""].filter(Boolean);
-        return bits.length ? <div className="result">{bits.join(" · ")}</div> : null;
+        const bits = [item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "", item.costUsd ? formatUsd(item.costUsd) : ""].filter(Boolean);
+        return bits.length ? (
+          <div className="result" title={item.sessionCostUsd ? `Session ${formatUsd(item.sessionCostUsd)}` : undefined}>
+            {bits.join(" · ")}
+          </div>
+        ) : null;
       }
       return (
         <div className={`notice ${item.isError ? "error" : "info"}`}>
@@ -642,7 +657,7 @@ function endsTurn(items: TranscriptItem[], i: number): boolean {
 const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.tools.length === b.tools.length && a.tools.every((t, i) => t === b.tools[i]));
 
 function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
-  const [open, setOpen] = useState(false);
+  const [open, toggleOpen, ref] = useFold("verbose");
   const counts = new Map<LucideIcon, number>();
   for (const t of tools) {
     const Icon = KIND_ICON[t.kind ?? "other"] ?? Wrench;
@@ -650,10 +665,9 @@ function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
   }
   const errors = tools.filter((t) => t.status === "error").length;
   const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
-  const ref = useReveal(open);
   return (
     <div ref={ref} className={`tool-group ${open ? "open" : ""}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${tools.length}`} title={tools.map((t) => relativeTo(t.title, cwd)).join("\n")}>
+      <button className="tool-head" onClick={() => toggleOpen()} aria-expanded={open} aria-label={`${tools.length}`} title={tools.map((t) => relativeTo(t.title, cwd)).join("\n")}>
         {[...counts].map(([Icon, n], k) => (
           <span key={k} className="tool-count">
             <Icon size={14} strokeWidth={1.8} className="tool-icon" />
@@ -853,9 +867,14 @@ function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }>
         <CornerDownLeft size={13} />
         <AgentMark agent={agent} id={from.agentId} size={15} />
       </button>
-      <div className={`bubble ${open ? "" : "clamped"}`} onClick={() => setOpen(true)}>
-        {item.text}
-      </div>
+      {from.kind === "event" ? (
+        // A report starts folded; a click opens it and folds it again.
+        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => e.key === "Enter" && setOpen(!open)}>
+          {item.text}
+        </div>
+      ) : (
+        <div className="bubble">{item.text}</div>
+      )}
     </div>
   );
 }
