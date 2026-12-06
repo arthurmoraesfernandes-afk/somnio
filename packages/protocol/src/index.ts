@@ -219,6 +219,126 @@ export interface SessionSummary {
   worktree?: { branch: string; repo: string; root: string };
   /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
   topic?: string;
+  /** Set on a session Somnio started as a reviewer or judge seat for another session's work (or for the council). */
+  role?: SeatRole;
+  /** The council run a seat belongs to. */
+  council?: string;
+  /** The swarm run a seat belongs to. */
+  swarm?: string;
+  /** Review before ready: what this session's reviewers are and how the last review went. */
+  review?: SessionReview;
+}
+
+/** Why Somnio started a seat session (reviews, the council, swarms). */
+export type SeatRole = "reviewer" | "judge" | "worker" | "synthesizer" | "planner";
+
+/** An agent, and optionally a model, effort and mode, to run a reviewer or judge seat with. */
+export interface SeatChoice {
+  agentId: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+/** A verdict line as a reviewer or judge returns it. */
+export type Verdict = "PASS" | "PASS-WITH-FIXES" | "FAIL" | "NEEDS_IMPROVEMENT";
+
+/** One kind of reviewer: the lens it reads a change through. Built-in kinds can be edited; custom kinds added. */
+export interface ReviewerKind {
+  id: string;
+  name: string;
+  /** One line on what this reviewer looks for. */
+  description: string;
+  /** The lens: what to sweep and what to leave to other reviewers. */
+  prompt: string;
+  /** Path globs and words in the task that make this kind a good fit (for the ranked recommendation). */
+  paths?: string[];
+  words?: string[];
+  /** Guard-class kinds (security): two reviewers on different lenses when "guard" is on. */
+  guard?: boolean;
+  builtin?: boolean;
+  /** Hidden from pickers and never recommended. */
+  off?: boolean;
+  /** Seat for this kind only, else the default reviewer. */
+  seat?: SeatChoice;
+}
+
+/** A reviewer kind ranked for one change: higher score fits better. */
+export interface ReviewerPick {
+  kind: string;
+  score: number;
+  /** What matched (paths or words). */
+  why: string[];
+}
+
+/** One reviewer's run on a session's change. */
+export interface ReviewRun {
+  kind: string;
+  /** The reviewer seat session. */
+  seatId?: string;
+  agentId: string;
+  model?: string;
+  state: "running" | "done" | "error";
+  verdict?: Verdict;
+  /** Counts by severity, from the reviewer's findings. */
+  critical?: number;
+  important?: number;
+  minor?: number;
+  error?: string;
+}
+
+/** A session's reviewers (as assigned) and the state of its latest review. */
+export interface SessionReview {
+  /** Reviewer kinds assigned to this session; empty or absent picks the top recommendation. */
+  kinds?: string[];
+  /** Reviewer seat for this session, else the default. */
+  seat?: SeatChoice;
+  /** Reviews are off for this session. */
+  off?: boolean;
+  /** Reviews are on for this session even where the defaults would skip it (nested sessions). */
+  on?: boolean;
+  /** Commit the change was measured from (HEAD when the session first worked). */
+  base?: string;
+  /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
+  reviewed?: string;
+  /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
+  state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
+  /** Overall verdict of the latest round (the worst of its reviewers). */
+  verdict?: Verdict;
+  /** Review round on this change, from 1; resets once a review passes. */
+  round?: number;
+  /** Rounds in a row that did not pass. */
+  streak?: number;
+  runs?: ReviewRun[];
+  at?: number;
+}
+
+/** Review before ready, as the app's settings choose it. */
+export interface ReviewSettings {
+  /** Default on. */
+  enabled?: boolean;
+  /** "changes" (default): when a turn ends with new changes, or when the agent calls ready; "ready": only when the agent calls ready (or on demand). */
+  trigger?: "changes" | "ready";
+  /** Default reviewer seat; absent picks another vendor than the author's ("opposite family"). */
+  seat?: SeatChoice;
+  /** Seat used when the default reviewer cannot start. */
+  fallback?: SeatChoice;
+  /** Kinds used when a session has none assigned; absent or empty takes the top recommendation. */
+  kinds?: string[];
+  /** How many recommended kinds run when none are assigned (default 1, max 3). */
+  count?: number;
+  /** Guard-class changes (security kinds) take a second reviewer on another lens. Default on. */
+  guard?: boolean;
+  /** Send findings back to the author to fix (default on). */
+  autoFix?: boolean;
+  /** Fix rounds before the review stops and the tension is handed on (default 3). */
+  maxRounds?: number;
+  /** Review sessions an agent started under another session too (default off: their parent reviews them). */
+  nested?: boolean;
+  /** Extra instructions every reviewer gets. */
+  instructions?: string;
+  /** Edited built-in kinds and custom kinds, by id. */
+  kindsCatalog?: ReviewerKind[];
 }
 
 /** A subagent (or a nested session started from a session) as its parent's side pane shows it. */
@@ -461,6 +581,8 @@ export interface AppSettings {
   textSize?: number;
   /** Transcript column width in px (default 780); 0 fills the window. */
   transcriptWidth?: number;
+  /** Review before ready: reviewers, their seats and rounds. */
+  review?: ReviewSettings;
 }
 
 export interface HelperSettings {
@@ -1027,6 +1149,16 @@ export interface RpcMethods {
   "artifacts.list": { params: { sessionId?: string } | undefined; result: ArtifactMeta[] };
   "artifacts.get": { params: { id: string; version?: number }; result: ArtifactContent };
   "artifacts.delete": { params: { id: string }; result: void };
+  /** Every reviewer kind: built-ins (with edits) and custom kinds. */
+  "reviews.kinds": { params: void; result: ReviewerKind[] };
+  /** Reviewer kinds ranked for a session's current change. */
+  "reviews.recommend": { params: { id: string }; result: ReviewerPick[] };
+  /** Assign reviewers to a session, or turn its reviews off or on. */
+  "reviews.assign": { params: { id: string; kinds?: string[]; seat?: SeatChoice | null; off?: boolean; on?: boolean }; result: SessionSummary };
+  /** Review the session's change now, even when it was reviewed already. */
+  "reviews.run": { params: { id: string }; result: SessionSummary };
+  /** Stop a running review. */
+  "reviews.stop": { params: { id: string }; result: SessionSummary };
 }
 
 /** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
@@ -1121,6 +1253,8 @@ export interface ServerEvents {
   "art.item": ArtItem;
   "art.removed": { id: string };
   "memory.changed": MemoryStatus;
+  /** A session's reviews did not pass `rounds` times in a row: the tension goes to the council. */
+  "review.tension": { sessionId: string; rounds: number; findings: string };
 }
 
 export type ServerEvent = keyof ServerEvents;
@@ -1213,6 +1347,8 @@ export function sessionMatches(s: SessionSummary, q: SessionQuery, now = Date.no
     const t = q.query?.trim().toLowerCase();
     return !t || s.title.toLowerCase().includes(t);
   }
+  // Reviewer and judge seats are reached from the session (or council) they serve, not the list.
+  if (s.role) return false;
   // A subagent goes with its branch's top-level session (its own file may not say where it ran):
   // origin rules apply to that root, through branchRoot and originAllowed.
   if (s.kind !== "subagent" && !originAllowed(s, q)) return false;

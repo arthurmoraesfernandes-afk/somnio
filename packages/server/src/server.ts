@@ -33,11 +33,12 @@ import { TerminalManager } from "./terminals.js";
 import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
+import { Reviews } from "./reviews.js";
 
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 export interface ServerOptions {
   port?: number;
@@ -159,6 +160,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.modelsFor = (id, cwd) => agentModels(id, cwd);
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
   manager.helpers = helpers;
+  const reviews = new Reviews(manager, store);
   const helpersOn = (): true => {
     if (!helpers.enabled()) throw new Error("Helper models are off");
     return true;
@@ -370,6 +372,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
     "sessions.subagents": ({ id }) => manager.subagents(id),
+    "reviews.kinds": () => reviews.kinds(),
+    "reviews.recommend": ({ id }) => reviews.recommendFor(id),
+    "reviews.assign": ({ id, kinds, seat, off, on }) => reviews.assign(id, { kinds: Array.isArray(kinds) ? kinds : undefined, seat, off: typeof off === "boolean" ? off : undefined, on: typeof on === "boolean" ? on : undefined }),
+    "reviews.run": async ({ id }) => {
+      const r = await reviews.request(id, { force: true });
+      if (!r.started && r.why) throw new Error(r.why);
+      return manager.summaryOf(id)!;
+    },
+    "reviews.stop": ({ id }) => reviews.stop(id),
     "sessions.export": async ({ id }) => {
       const { summary, items } = await manager.open(id);
       const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;
