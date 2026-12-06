@@ -36,6 +36,7 @@ import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 import { Reviews } from "./reviews.js";
 import { Swarm } from "./swarm.js";
+import { Home } from "./home.js";
 
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
@@ -165,6 +166,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.helpers = helpers;
   const reviews = new Reviews(manager, store);
   const swarm = new Swarm(manager, store);
+  const home = new Home(dataDir, {
+    settings: () => store.settings().home,
+    // Somnio's own Claude home first, then the CLI's usual one.
+    claudeHomes: () => [store.profile.homeOf("claude"), process.env.CLAUDE_CONFIG_DIR || os.homedir()],
+  });
   const helpersOn = (): true => {
     if (!helpers.enabled()) throw new Error("Helper models are off");
     return true;
@@ -479,6 +485,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.pr": ({ cwd }) => prOps.prStatus(cwd),
     "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
     "helpers.status": () => helpers.status(),
+    "home.get": () => home.get(),
     "helpers.ask": ({ task, input, maxTokens }) => helpersOn() && helpers.ask(String(task ?? ""), String(input ?? ""), Math.min(Math.max(Number(maxTokens) || 200, 1), 4000)),
     "helpers.classify": ({ question, input, options }) => helpersOn() && helpers.classify(String(question ?? ""), String(input ?? ""), options ?? {}),
     "memory.status": () => memory.status(),

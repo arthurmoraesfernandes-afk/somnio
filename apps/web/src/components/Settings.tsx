@@ -3,6 +3,9 @@ import {
   Brain,
   Bell,
   Mic,
+  Newspaper,
+  Smile,
+  Earth,
   Keyboard,
   Minimize2,
   PanelBottomClose,
@@ -46,8 +49,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { SwarmSettingsPanel } from "./Swarm";
+import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
+import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
@@ -296,6 +301,7 @@ function General({ settings }: { settings: AppSettings }) {
           )}
         </>
       )}
+      <HomeFields settings={settings} save={save} />
       <Helpers settings={settings} save={save} />
       <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
         <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
@@ -307,6 +313,55 @@ function General({ settings }: { settings: AppSettings }) {
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
       </Field>
     </div>
+  );
+}
+
+const EDITIONS: ChoiceOption[] = ["US:en", "GB:en", "IN:en", "AU:en", "CA:en", "BR:pt-419", "PT:pt-150", "ES:es", "MX:es-419", "FR:fr", "DE:de", "IT:it", "JP:ja"].map((id) => ({ id, label: id }));
+
+/** The New page: greeting name, which headline topics show (none hides them), and the news edition. */
+function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
+  const editionsId = useId();
+  const h = settings.home ?? {};
+  const topics = h.news ?? DEFAULT_NEWS_TOPICS;
+  const set = (p: Partial<NonNullable<AppSettings["home"]>>) => save({ home: { ...h, ...p } });
+  return (
+    <>
+      <Field icon={Smile} label="Name">
+        <input key={h.name ?? ""} defaultValue={h.name ?? ""} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value.trim() !== (h.name ?? "") && set({ name: e.target.value.trim() })} />
+      </Field>
+      <Field icon={Newspaper} label="Headlines">
+        <div className="seg multi">
+          {NEWS_TOPICS.map((t) => {
+            const Icon = TOPIC_ICONS[t];
+            const on = topics.includes(t);
+            return (
+              <button key={t} className={on ? "on" : ""} aria-pressed={on} title={t} aria-label={t} onClick={() => set({ news: on ? topics.filter((x) => x !== t) : NEWS_TOPICS.filter((x) => x === t || topics.includes(x)) })}>
+                <Icon size={14} />
+              </button>
+            );
+          })}
+        </div>
+      </Field>
+      {topics.length > 0 && (
+        <Field icon={Earth} label="News edition">
+          <input
+            key={h.edition ?? ""}
+            className="mono"
+            defaultValue={h.edition ?? ""}
+            list={editionsId}
+            placeholder="US:en"
+            spellCheck={false}
+            onBlur={(e) => e.target.value.trim() !== (h.edition ?? "") && set({ edition: e.target.value.trim() })}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          />
+          <datalist id={editionsId}>
+            {EDITIONS.map((o) => (
+              <option key={o.id} value={o.id} />
+            ))}
+          </datalist>
+        </Field>
+      )}
+    </>
   );
 }
 
