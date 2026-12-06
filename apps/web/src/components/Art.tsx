@@ -33,7 +33,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProfile, ArtItem, ArtKind, ArtModel, ArtProvider, ImageAttachment } from "@somnio/protocol";
 
 import { mediaUrl, rpc } from "../rpc";
-import { act, setView, toggleSidebar, useStore } from "../store";
+import { act, setView, toast, toggleSidebar, useStore } from "../store";
 import { groupByVendor, modelVendor, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
 import { AgentMark, IconButton, Picker, Popover, VendorLogo } from "./ui";
@@ -81,6 +81,20 @@ function loadSaved(): Saved {
 }
 const modelKey = (c: Choice) => `${c.provider}\n${c.id}`;
 
+const MAX_REFS = 8;
+const MAX_REF_BYTES = 40 * 1024 * 1024;
+
+/** Gallery files as attachments; throws when any can't be read back. */
+async function loadRefs(files: string[]): Promise<ImageAttachment[]> {
+  return Promise.all(
+    files.map(async (f) => {
+      const r = await fetch(mediaUrl(`/art/${f}`));
+      if (!r.ok) throw new Error(`${r.status}`);
+      return toAttachment(await r.blob(), f);
+    }),
+  );
+}
+
 async function toAttachment(blob: Blob, name?: string): Promise<ImageAttachment> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
@@ -99,14 +113,33 @@ export function Art() {
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
   const [restoring, setRestoring] = useState(false);
+  /** References that couldn't be read back: Generate waits until they're dismissed. */
+  const [lost, setLost] = useState(false);
   const restoreSeq = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const addImages = async (files: FileList | File[]) => {
     const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
-    if (imgs.length) {
+    if (!imgs.length) return;
+    // Checked before anything is read, against the server's own limits.
+    const bytes = refs.reduce((n, r) => n + (r.data.length * 3) / 4, 0) + imgs.reduce((n, f) => n + f.size, 0);
+    if (refs.length + imgs.length > MAX_REFS || bytes > MAX_REF_BYTES) return toast(refs.length + imgs.length > MAX_REFS ? `≤ ${MAX_REFS}` : "≤ 40 MB");
+    setRestoring(true);
+    try {
       const added = await Promise.all(imgs.map((f) => toAttachment(f, f.name)));
       setRefs((r) => [...r, ...added]);
+    } finally {
+      setRestoring(false);
     }
+  };
+  const useAsReference = (f: string) => {
+    if (refs.length >= MAX_REFS) return toast(`≤ ${MAX_REFS}`);
+    void loadRefs([f]).then(
+      (a) => {
+        setRefs((r) => [...r, ...a]);
+        taRef.current?.focus();
+      },
+      (e) => toast(String(e?.message ?? e)),
+    );
   };
   const [menu, setMenu] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ item: ArtItem; file: string } | null>(null);
@@ -137,7 +170,9 @@ export function Art() {
   const providers = new Set(ofKind.map((m) => m.provider));
   // A typed model id may take images too; a listed one says whether it does.
   const takesImages = !model || !!model.images;
-  const maxImages = model?.maxImages ?? Infinity;
+  const maxImages = model ? (model.images ? (model.maxImages ?? (model.kind === "video" && model.frames?.length ? model.frames.length : Infinity)) : 0) : Infinity;
+  // Every attached image is sent or none: extra or unusable ones are removed first.
+  const refsFit = refs.length <= maxImages;
 
   const setOption = (key: string, value: string) => {
     if (!choice) return;
@@ -150,8 +185,8 @@ export function Art() {
 
   const send = () => {
     const text = prompt.trim();
-    if (!text || !choice || restoring) return;
-    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(takesImages && refs.length ? { images: refs.slice(0, maxImages) } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
+    if (!text || !choice || restoring || lost || !refsFit) return;
+    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(refs.length ? { images: refs } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
   };
 
   const again = (item: ArtItem) => {
@@ -161,16 +196,18 @@ export function Art() {
     // The references it was made from come back too.
     const seq = ++restoreSeq.current;
     setRefs([]);
+    setLost(false);
     if (item.inputs?.length) {
       setRestoring(true);
-      void Promise.all(
-        item.inputs.map(async (f) => {
-          const r = await fetch(mediaUrl(`/art/${f}`));
-          if (!r.ok) throw new Error(String(r.status));
-          return toAttachment(await r.blob(), f);
-        }),
-      )
-        .then((a) => seq === restoreSeq.current && setRefs(a), () => undefined)
+      void loadRefs(item.inputs)
+        .then(
+          (a) => seq === restoreSeq.current && setRefs(a),
+          (e) => {
+            if (seq !== restoreSeq.current) return;
+            setLost(true);
+            toast(String(e?.message ?? e));
+          },
+        )
         .finally(() => seq === restoreSeq.current && setRestoring(false));
     } else setRestoring(false);
     taRef.current?.focus();
@@ -193,10 +230,7 @@ export function Art() {
         )}
         <div className="art-grid">
           {items.map((item) => (
-            <ArtCard key={item.id} item={item} agents={agents} onZoom={(file) => setZoom({ item, file })} onAgain={() => again(item)} onReference={(f) => void fetch(mediaUrl(`/art/${f}`)).then((r) => r.blob()).then((b) => toAttachment(b, f)).then((a) => {
-                setRefs((r) => [...r, a]);
-                taRef.current?.focus();
-              })} />
+            <ArtCard key={item.id} item={item} agents={agents} onZoom={(file) => setZoom({ item, file })} onAgain={() => again(item)} onReference={useAsReference} />
           ))}
         </div>
       </div>
@@ -210,8 +244,16 @@ export function Art() {
             if (takesImages) void addImages(e.dataTransfer.files);
           }}
         >
-          {refs.length > 0 && (
+          {(refs.length > 0 || lost) && (
             <div className={`art-refs ${takesImages ? "" : "off"}`}>
+              {lost && (
+                <span className="art-ref lost">
+                  <AlertTriangle size={16} />
+                  <button type="button" aria-label="Remove" title="Remove" onClick={() => setLost(false)}>
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
               {refs.map((r, i) => (
                 <span key={i} className={`art-ref ${i >= maxImages ? "off" : ""}`}>
                   <img src={`data:${r.mediaType};base64,${r.data}`} alt={r.name ?? ""} />
@@ -282,7 +324,7 @@ export function Art() {
               );
             })}
             <div className="grow" />
-            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring} onClick={send}>
+            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring || lost || !refsFit} onClick={send}>
               <ArrowUp size={17} />
             </button>
           </div>

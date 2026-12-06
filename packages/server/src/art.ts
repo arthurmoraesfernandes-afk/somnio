@@ -199,31 +199,35 @@ export class ArtManager {
     if (!["image", "video", "audio"].includes(p.kind)) throw new Error(`Unknown kind ${String(p.kind)}`);
     const options: Record<string, string> = {};
     for (const [k, v] of Object.entries(p.options ?? {})) if (typeof v === "string" && v.trim()) options[k] = v.trim();
-    const raw: unknown[] = Array.isArray(p.images) ? p.images : [];
+    if (p.images !== undefined && !Array.isArray(p.images)) throw new Error("Bad images");
+    const raw: unknown[] = p.images ?? [];
     if (raw.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
     const images = raw.map((i: any) => {
       const type = typeof i?.mediaType === "string" ? i.mediaType.toLowerCase() : "";
-      if (typeof i?.data !== "string") throw new Error("Bad image");
+      if (typeof i?.data !== "string" || !i.data || !/^[A-Za-z0-9+/]+={0,2}$/.test(i.data) || i.data.length % 4 === 1) throw new Error("Bad image");
       if (!type.startsWith("image/") || !EXT[type]) throw new Error(`Unsupported image type ${type || "?"}`);
-      return { type, data: i.data as string };
+      return { type, data: i.data as string, bytes: Buffer.alloc(0) };
     });
     // Sized before decoding: base64 is 4 characters per 3 bytes, less its padding.
     const bytes = images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4) - (i.data.endsWith("==") ? 2 : i.data.endsWith("=") ? 1 : 0), 0);
     if (bytes > MAX_INPUT_BYTES) throw new Error("Images too large");
-    // A model known to take fewer images refuses more, rather than dropping them quietly.
-    const listed = this.cache?.models.find((m) => m.provider === p.provider && m.id === model);
-    if (images.length && listed && !listed.images) throw new Error("This model takes no images");
-    if (listed?.maxImages && images.length > listed.maxImages) throw new Error(`This model takes at most ${listed.maxImages} image${listed.maxImages > 1 ? "s" : ""}`);
+    for (const i of images) {
+      i.bytes = Buffer.from(i.data, "base64");
+      if (!looksLike(i.type, i.bytes)) throw new Error(`Not a ${i.type} image`);
+    }
+    // A model that takes fewer images refuses more, rather than dropping them quietly.
+    const limit = this.imageLimit(p.provider, p.kind, model);
+    if (images.length > limit) throw new Error(limit ? `This model takes at most ${limit} image${limit > 1 ? "s" : ""}` : "This model takes no images");
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
     if (images.length) {
       // References are kept with the item, so "again" can send them once more.
-      fs.mkdirSync(this.dir, { recursive: true });
+      this.ensureDir();
       const written: string[] = [];
       try {
         images.forEach((img, i) => {
           const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.type]}`;
           written.push(name);
-          fs.writeFileSync(path.join(this.dir, name), Buffer.from(img.data, "base64"));
+          fs.writeFileSync(path.join(this.dir, name), img.bytes, { mode: 0o600 });
         });
       } catch (e) {
         for (const f of written) fs.rmSync(path.join(this.dir, f), { force: true });
@@ -245,8 +249,8 @@ export class ArtManager {
       const files: string[] = [];
       for (const [i, m] of out.entries()) {
         const name = `${item.id.slice(0, 8)}-${i}.${EXT[m.mime] ?? KIND_EXT[item.kind]}`;
-        await fsp.mkdir(this.dir, { recursive: true });
-        await fsp.writeFile(path.join(this.dir, name), m.data);
+        this.ensureDir();
+        await fsp.writeFile(path.join(this.dir, name), m.data, { mode: 0o600 });
         files.push(name);
       }
       Object.assign(item, { status: "done", files, finishedAt: Date.now() });
@@ -264,8 +268,14 @@ export class ArtManager {
     this.deps.emit("art.item", item);
   }
 
+  /** The gallery folder, readable by its owner only (on POSIX; an older folder is tightened too). */
+  private ensureDir(): void {
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") fs.chmodSync(this.dir, 0o700);
+  }
+
   private save(): void {
-    fs.mkdirSync(this.dir, { recursive: true });
+    this.ensureDir();
     writeAtomic(this.file, JSON.stringify(this.items, null, 1));
   }
 
@@ -412,6 +422,24 @@ export class ArtManager {
     return Promise.reject(new Error("Interrupted"));
   }
 
+  /**
+   * How many images a model takes: from its catalog entry when listed (video: its frame slots), and
+   * from what each provider route can send otherwise, so a typed id gets the same rules.
+   */
+  imageLimit(provider: ArtProvider, kind: ArtKind, model: string): number {
+    const listed = this.cache?.models.find((m) => m.provider === provider && m.id === model && m.kind === kind);
+    const route = (() => {
+      if (kind === "audio") return provider === "gemini" && /^lyria/i.test(model) ? Infinity : 0;
+      if (provider === "gemini") return /imagen/i.test(model) ? 0 : kind === "video" ? 1 : Infinity;
+      if (provider === "openai") return kind === "video" || /^dall-e-3/.test(model) ? 0 : /^dall-e-2/.test(model) ? 1 : Infinity;
+      return MAX_INPUTS;
+    })();
+    if (!listed) return route;
+    if (!listed.images) return 0;
+    const own = listed.maxImages ?? (kind === "video" && listed.frames?.length ? listed.frames.length : Infinity);
+    return Math.min(route, own);
+  }
+
   /** The item's reference images. */
   private async refs(item: ArtItem): Promise<{ data: Buffer; mime: string; file: string }[]> {
     const out = [];
@@ -424,7 +452,8 @@ export class ArtManager {
   }
 
   private async post(url: string, headers: Record<string, string>, body: unknown): Promise<Response> {
-    const res = await this.fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+    // Bodies carry prompts and images: a redirect is refused rather than replayed elsewhere.
+    const res = await this.fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "error" });
     if (!res.ok) throw await failure(res);
     return res;
   }
@@ -495,12 +524,11 @@ export class ArtManager {
     const refs = await this.refs(item);
     const media: Record<string, unknown> = {};
     if (refs.length) {
-      // Images pin the frames the model lists (first, then last); any others go as references.
+      // A model with frame slots gets its images as frames (first, then last; generate() keeps the
+      // count within them); one without takes them as references.
       const frames = (await this.models()).find((m) => m.provider === "openrouter" && m.id === item.model)?.frames ?? [];
-      const pinned = refs.slice(0, frames.length).map((r, i) => ({ ...imagePart(r), frame_type: frames[i] }));
-      const rest = refs.slice(frames.length).map(imagePart);
-      if (pinned.length) media.frame_images = pinned;
-      if (rest.length) media.input_references = rest;
+      if (frames.length) media.frame_images = refs.slice(0, frames.length).map((r, i) => ({ ...imagePart(r), frame_type: frames[i] }));
+      else media.input_references = refs.map(imagePart);
     }
     const res = await this.post(`${OPENROUTER}/videos`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["duration", "seed"]), ...media });
     const job = await res.json();
@@ -584,7 +612,7 @@ export class ArtManager {
       // DALL·E 2 edits one image, in a field named "image"; GPT Image models take several as image[].
       const field = /^dall-e-2/.test(item.model) ? "image" : "image[]";
       (field === "image" ? refs.slice(0, 1) : refs).forEach((r, i) => form.append(field, new Blob([new Uint8Array(r.data)], { type: r.mime }), `ref${i}.${EXT[r.mime] ?? "png"}`));
-      res = await this.fetch(`${base}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${k}` }, body: form });
+      res = await this.fetch(`${base}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${k}` }, body: form, redirect: "error" });
       if (!res.ok) throw await failure(res);
     } else res = await this.post(`${base}/images/generations`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["n"]) });
     const out = [];
@@ -690,6 +718,16 @@ export function privateHost(host: string): boolean {
   }
   if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
   return false;
+}
+
+/** Whether bytes start the way their image type does (types without a fixed signature pass). */
+function looksLike(type: string, b: Buffer): boolean {
+  const at = (sig: number[], off = 0) => sig.every((v, i) => b[off + i] === v);
+  if (type === "image/png") return at([0x89, 0x50, 0x4e, 0x47]);
+  if (type === "image/jpeg" || type === "image/jpg") return at([0xff, 0xd8, 0xff]);
+  if (type === "image/gif") return at([0x47, 0x49, 0x46, 0x38]);
+  if (type === "image/webp") return at([0x52, 0x49, 0x46, 0x46]) && at([0x57, 0x45, 0x42, 0x50], 8);
+  return b.length > 0;
 }
 
 /** An image as an OpenRouter content part (data URL). */

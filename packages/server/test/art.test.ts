@@ -25,10 +25,10 @@ const bytes = (b: Buffer, type: string) => new Response(new Uint8Array(b), { hea
 function setup(routes: Record<string, Route>, deps: Partial<ArtDeps> = {}) {
   const dir = tmp();
   const events: [string, any][] = [];
-  const calls: { url: string; body?: any; headers?: any }[] = [];
+  const calls: { url: string; body?: any; headers?: any; redirect?: string }[] = [];
   const fetchFn = (async (input: any, init?: RequestInit) => {
     const url = String(input);
-    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers });
+    calls.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined, headers: init?.headers, redirect: init?.redirect });
     const hit = Object.keys(routes)
       .sort((a, b) => b.length - a.length)
       .find((k) => url.startsWith(k));
@@ -257,10 +257,15 @@ describe("art", () => {
     expect(edited.inputs).toEqual([expect.stringMatching(/^[0-9a-f]{8}-r0\.png$/)]);
     expect(calls.find((c) => c.url.endsWith("/images"))!.body.input_references).toEqual([{ type: "image_url", image_url: { url } }]);
 
-    await settle(art, art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img, img] }).id);
-    const video = calls.find((c) => c.url.endsWith("/videos") && c.body)!.body;
-    expect(video.frame_images).toEqual([{ type: "image_url", image_url: { url }, frame_type: "first_frame" }]);
-    expect(video.input_references).toHaveLength(1);
+    expect(() => art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img, img] })).toThrow(/at most 1 image/);
+    await settle(art, art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img] }).id);
+    const video = calls.find((c) => c.url.endsWith("/videos") && c.body)!;
+    expect(video.body.frame_images).toEqual([{ type: "image_url", image_url: { url }, frame_type: "first_frame" }]);
+    expect(video.body.input_references).toBeUndefined();
+    expect(video.redirect).toBe("error");
+    // An unlisted video model takes them as references.
+    await settle(art, art.generate({ provider: "openrouter", model: "v/typed", kind: "video", prompt: "p", images: [img, img] }).id);
+    expect(calls.filter((c) => c.url.endsWith("/videos") && c.body).at(-1)!.body.input_references).toHaveLength(2);
 
     await settle(art, art.generate({ provider: "gemini", model: "gemini-x-image", kind: "image", prompt: "p", images: [img] }).id);
     expect(calls.at(-1)!.body.contents[0].parts[1]).toEqual({ inlineData: { mimeType: "image/png", data: PNG.toString("base64") } });
@@ -273,6 +278,11 @@ describe("art", () => {
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/png", data: "A".repeat(56 * 1024 * 1024) }] })).toThrow(/too large/);
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: ["image/png"] as never, data: "AAAA" }] })).toThrow(/Unsupported/);
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [null as never] })).toThrow(/Bad image/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: "x" as never })).toThrow(/Bad images/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/png", data: "" }] })).toThrow(/Bad image/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/png", data: Buffer.from("GIF89a").toString("base64") }] })).toThrow(/Not a image\/png/);
+    expect(() => art.generate({ provider: "openrouter", model: "x/tts", kind: "audio", prompt: "p", images: [img] })).toThrow(/takes no images/);
+    if (process.platform !== "win32") expect(fs.statSync(file.replace(/[^/]+$/, "")).mode & 0o777).toBe(0o700);
   });
 
   it("builds a valid WAV header", () => {

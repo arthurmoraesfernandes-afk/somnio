@@ -4374,6 +4374,11 @@ kbd {
   overflow: hidden;
   border: 1px solid var(--line);
 }
+.art-ref.lost {
+  display: grid;
+  place-items: center;
+  color: var(--err);
+}
 .art-ref.off {
   opacity: 0.4;
 }
