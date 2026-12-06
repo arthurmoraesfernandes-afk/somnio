@@ -5064,6 +5064,41 @@ kbd {
   border-radius: 8px;
   background: #fff;
 }
+/* The widget shell is transparent: the chat shows through. A matching color scheme keeps the frame from painting an opaque canvas. */
+.visual-frame {
+  background: transparent;
+  color-scheme: light;
+  transition: height 0.12s ease-out;
+}
+:root[data-theme="dark"] .visual-frame {
+  color-scheme: dark;
+}
+.artifact-frame-wrap {
+  position: relative;
+}
+.artifact-error {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--err);
+  box-shadow: var(--shadow);
+  color: var(--err);
+  font: 12px/1.4 var(--mono);
+}
+.artifact-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .visual-error {
   margin: 0;
   color: var(--err);
@@ -5237,10 +5272,13 @@ kbd {
   overflow: auto;
   padding: 20px;
 }
-.artifact-view:has(> .artifact-frame) {
+.artifact-view:has(> .artifact-frame-wrap) {
   padding: 0;
 }
-.artifact-view > .artifact-frame {
+.artifact-view > .artifact-frame-wrap {
+  height: 100%;
+}
+.artifact-view > .artifact-frame-wrap > .artifact-frame {
   height: 100%;
   border-radius: 0;
 }

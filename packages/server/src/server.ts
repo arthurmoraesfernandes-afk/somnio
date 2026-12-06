@@ -23,6 +23,7 @@ import { CatalogCache, markInstalled } from "./library-catalog.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { MemoryTools, PassiveMemory } from "./memory.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
+import { MAX_ARTIFACT_STORAGE } from "./artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { runPromptAgent } from "./prompt-agent.js";
@@ -658,7 +659,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return;
     }
     if (url.pathname.startsWith("/a/")) {
-      await serveArtifact(url.pathname, res);
+      const store = /^\/a\/(art_[a-z0-9]{16})\/storage$/.exec(url.pathname);
+      if (store && req.method === "POST") await saveArtifactStorage(store[1]!, req, res);
+      else await serveArtifact(url.pathname, res);
       return;
     }
     if (url.pathname === "/health") {
@@ -699,7 +702,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
     try {
       const a = await artifacts.get(meta.id, m[2] ? Number(m[2]) : undefined);
-      const page = artifactPage(a.meta, a.content);
+      const page = artifactPage(a.meta, a.content, await artifacts.storage(a.meta.id));
       res.writeHead(200, {
         "content-type": page.type,
         "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
@@ -709,6 +712,27 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       res.end(page.body);
     } catch {
       res.writeHead(404, { "content-type": "text/plain" }).end("Not found");
+    }
+  };
+
+  /**
+   * An artifact page saves its storage snapshot here: a plain POST (text/plain), which its opaque origin
+   * may send without CORS. The page learns nothing back; the next load inlines what was saved.
+   */
+  const saveArtifactStorage = async (id: string, req: http.IncomingMessage, res: http.ServerResponse) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length;
+        // Past the limit the rest is read and dropped, so the client still gets its answer.
+        if (size <= MAX_ARTIFACT_STORAGE + 64 * 1024) chunks.push(chunk as Buffer);
+      }
+      if (size > MAX_ARTIFACT_STORAGE + 64 * 1024) throw new Error("Too large");
+      await artifacts.saveStorage(id, JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.writeHead(204).end();
+    } catch {
+      if (!res.headersSent) res.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
     }
   };
 

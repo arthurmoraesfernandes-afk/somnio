@@ -1,6 +1,8 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ArtifactKind } from "@somnio/protocol";
+
+import { widgetShell } from "./widgetShell";
 
 /** Fenced-block languages drawn in place of their code. */
 export const VISUAL_LANGS: Record<string, ArtifactKind> = {
@@ -29,12 +31,17 @@ export function useDark(): boolean {
   return useSyncExternalStore(subscribeTheme, () => document.documentElement.dataset.theme === "dark");
 }
 
-/** A chart, diagram or page an agent wrote, drawn natively (charts, diagrams, SVG) or sandboxed (HTML). */
-export function Visual({ kind, content, height }: { kind: ArtifactKind; content: string; height?: number }) {
+/** Where a widget's sendPrompt goes: the session whose transcript shows it (none elsewhere). */
+export const WidgetPrompt = createContext<((text: string) => void) | undefined>(undefined);
+
+/**
+ * A chart, diagram or page an agent wrote: charts and diagrams drawn natively, SVG and HTML in the
+ * widget shell (sandboxed, themed). `partial` is a block still being written: it draws as it grows.
+ */
+export function Visual({ kind, content, height, partial }: { kind: ArtifactKind; content: string; height?: number; partial?: boolean }) {
   if (kind === "mermaid") return <Mermaid code={content} />;
   if (kind === "vega-lite" || kind === "vega") return <VegaChart spec={content} mode={kind} />;
-  if (kind === "svg") return <img className="visual-svg" alt="" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(content)}`} />;
-  if (kind === "html") return <HtmlFrame html={content} height={height} />;
+  if (kind === "svg" || kind === "html") return <WidgetFrame html={content} partial={partial} height={height} />;
   return <pre className="visual-error">{content}</pre>;
 }
 
@@ -129,21 +136,95 @@ function VegaChart({ spec, mode }: { spec: string; mode: "vega" | "vega-lite" })
   );
 }
 
-/** Posts the page's height out, so the frame fits it. */
-const SIZE_SCRIPT = `<script>(()=>{const p=()=>parent.postMessage({somnioFrameHeight:Math.ceil(document.documentElement.scrollHeight)},"*");new ResizeObserver(p).observe(document.documentElement);addEventListener("load",p);})()</script>`;
+const MAX_WIDGET = 900;
 
-function HtmlFrame({ html, height }: { html: string; height?: number }) {
+/** FNV-1a, for a stable key per widget source. */
+function hash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36) + s.length.toString(36);
+}
+
+const STATE_KEY = "somnio.widgetState";
+const MAX_STATES = 100;
+function loadStates(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(STATE_KEY) ?? "{}") as unknown;
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+function saveState(key: string, value: string) {
+  const all = loadStates();
+  delete all[key];
+  all[key] = value;
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_STATES))) delete all[k];
+  try {
+    localStorage.setItem(STATE_KEY, JSON.stringify(all));
+  } catch {
+    // Storage full: the widget keeps its state until reload.
+  }
+}
+
+/**
+ * The widget shell in a sandboxed frame (an opaque origin: it reaches neither the app nor its socket).
+ * The code goes in by postMessage, partial while it streams and whole once; a block that changes after
+ * it was whole starts a fresh frame, so its scripts run again from a clean page.
+ */
+function WidgetFrame({ html, partial, height }: { html: string; partial?: boolean; height?: number }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const [h, setH] = useState(height ?? 160);
+  const dark = useDark();
+  const onPrompt = useContext(WidgetPrompt);
+  const [h, setH] = useState(height ?? 120);
+  const [ready, setReady] = useState(false);
+  const [gen, setGen] = useState(0);
+  const sent = useRef<{ html: string; final: boolean } | null>(null);
+  const key = partial ? "" : hash(html);
+  // The shell page never changes once loaded; the theme follows by message.
+  const [shell] = useState(() => widgetShell(dark));
+  const live = useRef({ onPrompt, key });
+  live.current = { onPrompt, key };
+
   useEffect(() => {
-    if (height) return;
     const onMsg = (e: MessageEvent) => {
       if (e.source !== ref.current?.contentWindow) return;
-      const v = Number((e.data as { somnioFrameHeight?: unknown } | null)?.somnioFrameHeight);
-      if (Number.isFinite(v)) setH(Math.max(40, Math.min(720, v)));
+      const m = e.data as { somnioWidget?: unknown; ready?: boolean; height?: unknown; prompt?: unknown; link?: unknown; state?: unknown } | null;
+      if (!m || m.somnioWidget !== 1) return;
+      if (m.ready) setReady(true);
+      const v = Number(m.height);
+      if (m.height !== undefined && Number.isFinite(v) && !height) setH(Math.max(24, Math.min(MAX_WIDGET, v)));
+      if (typeof m.prompt === "string" && m.prompt.trim()) live.current.onPrompt?.(m.prompt);
+      if (typeof m.link === "string" && /^(https?|mailto):/i.test(m.link)) window.open(m.link, "_blank", "noopener,noreferrer");
+      if (typeof m.state === "string" && live.current.key && m.state.length <= 16384) saveState(live.current.key, m.state);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [height]);
-  return <iframe ref={ref} className="visual-frame" sandbox={PAGE_SANDBOX} referrerPolicy="no-referrer" srcDoc={height ? html : html + SIZE_SCRIPT} style={{ height: height ?? h }} title="" />;
+
+  useEffect(() => {
+    ref.current?.contentWindow?.postMessage({ somnioHost: 1, mode: dark ? "dark" : "light" }, "*");
+  }, [dark, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const final = !partial;
+    const prev = sent.current;
+    if (prev?.final) {
+      // Whole already: only a different block needs a new page.
+      if (prev.html !== html) {
+        sent.current = null;
+        setReady(false);
+        setGen((g) => g + 1);
+      }
+      return;
+    }
+    if (prev && prev.html === html && prev.final === final) return;
+    sent.current = { html, final };
+    const state = final ? loadStates()[hash(html)] : undefined;
+    ref.current?.contentWindow?.postMessage({ somnioHost: 1, html, final, state }, "*");
+  }, [ready, html, partial]);
+
+  return <iframe key={gen} ref={ref} className="visual-frame" sandbox={PAGE_SANDBOX} referrerPolicy="no-referrer" srcDoc={shell} style={{ height: height ?? h }} title="" />;
 }

@@ -7,6 +7,7 @@ import WebSocket from "ws";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
+import { injectBridge } from "../src/artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage, kindOfPath, sniffKind } from "../src/artifacts.js";
 import { readImage } from "../src/files.js";
 import { startServer, type RunningServer } from "../src/server.js";
@@ -76,16 +77,60 @@ describe("artifact store", () => {
   });
 
   it("wraps non-html kinds in a page that cannot close its script tag early", () => {
-    const page = artifactPage({ title: "<T>", kind: "markdown" }, "</script><script>alert(1)</script>");
+    const page = artifactPage({ id: "art_0000000000000000", title: "<T>", kind: "markdown" }, "</script><script>alert(1)</script>");
     expect(page.type).toMatch(/text\/html/);
     expect(page.body).not.toContain("</script><script>alert(1)");
     expect(page.body).toContain("<title>&#60;T></title>");
-    expect(artifactPage({ title: "s", kind: "svg" }, "<svg/>").type).toMatch(/image\/svg\+xml/);
-    expect(artifactPage({ title: "r", kind: "react" }, "export default () => <b/>").body).toContain("esm.sh");
+    expect(artifactPage({ id: "art_0000000000000000", title: "s", kind: "svg" }, "<svg/>").type).toMatch(/image\/svg\+xml/);
+    expect(artifactPage({ id: "art_0000000000000000", title: "r", kind: "react" }, "export default () => <b/>").body).toContain("esm.sh");
+  });
+});
+
+describe("artifact runtime", () => {
+  it("puts the bridge first in any document shape", () => {
+    expect(injectBridge("<!DOCTYPE html><html lang=en><head><title>x</title></head><body></body></html>", "<B>")).toBe("<!DOCTYPE html><html lang=en><head><B><title>x</title></head><body></body></html>");
+    expect(injectBridge("<html><body>x</body></html>", "<B>")).toBe("<html><head><B></head><body>x</body></html>");
+    expect(injectBridge("<!doctype html>\n<p>x</p>", "<B>")).toBe("<!doctype html><B>\n<p>x</p>");
+    expect(injectBridge("<p>x</p>", "<B>")).toBe("<B><p>x</p>");
+    // A <header> is not a <head>.
+    expect(injectBridge("<header>x</header>", "<B>")).toBe("<B><header>x</header>");
+  });
+
+  it("gives React artifacts shadcn/ui under @/components/ui and its theme tokens", () => {
+    const body = artifactPage({ id: "art_0000000000000000", title: "r", kind: "react" }, 'import { Button } from "@/components/ui/button";\nexport default () => <Button>Go</Button>;').body;
+    expect(body).toContain("export const Button");
+    expect(body).toMatch(/components\W{1,4}ui/);
+    expect(body).toContain("tailwind.config=");
+    expect(body).toContain("--muted-foreground");
+  });
+
+  it("keeps storage per artifact across versions, and drops it with the artifact", async () => {
+    const store = new ArtifactStore(tmp());
+    const a = await store.publish({ title: "A", content: "<p>1</p>", kind: "html" });
+    await store.saveStorage(a.id, { k: "v", n: 3 });
+    await store.publish({ id: a.id, title: "A", content: "<p>2</p>" });
+    expect(await store.storage(a.id)).toEqual({ k: "v" });
+    await expect(store.saveStorage("art_0000000000000000", {})).rejects.toThrow();
+    await store.delete(a.id);
+    expect(await store.storage(a.id)).toEqual({});
   });
 });
 
 describe("artifact tools", () => {
+  it("visual_guide returns the asked modules, with the chat basics for chat visuals", async () => {
+    const tools = new ArtifactTools(new ArtifactStore(tmp()), () => "http://127.0.0.1:9");
+    expect(tools.tools().map((t) => t.name)).toContain("visual_guide");
+    const chart = await tools.call("s1", "visual_guide", { modules: ["chart"] });
+    expect(chart).toContain("# Visuals in the chat");
+    expect(chart).toContain("# Charts");
+    expect(chart).not.toContain("# Artifacts");
+    const art = await tools.call("s1", "visual_guide", { modules: ["artifact", "design"] });
+    expect(art).toContain("# Artifacts");
+    expect(art).toContain("Frontend Design");
+    expect(art).not.toContain("# Visuals in the chat");
+    expect(await tools.call("s1", "visual_guide", {})).toContain("# Visuals in the chat");
+  });
+
   it("publish from content or a file, list and read", async () => {
     const store = new ArtifactStore(tmp());
     const tools = new ArtifactTools(store, () => "http://127.0.0.1:9", () => "codex");
@@ -138,7 +183,32 @@ describe("artifacts over the local server", () => {
 
     const page = await get(url);
     expect(page.status).toBe(200);
-    expect(page.body).toBe("<!doctype html><h1>Hello</h1>");
+    // The bridge goes first, after the doctype; the page's own markup is untouched.
+    expect(page.body.startsWith("<!doctype html><script>")).toBe(true);
+    expect(page.body.endsWith("</script><h1>Hello</h1>")).toBe(true);
+    expect(page.body).toContain("window.storage=");
+
+    // The page saves its storage with a plain POST; the next load inlines it.
+    const post = (body: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request(`${server!.url}/a/${id}/storage`, { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8", origin: "null" } }, (res) => {
+          res.resume();
+          resolve(res.statusCode!);
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+    expect(await post(JSON.stringify({ score: "42", "</script>": "x" }))).toBe(204);
+    const again = await get(url);
+    expect(again.body).toContain('"score":"42"');
+    expect(again.body).not.toContain('"</script>"');
+    expect(await post("not json")).toBe(400);
+    expect(await post("[1,2]")).toBe(400);
+    expect(await post(JSON.stringify({ big: "x".repeat(6 * 1024 * 1024) }))).toBe(400);
+    expect((await new Promise<number>((resolve) => {
+      const req = http.request(`${server!.url}/a/art_0000000000000000/storage`, { method: "POST" }, (res) => (res.resume(), resolve(res.statusCode!)));
+      req.end("{}");
+    }))).toBe(400);
     expect(page.headers["content-security-policy"]).toMatch(/^sandbox allow-scripts/);
     expect(page.headers["content-security-policy"]).not.toMatch(/allow-same-origin/);
     expect((await get(`${server.url}/a/${id}/1/`)).status).toBe(200);
