@@ -7,9 +7,10 @@ import path from "node:path";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
+import { Council, councilTools, sessionSeats } from "./council.js";
 import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
@@ -213,6 +214,55 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       console.warn(`[somnio] couldn't set up Somnio's home for ${agent.id}: ${(e as Error).message}`);
     }
   }
+  /** Agents that can sit on a council: enabled, on PATH, and not known to be signed out (re-read every 2 minutes). */
+  let availableMemo: { at: number; list: Promise<AgentProfile[]> } | null = null;
+  const available = (): Promise<AgentProfile[]> => {
+    if (availableMemo && Date.now() - availableMemo.at < 120_000) return availableMemo.list;
+    const list = (async () => {
+      const agents = store.agents().filter((a) => a.enabled && resolveCommand(a.command, store.profile.env(a)));
+      const homes = await store.profile.homes(agents).catch(() => []);
+      const out = new Set(homes.flatMap((h) => (h.signedIn === false ? h.agentIds : [])));
+      return agents.filter((a) => !out.has(a.id));
+    })();
+    availableMemo = { at: Date.now(), list };
+    return list;
+  };
+  const council = new Council(dataDir, {
+    agents: () => store.agents(),
+    available,
+    settings: () => store.settings().council,
+    summary: (id) => manager.summaryOf(id),
+    items: async (id) => (await manager.open(id, 400)).items,
+    deliver: (from, to, text) => manager.sendFrom(to, text, { ...manager.senderOf(from), title: "Council", kind: "message" }, `<somnio-council-outcome>\n${text}\n</somnio-council-outcome>\nThis is the outcome of Somnio's council of models, not a message from the user.`),
+    turnEnd: async (id, signal) => {
+      // The council's message may wait behind the turn running now: wait until the turn that took it ends.
+      for (let i = 0; i < 6; i++) {
+        const wait = manager.waitTurn(id, 3 * 3600_000);
+        const stop = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+        wait.catch(() => undefined);
+        await Promise.race([wait, stop]);
+        const items = (await manager.open(id, 60)).items;
+        const lastUser = [...items].reverse().find((it) => it.type === "user");
+        if (lastUser?.type === "user" && lastUser.from?.title === "Council") return;
+      }
+    },
+    revisePlan: (sessionId, requestId, feedback) => {
+      try {
+        manager.respond(sessionId, requestId, { kind: "permission", optionId: "deny", message: feedback });
+      } catch {
+        // Answered meanwhile: the user's answer stands.
+      }
+    },
+    emit: (event, run) => broadcast(event, run),
+    emitRemoved: (id) => broadcast("council.removed", { id }),
+  }, sessionSeats(manager));
+  manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
+  manager.on("event", (event: ServerEvent, data: any) => {
+    if (event === "session.item") council.onItem(data.sessionId, data.item);
+    else if (event === "session.summary" && data?.review?.streak) council.onReview(data);
+    // Raised by the reviewers when a session's reviews keep failing.
+    else if (event === "review.tension") council.onTension(data);
+  });
   library.onChange((lib) => broadcast("library.changed", lib));
   artifacts.onChange((list) => broadcast("artifacts.changed", list));
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
@@ -284,6 +334,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return agents;
     },
     "agents.probe": ({ id }) => probe(id),
+    "council.lineup": (p) => council.lineup(p?.use),
+    "council.list": (p) => council.list(p?.sessionId),
+    "council.start": (p) => council.start(p),
+    "council.stop": ({ id }) => council.stop(id),
+    "council.delete": ({ id }) => council.delete(id),
     "agents.models": ({ id, cwd: folder }) => agentModels(id, folder),
     "agents.defaults": async ({ id, cwd: folder }) => {
       const agent = store.agent(id);
@@ -667,6 +722,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     async close() {
       clearInterval(rescan);
       scheduler.stop();
+      council.shutdown();
       art.close();
       terminals.shutdown();
       memory.stop();

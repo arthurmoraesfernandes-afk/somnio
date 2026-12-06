@@ -11,6 +11,7 @@ import {
   Fingerprint,
   LogIn,
   KeyRound,
+  Landmark,
   Check,
   Cpu,
   FolderOpen,
@@ -52,6 +53,7 @@ import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
+import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
 import { ProfilePanel } from "./ProfileSettings";
 import { ReviewSettingsPanel } from "./Review";
@@ -121,6 +123,9 @@ export function Settings() {
         <button className={`snav ${sel === "review" ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
           <ShieldCheck size={16} />
         </button>
+        <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
+          <Landmark size={16} />
+        </button>
         <button className={`snav ${sel === "memory" ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
           <Brain size={16} />
         </button>
@@ -139,6 +144,7 @@ export function Settings() {
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
         {sel === "review" && settings && <ReviewSettingsPanel settings={settings} />}
+        {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
