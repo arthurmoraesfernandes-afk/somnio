@@ -1,4 +1,4 @@
-import { CornerDownRight, CornerLeftUp, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
@@ -16,6 +16,18 @@ import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
+
+/** Save the whole conversation as a Markdown file. */
+async function exportMarkdown(id: string): Promise<void> {
+  const r = await act(rpc.call("sessions.export", { id }));
+  if (!r) return;
+  const url = URL.createObjectURL(new Blob([r.markdown], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = r.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 /** Sessions whose terminal panel is showing; kept across navigation. */
 const openTerminals = new Set<string>();
@@ -173,6 +185,7 @@ export function SessionView({ id }: { id: string }) {
         )}
         <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
         {summary.cwd && <OpenIn path={summary.cwd} />}
+        <IconButton icon={Download} label="Export" onClick={() => void exportMarkdown(id)} />
         {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         <button
           ref={logsRef}
