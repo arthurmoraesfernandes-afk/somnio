@@ -12,6 +12,7 @@ import { fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { searchFiles } from "./files.js";
+import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -86,6 +87,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
+  const mcp = new McpServer(manager.mcpHost, VERSION);
+  manager.mcp = mcp;
   const clients = new Set<WebSocket>();
 
   const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
@@ -251,6 +254,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const webDir = opts.webDir && fs.existsSync(path.join(opts.webDir, "index.html")) ? opts.webDir : undefined;
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === MCP_PATH) {
+      await mcp.handleHttp(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+      return;
+    }
     if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, version: VERSION }));
@@ -319,6 +329,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     await listen(0);
   }
   const port = (httpServer.address() as { port: number }).port;
+  const loopback = !opts.host || ["0.0.0.0", "::", "localhost"].includes(opts.host) ? "127.0.0.1" : opts.host;
+  mcp.url = `http://${loopback.includes(":") ? `[${loopback}]` : loopback}:${port}${MCP_PATH}`;
 
   const scan = () => void manager.refreshHistory().then(broadcastChanges, (e) => console.warn(`[somnio] history scan: ${e?.message ?? e}`));
   scan();

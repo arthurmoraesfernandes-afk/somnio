@@ -1,7 +1,7 @@
 import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { branchRoot, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -19,7 +19,9 @@ function buildTree(list: SessionSummary[]): Node[] {
   const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [] }]));
   const roots: Node[] = [];
   for (const n of nodes.values()) {
-    const parent = n.s.parentId ? nodes.get(n.s.parentId) : undefined;
+    // Subagents nest under their parent, nested sessions (any vendor) under the session that started them.
+    const up = listedUnder(n.s);
+    const parent = up && up !== n.s.id ? nodes.get(up) : undefined;
     if (parent) parent.children.push(n);
     else roots.push(n);
   }
@@ -71,7 +73,7 @@ export function Sidebar() {
     // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
     const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
     for (const id of [...keep]) {
-      for (let p = sessions[id]?.parentId, d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p]?.parentId, d++) keep.add(p);
+      for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
   }, [sessions, list.ids, q]);

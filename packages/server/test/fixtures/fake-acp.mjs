@@ -29,6 +29,7 @@ const rl = createInterface({ input: process.stdin });
 let nextId = 1000;
 const waiting = new Map();
 let mode = "ask";
+let mcpServers = [];
 let model = "fake-small";
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
 const request = (method, params) => new Promise((resolve) => { const id = nextId++; waiting.set(id, resolve); send({ id, method, params }); });
@@ -47,6 +48,7 @@ rl.on("line", async (line) => {
     case "session/load": {
       if (needsLogin()) return send({ id, error: { code: -32000, message: "Authentication required" } });
       const sessionId = params.sessionId ?? "fake-session-1";
+      mcpServers = params.mcpServers ?? [];
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
       return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
@@ -77,6 +79,13 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `late=${late?.outcome?.outcome}` } });
         return send({ id, result: { stopReason: "cancelled" } });
       }
+      if (text.startsWith("mcp ")) {
+        // "mcp <tool> <json args>": call a tool of the "somnio" MCP server it was given, over stdio.
+        const [, tool, ...rest] = text.split(" ");
+        const out = await callMcp(tool, rest.length ? JSON.parse(rest.join(" ")) : {});
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text.startsWith("term:")) {
         // Runs a terminal that prints multibyte output under a byte limit and echoes what came back.
         const limit = Number(text.slice(5));
@@ -90,7 +99,8 @@ rl.on("line", async (line) => {
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-      if (text.includes("tool")) {
+      // Somnio wraps messages from other sessions; their wording never triggers the fake tool.
+      if (text.includes("tool") && !text.includes("<somnio-")) {
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write hello.txt", kind: "edit", status: "pending", rawInput: { path: "hello.txt" } });
         let allowed = mode === "yolo";
         if (!allowed) {
@@ -110,3 +120,22 @@ rl.on("line", async (line) => {
       if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
   }
 });
+
+async function callMcp(tool, args) {
+  const entry = mcpServers.find((m) => m.name === "somnio");
+  if (!entry?.command) return "no somnio stdio server";
+  const { spawn } = await import("node:child_process");
+  const env = { ...process.env };
+  for (const e of entry.env ?? []) env[e.name] = e.value;
+  const child = spawn(entry.command, entry.args ?? [], { env, stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout });
+  const answers = new Map();
+  lines.on("line", (l) => { const m = JSON.parse(l); answers.get(m.id)?.(m); });
+  const call = (id, method, params) => new Promise((r) => { answers.set(id, r); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+  await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  const res = await call(2, "tools/call", { name: tool, arguments: args });
+  child.stdin.end();
+  if (res.error) return `error: ${res.error.message}`;
+  return (res.result.isError ? "tool error: " : "") + res.result.content.map((c) => c.text).join("");
+}

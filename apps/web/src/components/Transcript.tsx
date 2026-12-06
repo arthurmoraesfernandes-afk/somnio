@@ -3,6 +3,7 @@ import {
   Check,
   ChevronRight,
   Circle,
+  CornerDownLeft,
   CircleDot,
   CircleCheck,
   Copy,
@@ -30,7 +31,8 @@ import remarkGfm from "remark-gfm";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, openSession, toast } from "../store";
+import { act, openSession, toast, useStore } from "../store";
+import { AgentMark } from "./ui";
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -337,6 +339,7 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
 const Item = memo(function Item({ item, sessionId, live, streaming }: { item: TranscriptItem; sessionId: string; live: boolean; streaming: boolean }) {
   switch (item.type) {
     case "user":
+      if (item.from) return <PeerMessage item={item} />;
       return (
         <div className="msg user">
           {item.images?.map((img, i) => <img key={i} className="msg-img" src={`data:${img.mediaType};base64,${img.data}`} alt="" />)}
@@ -507,4 +510,22 @@ function linkify(text: string): ReactNode[] {
     );
   });
   return out;
+}
+
+/** A message another session sent (or Somnio's report that nested sessions finished turns). */
+function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }> }) {
+  const from = item.from!;
+  const agent = useStore((s) => s.agents.find((a) => a.id === from.agentId));
+  const [open, setOpen] = useState(from.kind !== "event");
+  return (
+    <div className={`msg peer ${from.kind === "event" ? "event" : ""}`}>
+      <button className="peer-from" title={from.title} aria-label={from.title} onClick={() => from.sessionId && void openSession(from.sessionId)}>
+        <CornerDownLeft size={13} />
+        <AgentMark agent={agent} id={from.agentId} size={15} />
+      </button>
+      <div className={`bubble ${open ? "" : "clamped"}`} onClick={() => setOpen(true)}>
+        {item.text}
+      </div>
+    </div>
+  );
 }

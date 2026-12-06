@@ -1,16 +1,18 @@
-import { ArrowUp, ChevronLeft, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, type AgentProbe, type DirEntry } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { openSession, toast, toggleSidebar, useStore } from "../store";
+import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
 const probeCache: Record<string, AgentProbe> = {};
 
-export function NewSession() {
+export function NewSession({ under }: { under?: string } = {}) {
+  const host = useStore((s) => (under ? s.sessions[under] : undefined));
+  const hostAgent = useStore((s) => s.agents.find((a) => a.id === host?.agentId));
   const allAgents = useStore((s) => s.agents);
   const agents = useMemo(() => allAgents.filter((a) => a.enabled), [allAgents]);
   const settings = useStore((s) => s.settings);
@@ -28,8 +30,8 @@ export function NewSession() {
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
   useEffect(() => {
-    if (!cwd && settings) setCwd(settings.recentCwds[0] ?? settings.defaultCwd ?? home);
-  }, [settings, home, cwd]);
+    if (!cwd && settings) setCwd(host?.cwd || settings.recentCwds[0] || settings.defaultCwd || home);
+  }, [settings, home, cwd, host?.cwd]);
 
   useEffect(() => {
     if (agent) setValues((v) => ({ ...v, model: agent.defaultModel || undefined, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
@@ -80,7 +82,7 @@ export function NewSession() {
         </div>
         {agent && (
           <Composer
-            draftKey="new"
+            draftKey={under ? `new:${under}` : "new"}
             cwd={cwd || undefined}
             driver={agent.driver}
             options={EMPTY_OPTIONS}
@@ -89,15 +91,23 @@ export function NewSession() {
             disabled={busy || !cwd}
             autoFocus
             leading={
-              <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
-                <FolderOpen size={14} />
-                <span>{baseName(cwd) || "/"}</span>
-              </button>
+              <>
+                {host && (
+                  <button className="chip nest-chip" title={host.title} aria-label="Nested under" onClick={() => setView({ kind: "new" })}>
+                    <CornerDownRight size={14} />
+                    <AgentMark agent={hostAgent} id={host.agentId} size={14} />
+                  </button>
+                )}
+                <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
+                  <FolderOpen size={14} />
+                  <span>{baseName(cwd) || "/"}</span>
+                </button>
+              </>
             }
             onSend={async (text, images) => {
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
