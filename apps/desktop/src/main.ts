@@ -150,11 +150,13 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !server) return;
     e.preventDefault();
     quitting = true;
-    // A quitting app no longer takes over new launches: the build an update starts right away
-    // (or a quick relaunch) gets the lock instead of handing over to this exiting one and quitting.
-    app.releaseSingleInstanceLock();
     // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it before quitting.
     session.defaultSession.flushStorageData();
-    void server.close().finally(() => app.quit());
+    void server.close().finally(() => {
+      // Sessions are saved: let the next launch (the build an update starts, a quick relaunch) take
+      // the lock now instead of handing over to this exiting app and quitting.
+      app.releaseSingleInstanceLock();
+      app.quit();
+    });
   });
 }

@@ -2451,7 +2451,8 @@ const SESSION_TOOLS: McpTool[] = [
 function signInCommand(store: Store, profile: AgentProfile): { command: string; args: string[]; env: Record<string, string> } | undefined {
   try {
     const login = store.profile.login(profile);
-    return login.args.length ? login : undefined;
+    // The driver runs it in the session's own environment (same CLI home it reconnects with).
+    return login.args.length ? { command: login.command, args: login.args, env: {} } : undefined;
   } catch {
     return undefined;
   }
