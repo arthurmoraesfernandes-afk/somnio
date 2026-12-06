@@ -2122,25 +2122,321 @@ select {
   }
 }
 
-/* Harness editor: agent rail, file list, editor. */
+/* Harness: the system prompt editor (areas nav, scope bar, section editor, agent box). */
 .harness {
   display: grid;
-  grid-template-columns: 56px 260px 1fr;
+  grid-template-columns: 250px 1fr;
   height: 100%;
   min-height: 0;
 }
-.harness-rail {
+.sp-nav {
   border-right: 1px solid var(--line);
-  padding: 12px 6px;
+  padding: 12px 8px;
+  overflow: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 2px;
-  overflow: auto;
 }
-.harness-rail .snav {
-  padding: 6px;
-  justify-content: center;
+.sp-nav-top {
+  padding: 0 2px 6px;
+}
+.sp-area {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.sp-area:hover {
+  background: var(--hover);
+}
+.sp-area.on {
+  color: var(--text);
+}
+.sp-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 10px 8px;
+}
+.sp-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.sp-item:hover {
+  background: var(--hover);
+}
+.sp-item.on {
+  background: var(--active);
+  color: var(--text);
+}
+.sp-item.off .hn {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.sp-item .hn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-tag {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sp-item .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.sp-link {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.sp-link:hover {
+  color: var(--text);
+}
+.sp-add {
+  align-self: flex-start;
+  margin: 4px 0 0 4px;
+}
+.sp-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.sp-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  -webkit-app-region: drag;
+}
+.sp-top > * {
+  -webkit-app-region: no-drag;
+}
+.sp-select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  max-width: 260px;
+}
+.btn.sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.sp-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sp-content > .agent-files,
+.sp-content > .hp {
+  flex: 1;
+  min-height: 0;
+}
+.sp-editor {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sp-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.sp-head-title {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.sp-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.sp-title {
+  flex: 1;
+  min-width: 120px;
+  max-width: 380px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+.sp-title:hover,
+.sp-title:focus {
+  border-color: var(--line-2);
+  background: var(--panel);
+  outline: none;
+}
+.sp-applies {
+  margin-left: auto;
+  max-width: 40%;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-applies:hover {
+  border-color: var(--line-2);
+  color: var(--text);
+}
+.sp-when {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp-order {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.sp-order input {
+  width: 80px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+}
+.sp-agent {
+  border-top: 1px solid var(--line);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+}
+.sp-turns {
+  max-height: 160px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.sp-turn {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-2);
+}
+.sp-turn.user {
+  align-self: flex-end;
+  max-width: 80%;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  color: var(--text);
+}
+.sp-turn.error {
+  color: var(--err);
+}
+.sp-turn.busy {
+  color: var(--muted);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.sp-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sp-hint {
+  padding: 4px 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.sp-hint:hover {
+  border-style: solid;
+  color: var(--text);
+}
+.sp-ask {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.sp-ask:focus-within {
+  border-color: var(--accent);
+}
+.sp-ask textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.5;
+  padding: 4px 0;
+  max-height: 120px;
+  field-sizing: content;
+}
+.agent-files {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  min-height: 0;
+}
+.sp-group-label {
+  padding: 6px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.hp-sec-head .sp-group-label {
+  padding: 0;
 }
 .harness-list {
   border-right: 1px solid var(--line);
@@ -2288,12 +2584,6 @@ select {
   box-shadow: inset 3px 0 0 var(--err);
 }
 /* Harness prompts: system prompt, tool rules, reminders */
-.hp-row svg + svg {
-  opacity: 0.55;
-}
-.hp-row.set svg {
-  color: var(--accent);
-}
 .hp {
   display: flex;
   flex-direction: column;
@@ -2319,20 +2609,8 @@ select {
   gap: 8px;
   color: var(--text-2);
 }
-.hp-seg {
-  display: flex;
-  gap: 2px;
-}
-.hp-seg .chip-icon:disabled {
-  opacity: 0.25;
-  pointer-events: none;
-}
 .hp-via {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .hp-via.native {
@@ -2408,22 +2686,12 @@ select {
 .hp-rem-side {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
 }
-.hp-every {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.hp-tools-label {
+  font-size: 12px;
   color: var(--muted);
-}
-.hp-every input {
-  width: 46px;
-  padding: 3px 4px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font: 12px var(--mono);
+  margin-right: 4px;
 }
 
 /* Syntax highlighting: a small palette that follows the theme. */
@@ -3452,9 +3720,23 @@ button.diff-path:hover {
 .browser-view.loading {
   border-top-color: var(--accent-soft);
 }
+/* Full-page views keep their top bars clear of the window buttons too. */
+:root[data-platform="win32"] .sp-top,
+:root[data-platform="linux"] .sp-top {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
+}
+:root[data-platform="win32"] .app:not(.with-sidebar) .sp-nav,
+:root[data-platform="linux"] .app:not(.with-sidebar) .sp-nav {
+  padding-left: calc(env(titlebar-area-x, 0px) + 8px);
+}
+:root[data-platform="darwin"] .app:not(.with-sidebar) .sp-nav-top {
+  padding-left: 76px;
+}
 /* The browser's head is the rightmost one: it keeps clear of the window buttons instead. */
 :root[data-platform="win32"] .app.with-browser .session-head,
-:root[data-platform="linux"] .app.with-browser .session-head {
+:root[data-platform="linux"] .app.with-browser .session-head,
+:root[data-platform="win32"] .app.with-browser .sp-top,
+:root[data-platform="linux"] .app.with-browser .sp-top {
   padding-right: 12px;
 }
 :root[data-platform="win32"] .browser-head,
@@ -6097,74 +6379,19 @@ kbd {
   display: flex;
   justify-content: flex-end;
 }
-/* Narrow window: the file list sits above the editor instead of beside it. */
+/* Narrow window: lists sit above their editors instead of beside them. */
 @media (max-width: 760px) {
-  .harness {
-    grid-template-columns: 48px 1fr;
+  .harness,
+  .agent-files {
+    grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;
   }
-  .harness-rail {
-    grid-row: 1 / 3;
-  }
+  .sp-nav,
   .harness-list {
     max-height: 38vh;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
-  .harness > :nth-child(3) {
-    min-height: 0;
-  }
-}
-/* Harness: Somnio's system prompt sections */
-.sp-row .hn {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-.sp-row .sp-used {
-  color: var(--accent);
-}
-.sp-pv {
-  flex-wrap: wrap;
-}
-.sp-pv select,
-.sp-model,
-.sp-title,
-.sp-order {
-  padding: 4px 8px;
-  border: 1px solid var(--line-2);
-  border-radius: 7px;
-  background: var(--panel);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-}
-.sp-model {
-  width: 180px;
-}
-.sp-title {
-  flex: 1;
-  min-width: 120px;
-  max-width: 360px;
-}
-.sp-order {
-  width: 72px;
-}
-.sp-via {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.sp-when {
-  max-height: 34%;
-  overflow: auto;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--line);
 }
 .picker-row:has(.picker-price) .picker-id {
   max-width: 30%;
@@ -6541,188 +6768,4 @@ select.choice:focus {
   color: var(--muted);
   white-space: nowrap;
 }
-/* Harness and system prompt editors: keep their header buttons clear of the window controls. */
-:root[data-platform="win32"] .harness-head,
-:root[data-platform="linux"] .harness-head {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
-}
-
-/* Text-based settings: sections, hover hints, dropdowns, text buttons */
-.set-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--line);
-}
-.set-section:last-child {
-  border-bottom: 0;
-}
-.set-section-title {
-  margin: 6px 0 2px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.field-label.has-hint {
-  position: relative;
-  cursor: help;
-  text-decoration: underline dotted var(--line-2);
-  text-underline-offset: 3px;
-}
-.field-label.has-hint:hover::after {
-  content: attr(data-hint);
-  position: absolute;
-  z-index: 40;
-  left: 0;
-  top: calc(100% + 6px);
-  width: max-content;
-  max-width: 300px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.45;
-  text-decoration: none;
-  white-space: normal;
-  pointer-events: none;
-}
-select.choice {
-  height: 32px;
-  max-width: 100%;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  padding: 0 8px;
-  outline: 0;
-}
-select.choice:focus {
-  border-color: var(--accent);
-}
-.text-btn {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-.text-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.text-btn.on {
-  color: var(--accent);
-}
-.text-btn.danger:hover {
-  color: var(--err);
-}
-.cn-seat {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.cn-seat .choice {
-  width: 100%;
-}
-.cn-seat .choice.model {
-  grid-column: span 2;
-}
-.cn-seats {
-  gap: 8px;
-}
-.cn-seats-foot {
-  gap: 4px;
-}
-.cn-tag {
-  font-size: 11.5px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--hover);
-  color: var(--muted);
-}
-.cn-use-title > span:first-child {
-  font-size: 13.5px;
-}
-.sw-seat-row .choice {
-  flex: 1;
-  min-width: 0;
-}
-.sw-seat-row .choice:first-child {
-  flex: 0 1 170px;
-}
-.sw-label {
-  flex-direction: column;
-  align-items: stretch;
-}
-.sw-label-name {
-  font-size: 12px;
-}
-.sw-recipe-row {
-  flex-wrap: wrap;
-}
-.seat-picker {
-  flex-direction: row;
-  flex-wrap: wrap;
-}
-.seat-picker .choice {
-  flex: 1 1 180px;
-}
-.field-body > .cmdline {
-  display: flex;
-  gap: 6px;
-  width: 100%;
-}
-.field-body > .cmdline .choice {
-  flex: 1;
-}
-.home-state {
-  font-size: 12.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.home-state.ok {
-  color: var(--ok, #2f9e6a);
-}
-.home-state.bad {
-  color: var(--err);
-}
-.import-vendor-name {
-  min-width: 140px;
-  text-align: left;
-  font-size: 13px;
-  padding: 4px 6px;
-  border-radius: 6px;
-}
-.import-vendor-name:hover {
-  background: var(--hover);
-}
-.import-row {
-  flex-wrap: wrap;
-}
-.import-chip:disabled {
-  opacity: 0.6;
-}
-.import-kind,
-.import-act {
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-/* Harness and system prompt editors: keep their header buttons clear of the window controls. */
-:root[data-platform="win32"] .harness-head,
-:root[data-platform="linux"] .harness-head {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
-}
+/* Harness: its top bar (.sp-top) keeps clear of the window controls; the heads below it need no room. */

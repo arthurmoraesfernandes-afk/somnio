@@ -183,6 +183,15 @@ export interface PromptCondition {
   os?: (typeof PROMPT_OS)[number][];
 }
 
+/** Where the system prompt editor lists a section: base prompt, the CLI's native tools, Somnio's tools, or misc. */
+export type PromptArea = "base" | "native" | "somnio" | "misc";
+export function promptArea(id: string): PromptArea {
+  if (id.startsWith("tools.")) return "native";
+  if (id === "somnio" || id.startsWith("somnio.")) return "somnio";
+  if (id.startsWith("misc.") || (id.startsWith("role.") && id !== "role.nested")) return "misc";
+  return "base";
+}
+
 /** Variables a section body can use as {{name}}. */
 export const PROMPT_VARS = ["agent", "family", "model", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
 
@@ -203,6 +212,40 @@ export interface PromptPreview {
   delivery: PromptDelivery | "native" | "own";
   /** How the text reaches this CLI: its own mechanism, or added to the first prompt. */
   via: "native" | "inline";
+}
+
+/** One exchange with the system prompt agent, oldest first, so a follow-up can refer back. */
+export interface PromptAgentTurn {
+  role: "user" | "agent";
+  text: string;
+}
+
+export interface PromptAgentRequest {
+  /** What the person wants changed, in their words. */
+  request: string;
+  /** The sections as edited now, unsaved edits included. */
+  sections: PromptSection[];
+  /** The scope on screen: new sections get this condition unless the request says otherwise. */
+  scope?: PromptCondition;
+  /** The scope in words ("every session", "Codex", "sub-sessions"). */
+  scopeLabel?: string;
+  /** The part of the editor on screen: base, native, somnio or misc. */
+  area?: string;
+  /** The section open in the editor, if any. */
+  focus?: string;
+  history?: PromptAgentTurn[];
+}
+
+/** A section the agent changed, added or removed; the editor applies these as unsaved edits. */
+export interface PromptAgentChange {
+  id: string;
+  section?: PromptSection;
+  remove?: true;
+}
+
+export interface PromptAgentResult {
+  reply: string;
+  changes: PromptAgentChange[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -1448,6 +1491,8 @@ export interface RpcMethods {
   /** The whole list as edited; built-ins left as shipped are not stored. */
   "prompt.save": { params: { sections: PromptSection[] }; result: PromptSectionView[] };
   "prompt.preview": { params: { agentId: string; model?: string; kind?: PromptKind; role?: SeatRole; cwd?: string; sections?: PromptSection[] }; result: PromptPreview };
+  /** Ask the system prompt agent for edits; nothing is saved until the editor saves. */
+  "prompt.agent": { params: PromptAgentRequest; result: PromptAgentResult };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
   /** One page of the session list: top-level rows newest first, each with its subagents. */

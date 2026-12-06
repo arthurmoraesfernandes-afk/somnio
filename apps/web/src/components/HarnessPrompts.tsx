@@ -1,4 +1,4 @@
-import { Bell, Check, ListPlus, Plus, Power, Repeat, Replace, Save, ShieldBan, ShieldCheck, TextQuote, Trash2, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { harnessSupport, type AgentHarness, type AgentProfile, type HarnessReminder } from "@somnio/protocol";
@@ -25,18 +25,16 @@ export function cleanHarness(h: AgentHarness): AgentHarness | undefined {
 
 /** How a part reaches the agent: through the CLI itself, or added to the prompt by Somnio. */
 function Via({ how }: { how: "native" | "inline" | "none" }) {
-  if (how === "none") return null;
-  const Icon = how === "native" ? Zap : TextQuote;
-  const label = how === "native" ? "Native" : "Inline";
+  if (how === "none") return <span className="hp-via none">Not supported by this CLI</span>;
   return (
-    <span className={`hp-via ${how}`} title={label} aria-label={label}>
-      <Icon size={12} />
+    <span className={`hp-via ${how}`} title={how === "native" ? "Passed through the CLI's own setting" : "Added to the prompt by Somnio"}>
+      {how === "native" ? "Native" : "Added to prompt"}
     </span>
   );
 }
 
 /** Tool names as chips; Enter or a comma adds what's typed. */
-function ToolList({ icon: Icon, label, value, onChange, disabled }: { icon: LucideIcon; label: string; value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
+function ToolList({ label, value, onChange, disabled }: { label: string; value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
   const [draft, setDraft] = useState("");
   const add = () => {
     const names = draft.split(",").map((t) => t.trim()).filter(Boolean);
@@ -45,7 +43,7 @@ function ToolList({ icon: Icon, label, value, onChange, disabled }: { icon: Luci
   };
   return (
     <div className={`hp-tools ${disabled ? "off" : ""}`} title={label}>
-      <Icon size={14} aria-label={label} />
+      <span className="hp-tools-label">{label}</span>
       {value.map((t) => (
         <span key={t} className="hp-chip">
           <span>{t}</span>
@@ -125,30 +123,22 @@ export function HarnessPrompts({ agent }: { agent: AgentProfile }) {
       }}
     >
       <div className="harness-head">
-        <TextQuote size={15} />
+        <span className="sp-head-title">{agent.name}</span>
         <div className="grow" />
-        <IconButton icon={dirty ? Save : Check} label={dirty ? "Save (Ctrl+S)" : "Saved"} active={dirty} onClick={() => dirty && void save()} />
+        <button type="button" className={`btn sm ${dirty ? "primary" : "ghost"}`} disabled={!dirty} title="Ctrl+S" onClick={() => void save()}>
+          {dirty ? "Save" : "Saved"}
+        </button>
       </div>
       <div className="hp-body">
         <section className="hp-sec" aria-label="System prompt">
           <div className="hp-sec-head">
-            <TextQuote size={14} />
-            <div className="hp-seg" role="radiogroup" aria-label="Mode">
-              <button role="radio" aria-checked={mode === "append"} className={`chip-icon ${mode === "append" ? "on" : ""}`} title="Append" aria-label="Append" onClick={() => setH({ ...h, systemPromptMode: "append" })}>
-                <ListPlus size={14} />
-              </button>
-              <button
-                role="radio"
-                aria-checked={mode === "replace"}
-                className={`chip-icon ${mode === "replace" ? "on" : ""}`}
-                title="Replace"
-                aria-label="Replace"
-                disabled={support.replace === "none"}
-                onClick={() => setH({ ...h, systemPromptMode: "replace" })}
-              >
-                <Replace size={14} />
-              </button>
-            </div>
+            <span className="sp-group-label">Agent prompt</span>
+            <select className="sp-select" value={mode} aria-label="Mode" onChange={(e) => setH({ ...h, systemPromptMode: e.target.value === "replace" ? "replace" : "append" })}>
+              <option value="append">Added after the system prompt</option>
+              <option value="replace" disabled={support.replace === "none"}>
+                Replaces the system prompt
+              </option>
+            </select>
             <Via how={mode === "replace" ? support.replace : support.append} />
           </div>
           <textarea className="harness-text hp-system" value={h.systemPrompt ?? ""} spellCheck={false} aria-label="System prompt" onChange={(e) => setH({ ...h, systemPrompt: e.target.value })} />
@@ -156,29 +146,34 @@ export function HarnessPrompts({ agent }: { agent: AgentProfile }) {
 
         <section className="hp-sec" aria-label="Tools">
           <div className="hp-sec-head">
-            <Wrench size={14} />
+            <span className="sp-group-label">Tools</span>
             <Via how={support.tools} />
           </div>
-          <ToolList icon={ShieldCheck} label="Allow" value={h.allowTools ?? []} disabled={support.tools === "none"} onChange={(v) => setH({ ...h, allowTools: v })} />
-          <ToolList icon={ShieldBan} label="Deny" value={h.denyTools ?? []} disabled={support.tools === "none"} onChange={(v) => setH({ ...h, denyTools: v })} />
+          <ToolList label="Allowed without asking" value={h.allowTools ?? []} disabled={support.tools === "none"} onChange={(v) => setH({ ...h, allowTools: v })} />
+          <ToolList label="Never allowed" value={h.denyTools ?? []} disabled={support.tools === "none"} onChange={(v) => setH({ ...h, denyTools: v })} />
         </section>
 
         <section className="hp-sec" aria-label="Reminders">
           <div className="hp-sec-head">
-            <Bell size={14} />
+            <span className="sp-group-label">Reminders</span>
             <Via how={support.reminders} />
             <div className="grow" />
-            <IconButton icon={Plus} label="Add" size={14} onClick={() => setH({ ...h, reminders: [...reminders, { id: newId(), text: "", every: 1 }] })} />
+            <button type="button" className="sp-link" onClick={() => setH({ ...h, reminders: [...reminders, { id: newId(), text: "", every: 1 }] })}>
+              Add reminder
+            </button>
           </div>
           {reminders.map((r) => (
             <div key={r.id} className={`hp-rem ${r.off ? "off" : ""}`}>
               <textarea value={r.text} rows={2} spellCheck={false} aria-label="Reminder" onChange={(e) => setReminder(r.id, { text: e.target.value })} />
               <div className="hp-rem-side">
-                <label className="hp-every" title="Every N prompts (0: first only)">
-                  <Repeat size={12} />
-                  <input type="number" min={0} value={r.every ?? 1} aria-label="Every" onChange={(e) => setReminder(r.id, { every: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
-                </label>
-                <IconButton icon={Power} label={r.off ? "Turn on" : "Turn off"} size={13} active={!r.off} onClick={() => setReminder(r.id, { off: !r.off || undefined })} />
+                <select className="sp-select" value={String(r.every ?? 1)} aria-label="Every" title="How often the reminder is added" onChange={(e) => setReminder(r.id, { every: Number(e.target.value) })}>
+                  {[...new Set([0, 1, 2, 3, 5, 10, 20, r.every ?? 1])].sort((a, b) => a - b).map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? "First prompt only" : n === 1 ? "Every prompt" : `Every ${n} prompts`}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className={`toggle ${r.off ? "" : "on"}`} role="switch" aria-checked={!r.off} aria-label="On" title={r.off ? "Off" : "On"} onClick={() => setReminder(r.id, { off: !r.off || undefined })} />
                 <IconButton icon={Trash2} label="Delete" size={13} onClick={() => setH({ ...h, reminders: reminders.filter((x) => x.id !== r.id) })} />
               </div>
             </div>
