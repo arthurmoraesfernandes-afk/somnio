@@ -19,6 +19,7 @@ import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
+import { TerminalManager } from "./terminals.js";
 
 export const VERSION = "0.1.0";
 
@@ -101,7 +102,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
-  manager.on("event", (event: ServerEvent, data: unknown) => broadcast(event, data as never));
+  const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  manager.on("event", (event: ServerEvent, data: unknown) => {
+    broadcast(event, data as never);
+    // A deleted session takes its terminals with it.
+    const d = data as { id?: string; removed?: string[] } | undefined;
+    const gone = event === "session.removed" ? [d?.id] : event === "sessions.invalidated" ? (d?.removed ?? []) : [];
+    for (const id of gone) if (typeof id === "string") for (const t of terminals.list(id)) terminals.close(t.id);
+  });
 
   /** A project folder must be an existing absolute directory; free text is fine otherwise. */
   const projectDir = (cwd?: string): string | undefined => {
@@ -243,6 +251,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
+    "terminal.list": ({ owner } = {}) => terminals.list(owner),
+    "terminal.create": ({ owner, cwd, cols, rows }) => {
+      const s = owner ? manager.summaryOf(owner) : undefined;
+      const agent = s ? store.agent(s.agentId) : undefined;
+      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: buildEnv(store.settings().env, agent?.env, s?.env) });
+    },
+    "terminal.attach": ({ id }) => terminals.attach(id),
+    "terminal.write": ({ id, data }) => terminals.write(id, data),
+    "terminal.resize": ({ id, cols, rows }) => terminals.resize(id, cols, rows),
+    "terminal.close": ({ id }) => terminals.close(id),
     "system.openers": () => listOpeners(),
     "system.open": async ({ path: p, with: opener }) => {
       await openPath(String(p ?? ""), typeof opener === "string" ? opener : undefined);
@@ -367,6 +385,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     store,
     async close() {
       clearInterval(rescan);
+      terminals.shutdown();
       await manager.shutdown();
       for (const ws of clients) ws.close();
       wss.close();

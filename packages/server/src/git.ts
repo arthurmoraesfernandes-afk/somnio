@@ -201,3 +201,67 @@ export async function push(cwd: string): Promise<void> {
 export async function pull(cwd: string): Promise<void> {
   await git(await rootOf(cwd), ["pull", "--ff-only"], { timeout: 300_000 });
 }
+
+/** A branch-safe slug from free text: lowercase words joined by dashes, at most 40 characters. */
+export function slug(text: string): string {
+  return (
+    String(text ?? "")
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40)
+      .replace(/-+$/, "") || "session"
+  );
+}
+
+/**
+ * Give a session its own git worktree: a new branch from the folder's HEAD, checked out under
+ * `baseDir`. Files listed in the repository's `.worktreeinclude` (gitignored ones like .env)
+ * are copied over. Returns the folder matching `cwd` inside the new worktree.
+ */
+export async function createWorktree(cwd: string, baseDir: string, name: string): Promise<{ cwd: string; root: string; branch: string; repo: string }> {
+  const dir = folder(cwd);
+  const repo = path.normalize((await git(dir, ["rev-parse", "--show-toplevel"])).trim());
+  const sub = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(dir));
+  const tag = Date.now().toString(36).slice(-5);
+  const base = `${slug(name)}-${tag}`;
+  const branch = `somnio/${base}`;
+  const root = path.join(baseDir, `${path.basename(repo)}-${base}`);
+  fs.mkdirSync(baseDir, { recursive: true });
+  const hasHead = await git(repo, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
+  if (!hasHead) throw new Error("The repository has no commits yet");
+  await git(repo, ["worktree", "add", "-b", branch, root, "HEAD"], { timeout: 300_000 });
+  await copyIncluded(repo, root);
+  const inner = sub && !sub.startsWith("..") ? path.join(root, sub) : root;
+  return { cwd: fs.existsSync(inner) ? inner : root, root, branch, repo };
+}
+
+/** Copy the paths `.worktreeinclude` lists (one per line, # comments) from the main checkout. */
+async function copyIncluded(repo: string, root: string): Promise<void> {
+  let list: string;
+  try {
+    list = fs.readFileSync(path.join(repo, ".worktreeinclude"), "utf8");
+  } catch {
+    return;
+  }
+  for (const raw of list.split(/\r?\n/)) {
+    const rel = raw.trim().replace(/^\/+/, "").replace(/[\\/]+$/, "");
+    const parts = rel.split(/[\\/]/);
+    if (!rel || rel.startsWith("#") || path.isAbsolute(rel) || parts.includes("..") || parts[0] === "." || parts[0] === ".git") continue;
+    const from = path.join(repo, rel);
+    const to = path.join(root, rel);
+    if (!fs.existsSync(from) || fs.existsSync(to)) continue;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.cpSync(from, to, { recursive: true });
+  }
+}
+
+/** Remove a session's worktree when it holds no uncommitted work; its branch (and commits) stay. */
+export async function removeWorktree(wt: { repo: string; root: string }): Promise<boolean> {
+  if (!fs.existsSync(wt.root)) return false;
+  const st = await status(wt.root).catch(() => null);
+  if (!st || st.files.length) return false;
+  await git(wt.repo, ["worktree", "remove", wt.root]);
+  return true;
+}

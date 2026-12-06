@@ -5,7 +5,7 @@ const common = {
   platform: "node",
   target: "node22",
   sourcemap: true,
-  external: ["electron", "electron-updater", "@anthropic-ai/claude-agent-sdk", "bufferutil", "utf-8-validate"],
+  external: ["electron", "electron-updater", "@anthropic-ai/claude-agent-sdk", "@lydell/node-pty", "bufferutil", "utf-8-validate"],
 };
 
 await build({
