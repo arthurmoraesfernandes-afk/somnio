@@ -104,6 +104,14 @@ export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSet
       members.push({ agentId: r.agentId, model: r.model ?? fallback, label: r.label, score: r.score });
       if (members.length === 3) break;
     }
+    // Agents the ranking doesn't list (OpenCode, Copilot, custom profiles) fill the seats left, on their own default model.
+    for (const agent of available) {
+      if (members.length === 3) break;
+      const v = seatVendor(agent);
+      if (seen.has(v)) continue;
+      seen.add(v);
+      members.push({ agentId: agent.id, model: agent.defaultModel, label: seatLabel({ agentId: agent.id, model: agent.defaultModel }, all) });
+    }
   }
   const vendors = [...new Set(members.map((m) => seatVendor(byId.get(m.agentId)!)))];
   const mode: CouncilMode = vendors.length >= 3 ? "council" : "judges";
@@ -157,8 +165,8 @@ export function parseAnswer(text: string): { verdict?: CouncilVerdict; score?: n
 
 /** The text after a DISSENT: heading, up to the closing verdict lines. */
 export function parseDissent(text: string): string | undefined {
-  const m = /(?:^|\n)\s*(?:#+\s*)?\**DISSENT\**\s*:?\**\s*\n?([\s\S]*?)(?=\n\s*VERDICT\s*[:=]|$)/i.exec(text);
-  const d = m?.[1]?.trim();
+  const m = /(?:^|\n)\s*(?:#+\s*)?\**DISSENT\**\s*:?\**\s*\n?([\s\S]*?)(?=\n\s*[#*_\s]*VERDICT[*_\s]*[:=]|$)/i.exec(text);
+  const d = m?.[1]?.trim().replace(/^[*_"\s]+(none|n\/a)[*_".\s]*$/i, "$1");
   return d && !/^(none|n\/a|-)\.?$/i.test(d) ? d : undefined;
 }
 
@@ -168,7 +176,9 @@ const SEVERITY: Record<CouncilVerdict, number> = { PASS: 0, NEEDS_IMPROVEMENT: 1
 export function combine(mode: CouncilMode, entries: CouncilEntry[]): { verdict?: CouncilVerdict; score?: number } {
   const verdicts = entries.flatMap((e) => (e.verdict ? [e.verdict] : [])).sort((a, b) => SEVERITY[a] - SEVERITY[b]);
   const scores = entries.flatMap((e) => (e.score !== undefined ? [e.score] : []));
-  const verdict = !verdicts.length ? undefined : mode === "judges" ? verdicts[verdicts.length - 1] : verdicts[Math.floor(verdicts.length / 2)];
+  let verdict = !verdicts.length ? undefined : mode === "judges" ? verdicts[verdicts.length - 1] : verdicts[Math.floor(verdicts.length / 2)];
+  // Every judge must pass: one that gave no verdict (failed, stopped, unparsable) keeps it from passing.
+  if (mode === "judges" && verdict === "PASS" && verdicts.length < entries.length) verdict = "NEEDS_IMPROVEMENT";
   const score = scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : undefined;
   return { verdict, score };
 }
@@ -264,6 +274,9 @@ export class Council {
   private saveTimer?: NodeJS.Timeout;
   /** Plan approvals already sent to a council, so one plan is judged once. */
   private judgedPlans = new Set<string>();
+  /** Review streaks already handed to a tension council. */
+  private tensionSeen = new Set<string>();
+  private tensionStarting = new Set<string>();
 
   constructor(dataDir: string, private readonly host: CouncilHost, private readonly seatRunner: SeatRunner) {
     this.file = path.join(dataDir, "council.json");
@@ -509,6 +522,11 @@ export class Council {
     const plan = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "permission" }> => it.type === "permission" && isPlanApproval(it));
     const lastUser = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from && !!it.text.trim());
     if (lastUser) parts.push(`The user's latest request:\n${clip(lastUser.text, 4000)}`);
+    if (use === "tension") {
+      // The reviewers' latest findings, as they were sent to the session.
+      const findings = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !!it.from && it.from.title !== "Council");
+      if (findings) parts.push(`The latest review findings:\n${clip(findings.text, 8000)}`);
+    }
     if (use === "plan" && plan?.request.detail) parts.push(`The plan:\n${plan.request.detail}`);
     const answer = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && !it.parentToolId && !!it.text.trim());
     if (answer && !(use === "plan" && plan?.request.detail)) parts.push(`The session's latest answer:\n${clip(answer.text, 12000)}`);
@@ -537,17 +555,31 @@ export class Council {
     void this.start({ use: "plan", sessionId, subject: undefined }, "auto", loop ? undefined : { planRequest: item.request.requestId }).catch((e) => console.warn(`[somnio] plan council: ${e instanceof Error ? e.message : e}`));
   }
 
+  /** A session's review record changed: `tensionAfter` failing reviews in a row call the tension council. */
+  onReview(s: SessionSummary): void {
+    const streak = s.review?.streak ?? 0;
+    if (!this.enabled() || s.role || streak < (this.host.settings()?.tensionAfter ?? DEFAULTS.tensionAfter)) return;
+    const key = `${s.id}:${s.review?.base ?? ""}:${streak}`;
+    if (this.tensionSeen.has(key)) return;
+    this.tensionSeen.add(key);
+    const findings = (s.review?.runs ?? []).map((r) => `${r.kind}: ${r.verdict ?? r.state} (critical ${r.critical ?? 0}, important ${r.important ?? 0}, minor ${r.minor ?? 0})`).join("\n");
+    this.onTension({ sessionId: s.id, rounds: streak, findings: findings || undefined });
+  }
+
   /** Reviews of a session failed `rounds` times in a row: call the tension council. */
   onTension(e: { sessionId: string; rounds: number; findings?: string }): void {
     if (!this.enabled()) return;
     const settings = this.host.settings();
     const us = useSettings(settings, "tension");
     if (!us.enabled || !us.auto || e.rounds < (settings?.tensionAfter ?? DEFAULTS.tensionAfter)) return;
-    if (this.list(e.sessionId).some((r) => r.use === "tension" && r.status === "running")) return;
+    if (this.tensionStarting.has(e.sessionId) || this.list(e.sessionId).some((r) => r.use === "tension" && r.status === "running")) return;
+    this.tensionStarting.add(e.sessionId);
     void (async () => {
       const subject = await this.subjectFrom("tension", e.sessionId, e.findings ? `Open review findings after ${e.rounds} failing reviews:\n${clip(e.findings, 12000)}` : undefined);
       await this.start({ use: "tension", sessionId: e.sessionId, subject }, "auto");
-    })().catch((err) => console.warn(`[somnio] tension council: ${err instanceof Error ? err.message : err}`));
+    })()
+      .catch((err) => console.warn(`[somnio] tension council: ${err instanceof Error ? err.message : err}`))
+      .finally(() => this.tensionStarting.delete(e.sessionId));
   }
 
   // -------------------------------------------------------------------------
@@ -669,7 +701,8 @@ export function councilTools(council: Council, summary: (id: string) => SessionS
       }
       const use = a.use as CouncilUse;
       const run = await council.start({ use, sessionId: callerId, subject: typeof a.subject === "string" ? a.subject : undefined, passes: typeof a.passes === "number" ? a.passes : undefined });
-      const wait = Math.max(0, Math.min(1800, Number(a.wait_seconds) || 0));
+      // Hill climbing needs the caller to act between rounds, so its tool call never waits.
+      const wait = use === "hillclimb" ? 0 : Math.max(0, Math.min(1800, Number(a.wait_seconds) || 0));
       if (wait > 0) await council.settled(run.id, wait * 1000);
       if (run.status === "running") return `${runReport(run)}\n\nThe council is working; its outcome comes to you as a message when it is done (or read it with council_result).`;
       return runReport(run);

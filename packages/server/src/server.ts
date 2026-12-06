@@ -250,6 +250,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
   manager.on("event", (event: ServerEvent, data: any) => {
     if (event === "session.item") council.onItem(data.sessionId, data.item);
+    else if (event === "session.summary" && data?.review?.streak) council.onReview(data);
     // Raised by the reviewers when a session's reviews keep failing.
     else if (event === "review.tension") council.onTension(data);
   });

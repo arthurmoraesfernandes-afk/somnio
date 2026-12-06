@@ -17,6 +17,8 @@ function Seat({ seat, onChange, onRemove }: { seat: CouncilSeat; onChange: (s: C
   const agents = useStore((s) => s.agents);
   const [model, setModel] = useState(seat.model ?? "");
   const [effort, setEffort] = useState(seat.effort ?? "");
+  const [mode, setMode] = useState(seat.mode ?? "");
+  useEffect(() => setMode(seat.mode ?? ""), [seat.mode]);
   useEffect(() => setModel(seat.model ?? ""), [seat.model]);
   useEffect(() => setEffort(seat.effort ?? ""), [seat.effort]);
   return (
@@ -31,6 +33,7 @@ function Seat({ seat, onChange, onRemove }: { seat: CouncilSeat; onChange: (s: C
       </select>
       <input value={model} placeholder="—" title="Model" aria-label="Model" onChange={(e) => setModel(e.target.value)} onBlur={() => model.trim() !== (seat.model ?? "") && onChange({ ...seat, model: model.trim() || undefined })} />
       <input className="narrow" value={effort} placeholder="—" title="Effort" aria-label="Effort" onChange={(e) => setEffort(e.target.value)} onBlur={() => effort.trim() !== (seat.effort ?? "") && onChange({ ...seat, effort: effort.trim() || undefined })} />
+      <input className="narrow" value={mode} placeholder="—" title="Permission mode" aria-label="Permission mode" onChange={(e) => setMode(e.target.value)} onBlur={() => mode.trim() !== (seat.mode ?? "") && onChange({ ...seat, mode: mode.trim() || undefined })} />
       {onRemove && <IconButton icon={Trash2} label="Remove" size={13} onClick={onRemove} />}
     </div>
   );
