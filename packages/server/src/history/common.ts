@@ -16,6 +16,8 @@ export interface HistoryEntry {
   originDetail?: string;
   kind: SessionKind;
   parentId?: string;
+  /** History id of the session this one is nested under (Claude Desktop's start_session, for example). */
+  nestedUnder?: string;
   createdAt: number;
   updatedAt: number;
   model?: string;

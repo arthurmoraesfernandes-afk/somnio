@@ -10,6 +10,8 @@ import type {
   UserResponse,
 } from "@somnio/protocol";
 
+import type { McpEndpoint } from "../mcp.js";
+
 /** Where a driver writes transcript output for one session (top-level or child). */
 export interface Sink {
   readonly sessionId: string;
@@ -40,6 +42,8 @@ export interface DriverContext extends Sink {
   readonly resumeNativeId?: string;
   /** Fork instead of continuing when resuming (where the vendor supports it). */
   readonly fork?: boolean;
+  /** Somnio's own MCP server (nested sessions, messaging), to add to the CLI's MCP servers. */
+  readonly mcp?: McpEndpoint;
   /** True when the session already shows its conversation, so a vendor replay of it would duplicate it. */
   readonly hasTranscript?: boolean;
   setOptions(patch: Partial<SessionOptions>): void;
