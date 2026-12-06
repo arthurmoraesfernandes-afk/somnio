@@ -5,8 +5,9 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
-  isAutomated,
+  branchRoot,
   listedUnder,
+  originAllowed,
   sessionMatches,
   type AgentProfile,
   type ContextUsage,
@@ -207,8 +208,8 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
   return undefined;
 }
 
-/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out). */
-const HISTORY_CACHE_VERSION = 4;
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out; 5: claude.ai project sessions). */
+const HISTORY_CACHE_VERSION = 5;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
@@ -292,28 +293,27 @@ export class SessionManager extends EventEmitter {
     const byId = new Map(all.map((s) => [s.id, s]));
     const keep = new Set<string>();
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
-    // A kept row keeps its ancestors, so the tree stays intact, unless one of them is a hidden automated run.
+    // Origin rules (the default set and the chips) apply to the session a branch hangs from.
+    const rootOk = (x: SessionSummary) => originAllowed(branchRoot(x, (id) => byId.get(id)), query);
+    // A kept row keeps its ancestors, so the tree stays intact, up to a host the origin rules hide (a
+    // nested session started from it then lists as a root of its own).
     const keepWithAncestors = (s: SessionSummary) => {
-      const chain: string[] = [];
-      let hidden = false;
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) {
-        if (cur !== s && !q.automated && isAutomated(cur) && !cur.live) hidden = true;
-        chain.push(cur.id);
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth <= 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) {
+        if (cur !== s && !rootOk(cur)) break;
+        keep.add(cur.id);
       }
-      if (!hidden) for (const id of chain) keep.add(id);
     };
     for (const s of all) {
       if (!sessionMatches(s, query)) {
         // Subagents are left out of the list, but one whose parent is unknown is listed on its own
         // (nothing else would reach it), and a search finds the session whose subagent matches.
         if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined })) continue;
-        // The highest known ancestor: a top-level session, or the head of a branch whose parent is gone.
-        let top: SessionSummary = s;
-        for (let depth = 0; top.kind === "subagent" && top.parentId && byId.has(top.parentId) && depth < 32; depth++) top = byId.get(top.parentId)!;
+        const top = branchRoot(s, (id) => byId.get(id));
+        if (!originAllowed(top, query)) continue;
         if (top.kind === "subagent") {
           // A branch head found through a descendant passes the list filters itself.
-          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }) && !(!q.automated && isAutomated(top) && !top.live))) keepWithAncestors(top);
-        } else if (query.query && sessionMatches(top, { ...query, query: undefined }) && !(!q.automated && isAutomated(top) && !top.live)) keepWithAncestors(top);
+          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
+        } else if (query.query && sessionMatches(top, { ...query, query: undefined })) keepWithAncestors(top);
         continue;
       }
       // A parent's own subagents are listed flat, without the parent.
@@ -321,6 +321,7 @@ export class SessionManager extends EventEmitter {
         keep.add(s.id);
         continue;
       }
+      if (!rootOk(s)) continue;
       keepWithAncestors(s);
     }
     const children = new Map<string, SessionSummary[]>();

@@ -306,8 +306,8 @@ export interface AppSettings {
   scanHistory: boolean;
   /** Unused: subagents open from their session's own button. Kept so older settings files still load. */
   showSubagents: boolean;
-  /** Show automated runs (headless, SDK, scripted) in the sidebar. */
-  showAutomated?: boolean;
+  /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
+  showAll?: boolean;
 }
 
 export interface ServerInfo {
@@ -477,8 +477,8 @@ export interface SessionQuery {
   origins?: SessionOrigin[];
   agents?: string[];
   archived?: boolean;
-  /** Include automated runs (headless, SDK, scripted). */
-  automated?: boolean;
+  /** Include every origin, not only desktop-app and Somnio sessions. */
+  all?: boolean;
   /** Include subagent sessions. */
   subagents?: boolean;
   /** Only the direct subagents of this session (other filters except query are ignored). */
@@ -495,6 +495,32 @@ export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
   return s.origin === "sdk";
 }
 
+/** Origins the list shows by default: sessions from the vendors' desktop apps and from Somnio. */
+export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["desktop", "somnio"];
+
+/** Listed only when the list asks for every origin (CLI, IDE, cloud, automated runs). */
+export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
+  return !PRIMARY_ORIGINS.includes(s.origin);
+}
+
+/** Whether a top-level session's origin passes the list's origin rules (chips, and the default set). Live ones always do. */
+export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
+  if (q.origins?.length && !q.origins.includes(top.origin)) return false;
+  return !!q.all || !isSecondary(top) || !!top.live;
+}
+
+/** The session a row's branch hangs from: its top-level session, or the head of a branch whose parent is unknown. */
+export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummary | undefined): SessionSummary {
+  let cur = s;
+  // Up to 32 parent links, as page() and the sidebar walk.
+  for (let depth = 0; depth < 32 && cur.kind === "subagent" && cur.parentId; depth++) {
+    const up = get(cur.parentId);
+    if (!up) break;
+    cur = up;
+  }
+  return cur;
+}
+
 /** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
 export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
   if (q.parentId !== undefined) {
@@ -502,10 +528,11 @@ export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
     const t = q.query?.trim().toLowerCase();
     return !t || s.title.toLowerCase().includes(t);
   }
-  if (q.origins?.length && !q.origins.includes(s.origin)) return false;
+  // A subagent goes with its branch's top-level session (its own file may not say where it ran):
+  // origin rules apply to that root, through branchRoot and originAllowed.
+  if (s.kind !== "subagent" && !originAllowed(s, q)) return false;
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
   if (!!s.archived !== !!q.archived) return false;
-  if (!q.automated && isAutomated(s) && !s.live) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();
   return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);

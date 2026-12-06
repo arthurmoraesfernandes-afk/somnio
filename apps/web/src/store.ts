@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, PRIMARY_ORIGINS, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -384,7 +384,7 @@ rpc.on((event, data: any) => {
     case "settings.changed": {
       const q = state.list.query;
       set({ settings: data });
-      if (q.automated !== !!data.showAutomated) setListQuery({ automated: !!data.showAutomated });
+      if (q.all !== !!data.showAll) setListQuery({ all: !!data.showAll });
       break;
     }
   }
@@ -451,9 +451,10 @@ function scheduleReload(): void {
   reloadTimer = setTimeout(() => void reloadList(true), 1000);
 }
 
-/** Hiding automated runs also drops their origin from the filter, or the list would empty out. */
+/** Hiding secondary origins also drops them from the filter, or the list would empty out. */
 function normalizeQuery(query: SessionQuery): SessionQuery {
-  return !query.automated && query.origins?.includes("sdk") ? { ...query, origins: query.origins.filter((o) => o !== "sdk") } : query;
+  if (query.all || !query.origins?.some((o) => !PRIMARY_ORIGINS.includes(o))) return query;
+  return { ...query, origins: query.origins.filter((o) => PRIMARY_ORIGINS.includes(o)) };
 }
 
 /** Fetch list rows after a cursor; replaces the list when there is none. */
@@ -511,7 +512,7 @@ async function bootstrap(): Promise<void> {
     settings,
     connected: true,
     // Subagents live under their session's own button, not in the list.
-    list: { ...state.list, query: normalizeQuery({ ...state.list.query, automated: !!settings.showAutomated, subagents: false }) },
+    list: { ...state.list, query: normalizeQuery({ ...state.list.query, all: !!settings.showAll, subagents: false }) },
   });
   await reloadList();
   const v = state.view;

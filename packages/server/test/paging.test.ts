@@ -78,11 +78,12 @@ describe("session list paging", () => {
     expect(m.list().find((s) => s.nativeId === "big")!.updatedAt).toBe(Date.parse(iso(30)));
   });
 
-  it("hides automated runs unless asked, and keeps interactive CLI sessions", async () => {
-    const m = manager(history(4, (i) => (i % 2 ? "sdk-cli" : "cli")));
+  it("lists only desktop-app and Somnio sessions unless asked for all", async () => {
+    const m = manager(history(6, (i) => ["sdk-cli", "cli", "claude-desktop"][i % 3]!));
     await m.refreshHistory();
-    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s2", "s0"]);
-    expect(m.page({ automated: true }).total).toBe(4);
+    expect(m.page({}).sessions.map((s) => s.nativeId)).toEqual(["s5", "s2"]);
+    expect(m.page({ all: true }).total).toBe(6);
+    expect(m.page({ all: true, origins: ["cli"] }).sessions.map((s) => s.nativeId)).toEqual(["s4", "s1"]);
   });
 
   it("brings subagents with their parent and keeps the parent of a matching subagent", async () => {
@@ -138,7 +139,7 @@ describe("session list paging", () => {
     );
     await m.refreshHistory();
     expect(m.page({ query: "needle" }).sessions).toEqual([]);
-    expect(m.page({ query: "needle", automated: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
+    expect(m.page({ query: "needle", all: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
   it("a first scan publishes partial results, newest files first", async () => {
@@ -222,12 +223,71 @@ describe("session list paging", () => {
     expect(m.list()).toEqual([]);
   });
 
+  it("puts sessions started from a claude.ai project behind the all-sessions toggle", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const rec = (o: object, sid: string) => JSON.stringify({ sessionId: sid, cwd: "/p", entrypoint: "claude-desktop", timestamp: iso(5), ...o });
+      const prompt = (sid: string) => rec({ type: "user", uuid: `${sid}-u`, turnOrigin: "human", message: { role: "user", content: "hi" } }, sid);
+      fs.writeFileSync(path.join(dir, "rc1.jsonl"), [JSON.stringify({ type: "tools-used", sessionId: "rc1" }), rec({ type: "attachment", uuid: "a", projectsSession: true }, "rc1"), prompt("rc1")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "rc2.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "rc2", sessions: [{ type: "unknown", id: null, via: "launch" }] }), prompt("rc2")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "tab.jsonl"), [JSON.stringify({ type: "bridge-session", sessionId: "tab" }), prompt("tab")].join("\n") + "\n");
+      // Markers past the head window: the tail is read too.
+      const pad = Array.from({ length: 40 }, (_, i) => rec({ type: "assistant", uuid: `p${i}`, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(2000) }] } }, "SID"));
+      fs.writeFileSync(path.join(dir, "tailrc.jsonl"), [prompt("tailrc"), ...pad.map((l) => l.replace(/SID/g, "tailrc")), rec({ type: "attachment", uuid: "z", projectsSession: true }, "tailrc")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "tailtab.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "tailtab", sessions: [{ type: "unknown", id: null, via: "launch" }] }), prompt("tailtab"), ...pad.map((l) => l.replace(/SID/g, "tailtab")), JSON.stringify({ type: "bridge-session", sessionId: "tailtab" })].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "cron.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "cron", sessions: [{ type: "unknown", id: null, via: "launch", started: 1 }] }), prompt("cron")].join("\n") + "\n");
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    const by = Object.fromEntries(m.list().map((s) => [s.nativeId, s]));
+    expect(by.rc1).toMatchObject({ origin: "cloud", originDetail: "claude-desktop · project" });
+    expect(by.rc2!.origin).toBe("cloud");
+    expect(by.tab!.origin).toBe("desktop");
+    expect(by.cron!.origin).toBe("desktop");
+    expect(by.tailrc!.origin).toBe("cloud");
+    expect(by.tailtab!.origin).toBe("desktop");
+    expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab", "tailtab"]);
+  });
+
+  it("judges a branch by the origin of the session it hangs from", () => {
+    const m = manager(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-br-")));
+    const row = (id: string, origin: string, parentId?: string, extra: object = {}) =>
+      ({ id, agentId: "claude", nativeId: id, title: id, cwd: "/p", origin, kind: parentId || id.startsWith("lost") ? "subagent" : "top", parentId, status: "idle", createdAt: 0, updatedAt: 100 - id.length, ...extra }) as any;
+    const all = [row("top", "desktop"), row("mid", "unknown", "top"), row("leaf", "unknown", "mid"), row("cli", "cli"), row("clisub", "unknown", "cli"), row("orphan", "unknown", "gone"), row("lost", "unknown")];
+    (m as any).list = () => all;
+    const ids = (q: object) => m.page(q).sessions.map((s) => s.id);
+    expect(ids({})).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ origins: ["desktop"] })).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ query: "leaf" })).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ query: "clisub" })).toEqual([]);
+    expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
+    // A branch whose parent is unknown hangs from its own head, judged by that head's origin.
+    expect(ids({})).not.toContain("orphan");
+    expect(ids({ all: true })).toContain("orphan");
+    expect(ids({ all: true })).toContain("lost");
+    // A nested session under a host the rules hide lists as its own root, without the host.
+    const nested = [row("host", "sdk"), row("kid", "somnio", undefined, { nestedUnder: "host" }), row("kidsub", "unknown", "kid")];
+    (m as any).list = () => nested;
+    (m as any).listMemo = null;
+    expect(m.page({}).sessions.map((s) => s.id)).toEqual(["kid", "kidsub"]);
+    expect(m.page({ all: true }).sessions.map((s) => s.id)).toEqual(["host", "kid", "kidsub"]);
+    // The deepest supported branch (32 links) keeps its root when only the leaf matches.
+    const deep = [row("root", "desktop")];
+    for (let i = 1; i <= 32; i++) deep.push(row(`d${i}`, "unknown", i === 1 ? "root" : `d${i - 1}`, { title: i === 32 ? "needle" : `d${i}` }));
+    (m as any).list = () => deep;
+    (m as any).listMemo = null;
+    const found = m.page({ query: "needle" }).sessions.map((s) => s.id);
+    expect(found[0]).toBe("root");
+    expect(found).toHaveLength(33);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);
     expect(sessionMatches({ ...base, live: true }, {})).toBe(true);
-    expect(sessionMatches(base, { automated: true, query: "PARSER" })).toBe(true);
+    expect(sessionMatches(base, { all: true, query: "PARSER" })).toBe(true);
     expect(sessionMatches({ ...base, origin: "cli", archived: true }, {})).toBe(false);
+    expect(sessionMatches({ ...base, origin: "cli" }, {})).toBe(false);
+    expect(sessionMatches({ ...base, origin: "desktop" }, {})).toBe(true);
   });
 });
 

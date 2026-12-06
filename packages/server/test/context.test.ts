@@ -122,8 +122,10 @@ describe("subagents of one session", () => {
     expect(page.sessions.map((s) => s.id).sort()).toEqual(["h:claude:s0:agent-1", "h:claude:s0:agent-2"]);
     expect(page.total).toBe(2);
     // Subagents stay out of the list, except one nothing else reaches; a search finds a session through its subagent.
-    expect(mgr.page({ subagents: false }).sessions.map((s) => s.id).sort()).toEqual(["h:claude:gone:agent-9", "h:claude:s0"]);
-    expect(mgr.page({ subagents: false, query: "task agent-2" }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
+    // (The parent is a CLI session, so these ask for all origins.)
+    expect(mgr.page({ subagents: false, all: true }).sessions.map((s) => s.id).sort()).toEqual(["h:claude:gone:agent-9", "h:claude:s0"]);
+    expect(mgr.page({ subagents: false, all: true, query: "task agent-2" }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
+    expect(mgr.page({ subagents: false, query: "task agent-2" }).sessions).toEqual([]);
     expect(mgr.page({ parentId: "h:claude:s0:agent-1" }).sessions).toEqual([]);
   });
 });
