@@ -8,6 +8,7 @@ import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage,
 import { FileLinks } from "../fileLinks";
 import { Composer } from "./Composer";
 import { FileView } from "./FileView";
+import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
@@ -106,6 +107,7 @@ export function SessionView({ id }: { id: string }) {
           const s = await act(rpc.call("sessions.fork", { id }));
           if (s) void openSession(s.id);
         }} />}
+        {summary.cwd && <OpenIn path={summary.cwd} />}
         {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         <button
           ref={logsRef}

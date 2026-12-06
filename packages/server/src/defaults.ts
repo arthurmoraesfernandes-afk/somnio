@@ -38,6 +38,7 @@ export function defaultSettings(): AppSettings {
     scanHistory: true,
     showSubagents: true,
     showAll: false,
+    notifications: true,
   };
 }
 
