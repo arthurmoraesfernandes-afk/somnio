@@ -91,6 +91,14 @@ describe("git operations", () => {
     expect(fs.existsSync(path.join(dir, "c.txt"))).toBe(false);
   });
 
+  it("treats file names as literal paths, not globs", async () => {
+    fs.writeFileSync(path.join(dir, "r[1].txt"), "pick\n");
+    fs.writeFileSync(path.join(dir, "r1.txt"), "keep\n");
+    await discard(dir, ["r[1].txt"]);
+    expect(fs.existsSync(path.join(dir, "r[1].txt"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "r1.txt"))).toBe(true);
+  });
+
   it("commits everything and publishes a new branch", async () => {
     const remote = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-remote-"));
     run(remote, "init", "-q", "--bare");

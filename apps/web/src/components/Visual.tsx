@@ -15,6 +15,9 @@ export const VISUAL_LANGS: Record<string, ArtifactKind> = {
 };
 
 /** Sandbox for agent-written pages: scripts run, but in an opaque origin that reaches neither the app nor its socket. */
+const TOOLTIP_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const escapeTooltip = (v: unknown): string => String(v).replace(/[&<>"']/g, (c) => TOOLTIP_ESCAPES[c]!);
+
 export const PAGE_SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
 
 function subscribeTheme(fn: () => void) {
@@ -105,6 +108,8 @@ function VegaChart({ spec, mode }: { spec: string; mode: "vega" | "vega-lite" })
           renderer: "svg",
           theme: dark ? "dark" : undefined,
           actions: { export: true, source: false, compiled: false, editor: false },
+          // vega-tooltip's default sanitizer leaves quotes, so a spec's tooltip image could break out of its attribute.
+          tooltip: { sanitize: escapeTooltip },
           config: { background: "transparent" },
         });
         if (live) finalize = () => res.finalize();
@@ -140,5 +145,5 @@ function HtmlFrame({ html, height }: { html: string; height?: number }) {
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [height]);
-  return <iframe ref={ref} className="visual-frame" sandbox={PAGE_SANDBOX} srcDoc={height ? html : html + SIZE_SCRIPT} style={{ height: height ?? h }} title="" />;
+  return <iframe ref={ref} className="visual-frame" sandbox={PAGE_SANDBOX} referrerPolicy="no-referrer" srcDoc={height ? html : html + SIZE_SCRIPT} style={{ height: height ?? h }} title="" />;
 }
