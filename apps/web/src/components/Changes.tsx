@@ -189,7 +189,7 @@ export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: n
                   className={`chg-stage ${on ? "on" : staged(f) ? "part" : ""}`}
                   aria-label={on ? "Unstage" : "Stage"}
                   title={on ? "Unstage" : "Stage"}
-                  onClick={() => void run("stage", rpc.call("git.stage", { cwd, paths: [f.path], staged: !on }))}
+                  onClick={() => void run("stage", rpc.call("git.stage", { cwd, paths: on && f.orig ? [f.path, f.orig] : [f.path], staged: !on }))}
                 >
                   {on ? <CircleCheck size={14} /> : <Circle size={14} />}
                 </button>

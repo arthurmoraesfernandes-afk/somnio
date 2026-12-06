@@ -269,7 +269,9 @@ export class SessionManager extends EventEmitter {
       const scrubbed = items.some((it, i) => it !== raw[i]);
       // An unsent first prompt survives a restart, as a draft handed back to the composer.
       const draft = s.draft ? { ...s.draft, returned: true } : undefined;
-      this.sessions.set(summary.id, record(summary, items, { options: s.options ?? { ...EMPTY_OPTIONS }, forkOf: s.forkOf, draft }));
+      // Records saved before `unloaded` existed: an empty vendor-history record was promoted unopened.
+      const unloaded = s.unloaded || (!items.length && !draft && summary.origin !== "somnio");
+      this.sessions.set(summary.id, record(summary, items, { options: s.options ?? { ...EMPTY_OPTIONS }, forkOf: s.forkOf, draft, loaded: !unloaded }));
       // Rewrite files that still hold sign-in output from before it was kept off disk.
       if (scrubbed) this.persist(this.sessions.get(summary.id)!);
     }
@@ -741,6 +743,7 @@ export class SessionManager extends EventEmitter {
       options: s.options,
       forkOf: s.summary.nativeId ? undefined : s.forkOf,
       draft: s.draft ? { id: s.draft.id, text: s.draft.text, images: s.draft.images } : undefined,
+      unloaded: s.loaded ? undefined : true,
     }));
   }
 
@@ -1246,8 +1249,17 @@ export class SessionManager extends EventEmitter {
   }
 
   private async readRecord(id: string, attempt = 0): Promise<Session> {
-    const h = this.history.get(id);
-    const before = this.sessions.get(id);
+    let h = this.history.get(id);
+    let before = this.sessions.get(id);
+    // A pinned history session not opened yet: right after a restart the first scan may not have reached it.
+    // The first scan publishes as it goes, so look again every half second rather than wait for all of it.
+    if (!h && before && !before.ephemeral && !before.loaded) {
+      while (!h && this.historyScan) {
+        await Promise.race([this.historyScan.catch(() => undefined), new Promise((r) => setTimeout(r, 500))]);
+        h = this.history.get(id);
+      }
+      before = this.sessions.get(id);
+    }
     // An entry a managed record now owns (an alias of it) is not opened on its own.
     if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && this.claimed(h))) {
       if (before && !before.ephemeral) return before;
@@ -1693,8 +1705,13 @@ export class SessionManager extends EventEmitter {
           }
         }
         await stopping;
-        // A worktree Somnio made goes too, unless it holds uncommitted work.
-        for (const x of gone) if (x.summary.worktree) void removeWorktree(x.summary.worktree).catch(() => undefined);
+        // A worktree Somnio made goes too, unless it holds uncommitted work or a fork or side chat still works in it.
+        const inUse = (root: string) =>
+          [...this.sessions.values()].some((x) => {
+            const rel = path.relative(root, x.summary.cwd ?? "");
+            return x.summary.worktree?.root === root || (x.summary.cwd && !rel.startsWith("..") && !path.isAbsolute(rel));
+          });
+        for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
       }
       this.emitEvent("session.removed", { id });

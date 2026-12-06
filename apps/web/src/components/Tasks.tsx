@@ -1,5 +1,5 @@
 import { Bot, Briefcase, CalendarClock, CalendarDays, Check, Clock, FolderOpen, GitBranchPlus, MessageSquareText, PanelLeftOpen, Play, Plus, Power, Sparkles, Sun, Tag, Timer, Trash2, type LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { ScheduledTask } from "@somnio/protocol";
 
@@ -79,11 +79,22 @@ function TaskEditor({ task, blank, onSaved, onDeleted }: { task?: ScheduledTask;
 
   useEffect(() => setPreview(task?.nextRun), [task?.nextRun]);
 
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
   const save = async () => {
-    const t = await act(rpc.call("tasks.save", d));
-    if (t) {
-      setD(t);
-      onSaved(t);
+    // A second click while the first save is in flight would create a second task.
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    try {
+      const t = await act(rpc.call("tasks.save", d));
+      if (t) {
+        setD(t);
+        onSaved(t);
+      }
+    } finally {
+      saving.current = false;
+      setBusy(false);
     }
   };
 
@@ -156,7 +167,7 @@ function TaskEditor({ task, blank, onSaved, onDeleted }: { task?: ScheduledTask;
             }}
           />
         )}
-        <button className="send" aria-label="Save" title="Save" disabled={!dirty || !d.prompt.trim() || !d.cron.trim()} onClick={() => void save()}>
+        <button className="send" aria-label="Save" title="Save" disabled={busy || !dirty || !d.prompt.trim() || !d.cron.trim()} onClick={() => void save()}>
           <Check size={15} />
         </button>
       </div>

@@ -26,6 +26,8 @@ export interface StoredSession {
   forkOf?: string;
   /** A first prompt that was never sent. */
   draft?: { id?: string; text: string; images?: import("@somnio/protocol").ImageAttachment[] };
+  /** A history session pinned or renamed before it was opened: its transcript still lives in vendor history. */
+  unloaded?: boolean;
 }
 
 /** Plain JSON persistence under the data dir. Writes are atomic (temp file + rename). */

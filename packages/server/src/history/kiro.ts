@@ -231,7 +231,10 @@ function finish(tool: Tool | undefined, output: string, error: boolean) {
 }
 
 function settle(items: TranscriptItem[]): TranscriptItem[] {
-  for (const it of items) if (it.type === "tool" && (it.status === "pending" || it.status === "running")) it.status = "error";
+  for (const it of items) {
+    if (it.type === "tool" && (it.status === "pending" || it.status === "running")) it.status = "error";
+    if (it.type === "assistant" || it.type === "thinking") it.text = it.text.trim();
+  }
   return items;
 }
 
@@ -249,8 +252,8 @@ export function kiroV3Items(records: any[]): TranscriptItem[] {
         return;
       }
       case "assistant": {
-        const text = textOf(p.content).trim();
-        if (!text) return;
+        // Streamed fragments keep their own spacing (" it.", indented code); whole messages are trimmed at the end.
+        const text = textOf(p.content);
         const thinking = p.operationType === "Reasoning";
         const prev = items[items.length - 1];
         // Streamed pieces of one message share an id.
@@ -259,6 +262,7 @@ export function kiroV3Items(records: any[]): TranscriptItem[] {
           prev.text += text;
           return;
         }
+        if (!text.trim()) return;
         items.push({ type: thinking ? "thinking" : "assistant", id: id ?? `assistant:${line + 1}`, text, at });
         return;
       }

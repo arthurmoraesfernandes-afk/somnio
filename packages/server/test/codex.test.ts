@@ -26,6 +26,8 @@ describe("Codex driver", () => {
     expect(o.options.efforts.map((e) => e.id)).toEqual(["low", "high"]);
     await mgr.setEffort(s.id, "high");
     await mgr.setModel(s.id, "gpt-other");
+    // A sandbox picked mid-session goes with the turn; until then turns inherit the thread's own policy.
+    await mgr.setConfig(s.id, "sandbox", "danger-full-access");
     await mgr.send(s.id, "hi");
     const perm = (await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "permission"))) as any;
     mgr.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "acceptForSession" });
