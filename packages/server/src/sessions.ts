@@ -44,6 +44,7 @@ import {
 } from "@somnio/protocol";
 
 import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
+import { vendorTotals, transcriptTotals, type TokenTotals } from "./tokens.js";
 import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
@@ -457,6 +458,9 @@ export class SessionManager extends EventEmitter {
    * home is resumed there, its transcript (and the folder beside it, such as Claude's subagents)
    * is copied to the same place in Somnio's home; the original is never written.
    */
+  /** Copies made by adoptHistory, by agent and native id, until a history scan indexes them. */
+  private adopted = new Map<string, string>();
+
   private adoptHistory(agent: AgentProfile, nativeId: string): void {
     if (agent.historyDir) return;
     const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none");
@@ -471,6 +475,7 @@ export class SessionManager extends EventEmitter {
     try {
       if (!fs.statSync(file).isFile()) return;
       const dest = path.join(to, rel);
+      this.adopted.set(`${agent.id}\0${nativeId}`, dest);
       if (!fs.existsSync(dest)) {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(file, dest);
@@ -1880,6 +1885,33 @@ export class SessionManager extends EventEmitter {
       if (usage) return usage;
     }
     return estimateContext(s.items, s.summary);
+  }
+
+  /**
+   * Tokens the session used over its life: the vendor's own records where its transcript keeps them
+   * (Claude, Codex), else a count from the transcript.
+   */
+  async tokenTotals(id: string): Promise<TokenTotals> {
+    const s = this.sessions.get(id) ?? (await this.load(id));
+    const sum = s.summary;
+    const agent = this.store.agent(sum.agentId);
+    const format = agent?.historyFormat ?? (agent?.driver === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : undefined);
+    if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
+      // A resumed import writes to its copy in Somnio's home: the most recently written file holds the totals.
+      const files = new Set<string>(sum.historyPath ? [sum.historyPath] : []);
+      const copy = sum.nativeId && this.adopted.get(`${sum.agentId}\0${sum.nativeId}`);
+      if (copy) files.add(copy);
+      if (sum.nativeId) for (const h of this.history.values()) if (h.agentId === sum.agentId && h.nativeId === sum.nativeId && h.kind === "top" && h.path) files.add(h.path);
+      let file: string | undefined;
+      let newest = -1;
+      for (const f of files) {
+        const m = fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? -1;
+        if (m > newest) [file, newest] = [f, m];
+      }
+      const t = file ? await vendorTotals(file, format).catch(() => null) : null;
+      if (t) return { ...t, model: t.model ?? sum.model };
+    }
+    return transcriptTotals(s.items, sum.model);
   }
 
   /** Per child: the stats last computed, keyed by what they were computed from. */

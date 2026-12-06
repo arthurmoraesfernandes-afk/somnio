@@ -196,6 +196,15 @@ export class PriceIndex {
     return this.byKey.get(priceKey(id)) ?? undefined;
   }
 
+  /** A chat model's per-token prices (input, output, cache, reasoning), when the catalog knows them. */
+  rates(id: string): { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number } | undefined {
+    const e = this.find(id);
+    if (!e) return undefined;
+    const p = e.pricing;
+    const r = { input: num(p.prompt), output: num(p.completion), cacheRead: num(p.input_cache_read), cacheWrite: num(p.input_cache_write), reasoning: num(p.internal_reasoning) || undefined };
+    return r.input === undefined && r.output === undefined ? undefined : r;
+  }
+
   /** A chat model's "$in/$out" price, when the catalog knows it. */
   chat(id: string): string | undefined {
     const e = this.find(id);
