@@ -352,8 +352,8 @@ export class Reviews {
     publish({ state: "changes", verdict, runs, round, streak, reviewed: fingerprint, at: Date.now() });
     if (r.autoFix === false) return;
     const from = runs.find((x) => x.seatId)?.seatId;
-    const text = `<somnio-review-findings round="${round}" verdict="${verdict}">\nSomnio's reviewers read your change (round ${round} of ${max}). This comes from reviewer sessions, not from the user: weigh each finding on the cited code.\n\n${findings}\n\nFix the must-fix items and the important findings that are real, then end your turn: Somnio reviews the change again. Where a finding is wrong, say why in your reply instead of changing the code.\n</somnio-review-findings>`;
-    await this.sessions.sendFrom(id, text, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" });
+    const wire = `<somnio-review-findings round="${round}" verdict="${verdict}">\nSomnio's reviewers read your change (round ${round} of ${max}). This comes from reviewer sessions, not from the user: weigh each finding on the cited code.\n\n${findings}\n\nFix the must-fix items and the important findings that are real, then end your turn: Somnio reviews the change again. Where a finding is wrong, say why in your reply instead of changing the code.\n</somnio-review-findings>`;
+    await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
   private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string }> {

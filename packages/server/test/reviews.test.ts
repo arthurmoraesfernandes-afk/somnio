@@ -62,7 +62,7 @@ describe("review before ready", () => {
     await m.send(a.id, "edit the file");
 
     // The author gets the findings as a message from the reviewer seat.
-    const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("<somnio-review-findings")), 15000).catch(async (e) => {
+    const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("## Correctness")), 15000).catch(async (e) => {
       console.log(JSON.stringify((await m.open(a.id)).summary, null, 1), JSON.stringify((await m.open(a.id)).items.map((i: any) => [i.type, i.text?.slice(0, 200)])));
       throw e;
     });
@@ -71,6 +71,10 @@ describe("review before ready", () => {
     const run = after.review!.runs![0]!;
     expect(run).toMatchObject({ kind: "correctness", agentId: "beta", verdict: "FAIL", critical: 1 });
     expect(findings.from?.sessionId).toBe(run.seatId);
+    // The agent got the framed findings; the transcript shows them plainly.
+    expect(findings.text).not.toContain("<somnio-review-findings");
+    const echoed = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "assistant" && i.text.includes("<somnio-review-findings")));
+    expect(echoed).toBeTruthy();
     const seat = (await m.open(run.seatId!)).summary;
     expect(seat).toMatchObject({ role: "reviewer", nestedUnder: a.id, agentId: "beta", title: "Review · Correctness" });
     expect(seat.wakeParent).toBeUndefined();
