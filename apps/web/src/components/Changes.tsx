@@ -34,17 +34,19 @@ const MAX_ROWS = 3000;
 
 /** Git status of a folder, read again when `rev` moves (debounced) and when the window regains focus. */
 export function useGitStatus(cwd: string | undefined, rev: number, poll = false): [GitStatus | null, () => void] {
-  const [st, setSt] = useState<GitStatus | null>(null);
+  // Kept with the folder it describes, so a folder change never shows (or acts on) the previous folder's files.
+  const [got, setGot] = useState<{ cwd: string; st: GitStatus | null } | null>(null);
   const connected = useStore((s) => s.connected);
   const seq = useRef(0);
   const load = useCallback(() => {
     if (!cwd || !connected) return;
     const n = ++seq.current;
     rpc.call("git.status", { cwd }).then(
-      (s) => n === seq.current && setSt(s),
-      () => n === seq.current && setSt(null),
+      (s) => n === seq.current && setGot({ cwd, st: s }),
+      () => n === seq.current && setGot({ cwd, st: null }),
     );
   }, [cwd, connected]);
+  const st = got && got.cwd === cwd ? got.st : null;
   useEffect(() => {
     const t = setTimeout(load, 600);
     return () => clearTimeout(t);
@@ -106,6 +108,10 @@ export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: st
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  useEffect(() => {
+    setOpen(null);
+    setConfirm(null);
+  }, [cwd]);
   const [pr, reloadPr] = usePr(cwd, `${st?.branch}:${st?.head}:${st?.ahead}`);
   const [checksOpen, setChecksOpen] = useState(false);
   const p = pr?.pr;
@@ -321,7 +327,7 @@ function BranchMenu({ cwd, sessionCwd, onView, onSwitch }: { cwd: string; sessio
       <div className="pick-section">
         <div className="pick-title">Switch branch</div>
         {switchable.length ? (
-          switchable.slice(0, 40).map((x) => (
+          switchable.map((x) => (
             <button key={x} className="menu-item" onClick={() => onSwitch(x)}>
               <GitBranch size={14} />
               <span className="grow">{x}</span>

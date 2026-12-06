@@ -55,11 +55,12 @@ export function NewSession({ under }: { under?: string } = {}) {
   const [values, setValues] = useState<ComposerValues>({});
   const [probes, setProbes] = useState<Record<string, AgentProbe>>(probeCache);
   const [folderOpen, setFolderOpen] = useState(false);
-  const [branches, setBranches] = useState<GitBranches | null>(null);
+  const [branchesGot, setBranches] = useState<{ cwd: string; b: GitBranches | null } | null>(null);
+  const branches = branchesGot?.cwd === cwd ? branchesGot.b : null;
   useEffect(() => {
     if (!folderOpen || !repo) return;
     let live = true;
-    void rpc.call("git.branches", { cwd }).then((b) => live && setBranches(b), () => live && setBranches(null));
+    void rpc.call("git.branches", { cwd }).then((b) => live && setBranches({ cwd, b }), () => live && setBranches({ cwd, b: null }));
     return () => {
       live = false;
     };

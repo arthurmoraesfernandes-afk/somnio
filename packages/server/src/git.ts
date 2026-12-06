@@ -230,7 +230,7 @@ export async function branches(cwd: string): Promise<GitBranches | null> {
     return null;
   }
   const [refs, wts, current] = await Promise.all([
-    git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]).catch(() => ""),
+    git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/heads"]).catch(() => ""),
     git(root, ["worktree", "list", "--porcelain"]).catch(() => ""),
     git(root, ["branch", "--show-current"]).catch(() => ""),
   ]);
@@ -247,7 +247,7 @@ export async function switchBranch(cwd: string, branch: string): Promise<void> {
   const b = String(branch ?? "");
   if (!b || b.startsWith("-") || /[\s~^:?*\[\\]|\.\.|@\{/.test(b)) throw new Error(`Bad branch: ${b}`);
   const root = await rootOf(cwd);
-  const known = (await git(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).split(/\r?\n/).map((x) => x.trim());
+  const known = (await git(root, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])).split(/\r?\n/).map((x) => x.trim());
   if (!known.includes(b)) throw new Error(`No branch ${b}`);
   await git(root, ["switch", b], { timeout: 120_000 });
 }
