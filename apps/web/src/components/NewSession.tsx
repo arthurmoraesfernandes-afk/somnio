@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
+import { useAgentDefaults } from "../agentDefaults";
 import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
@@ -140,6 +141,8 @@ export function NewSession({ under }: { under?: string } = {}) {
     return rows;
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
+  const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
+
   return (
     <div className="new-session">
       {!sidebarOpen && (
@@ -162,6 +165,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             catalogLoading={modelsPending > 0}
             options={EMPTY_OPTIONS}
             values={values}
+            defaults={defaults}
             running={false}
             disabled={busy || !cwd}
             autoFocus

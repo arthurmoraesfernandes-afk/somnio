@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { EMPTY_OPTIONS } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
+import { useAgentDefaults } from "../agentDefaults";
 import { rpc } from "../rpc";
 import { toast, useStore } from "../store";
 import { Composer, type ComposerValues } from "./Composer";
@@ -32,6 +33,8 @@ export function QuickEntry() {
     };
   }, []);
 
+  const defaults = useAgentDefaults(agent, cwd || undefined);
+
   if (!agent || !settings) return <div className="quick" />;
   return (
     <div className="quick">
@@ -44,6 +47,7 @@ export function QuickEntry() {
         agents={agents}
         options={EMPTY_OPTIONS}
         values={values}
+        defaults={defaults}
         running={false}
         autoFocus
         leading={
