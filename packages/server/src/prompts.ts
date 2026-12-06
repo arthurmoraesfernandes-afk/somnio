@@ -11,9 +11,12 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   await fsp.rename(tmp, file);
 }
 
-/** Prompt files no session has started with for a week go (a running CLI read its file at startup). */
+/**
+ * Prompt files no session has started with for 30 days go. Gemini CLI rereads its file while it runs
+ * (memory or approval mode changes), so a file must outlive any session that may still use it.
+ */
 async function prune(dir: string, keep: string): Promise<void> {
-  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+  const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
   for (const name of await fsp.readdir(dir).catch(() => [] as string[])) {
     if (name === keep || !/^system-[0-9a-f]{16}\.md$/.test(name)) continue;
     const file = path.join(dir, name);

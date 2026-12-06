@@ -133,7 +133,7 @@ interface Session {
   /** The driver generation that last got the harness system prompt inline. */
   harnessGen?: number;
   /** The system prompt this driver generation runs with (Somnio's sections and the agent's harness), and how it goes in. */
-  sysPrompt?: { text: string; mode: "append" | "replace" };
+  sysPrompt?: { text: string; mode: "append" | "replace"; /** Somnio's sections are in it: they named this model and permission mode. */ told?: { model?: string; mode?: string } };
   /** The driver generation that last got Passive Memory's notes. */
   memoryGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
@@ -985,8 +985,10 @@ export class SessionManager extends EventEmitter {
       if (opts.resume) this.adoptHistory(profile, opts.resume);
       const library = this.library?.forLaunch(profile, env);
       // Somnio's system prompt for this session, with the agent's own harness prompt after it.
-      const sys = this.systemPrompt(s, profile, env, library).harness;
-      s.sysPrompt = sys?.systemPrompt?.trim() ? { text: sys.systemPrompt.trim(), mode: sys.systemPromptMode === "replace" ? "replace" : "append" } : undefined;
+      const built = this.systemPrompt(s, profile, env, library);
+      const sys = built.harness;
+      const somnio = built.preview.delivery === "replace" || built.preview.delivery === "append";
+      s.sysPrompt = sys?.systemPrompt?.trim() ? { text: sys.systemPrompt.trim(), mode: sys.systemPromptMode === "replace" ? "replace" : "append", told: somnio ? { model: s.summary.model, mode: s.summary.mode } : undefined } : undefined;
       if (sys !== profile.harness) profile = { ...profile, harness: sys };
       // Harness parts the CLI reads at startup (files, flags, variables).
       const launch = await harnessLaunch(profile, this.store.dataDir);
@@ -1443,6 +1445,15 @@ export class SessionManager extends EventEmitter {
       parts.push(`<system-instructions>\n${sys}\n</system-instructions>`);
       s.harnessGen = s.gen;
     }
+    // The prompt named the model and permission mode the process started with; say when they changed since.
+    const told = s.sysPrompt?.told;
+    // A value the prompt left unnamed (the CLI's default, reported once it started) is taken up silently.
+    const changed = (was: string | undefined, now: string | undefined) => !!was && !!now && was !== now;
+    if (told && (told.model !== s.summary.model || told.mode !== s.summary.mode)) {
+      const now = [changed(told.model, s.summary.model) && `model ${s.summary.model}`, changed(told.mode, s.summary.mode) && `permission mode ${s.summary.mode}`].filter(Boolean).join(", ");
+      if (now) parts.push(`<system-reminder>\nThis session now runs with ${now}. Where your system prompt says otherwise, this is current.\n</system-reminder>`);
+      s.sysPrompt!.told = { model: s.summary.model, mode: s.summary.mode };
+    }
     const n = s.items.reduce((k, it) => (it.type === "user" ? k + 1 : k), 0);
     const due = dueReminders(h, Math.max(1, n)).map((r) => `<system-reminder>\n${r.text.trim()}\n</system-reminder>`);
     let context: string | undefined;
@@ -1464,7 +1475,7 @@ export class SessionManager extends EventEmitter {
   /** The system prompt a session starts with (see sysprompt.ts). */
   private systemPrompt(s: Session, profile: AgentProfile, env: Record<string, string>, library: LaunchLibrary | undefined, sections?: PromptSection[]) {
     const x = s.summary;
-    const kind: PromptKind = x.side ? "side" : x.nestedUnder && x.wakeParent && !x.role ? "nested" : "top";
+    const kind: PromptKind = x.side ? "side" : x.nestedUnder && !x.role ? "nested" : "top";
     return sessionHarness(profile, this.store.settings().systemPrompt, sections ?? this.prompts.sections(), {
       agentId: profile.id,
       agentName: profile.name,
@@ -1534,11 +1545,14 @@ export class SessionManager extends EventEmitter {
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
+    const sysPrompt = s.sysPrompt;
+    const told = sysPrompt?.told;
     const wire = this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
+      if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
       this.fail(s, e, gen);
     });

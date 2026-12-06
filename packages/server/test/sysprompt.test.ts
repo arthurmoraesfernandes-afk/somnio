@@ -141,6 +141,16 @@ describe("system prompt sections", () => {
     const reply = await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "assistant") as { text: string } | undefined);
     expect(reply.text).toContain("<system-instructions>\n# Somnio\nYou are session");
     expect(reply.text).not.toContain("# Doing tasks");
+    expect(reply.text).not.toContain("now runs with");
+    // A model switch later is told once, since the prompt named the model the process started with.
+    await mgr.setModel(s.id, "fake-large");
+    await mgr.send(s.id, "two");
+    const replies = async () => (await mgr!.open(s.id)).items.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text);
+    const second = (await waitFor(async () => ((await replies()).length >= 2 ? await replies() : undefined)))[1]!;
+    expect(second).toContain("This session now runs with model fake-large");
+    expect(second).not.toContain("<system-instructions>");
+    await mgr.send(s.id, "three");
+    expect((await waitFor(async () => ((await replies()).length >= 3 ? await replies() : undefined)))[2]).toBe("You said: three");
 
     const c = await mgr.create({ agentId: "codex", cwd: process.cwd() });
     await waitFor(async () => (await mgr!.open(c.id)).summary.status === "idle");

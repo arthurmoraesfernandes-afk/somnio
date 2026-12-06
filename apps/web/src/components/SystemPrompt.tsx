@@ -48,6 +48,8 @@ const plain = (s: PromptSection): PromptSection => {
   return out;
 };
 const key = (list: PromptSection[]) => JSON.stringify(list.map(plain));
+/** Unsaved edits outlive the view: switching to an agent's files and back keeps them. */
+let keptDraft: PromptSection[] | null = null;
 const sorted = <T extends PromptSection>(list: T[]) => [...list].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
 /**
@@ -64,13 +66,16 @@ export function SystemPrompt() {
   const [pv, setPv] = useState<{ agentId: string; model: string; kind: PromptKind; role: SeatRole | "" }>(() => ({ agentId: settings?.defaultAgentId ?? "claude", model: "", kind: "top", role: "" }));
   const [preview, setPreview] = useState<PromptPreview | null>(null);
 
-  const load = (list: PromptSectionView[]) => {
+  const load = (list: PromptSectionView[], keep = false) => {
     setViews(list);
-    setDraft(list.map(plain));
+    setDraft(keep && keptDraft ? keptDraft : list.map(plain));
   };
   useEffect(() => {
-    void act(rpc.call("prompt.get")).then((l) => l && load(l));
+    void act(rpc.call("prompt.get")).then((l) => l && load(l, true));
   }, []);
+  useEffect(() => {
+    keptDraft = views.length && key(draft) !== key(views) ? draft : null;
+  }, [draft, views]);
 
   const dirty = key(draft) !== key(views);
   const byId = useMemo(() => new Map(views.map((v) => [v.id, v])), [views]);
@@ -180,7 +185,7 @@ export function SystemPrompt() {
               <div className="grow" />
               <IconButton icon={Power} label={cur.off ? "Turn on" : "Turn off"} size={14} active={!cur.off} onClick={() => set(cur.id, { off: !cur.off || undefined })} />
               {base ? (
-                <IconButton icon={RotateCcw} label="Reset" size={14} disabled={key([cur]) === key([base])} onClick={() => set(cur.id, plain(base))} />
+                <IconButton icon={RotateCcw} label="Reset" size={14} disabled={key([cur]) === key([base])} onClick={() => setDraft((d) => d.map((s) => (s.id === cur.id ? plain(base) : s)))} />
               ) : (
                 <IconButton
                   icon={Trash2}
