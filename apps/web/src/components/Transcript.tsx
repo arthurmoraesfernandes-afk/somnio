@@ -27,6 +27,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -144,6 +145,35 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
     </div>
+  );
+}
+
+/** An attached image; a click shows it full size until the next click or Esc. */
+function ZoomImage({ src }: { src: string }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    // Captured first, so the Esc that closes the image doesn't also stop a turn.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      setOpen(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+  return (
+    <>
+      <img className="msg-img" src={src} alt="" onClick={() => setOpen(true)} />
+      {open &&
+        createPortal(
+          <div className="lightbox" role="dialog" onClick={() => setOpen(false)}>
+            <img src={src} alt="" />
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -445,7 +475,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       if (item.from) return <PeerMessage item={item} />;
       return (
         <div className="msg user">
-          {item.images?.map((img, i) => <img key={i} className="msg-img" src={`data:${img.mediaType};base64,${img.data}`} alt="" />)}
+          {item.images?.map((img, i) => <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} />)}
           <div className="bubble">{item.text}</div>
           {(item.text || !!item.images?.length) && (
             <div className="msg-actions">
