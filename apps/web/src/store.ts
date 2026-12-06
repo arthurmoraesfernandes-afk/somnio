@@ -70,7 +70,8 @@ export interface State {
   searchNonce: number;
   toast: { id: number; text: string } | null;
   /** Sessions the user deleted that are still waiting out their undo window: hidden, not gone yet. */
-  pendingDelete: Record<string, { title: string; undo: () => void }>;
+  /** undo is gone once the delete is underway; the row stays hidden until it settles. */
+  pendingDelete: Record<string, { title: string; undo?: () => void }>;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
@@ -147,6 +148,8 @@ export function deleteSession(id: string, title: string): void {
     set({ pendingDelete: rest });
   };
   const timer = setTimeout(() => {
+    // Past the window: no more undo, and the row stays hidden until the server answers.
+    if (state.pendingDelete[id]) set({ pendingDelete: { ...state.pendingDelete, [id]: { title } } });
     void act(rpc.call("sessions.delete", { id })).finally(restore);
   }, UNDO_MS);
   // Each pending delete keeps its own undo until its own window ends; other toasts don't replace it.

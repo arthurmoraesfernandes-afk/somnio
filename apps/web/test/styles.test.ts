@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 
 describe("styles.css", () => {
   it("closes every block, so a merge that drops a brace cannot swallow the rules after it", () => {
-    const css = fs.readFileSync(path.join(__dirname, "../src/styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
-      // Braces inside quoted values (content: "{") are not blocks.
-      .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, "\"\"");
+    // Comments and quoted values in one pass (a quoted "/*" is not a comment, a commented quote is not a string),
+    // keeping newlines so a failure names the right line.
+    const css = fs
+      .readFileSync(path.join(__dirname, "../src/styles.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (m) => m.replace(/[^\n]/g, " "));
     let depth = 0;
     let line = 1;
     for (const ch of css) {

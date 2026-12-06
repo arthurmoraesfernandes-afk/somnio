@@ -162,7 +162,7 @@ export function App() {
 
 function Toasts({ toast }: { toast: { text: string } | null }) {
   const pending = useStore((s) => s.pendingDelete);
-  const rows = Object.entries(pending);
+  const rows = Object.entries(pending).filter(([, p]) => p.undo);
   if (!toast && !rows.length) return null;
   return (
     <div className="toasts">
