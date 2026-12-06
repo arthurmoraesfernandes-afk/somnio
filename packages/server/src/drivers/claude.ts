@@ -275,7 +275,13 @@ class ClaudeSession implements DriverSession {
     };
     if (executable) options.pathToClaudeCodeExecutable = executable;
     // Somnio's session tools (nested sessions, messaging), next to the user's own MCP servers.
-    if (ctx.mcp) options.mcpServers = { [ctx.mcp.name]: { type: "http", url: ctx.mcp.url, headers: ctx.mcp.headers } };
+    const servers: Record<string, unknown> = {};
+    // Library servers first, so Somnio's own server always keeps its name.
+    for (const m of ctx.library?.servers ?? []) servers[m.name] = m.transport === "stdio" ? { type: "stdio", command: m.command, args: m.args, env: m.env } : { type: m.transport, url: m.url, headers: m.headers };
+    if (ctx.mcp) servers[ctx.mcp.name] = { type: "http", url: ctx.mcp.url, headers: ctx.mcp.headers };
+    if (Object.keys(servers).length) options.mcpServers = servers;
+    // Library plugins (and its standalone skills as one plugin), loaded natively.
+    if (ctx.library?.plugins.length) options.plugins = ctx.library.plugins.map((p) => ({ type: "local", path: p }));
     if (ctx.model) options.model = ctx.model;
     if (ctx.mode) options.permissionMode = ctx.mode;
     if (ctx.mode === "bypassPermissions") options.allowDangerouslySkipPermissions = true;

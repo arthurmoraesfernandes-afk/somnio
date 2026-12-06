@@ -86,6 +86,10 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text === "servers") {
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(mcpServers.map((m) => m.name)) } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text.startsWith("term:")) {
         // Runs a terminal that prints multibyte output under a byte limit and echoes what came back.
         const limit = Number(text.slice(5));

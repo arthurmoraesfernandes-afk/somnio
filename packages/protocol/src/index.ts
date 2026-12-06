@@ -482,6 +482,112 @@ export interface HarnessEntry {
   parent?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Library: MCP servers, skills and plugins shared by every agent
+// ---------------------------------------------------------------------------
+
+/** One MCP server in Somnio's library, added to every session of every agent while enabled. */
+export interface LibraryMcp {
+  /** Unique, also the server name the CLI sees ([A-Za-z0-9_-]). */
+  name: string;
+  enabled: boolean;
+  transport: "stdio" | "http" | "sse";
+  command?: string;
+  args?: string[];
+  /** For stdio; `${VAR}` is filled from the session's environment. */
+  env?: Record<string, string>;
+  url?: string;
+  /** For http/sse; `${VAR}` is filled from the session's environment. */
+  headers?: Record<string, string>;
+  description?: string;
+  /** Where it came from: "registry:<name>", "plugin:<id>", "import:<agent>", "manual". */
+  source?: string;
+}
+
+/** A skill (a folder with SKILL.md): native for agents that load skills, offered through Somnio's MCP server to the rest. */
+export interface LibrarySkill {
+  name: string;
+  description: string;
+  /** The skill's folder. */
+  path: string;
+  enabled: boolean;
+  /** "plugin:<id>" for a plugin's skill (it follows the plugin's toggle), else where it was added from. */
+  source?: string;
+}
+
+/** A slash command (a Markdown prompt template): native in Claude, expanded by Somnio for every other agent. */
+export interface LibraryCommand {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+  path: string;
+  source?: string;
+}
+
+/** An installed plugin (Claude Code plugin layout). */
+export interface LibraryPlugin {
+  /** name@marketplace, or the name for a local one. */
+  id: string;
+  name: string;
+  description?: string;
+  version?: string;
+  path: string;
+  enabled: boolean;
+  marketplace?: string;
+  /** What it brings, for display. */
+  skills: string[];
+  commands: string[];
+  agents: string[];
+  mcps: string[];
+  hooks: boolean;
+}
+
+export interface LibraryMarketplace {
+  name: string;
+  /** owner/repo, a git URL, or a local folder. */
+  source: string;
+  description?: string;
+  plugins: MarketplacePlugin[];
+  /** When the listing was last read. */
+  at?: number;
+  error?: string;
+}
+
+export interface MarketplacePlugin {
+  name: string;
+  description?: string;
+  version?: string;
+  category?: string;
+  homepage?: string;
+  /** Id of the installed copy, when installed. */
+  installed?: string;
+}
+
+/** An MCP server listed in the public MCP registry, ready to add. */
+export interface RegistryMcp {
+  /** Registry name, e.g. io.github.owner/server. */
+  id: string;
+  title?: string;
+  description?: string;
+  version?: string;
+  website?: string;
+  repository?: string;
+  /** The server entry it would add (variables still blank). */
+  server: LibraryMcp;
+  /** Variables to fill in before it works: env vars (stdio) or headers (remote). */
+  inputs: { name: string; description?: string; required?: boolean; secret?: boolean; default?: string; kind: "env" | "header" }[];
+}
+
+export interface Library {
+  mcps: LibraryMcp[];
+  skills: LibrarySkill[];
+  commands: LibraryCommand[];
+  plugins: LibraryPlugin[];
+  marketplaces: LibraryMarketplace[];
+  /** Folder that holds the library's files. */
+  dir: string;
+}
+
 export interface DirEntry {
   name: string;
   path: string;
@@ -535,6 +641,24 @@ export interface RpcMethods {
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
   "agents.registry": { params: void; result: RegistryAgent[] };
+  "library.get": { params: void; result: Library };
+  /** Add or replace (by name; rename passes the old name as `previous`). */
+  "library.saveMcp": { params: { server: LibraryMcp; previous?: string }; result: Library };
+  "library.deleteMcp": { params: { name: string }; result: Library };
+  /** Search the public MCP registry. */
+  "library.searchRegistry": { params: { query: string; cursor?: string }; result: { servers: RegistryMcp[]; next?: string } };
+  /** Copy a skill folder (or every skill under a folder or git repository) into the library. */
+  "library.addSkills": { params: { source: string }; result: Library };
+  /** Turn a skill, plugin or MCP server on or off for every agent. */
+  "library.toggle": { params: { kind: "mcp" | "skill" | "plugin"; name: string; enabled: boolean }; result: Library };
+  "library.deleteSkill": { params: { name: string }; result: Library };
+  "library.addMarketplace": { params: { source: string }; result: Library };
+  "library.refreshMarketplace": { params: { name: string }; result: Library };
+  "library.deleteMarketplace": { params: { name: string }; result: Library };
+  "library.installPlugin": { params: { marketplace: string; name: string }; result: Library };
+  /** Copy a plugin folder from disk. */
+  "library.addPlugin": { params: { source: string }; result: Library };
+  "library.deletePlugin": { params: { id: string }; result: Library };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };
   "harness.write": { params: { path: string; content: string; cwd?: string; /** The revision the edit was based on ("absent" for a new file). */ rev: string }; result: { rev: string } };
@@ -608,6 +732,7 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "library.changed": Library;
   "tasks.changed": ScheduledTask[];
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };

@@ -15,6 +15,7 @@ import { openFile, readFile, searchFiles } from "./files.js";
 import * as gitOps from "./git.js";
 import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
+import { LibraryStore, SkillTools } from "./library.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -100,12 +101,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
   if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
+  const library = new LibraryStore(path.join(dataDir, "library"));
+  manager.library = library;
+  mcp.addHost(new SkillTools((callerId) => manager.librarySkills(callerId)));
   const clients = new Set<WebSocket>();
 
   const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
+  library.onChange((lib) => broadcast("library.changed", lib));
   const terminals = new TerminalManager((event, data) => broadcast(event, data));
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
   scheduler.begin();
@@ -191,6 +196,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
     },
     "agents.registry": () => fetchRegistry(),
+    "library.get": () => library.get(),
+    "library.saveMcp": ({ server, previous }) => library.saveMcp(server, previous),
+    "library.deleteMcp": ({ name }) => library.deleteMcp(name),
+    "library.searchRegistry": ({ query, cursor }) => library.searchRegistry(String(query ?? ""), cursor),
+    "library.addSkills": ({ source }) => library.addSkills(source),
+    "library.toggle": ({ kind, name, enabled }) => library.toggle(kind, name, enabled),
+    "library.deleteSkill": ({ name }) => library.deleteSkill(name),
+    "library.addMarketplace": ({ source }) => library.addMarketplace(source),
+    "library.refreshMarketplace": ({ name }) => library.refreshMarketplace(name),
+    "library.deleteMarketplace": ({ name }) => library.deleteMarketplace(name),
+    "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
+    "library.addPlugin": ({ source }) => library.addPlugin(source),
+    "library.deletePlugin": ({ id }) => library.deletePlugin(id),
     "harness.list": ({ cwd }) => harness(cwd),
     "harness.read": ({ path: p, cwd }) => readHarness(harnessTarget(p, cwd).path),
     "harness.write": async ({ path: p, content, cwd, rev }) => {
