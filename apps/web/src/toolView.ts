@@ -167,7 +167,7 @@ export function inputView(item: ToolItem, hasDiff: boolean): { command?: string;
     const v = i[k];
     if (typeof v === "string" && v && namesFile(item.title, v)) delete i[k];
   }
-  for (const k of OFF_BY_DEFAULT) if (i[k] === false) delete i[k];
+  if (item.kind === "edit" || item.kind === "execute") for (const k of OFF_BY_DEFAULT) if (i[k] === false) delete i[k];
   let command: string | undefined;
   if (item.kind === "execute") {
     const c = i.command ?? i.cmd;
