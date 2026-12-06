@@ -92,7 +92,7 @@ export function parsePatch(patch: string): PatchRow[] {
   let o = 0;
   let n = 0;
   let inHunk = false;
-  for (const line of patch.split("\n")) {
+  for (const line of patch.split(/\r?\n/)) {
     const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
     if (h) {
       o = Number(h[1]);

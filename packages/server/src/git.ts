@@ -88,8 +88,8 @@ export function parseNumstat(out: string): Map<string, { add: number; del: numbe
   for (let i = 0; i < parts.length; i++) {
     const rec = parts[i]!;
     if (!rec) continue;
-    const [a, d, p] = rec.split("\t");
-    let file = p ?? "";
+    const [a, d, ...rest] = rec.split("\t");
+    let file = rest.join("\t");
     // A rename leaves the path empty and names old and new in the next two fields.
     if (!file) {
       i++;
