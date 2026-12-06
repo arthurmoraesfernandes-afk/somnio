@@ -2,7 +2,9 @@ import {
   ArrowDown,
   Bot,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Circle,
   CornerDownLeft,
   CircleDot,
@@ -487,6 +489,24 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
   );
 }
 
+/** Long prompts (pasted logs, files) fold to a dozen lines; the chevron shows the rest. */
+const FOLD_LINES = 12;
+function UserBubble({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null; // An image sent on its own.
+  const long = text.length > 1200 || text.split("\n", FOLD_LINES + 2).length > FOLD_LINES + 1;
+  return (
+    <>
+      <div className={`bubble ${long && !open ? "folded" : ""}`}>{text}</div>
+      {long && (
+        <button type="button" className="bubble-fold" aria-expanded={open} aria-label={open ? "Show less" : "Show more"} title={open ? "Show less" : "Show more"} onClick={() => setOpen(!open)}>
+          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+      )}
+    </>
+  );
+}
+
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user":
@@ -494,7 +514,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       return (
         <div className="msg user">
           {item.images?.map((img, i) => <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} />)}
-          <div className="bubble">{item.text}</div>
+          <UserBubble text={item.text} />
           {(item.text || !!item.images?.length) && (
             <div className="msg-actions">
               <IconButtonSmall
