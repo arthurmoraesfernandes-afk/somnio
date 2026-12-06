@@ -94,6 +94,8 @@ export class Reviews {
   private baseLookups = new Set<string>();
   /** Fingerprint of the tree when each session's current turn started. */
   private turnStart = new Map<string, Promise<string | undefined>>();
+  /** Fingerprint of the tree when each session's last turn ended: the next turn's baseline, known before it edits anything. */
+  private endPrint = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly sessions: SessionManager,
@@ -104,6 +106,8 @@ export class Reviews {
       else if (event === "session.removed") {
         const id = (data as { id: string }).id;
         this.status.delete(id);
+        this.turnStart.delete(id);
+        this.endPrint.delete(id);
         const a = this.active.get(id);
         if (a) a.stop = true;
       }
@@ -141,7 +145,7 @@ export class Reviews {
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
     // The tree as the turn found it: only what the turn itself changes is reviewed automatically.
     if (working && !wasWorking && this.reviewed(s)) {
-      const start = readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
+      const start = this.endPrint.get(s.id) ?? readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
       this.turnStart.set(s.id, start);
     }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
@@ -149,6 +153,7 @@ export class Reviews {
     if (s.status === "idle" && wasWorking) {
       const since = this.turnStart.get(s.id);
       this.turnStart.delete(s.id);
+      if (this.reviewed(s)) this.endPrint.set(s.id, readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined));
       if (!this.reviewed(s) || !auto || s.review?.state === "stopped") return;
       void this.request(s.id, { force: false, since }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
@@ -210,6 +215,12 @@ export class Reviews {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
+      // A turn that changed nothing does not queue another round.
+      if (opts.since) {
+        const [start, now] = await Promise.all([opts.since, readChange(s.cwd, s.review?.base).catch(() => null)]);
+        if (start === undefined || start === now?.fingerprint) return { started: false, why: "This turn changed nothing" };
+        if (this.active.get(id) !== a) return this.request(id, { ...opts, since: undefined });
+      }
       a.again = true;
       return { started: false, why: "A review is running; it runs again on the latest change when it ends." };
     }
@@ -335,9 +346,15 @@ export class Reviews {
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
         try {
           let ans: SeatAnswer;
-          if (run.seatId && this.sessions.summaryOf(run.seatId)) {
+          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId)) {
             act.seats.push(run.seatId);
-            ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+            try {
+              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+            } catch (e) {
+              // The warm seat broke: a fresh seat reviews the whole change instead.
+              if (act.stop) throw e;
+              ans = await this.startSeat(s, kind, round, ch, task, report, act);
+            }
           } else {
             ans = await this.startSeat(s, kind, round, ch, task, report, act);
           }
