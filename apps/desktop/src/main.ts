@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } from "electron";
 
 import { startServer, type RunningServer } from "@somnio/server";
 
@@ -115,6 +115,13 @@ if (!app.requestSingleInstanceLock()) {
     deskShell.showMain(v);
   });
   ipcMain.on("somnio:quick-hide", () => deskShell.hideQuick());
+  // The system's own folder dialog (with its search), for choosing where a session works.
+  ipcMain.handle("somnio:pick-folder", async (e, start: unknown) => {
+    const owner = BrowserWindow.fromWebContents(e.sender);
+    const opts: Electron.OpenDialogOptions = { properties: ["openDirectory", "createDirectory"], defaultPath: typeof start === "string" && start ? start : undefined };
+    const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts);
+    return r.canceled ? null : r.filePaths[0] ?? null;
+  });
   ipcMain.on("somnio:focus", () => {
     if (!win) return;
     if (win.isMinimized()) win.restore();

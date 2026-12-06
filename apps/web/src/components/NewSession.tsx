@@ -1,9 +1,10 @@
-import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, FolderSearch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
+import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
@@ -11,7 +12,7 @@ import { useGitStatus } from "./Changes";
 import { Composer, EnvEditor, type ComposerValues } from "./Composer";
 import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
-import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
+import { AgentMark, IconButton, Logo, Popover, baseName, shortPath, whileDialog } from "./ui";
 
 /** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
 const probeCache: Record<string, AgentProbe> = {};
@@ -326,6 +327,16 @@ export function FolderPicker({ start, recent, home, onPick }: { start: string; r
             }
           }}
         />
+        {desktop?.pickFolder && (
+          <button
+            className="icon-btn"
+            aria-label="Browse"
+            title="Browse"
+            onClick={() => void whileDialog(() => desktop!.pickFolder!(dir)).then((p) => p && onPick(p), () => {})}
+          >
+            <FolderSearch size={14} />
+          </button>
+        )}
         <button className="icon-btn" aria-label="Use this folder" title="Use this folder" onClick={() => onPick(dir)}>
           <ArrowUp size={14} style={{ transform: "rotate(90deg)" }} />
         </button>

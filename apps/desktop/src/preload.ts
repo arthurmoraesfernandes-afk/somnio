@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
   /** From the quick-entry window: show the main window on a session or the new-session page. */
   openMain: (view: "new" | { session: string }): void => ipcRenderer.send("somnio:open-main", view),
   hideQuick: (): void => ipcRenderer.send("somnio:quick-hide"),
+  /** The system folder dialog; null when cancelled. */
+  pickFolder: (start?: string): Promise<string | null> => ipcRenderer.invoke("somnio:pick-folder", start),
   onNavigate: (cb: (view: "new" | { session: string }) => void): (() => void) => {
     navListener = cb;
     if (pendingNav) cb(pendingNav);
