@@ -230,14 +230,15 @@ export class Reviews {
     const all = this.kinds();
     const byId = new Map(all.map((k) => [k.id, k]));
     const r = this.settings();
-    const known = (ids: string[] | undefined) => (ids ?? []).map((k) => byId.get(k)).filter((k): k is ReviewerKind => !!k);
+    // A kind turned off in settings never runs, even where it is assigned or a default.
+    const known = (ids: string[] | undefined) => (ids ?? []).map((k) => byId.get(k)).filter((k): k is ReviewerKind => !!k && !k.off);
     let chosen = known(override);
     if (!chosen.length) chosen = known(s.review?.kinds);
     if (!chosen.length) chosen = known(r.kinds);
     const ranked = recommend(all, ch?.files ?? [], `${s.title}\n${this.sessions.taskText(s.id)}`);
     if (!chosen.length) chosen = known(ranked.slice(0, Math.min(Math.max(r.count ?? 1, 1), 3)).map((p) => p.kind));
     if (!chosen.length) chosen = known(["correctness"]);
-    if (!chosen.length && all.length) chosen = [all[0]!];
+    if (!chosen.length) chosen = all.filter((k) => !k.off).slice(0, 1);
     if (r.guard !== false && chosen.length === 1 && chosen[0]!.guard) {
       const second = ranked.map((p) => byId.get(p.kind)).find((k) => k && !k.guard) ?? byId.get("correctness");
       if (second && second.id !== chosen[0]!.id) chosen.push(second);
@@ -267,11 +268,13 @@ export class Reviews {
     const delta = openFindings(prev) || stored.state === "stopped";
     const round = delta ? (prev.round ?? 0) + 1 : 1;
     // A delta round re-runs the kinds that raised the findings.
-    const earlierKinds = delta && !override?.length ? prev.runs?.map((x) => x.kind) : undefined;
+    // Kinds the user assigned since then win.
+    const earlierKinds = delta && !override?.length && !s.review?.kinds?.length ? prev.runs?.map((x) => x.kind) : undefined;
     const kinds = this.chooseKinds(s, ch, override?.length ? override : earlierKinds);
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
-      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId) : undefined;
+      // The same warm seat only while it is still the chosen agent and model.
+      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId && x.agentId === seat?.agentId && (x.model ?? "") === (seat?.model ?? "")) : undefined;
       return { kind: k.id, agentId: seat?.agentId ?? "", model: seat?.model, state: "running", seatId: earlier?.seatId };
     });
     const publish = (patch: Partial<SessionReview>) => {

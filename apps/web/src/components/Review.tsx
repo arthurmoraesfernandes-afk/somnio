@@ -31,7 +31,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AppSettings, ReviewerKind, ReviewerPick, ReviewSettings, SeatChoice, SessionSummary } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, openSession, useStore } from "../store";
+import { act, getState, openSession, useStore } from "../store";
 import { Field, Toggle } from "./Settings";
 import { AgentMark, IconButton, Popover } from "./ui";
 
@@ -173,6 +173,12 @@ export function SeatPicker({ value, onChange, autoIcon = Network }: { value: Sea
   const AutoIcon = autoIcon;
   const [model, setModel] = useState(value?.model ?? "");
   useEffect(() => setModel(value?.model ?? ""), [value?.model]);
+  // A model still being typed is saved when the picker goes away (a popover closing on an outside click).
+  const pending = useRef<() => void>(() => undefined);
+  pending.current = () => {
+    if (value?.agentId && model.trim() !== (value.model ?? "")) onChange({ ...value, model: model.trim() || undefined });
+  };
+  useEffect(() => () => pending.current(), []);
   return (
     <div className="seat-picker">
       <div className="seg wrap">
@@ -192,7 +198,7 @@ export function SeatPicker({ value, onChange, autoIcon = Network }: { value: Sea
           placeholder={agents.find((a) => a.id === value.agentId)?.defaultModel || "—"}
           spellCheck={false}
           onChange={(e) => setModel(e.target.value)}
-          onBlur={() => model.trim() !== (value.model ?? "") && onChange({ ...value, model: model.trim() || undefined })}
+          onBlur={() => pending.current()}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
         />
       )}
@@ -204,11 +210,13 @@ export function SeatPicker({ value, onChange, autoIcon = Network }: { value: Sea
 export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
   const r = settings.review ?? {};
   const kinds = useKinds();
-  const save = (p: Partial<ReviewSettings>) => act(rpc.call("settings.save", { review: { ...r, ...p } }));
+  // Built on the latest settings, so two quick edits don't undo each other.
+  const save = (p: Partial<ReviewSettings>) => act(rpc.call("settings.save", { review: { ...(getState().settings?.review ?? {}), ...p } }));
   const [open, setOpen] = useState<string | null>(null);
   const catalog = r.kindsCatalog ?? [];
-  const saveKind = (k: ReviewerKind) => save({ kindsCatalog: [...catalog.filter((x) => x.id !== k.id), k] });
-  const resetKind = (id: string) => save({ kindsCatalog: catalog.filter((x) => x.id !== id) });
+  const latestCatalog = () => getState().settings?.review?.kindsCatalog ?? [];
+  const saveKind = (k: ReviewerKind) => save({ kindsCatalog: [...latestCatalog().filter((x) => x.id !== k.id), k] });
+  const resetKind = (id: string) => save({ kindsCatalog: latestCatalog().filter((x) => x.id !== id) });
   const addKind = () => {
     let n = 1;
     while (kinds.some((k) => k.id === `custom-${n}`)) n++;
@@ -286,7 +294,7 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
               <IconButton icon={Star} label="Default for every session" size={14} active={!!r.kinds?.includes(k.id)} onClick={() => save({ kinds: r.kinds?.includes(k.id) ? r.kinds.filter((x) => x !== k.id) : [...(r.kinds ?? []), k.id] })} />
               <Toggle on={!k.off} onChange={(v) => saveKind({ ...k, off: !v || undefined })} label={k.name} />
             </div>
-            {open === k.id && <KindEditor kind={k} edited={catalog.some((x) => x.id === k.id)} onSave={saveKind} onReset={() => resetKind(k.id)} />}
+            {open === k.id && <KindEditor key={JSON.stringify(k)} kind={k} edited={catalog.some((x) => x.id === k.id)} onSave={saveKind} onReset={() => resetKind(k.id)} />}
           </div>
         ))}
         <IconButton icon={Plus} label="Add reviewer kind" onClick={addKind} />
