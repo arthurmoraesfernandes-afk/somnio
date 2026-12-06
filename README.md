@@ -10,7 +10,7 @@ Somnio adds no permission layer of its own. Every agent runs with exactly the pe
 environment its own CLI accepts, and all of them can be changed while a session runs.
 
 [**Download the latest release**](https://github.com/arthurmoraesfernandes-afk/somnio/releases/latest) for Windows,
-macOS (Apple silicon and Intel) or Linux (AppImage, deb). Installed apps update themselves.
+macOS (Apple silicon and Intel) or Linux (AppImage, deb). Windows and AppImage installs update themselves.
 
 ![A Claude Code session with a Gemini CLI session nested under it, and a council of three vendors judging a decision](docs/screenshots/council.webp)
 
@@ -28,9 +28,9 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
 - **Model picker grouped by vendor**, with real logos, plan vs. API labels and optional list prices (input/output per
   million tokens, or per image/second for media).
 - **History from every CLI**: Claude Code (and the Claude desktop app), Codex, Gemini CLI, OpenCode, Grok Build,
-  GitHub Copilot, Qwen Code, Cursor Agent, Kimi Code, Kiro and goose sessions show up with their origin (desktop, CLI, IDE, SDK, cloud, Somnio). Open any of them read-only, resume or fork it live. Scans
+  GitHub Copilot, Qwen Code, Cursor Agent, Kimi Code, Kiro and goose sessions show up with their origin (desktop, CLI, IDE, SDK, cloud, Somnio). Open any of them read-only, and resume or fork top-level sessions live where the CLI supports it. Scans
   stay bounded and cached for machines with tens of thousands of session files.
-- **Somnio profiles**: each CLI runs from its own home under Somnio's data folder, with in-app sign-in and
+- **Somnio profiles**: each built-in CLI runs from its own home under Somnio's data folder (or your usual home, if you prefer), with in-app sign-in and
   "Import your settings" to bring over plugins, skills, MCP servers and memory from your usual setup.
 
 | | |
@@ -45,9 +45,9 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
 - **Subagents pane**: Claude Code and Codex subagents, background tasks and nested sessions with model, time, tool
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)
-  that review a session's changes with another vendor before it calls the work ready.
-- **Council**: a panel of the strongest model from each vendor gives independent opinions, peer-reviews them
-  anonymously and writes a chaired verdict with the dissent kept verbatim. It can judge plans, break review deadlocks
+  that review a session's changes with another model, by default from another vendor, before it calls the work ready.
+- **Council**: a panel of strong models from up to three vendors gives independent opinions, peer-reviews them
+  anonymously and writes a chaired verdict that quotes the dissent. It can judge plans, break review deadlocks
   and review releases on its own.
 - **Swarm**: cheap workers from several vendors fan out over a task (research, deep research, sweep, map) and a
   larger model digests their results.
@@ -64,13 +64,13 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   transcript.
 - **Built-in browser** pane that every session can drive through `browser_*` tools.
 - **Library**: one set of MCP servers, skills and plugins (with marketplaces and the MCP registry) shared by every
-  agent, toggled per session.
+  agent, injected into each session at launch and toggled from the composer.
 - **Art**: image, video and speech generation from OpenRouter, Gemini, OpenAI and Codex models in one gallery.
 - **Passive Memory**: distils what you work on into a local store and gives relevant notes back to every agent, on a
   weekly budget you set. Off by default.
 - **Harness editor**: Somnio's own system prompt, built from editable sections per vendor, plus each CLI's files
-  (CLAUDE.md, AGENTS.md, GEMINI.md, settings, skills, commands, agents) in one place. Switch any session back to the
-  CLI's native prompt.
+  (CLAUDE.md, AGENTS.md, GEMINI.md, settings, skills, commands, agents) in one place. Switch every session back to
+  each CLI's native prompt in Settings.
 - **Desktop niceties**: git Changes pane with PR and CI status, integrated terminal, worktree sessions, split view
   and side chats, scheduled tasks, voice dictation, quick-entry hotkey and tray, OS notifications, Open in your editor,
   Markdown export, and a New page with your recent folders and a few headlines.
@@ -129,7 +129,8 @@ Every session carries an **origin** and a **kind**:
 
 Releases are published from a `v<version>` tag on a reviewed commit of `main`: the `release` workflow builds every
 OS's installers, checks them with `verify-package.mjs` and publishes them with their update manifests. They can also
-be cut by hand, one OS at a time, with a GitHub token (`GH_TOKEN`, or a signed-in `gh`):
+be cut by hand instead (with the workflow disabled, since both publish to the same tag), one OS at a time, with a GitHub
+token (`GH_TOKEN`, or a signed-in `gh`):
 
 ```bash
 git tag v<version> && git push origin v<version>   # after bumping the versions (see apps/desktop/package.json)
