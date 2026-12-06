@@ -367,7 +367,7 @@ export interface RegistryAgent {
 }
 
 /** What a harness file shapes in its CLI. */
-export type HarnessKind = "instructions" | "settings" | "mcp" | "skill" | "command" | "agent" | "rule";
+export type HarnessKind = "instructions" | "settings" | "mcp" | "skill" | "command" | "agent" | "rule" | "style";
 export type HarnessScope = "user" | "project";
 export type HarnessFormat = "markdown" | "json" | "toml" | "yaml" | "text";
 
