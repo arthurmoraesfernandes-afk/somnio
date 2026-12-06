@@ -8,6 +8,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron"
 import { startServer, type RunningServer } from "@somnio/server";
 
 import { DesktopBrowser } from "./browser.js";
+import { DEFAULT_QUICK_ENTRY, DesktopShell } from "./shell.js";
 import { initUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,7 @@ const token = randomBytes(24).toString("hex");
 let server: RunningServer | null = null;
 let win: BrowserWindow | null = null;
 const browser = new DesktopBrowser();
+const deskShell = new DesktopShell(here, () => win, () => (server ? `${server.url}/?token=${token}` : null), path.join(here, "preload.cjs"), () => createWindow());
 
 /** GUI apps on macOS/Linux start with a minimal PATH; pick up the login shell's so vendor CLIs resolve. */
 async function adoptShellPath(): Promise<void> {
@@ -53,6 +55,17 @@ async function createWindow(): Promise<void> {
   });
   win.once("ready-to-show", () => win?.show());
   browser.attach(win);
+  deskShell.manage(win);
+  // The hidden quick-entry window would otherwise keep the app alive with no main window.
+  const self = win;
+  win.on("closed", () => {
+    if (win !== self) return;
+    win = null;
+    if (process.platform !== "darwin" && !deskShell.quitting) {
+      deskShell.quitting = true;
+      app.quit();
+    }
+  });
   win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
@@ -73,12 +86,7 @@ async function createWindow(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
-  });
+  app.on("second-instance", () => deskShell.showMain());
 
   if (process.platform === "win32") app.setAppUserModelId("dev.somnio.app");
 
@@ -89,6 +97,13 @@ if (!app.requestSingleInstanceLock()) {
     attention = n;
     app.setBadgeCount(n);
   });
+  ipcMain.handle("somnio:shell", (_e, opts: unknown) => deskShell.apply((opts ?? {}) as { quickEntry?: string; closeToTray?: boolean }));
+  ipcMain.on("somnio:open-main", (_e, view: unknown) => {
+    deskShell.hideQuick();
+    const v = view && typeof view === "object" && typeof (view as { session?: unknown }).session === "string" ? { session: (view as { session: string }).session } : view === "new" ? "new" : undefined;
+    deskShell.showMain(v);
+  });
+  ipcMain.on("somnio:quick-hide", () => deskShell.hideQuick());
   ipcMain.on("somnio:focus", () => {
     if (!win) return;
     if (win.isMinimized()) win.restore();
@@ -104,9 +119,13 @@ if (!app.requestSingleInstanceLock()) {
     // outbox), the same across launches; a taken port falls back to any free one.
     server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token, browser });
     void initUpdater();
+    deskShell.init();
+    const st = server.store.settings();
+    deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true });
     await createWindow();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+      if (!win || win.isDestroyed()) void createWindow();
+      else deskShell.showMain();
     });
   });
 
@@ -116,6 +135,7 @@ if (!app.requestSingleInstanceLock()) {
 
   let quitting = false;
   app.on("before-quit", (e) => {
+    deskShell.quitting = true;
     if (quitting || !server) return;
     e.preventDefault();
     quitting = true;

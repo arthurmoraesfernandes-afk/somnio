@@ -3261,3 +3261,27 @@ button.jf-fold:hover {
   gap: 6px;
   padding-left: 36px;
 }
+
+/* Quick-entry window: just the composer. */
+html[data-quick] body {
+  background: transparent;
+}
+html[data-quick] #root {
+  height: 100vh;
+}
+html[data-quick],
+html[data-quick] body {
+  background: transparent !important;
+}
+.quick {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 10px 14px 18px;
+}
+.quick .composer {
+  -webkit-app-region: no-drag;
+  max-width: none;
+  margin: 0;
+}
