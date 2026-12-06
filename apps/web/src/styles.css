@@ -1196,14 +1196,6 @@ select {
 .tool-in {
   color: var(--text-2);
 }
-.agent-result {
-  margin: 0 0 6px 22px;
-  font-size: 13px;
-  color: var(--text-2);
-  border-left: 2px solid var(--accent-soft);
-  padding-left: 10px;
-  cursor: pointer;
-}
 .diff {
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -4705,4 +4697,274 @@ kbd {
 .toasts .toast {
   position: static;
   transform: none;
+}
+
+/* Readable tool calls: commands, fields, tables and lists instead of raw JSON. */
+.tool-body {
+  position: relative;
+}
+.tool-raw {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  opacity: 0.55;
+}
+.tool-raw:hover,
+.tool-raw.active {
+  opacity: 1;
+}
+.tool-server {
+  color: var(--muted);
+  margin-right: 6px;
+}
+.tool-server::after {
+  content: "·";
+  margin-left: 6px;
+}
+.tool-body pre.tool-cmd {
+  color: var(--text);
+}
+.tool-body pre.tool-cmd::before {
+  content: "$ ";
+  color: var(--muted);
+}
+.readable {
+  font-size: 12.5px;
+  color: var(--text-2);
+  max-height: 360px;
+  overflow: auto;
+  padding-right: 28px;
+}
+.readable.tool-result {
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+}
+.rd-text {
+  color: var(--text);
+  word-break: break-word;
+}
+.rd-long {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  line-height: 1.5;
+}
+.rd-none {
+  color: var(--muted);
+  vertical-align: middle;
+}
+.rd-no {
+  color: var(--muted);
+}
+.readable .ok {
+  color: var(--ok);
+}
+.rd-fields {
+  margin: 0;
+  display: grid;
+  gap: 3px;
+}
+.rd-fields > div {
+  display: grid;
+  grid-template-columns: minmax(70px, max-content) 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+.rd-fields > div.block {
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+.rd-fields > div.block > dd {
+  padding-left: 10px;
+}
+.rd-fields dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.rd-fields dd {
+  margin: 0;
+  min-width: 0;
+}
+.rd-list {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+}
+.rd-list > li::marker {
+  color: var(--muted);
+}
+.rd-table-wrap {
+  overflow-x: auto;
+}
+.rd-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.rd-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 14px 4px 0;
+  white-space: nowrap;
+}
+.rd-table td {
+  padding: 3px 14px 3px 0;
+  color: var(--text);
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rd-table td svg {
+  vertical-align: middle;
+}
+
+/* A started session or subagent. */
+.spawn-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: 8px 10px 9px;
+  margin: 4px 0;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.spawn-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.spawn-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 540;
+}
+.spawn-mark {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.spawn-kind {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  color: var(--accent);
+  background: var(--panel);
+  border-radius: 3px;
+}
+.spawn-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.spawn-tree {
+  color: var(--muted);
+  flex: none;
+}
+.spawn-card .ok {
+  color: var(--ok);
+  opacity: 0.8;
+  flex: none;
+}
+.spawn-card .err {
+  color: var(--err);
+  flex: none;
+}
+.spawn-go {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+  margin-left: auto;
+}
+.spawn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-left: 24px;
+}
+.spawn-chips .chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-2);
+  font: 11px var(--mono);
+}
+.spawn-context,
+.spawn-prompt {
+  padding-left: 24px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+}
+.spawn-context {
+  display: flex;
+  gap: 6px;
+  color: var(--muted);
+}
+.spawn-context svg {
+  flex: none;
+  margin-top: 3px;
+}
+.spawn-prompt {
+  color: var(--text-2);
+}
+.spawn-context.clamp > span,
+.spawn-prompt.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.spawn-prompt.clamp {
+  -webkit-line-clamp: 3;
+}
+.spawn-out {
+  margin-left: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+/* Groups inside a group: one kind of call, folded again. */
+.tool-group.nested .tool-title {
+  color: var(--muted);
+  flex: 1 1 auto;
+}
+.tool-group-body > .thinking,
+.tool-group-body > .notice,
+.tool-group-body > .perm {
+  margin: 2px 0;
+}
+
+/* The session header's actions, behind one icon. */
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+  animation: head-actions-in 0.12s ease-out;
+}
+@keyframes head-actions-in {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
 }

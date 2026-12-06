@@ -255,6 +255,8 @@ export class SessionManager extends EventEmitter {
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
   helpers?: Helpers;
+  /** An agent's models (the server sets it), for the list_models tool. */
+  modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
 
   constructor(private readonly store: Store) {
     super();
@@ -2001,6 +2003,24 @@ export class SessionManager extends EventEmitter {
           null,
           1,
         );
+      case "list_models": {
+        const agent = str("agent");
+        if (!agent) throw new Error("agent is required");
+        const profile = this.findAgent(agent);
+        if (!this.modelsFor) throw new Error("Model lists are not available here");
+        const models = await this.modelsFor(profile.id, this.sessions.get(callerId)?.summary.cwd || undefined);
+        const q = str("query")?.toLowerCase();
+        const shown = (q ? models.filter((m) => m.id.toLowerCase().includes(q) || m.label?.toLowerCase().includes(q)) : models).slice(0, 200);
+        return JSON.stringify(
+          {
+            agent: profile.id,
+            models: shown.map((m) => (m.label && m.label !== m.id ? { id: m.id, name: m.label } : { id: m.id })),
+            note: "Pass an id as start_session's model. Any id the agent's CLI accepts works, listed or not.",
+          },
+          null,
+          1,
+        );
+      }
       case "list_sessions": {
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
@@ -2142,8 +2162,20 @@ function renderItem(it: TranscriptItem): string {
 const SESSION_TOOLS: McpTool[] = [
   {
     name: "list_agents",
-    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Use an id with start_session.",
+    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Use an id with start_session; list_models shows an agent's models.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_models",
+    description: "List the models an agent (any vendor) can run, for start_session's model. Every session can start any agent with any of its models.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Agent id or name from list_agents." },
+        query: { type: "string", description: "Only models whose id or name contains this text." },
+      },
+      required: ["agent"],
+    },
   },
   {
     name: "list_sessions",
@@ -2159,7 +2191,7 @@ const SESSION_TOOLS: McpTool[] = [
   {
     name: "start_session",
     description:
-      "Start a new session of any agent (any vendor, e.g. codex under claude) nested under this session, with a first prompt. It runs on its own and takes further messages; when its turns end you get a report (wake_when_done), and it can message you. Returns its session_id. After starting it, end your turn instead of waiting.",
+      "Start a new session of any agent and model (any vendor, e.g. codex with a GPT model under claude, or claude opus under gemini) nested under this session, with a first prompt. It runs on its own and takes further messages; when its turns end you get a report (wake_when_done), and it can message you. Returns its session_id. After starting it, end your turn instead of waiting.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2169,7 +2201,7 @@ const SESSION_TOOLS: McpTool[] = [
         wake_when_done: { type: "boolean", description: "Report its finished turns back to you (default true)." },
         worktree: { type: "boolean", description: "Run it in a new git worktree on its own branch, so parallel sessions don't edit the same checkout (default false)." },
         cwd: { type: "string", description: "Working folder (default: yours; relative paths resolve against yours)." },
-        model: { type: "string", description: "Model id (default: the agent's own default)." },
+        model: { type: "string", description: "Model id, any the agent accepts (see list_models; default: the agent's own default)." },
         mode: { type: "string", description: "Permission/approval mode (default: the CLI's own configuration)." },
         effort: { type: "string", description: "Reasoning effort, where the agent supports it." },
         title: { type: "string", description: "Title shown in Somnio." },
