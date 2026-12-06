@@ -430,6 +430,8 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
   const { command, rest } = inputView(item, diffs.length > 0);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
+  // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
+  const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
   return (
     <>
       {diffs.map((d, i) => (
@@ -437,7 +439,7 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
       {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
-      {item.output && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
     </>
   );
 }
