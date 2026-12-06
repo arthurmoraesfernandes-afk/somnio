@@ -399,9 +399,9 @@ select {
 .brand {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
 }
 .brand:hover {
   background: var(--hover);
@@ -2496,21 +2496,15 @@ select {
   border: 1px solid var(--line);
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
 }
-/* In a cramped header the folder chip gives way first (down to its icon), so the title keeps the room. */
 button.cwd {
-  min-width: 28px;
-  flex-shrink: 4;
-  overflow: hidden;
+  flex: none;
   padding: 3px 7px;
   margin-left: -3px;
   border-radius: 7px;
 }
-button.cwd svg {
-  flex: none;
-}
-button.cwd span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* A cramped header drops the folder name first, so the title keeps the room (SessionView measures). */
+.session-head.tight button.cwd span {
+  display: none;
 }
 button.cwd:hover {
   background: var(--hover);
@@ -3617,4 +3611,37 @@ kbd {
   min-height: 0;
   padding: 8px 4px 6px 12px;
   background: var(--bg);
+/* Left nav: New, Artifacts, Settings, Harness above the sessions. */
+.sb-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 8px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.sb-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  text-align: left;
+}
+.sb-nav-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.sb-nav-item.on {
+  background: var(--active);
+  color: var(--text);
+}
+.artifacts-view {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
 }

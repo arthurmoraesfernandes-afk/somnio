@@ -65,6 +65,8 @@ interface Props {
   autoFocus?: boolean;
   /** Extra chips on the left (agent and folder pickers for a new session). */
   leading?: ReactNode;
+  /** Env vars sit with the leading chips: for a new session they are part of its environment, beside the folder. */
+  envWithLeading?: boolean;
   /** Extra controls before the send button (the context meter). */
   trailing?: ReactNode;
   /**
@@ -306,6 +308,12 @@ export function Composer(p: Props) {
   const modelRows: ModelRow[] = useMemo(() => p.catalog ?? models.map((m) => ({ agentId: p.agentId, model: m, vendor: vendorOf(m, p.agentId) })), [p.catalog, models, p.agentId]);
   const modelOption = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === p.values.model)?.model ?? models.find((m) => m.id === p.values.model)) || (p.values.model ? { id: p.values.model, label: prettyModel(p.values.model) } : undefined);
   const agent = p.agents.find((a) => a.id === p.agentId);
+  const envChip = (
+    <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
+      <Braces size={14} />
+      {envCount > 0 && <span className="count">{envCount}</span>}
+    </button>
+  );
 
   return (
     <div
@@ -459,6 +467,7 @@ export function Composer(p: Props) {
       />
       <div className="composer-bar">
         {p.leading}
+        {p.envWithLeading && envChip}
         <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
           <Paperclip size={14} />
         </button>
@@ -488,10 +497,7 @@ export function Composer(p: Props) {
           <Shield size={14} />
           <span>{labelOf(modes, p.values.mode) ?? "default"}</span>
         </button>
-        <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
-          <Braces size={14} />
-          {envCount > 0 && <span className="count">{envCount}</span>}
-        </button>
+        {!p.envWithLeading && envChip}
         <div className="grow" />
         {p.trailing}
         {p.running ? (

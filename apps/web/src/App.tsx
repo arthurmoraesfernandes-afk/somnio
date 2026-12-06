@@ -15,6 +15,7 @@ const Harness = lazy(() => import("./components/Harness").then((m) => ({ default
 const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
 const Shortcuts = lazy(() => import("./components/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 const Tasks = lazy(() => import("./components/Tasks").then((m) => ({ default: m.Tasks })));
+const Artifacts = lazy(() => import("./components/Artifacts").then((m) => ({ default: m.Artifacts })));
 
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
 /** The quick-entry window loads the same page with ?quick=1. */
@@ -115,6 +116,7 @@ export function App() {
           {view.kind === "settings" && <Settings />}
           {view.kind === "harness" && <Harness />}
           {view.kind === "tasks" && <Tasks />}
+          {view.kind === "artifacts" && <Artifacts />}
         </Suspense>
       </main>
       {browserOpen && (

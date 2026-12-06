@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -696,7 +696,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
-  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" ? `#${view.kind}` : "#");
+  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "artifacts" ? `#${view.kind}` : "#");
 }
 
 narrowWindow?.addEventListener("change", (e) => set({ sidebarOpen: !e.matches && sidebarPref() }));
@@ -729,5 +729,6 @@ export function agentById(id: string): AgentProfile | undefined {
   if (h === "settings") state.view = { kind: "settings" };
   else if (h === "harness") state.view = { kind: "harness" };
   else if (h === "tasks") state.view = { kind: "tasks" };
+  else if (h === "artifacts") state.view = { kind: "artifacts" };
   else if (h) state.view = { kind: "session", id: h };
 }

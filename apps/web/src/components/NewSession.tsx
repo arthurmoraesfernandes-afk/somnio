@@ -152,20 +152,6 @@ export function NewSession({ under }: { under?: string } = {}) {
         <div className="hero">
           <Logo size={44} />
         </div>
-        <div className="agent-row" role="radiogroup">
-          {sorted.map((a) => (
-            <button
-              key={a.id}
-              role="radio"
-              aria-checked={a.id === agent?.id}
-              className={`agent-pick ${a.id === agent?.id ? "on" : ""} ${installed(a.id) ? "" : "missing"}`}
-              title={`${a.name}${probeOf(a)?.version ? ` · ${probeOf(a)!.version}` : ""}${installed(a.id) ? "" : " · not found"}`}
-              onClick={() => setAgentId(a.id)}
-            >
-              <AgentMark agent={a} size={30} />
-            </button>
-          ))}
-        </div>
         {agent && (
           <Composer
             draftKey={under ? `new:${under}` : "new"}
@@ -180,6 +166,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             running={false}
             disabled={busy || !cwd}
             autoFocus
+            envWithLeading
             leading={
               <>
                 <SignInChip agent={agent} />
