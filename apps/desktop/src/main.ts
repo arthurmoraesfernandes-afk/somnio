@@ -122,6 +122,21 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
   });
 
+  let closing: Promise<void> | null = null;
+  let closed = false;
+  /** Saves everything and lets go of the app; quitting, and an update's restart, wait for it. */
+  const shutdown = (): Promise<void> =>
+    (closing ??= (async () => {
+      deskShell.quitting = true;
+      // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it.
+      session.defaultSession.flushStorageData();
+      await server?.close().catch(() => undefined);
+      // Sessions are saved: the next launch (the build an update starts, a quick relaunch) takes
+      // the lock now instead of handing over to this exiting app and quitting.
+      app.releaseSingleInstanceLock();
+      closed = true;
+    })());
+
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     await adoptShellPath();
@@ -129,7 +144,7 @@ if (!app.requestSingleInstanceLock()) {
     // A fixed port keeps the UI's origin, and with it the page's storage (the unsent-message
     // outbox), the same across launches; a taken port falls back to any free one.
     server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token, browser });
-    void initUpdater();
+    void initUpdater(shutdown);
     deskShell.init();
     const st = server.store.settings();
     deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true, minimizeToTray: st.minimizeToTray ?? true });
@@ -144,19 +159,10 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== "darwin") app.quit();
   });
 
-  let quitting = false;
   app.on("before-quit", (e) => {
     deskShell.quitting = true;
-    if (quitting || !server) return;
+    if (closed || !server) return;
     e.preventDefault();
-    quitting = true;
-    // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it before quitting.
-    session.defaultSession.flushStorageData();
-    void server.close().finally(() => {
-      // Sessions are saved: let the next launch (the build an update starts, a quick relaunch) take
-      // the lock now instead of handing over to this exiting app and quitting.
-      app.releaseSingleInstanceLock();
-      app.quit();
-    });
+    void shutdown().finally(() => app.quit());
   });
 }
