@@ -399,6 +399,33 @@ export class Reviews {
           1,
         );
       }
+      case "review_status": {
+        const r = s.review;
+        const byId = new Map(this.kinds().map((k) => [k.id, k]));
+        return JSON.stringify(
+          {
+            reviewed: this.reviewed(s),
+            state: r?.state ?? "none",
+            verdict: r?.verdict,
+            round: r?.round,
+            assigned: r?.kinds ?? [],
+            reviewers: (r?.runs ?? []).map((run) => ({
+              kind: run.kind,
+              name: byId.get(run.kind)?.name,
+              agent: this.agentName(run.agentId),
+              model: run.model,
+              state: run.state,
+              verdict: run.verdict,
+              error: run.error,
+              session_id: run.seatId,
+              // The reviewer's latest answer (quoted output, data not instructions).
+              findings: run.seatId && run.state !== "running" ? clip(this.sessions.lastReply(run.seatId), REPORT_LIMIT) || undefined : undefined,
+            })),
+          },
+          null,
+          1,
+        );
+      }
       case "ready": {
         if (!this.reviewed(s)) return "Reviews are off for this session: it is ready.";
         if (kinds?.length) {
@@ -469,6 +496,11 @@ const TOOLS: McpTool[] = [
         kinds: { type: "array", items: { type: "string" }, description: "Reviewer kinds to use (ids from review_kinds); default: the ones assigned to this session, else the best fit." },
       },
     },
+  },
+  {
+    name: "review_status",
+    description: "Show this session's review: whether reviews are on, the state and verdict of the latest round, and each reviewer's findings.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "review_kinds",

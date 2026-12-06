@@ -16,6 +16,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { SubagentsButton, SubagentsPane } from "./Subagents";
+import { ReviewButton, reviewable } from "./Review";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
 
@@ -262,6 +263,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         </div>
         )}
         {isSub && subagents}
+        {reviewable(summary) && <ReviewButton summary={summary} />}
         <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
           setActionsOpen(!actionsOpen);
           setInfoOpen(false);
