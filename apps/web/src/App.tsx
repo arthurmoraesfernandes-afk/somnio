@@ -6,10 +6,12 @@ import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
 import { Sidebar } from "./components/Sidebar";
 import { QuickEntry } from "./components/QuickEntry";
+import { LoginDialog } from "./components/Profile";
 import { browserCommand, desktop, useBrowser } from "./desktop";
 import { openSearch, openSession, setView, toast as showToast, toggleSidebar, useStore } from "./store";
 
 // Screens opened now and then load on first use, keeping them out of the startup bundle.
+const Library = lazy(() => import("./components/Library").then((m) => ({ default: m.Library })));
 const Harness = lazy(() => import("./components/Harness").then((m) => ({ default: m.Harness })));
 const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
 const Shortcuts = lazy(() => import("./components/Shortcuts").then((m) => ({ default: m.Shortcuts })));
@@ -114,6 +116,7 @@ export function App() {
         <Suspense fallback={null}>
           {view.kind === "settings" && <Settings />}
           {view.kind === "harness" && <Harness />}
+          {view.kind === "library" && <Library />}
           {view.kind === "tasks" && <Tasks />}
           {view.kind === "artifacts" && <Artifacts />}
         </Suspense>
@@ -133,6 +136,7 @@ export function App() {
           <WifiOff size={14} />
         </div>
       )}
+      <LoginDialog />
       {toast && <div className="toast">{toast.text}</div>}
       {shortcutsOpen && (
         <Suspense fallback={null}>

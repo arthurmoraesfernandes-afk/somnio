@@ -15,6 +15,7 @@ import { openFile, readFile, searchFiles } from "./files.js";
 import * as gitOps from "./git.js";
 import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
+import { cleanName, LibraryStore, SkillTools } from "./library.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { Helpers } from "./helper-models.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
@@ -23,6 +24,7 @@ import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
 import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
+import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 
@@ -107,13 +109,34 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
   if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
+  const library = new LibraryStore(path.join(dataDir, "library"));
+  manager.library = library;
+  mcp.addHost(new SkillTools((callerId) => manager.librarySkills(callerId)));
   const clients = new Set<WebSocket>();
 
   const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
-  const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  /** Sign-in terminals by id: when one ends, clients re-read that CLI's sign-in state. */
+  const loginTerms = new Map<string, string | undefined>();
+  const terminals = new TerminalManager((event, data) => {
+    broadcast(event, data);
+    if (event === "terminal.exit" && loginTerms.has(data.id)) {
+      broadcast("profile.changed", { vendor: loginTerms.get(data.id) });
+      loginTerms.delete(data.id);
+    }
+  });
+  // First run: each CLI that is set up on this machine gets its Somnio home, with its settings copied.
+  for (const agent of store.agents()) {
+    try {
+      const vendor = vendorOf(agent);
+      if (vendor && fs.existsSync(VENDORS[vendor].dir(store.profile.originalEnv(agent)))) store.profile.prepare(agent);
+    } catch (e) {
+      console.warn(`[somnio] couldn't set up Somnio's home for ${agent.id}: ${(e as Error).message}`);
+    }
+  }
+  library.onChange((lib) => broadcast("library.changed", lib));
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
   scheduler.begin();
   manager.on("event", (event: ServerEvent, data: unknown) => {
@@ -132,7 +155,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Not a folder");
     return dir;
   };
-  const harnessAgents = () => store.agents().map((profile) => ({ profile, env: buildEnv(store.settings().env, profile.env) }));
+  const harnessAgents = () => store.agents().map((profile) => ({ profile, env: store.profile.env(profile) }));
   const specs = (cwd?: string): Spec[] => {
     const dir = projectDir(cwd);
     return harnessAgents().flatMap(({ profile, env }) => harnessSpecs(profile, env, dir));
@@ -158,7 +181,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const probe = async (id: string): Promise<AgentProbe> => {
     const agent = store.agent(id);
     if (!agent) return { agentId: id, ok: false, error: "Unknown agent" };
-    const env = buildEnv(store.settings().env, agent.env);
+    const env = store.profile.env(agent);
     const resolved = resolveCommand(agent.command, env);
     if (!resolved) return { agentId: id, ok: false, error: `${agent.command} not found on PATH` };
     try {
@@ -188,7 +211,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (!agent) throw new Error("Unknown agent");
       const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
-      const env = buildEnv(store.settings().env, agent.env);
+      const env = store.profile.env(agent);
       const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
       const source = catalogSource(agent, env);
       const [live, catalog] = await Promise.all([
@@ -209,6 +232,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return cachedDefaults(key, () => d.defaults!(agent, env, cwd, models));
     },
     "agents.registry": () => fetchRegistry(),
+    "library.get": () => library.get(),
+    "library.saveMcp": ({ server, previous }) => library.saveMcp(server, previous),
+    "library.deleteMcp": ({ name }) => library.deleteMcp(name),
+    "library.searchRegistry": ({ query, cursor }) => library.searchRegistry(String(query ?? ""), cursor),
+    "library.addSkills": ({ source }) => library.addSkills(source),
+    "library.toggle": ({ kind, name, enabled }) => library.toggle(kind, name, enabled),
+    "library.deleteSkill": ({ name }) => library.deleteSkill(name),
+    "library.addMarketplace": ({ source }) => library.addMarketplace(source),
+    "library.refreshMarketplace": ({ name }) => library.refreshMarketplace(name),
+    "library.deleteMarketplace": ({ name }) => library.deleteMarketplace(name),
+    "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
+    "library.addPlugin": ({ source }) => library.addPlugin(source),
+    "library.deletePlugin": ({ id }) => library.deletePlugin(id),
     "harness.list": ({ cwd }) => harness(cwd),
     "harness.read": ({ path: p, cwd }) => readHarness(harnessTarget(p, cwd).path),
     "harness.write": async ({ path: p, content, cwd, rev }) => {
@@ -236,6 +272,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();
       if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
+      if ("profile" in p) broadcast("profile.changed", {});
       return s;
     },
     "sessions.list": () => manager.list(),
@@ -294,7 +331,46 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "terminal.create": ({ owner, cwd, cols, rows }) => {
       const s = owner ? manager.summaryOf(owner) : undefined;
       const agent = s ? store.agent(s.agentId) : undefined;
-      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: buildEnv(store.settings().env, agent?.env, s?.env) });
+      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: agent ? store.profile.env(agent, s?.env, true) : buildEnv(store.settings().env, s?.env) });
+    },
+    "profile.homes": () => store.profile.homes(store.agents()),
+    "profile.login": async ({ agentId, cols, rows }) => {
+      const agent = store.agent(agentId);
+      if (!agent) throw new Error("Unknown agent");
+      const login = store.profile.login(agent);
+      const t = await terminals.create({ cwd: store.settings().defaultCwd, cols, rows, env: login.env, run: { command: login.command, args: login.args } });
+      loginTerms.set(t.id, vendorOf(agent));
+      return t;
+    },
+    "profile.imports": () => {
+      // What is already in the library counts as brought over.
+      const lib = library.get();
+      const has = (kind: string, vendor: string, item: string): boolean => {
+        const base = path.posix.basename(item);
+        if (kind === "mcp") return lib.mcps.some((m) => m.name === cleanName(item));
+        if (kind === "skills") return lib.skills.some((x) => x.name === cleanName(base) && !x.source?.startsWith("plugin:"));
+        if (kind === "plugins" && vendor === "claude") return lib.plugins.some((x) => x.name === item.split("@")[0]);
+        return false;
+      };
+      return store.profile.imports(store.agents()).map((o) => ({ ...o, present: [...new Set([...o.present, ...o.items.filter((i) => has(o.kind, o.vendor, i))])] }));
+    },
+    "profile.import": async ({ vendor, kind, items }) => {
+      const want = Array.isArray(items) ? items.map(String) : undefined;
+      // Skills, plugins and MCP servers land in the library, so every agent gets them; the rest is copied into Somnio's home.
+      const lib = store.profile.librarySource(store.agents(), String(vendor), kind, want);
+      if (lib) {
+        const origin = `import:${vendor}`;
+        if (lib.mcps) return { imported: await library.importMcps(lib.mcps, origin) };
+        const imported: string[] = [];
+        for (const dir of lib.dirs ?? []) {
+          const r = await (kind === "skills" ? library.addSkills(dir, origin) : library.addPlugin(dir, origin)).then(() => path.basename(dir), () => undefined);
+          if (r) imported.push(r);
+        }
+        return { imported };
+      }
+      const imported = store.profile.import(store.agents(), String(vendor), kind, want);
+      broadcast("profile.changed", { vendor });
+      return { imported };
     },
     "terminal.attach": ({ id }) => terminals.attach(id),
     "terminal.write": ({ id, data }) => terminals.write(id, data),

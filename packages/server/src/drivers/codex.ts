@@ -362,7 +362,17 @@ class CodexSession implements DriverSession {
     if (this.approval) threadParams.approvalPolicy = this.approval;
     if (this.sandbox) threadParams.sandbox = this.sandbox;
     // Somnio's session tools (nested sessions, messaging), added to the user's own MCP servers.
-    if (ctx.mcp) threadParams.config = { [`mcp_servers.${ctx.mcp.name}`]: { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env } };
+    const config: Record<string, unknown> = {};
+    // Library servers: stdio as they are, streamable HTTP through codex's own client. Codex has no legacy SSE transport.
+    for (const m of ctx.library?.servers ?? []) {
+      if (m.transport === "sse") {
+        ctx.log(`MCP server ${m.name} uses SSE, which Codex does not support; left out`);
+        continue;
+      }
+      config[`mcp_servers.${m.name}`] = m.transport === "stdio" ? { command: m.command, args: m.args, env: m.env } : { url: m.url, http_headers: m.headers };
+    }
+    if (ctx.mcp) config[`mcp_servers.${ctx.mcp.name}`] = { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env };
+    if (Object.keys(config).length) threadParams.config = config;
     const opts = { timeoutMs: SETUP_TIMEOUT };
     let res: any;
     if (ctx.resumeNativeId) {

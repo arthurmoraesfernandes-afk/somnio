@@ -6,6 +6,8 @@ import {
   Bot,
   Braces,
   Eye,
+  Fingerprint,
+  LogIn,
   KeyRound,
   Check,
   Cpu,
@@ -40,7 +42,9 @@ import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, H
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
+import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
+import { ProfilePanel } from "./ProfileSettings";
 import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
@@ -91,7 +95,8 @@ export function Settings() {
   const agents = useStore((s) => s.agents);
   const settings = useStore((s) => s.settings);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const [sel, setSel] = useState<string>("general");
+  const tab = useStore((s) => (s.view.kind === "settings" ? s.view.tab : undefined));
+  const [sel, setSel] = useState<string>(tab ?? "general");
 
   return (
     <div className="settings">
@@ -99,6 +104,9 @@ export function Settings() {
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         <button className={`snav ${sel === "general" ? "on" : ""}`} onClick={() => setSel("general")} title="General">
           <SlidersHorizontal size={16} />
+        </button>
+        <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
+          <Fingerprint size={16} />
         </button>
         <div className="snav-sep" />
         {agents.map((a) => (
@@ -113,6 +121,7 @@ export function Settings() {
       </div>
       <div className="settings-body">
         {sel === "general" && settings && <General settings={settings} />}
+        {sel === "profile" && settings && <ProfilePanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
       </div>
@@ -307,6 +316,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           {probe?.version && <span>{probe.version}</span>}
         </span>
         <div className="grow" />
+        <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />
         <Toggle on={draft.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />
       </div>
       <Field icon={Power} label="Driver">

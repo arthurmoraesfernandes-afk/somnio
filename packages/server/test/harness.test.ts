@@ -60,7 +60,8 @@ describe("harness", () => {
     const cwd = tmp();
     const prevHome = process.env.HOME;
     process.env.HOME = home;
-    const srv = await startServer({ dataDir: tmp(), port: 0 });
+    const dataDir = tmp();
+    const srv = await startServer({ dataDir, port: 0 });
     const ws = new WebSocket(`${srv.url.replace("http", "ws")}/ws`);
     const replies = new Map<number, any>();
     ws.on("message", (d) => {
@@ -77,7 +78,9 @@ describe("harness", () => {
     };
     try {
       await new Promise((r) => ws.once("open", r));
-      const md = path.join(home, ".claude", "CLAUDE.md");
+      // User files are Somnio's own home for the CLI, not the usual ~/.claude.
+      const md = path.join(dataDir, "homes", "claude", "CLAUDE.md");
+      expect(await call("harness.read", { path: path.join(home, ".claude", "CLAUDE.md") }).catch((e) => String(e))).toMatch(/Not a harness file/);
       expect(await call("harness.read", { path: md })).toEqual({ content: "", exists: false, rev: "absent" });
       const first = await call("harness.write", { path: md, content: "be brief", rev: "absent" });
       // The returned revision is immediately reusable, after a first save and after an overwrite.
