@@ -21,6 +21,11 @@ import {
   Power,
   RotateCw,
   Shield,
+  Sparkles,
+  Split,
+  Tag,
+  Type,
+  Zap,
   SlidersHorizontal,
   Sun,
   Terminal,
@@ -30,7 +35,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HistoryFormat, RegistryAgent } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
@@ -172,6 +177,7 @@ function General({ settings }: { settings: AppSettings }) {
           </Field>
         </>
       )}
+      <Helpers settings={settings} save={save} />
       <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
         <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
       </Field>
@@ -182,6 +188,77 @@ function General({ settings }: { settings: AppSettings }) {
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
       </Field>
     </div>
+  );
+}
+
+const LLM_OPTIONS: ChoiceOption[] = [
+  "deepseek/deepseek-v4.1-flash",
+  "z-ai/glm-5.3-flash",
+  "tencent/hy4-flash",
+  "anthropic/claude-haiku-5.5",
+  "openai/gpt-6-luna",
+  "gemini:gemini-flash-lite-latest",
+  "claude:haiku",
+  "codex:gpt-6-luna",
+].map((id) => ({ id, label: id }));
+const CLASSIFIER_OPTIONS: ChoiceOption[] = [
+  { id: "gemini", label: "Gemini Decisions" },
+  { id: "jev", label: "TypeSafe Jev" },
+  { id: "llm", label: "Fast model" },
+];
+
+/** Holds an edit locally and saves it when focus leaves, so typing doesn't save every keystroke. */
+function Lazy({ value, commit, children }: { value: string; commit: (v: string) => void; children: (v: string, onChange: (v: string) => void) => ReactNode }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  return (
+    <div className="cmdline" onBlur={() => v.trim() !== value && commit(v.trim())}>
+      {children(v, setV)}
+    </div>
+  );
+}
+
+/** Small cheap models Somnio uses for its own features. Empty pickers show what "auto" resolves to here. */
+function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
+  const h = settings.helpers ?? {};
+  const [status, setStatus] = useState<HelperStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    void rpc.call("helpers.status").then(
+      (st) => live && setStatus(st),
+      () => undefined
+    );
+    return () => {
+      live = false;
+    };
+  }, [settings.env, h.llm, h.classifier, h.enabled]);
+  const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
+  return (
+    <>
+      <Field icon={Sparkles} label="Helper models for titles and tags">
+        <Toggle on={!!h.enabled} onChange={(v) => set({ enabled: v })} label="Helper models" />
+      </Field>
+      {h.enabled && (
+        <>
+          <Field icon={Zap} label="Fast model">
+            <Lazy value={h.llm && h.llm !== "auto" ? h.llm : ""} commit={(v) => set({ llm: v || undefined })}>
+              {(v, onChange) => <Suggest value={v} options={LLM_OPTIONS} onChange={onChange} placeholder={status?.llm.join(" › ") || "—"} />}
+            </Lazy>
+          </Field>
+          <Field icon={Split} label="Classifier">
+            <Lazy value={h.classifier && h.classifier !== "auto" ? h.classifier : ""} commit={(v) => set({ classifier: v || undefined })}>
+              {(v, onChange) => <Suggest value={v} options={CLASSIFIER_OPTIONS} onChange={onChange} placeholder={status?.classifier ?? "—"} />}
+            </Lazy>
+          </Field>
+          <Field icon={Type} label="Generated session titles">
+            <Toggle on={h.titles !== false} onChange={(v) => set({ titles: v })} label="Titles" />
+          </Field>
+          <Field icon={Tag} label="Tag sessions by kind of work">
+            <Toggle on={h.topics !== false} onChange={(v) => set({ topics: v })} label="Tags" />
+          </Field>
+        </>
+      )}
+    </>
   );
 }
 
