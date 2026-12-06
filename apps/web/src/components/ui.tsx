@@ -101,6 +101,8 @@ export function IconButton({ icon: Icon, label, onClick, active, disabled, size 
   );
 }
 
+let openPopovers = 0;
+
 /** Anchored popover rendered in a portal; closes on outside click or Escape. */
 export function Popover({ anchor, open, onClose, children, placement = "top", width, maxHeight = 460 }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number; maxHeight?: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -128,11 +130,20 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
       onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("mousedown", onDown);
+    // A click into an iframe (an artifact, the browser pane) never reaches this window: it blurs it.
+    const onBlur = () => setTimeout(() => ["IFRAME", "WEBVIEW"].includes(document.activeElement?.tagName ?? "") && onClose(), 0);
+    // Capture, so a handler that stops propagation can't keep the menu open. Window drag regions
+    // send no events at all, so they stop dragging while a menu is open (styles: html.pop-open).
+    window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
+    openPopovers++;
+    document.documentElement.classList.add("pop-open");
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
+      if (--openPopovers === 0) document.documentElement.classList.remove("pop-open");
     };
   }, [open, anchor, onClose]);
   if (!open) return null;

@@ -325,8 +325,12 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   agents={agents}
                   options={options}
                   defaults={defaults}
-                  trailing={subagents}
-                  meter={<ContextMeter sessionId={id} />}
+                  meter={
+                    <>
+                      {subagents}
+                      <ContextMeter sessionId={id} />
+                    </>
+                  }
                   running={running}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
                   autoFocus={!secondary || !!summary.side}

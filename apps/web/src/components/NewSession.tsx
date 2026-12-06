@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
@@ -8,7 +8,7 @@ import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
-import { Composer, type ComposerValues } from "./Composer";
+import { Composer, EnvEditor, type ComposerValues } from "./Composer";
 import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
@@ -157,6 +157,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick, showPrices]);
 
   const homeInfo = useHomeInfo();
+  const [envOpen, setEnvOpen] = useState(false);
+  const envCount = Object.keys(values.env ?? {}).length;
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
 
   return (
@@ -200,7 +202,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             running={false}
             disabled={busy || !cwd}
             autoFocus
-            envWithLeading
+            envElsewhere
             leading={
               <>
                 <SignInChip agent={agent} />
@@ -214,6 +216,7 @@ export function NewSession({ under }: { under?: string } = {}) {
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
                   {repo && worktree && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
+                  {envCount > 0 && <span className="count" aria-label="Environment">{envCount}</span>}
                 </button>
               </>
             }
@@ -243,7 +246,24 @@ export function NewSession({ under }: { under?: string } = {}) {
           />
         )}
       </div>
-      <Popover anchor={folderRef.current} open={folderOpen} onClose={() => setFolderOpen(false)} width={380}>
+      <Popover anchor={folderRef.current} open={folderOpen} onClose={() => (setFolderOpen(false), setEnvOpen(false))} width={380}>
+        {envOpen ? (
+          <>
+            <button className="menu-item" onClick={() => setEnvOpen(false)}>
+              <ChevronLeft size={14} />
+              <Braces size={14} />
+              <span className="grow">Environment</span>
+            </button>
+            <EnvEditor value={values.env ?? {}} onChange={(env) => setValues({ ...values, env })} autoFocus />
+          </>
+        ) : (
+        <>
+        <button className={`menu-item ${envCount ? "on" : ""}`} onClick={() => setEnvOpen(true)}>
+          <Braces size={14} />
+          <span className="grow">Environment</span>
+          {envCount > 0 && <span className="count">{envCount}</span>}
+          <ChevronRight size={14} />
+        </button>
         {repo && (
           <button
             className={`menu-item wt-toggle ${worktree ? "on" : ""}`}
@@ -272,6 +292,8 @@ export function NewSession({ under }: { under?: string } = {}) {
             if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
           }}
         />
+        </>
+        )}
       </Popover>
     </div>
   );

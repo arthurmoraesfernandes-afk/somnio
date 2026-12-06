@@ -68,8 +68,8 @@ interface Props {
   autoFocus?: boolean;
   /** Extra chips on the left (agent and folder pickers for a new session). */
   leading?: ReactNode;
-  /** Env vars sit with the leading chips: for a new session they are part of its environment, beside the folder. */
-  envWithLeading?: boolean;
+  /** The caller edits env vars itself (a new session: inside its folder picker), so the + menu leaves them and the folder out. */
+  envElsewhere?: boolean;
   /** Extra controls in the box before the send button (the subagents button). */
   trailing?: ReactNode;
   /** At the end of the row below the box (the context meter). */
@@ -366,13 +366,6 @@ export function Composer(p: Props) {
   // An alias names the model it points at ("Default (recommended)" -> "Opus 5.5").
   const modelLabel = modelOption && (modelOption.resolved ? prettyModel(modelOption.resolved) : modelOption.label);
   const agent = p.agents.find((a) => a.id === p.agentId);
-  const envChip = (
-    <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
-      <Braces size={14} />
-      {envCount > 0 && <span className="count">{envCount}</span>}
-    </button>
-  );
-
   const empty = !text.trim() && !images.length;
   const mic = (
     <MicButton
@@ -561,7 +554,6 @@ export function Composer(p: Props) {
     </div>
       <div className="composer-bar" ref={barRef}>
         {p.leading}
-        {p.envWithLeading && envChip}
         <div className="grow" />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
@@ -598,7 +590,7 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.plus) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+      <Popover anchor={anchors.current.plus ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
         <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
       </Popover>
       <Popover anchor={anchors.current.plus ?? null} open={menu === "plus" || menu === "folder"} onClose={() => setMenu(null)} width={menu === "folder" ? 380 : 280}>
@@ -615,7 +607,7 @@ export function Composer(p: Props) {
         ) : (
           <PlusMenu
             commands={p.options.commands ?? []}
-            withFolder={!p.envWithLeading}
+            withFolder={!p.envElsewhere}
             envCount={envCount}
             onFiles={() => (setMenu(null), fileRef.current?.click())}
             onFolder={() => setMenu("folder")}

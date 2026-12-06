@@ -369,7 +369,10 @@ function containsSelected(n: Node, id: string | null): boolean {
   return !!id && n.children.some((c) => c.s.id === id || containsSelected(c, id));
 }
 
-function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
+/** Indent per nesting level; a child's rail runs under its parent's caret. */
+const INDENT = 20;
+
+function Row({ node, depth, selectedId, searching, last = false }: { node: Node; depth: number; selectedId: string | null; searching: boolean; last?: boolean }) {
   const agents = useStore((s) => s.agents);
   const home = useStore((s) => s.home);
   const { s, children } = node;
@@ -380,12 +383,13 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
   const unseen = useStore((st) => !!st.unseen[s.id]);
+  const pad = 8 + depth * INDENT;
 
   return (
     <>
       <div
-        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        className={`sb-row ${depth > 0 ? "child" : ""} ${last ? "last" : ""} ${children.length ? "" : "leaf"} ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
+        style={{ paddingLeft: pad, ["--rail" as string]: `${pad - INDENT + 7}px` }}
         data-session-row={s.id}
         onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
         onDoubleClick={() => setRenaming(true)}
@@ -442,7 +446,14 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)} />}
         </span>
       </div>
-      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />)}
+      {expanded && children.length > 0 && (
+        // Nested sessions hang off a rail under this row's caret; a child that isn't last carries the rail on past its own children.
+        <div className={`sb-sub ${depth > 0 && !last ? "cont" : ""}`} style={{ ["--rail" as string]: `${pad - INDENT + 7}px` }}>
+          {children.map((c, i) => (
+            <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} last={i === children.length - 1} />
+          ))}
+        </div>
+      )}
     </>
   );
 }

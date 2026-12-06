@@ -498,6 +498,52 @@ select {
 .sb-row:hover {
   background: var(--hover);
 }
+/* Nested sessions read as one tree: a rail from the parent's caret, an elbow into each child. */
+.sb-sub {
+  position: relative;
+}
+.sb-sub.cont::before,
+.sb-row.child::before,
+.sb-row.child::after {
+  content: "";
+  position: absolute;
+  left: var(--rail);
+  pointer-events: none;
+  border-color: var(--line-2);
+}
+/* A child that isn't last keeps its parent's rail going through its own nested rows. */
+.sb-sub.cont::before {
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--line-2);
+}
+.sb-row.child::before {
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid;
+}
+.sb-row.child::after {
+  top: 50%;
+  width: 12px;
+  border-top: 1px solid;
+}
+.sb-row.child.leaf::after {
+  width: 30px;
+}
+/* The last child ends the rail with a rounded elbow. */
+.sb-row.child.last::before {
+  bottom: 50%;
+  width: 8px;
+  border-bottom: 1px solid;
+  border-bottom-left-radius: 6px;
+}
+.sb-row.child.last::after {
+  left: calc(var(--rail) + 8px);
+  width: 4px;
+}
+.sb-row.child.last.leaf::after {
+  width: 22px;
+}
 .sb-row.selected {
   background: var(--active);
   color: var(--text);
@@ -2645,6 +2691,19 @@ select {
   background: var(--accent);
   box-shadow: none;
   color: #fff;
+}
+/* In the row below the prompt, between the permission chip and the context meter: icon, then count. */
+.composer-bar .subagents-btn {
+  width: auto;
+  height: 28px;
+  padding: 0 6px;
+  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.composer-bar .subagents-btn .badge {
+  position: static;
 }
 .subagents {
   display: flex;
@@ -4844,6 +4903,21 @@ kbd {
   border-bottom: 1px solid var(--line);
   -webkit-app-region: no-drag;
 }
+/* The artifact view runs to the window's top edge: its buttons sit below the native window
+   buttons, and the strip above them drags the window. */
+:root[data-platform="win32"] .artifacts-body,
+:root[data-platform="linux"] .artifacts-body {
+  padding-top: env(titlebar-area-height, 40px);
+  -webkit-app-region: drag;
+}
+:root[data-platform="win32"] .artifacts-body > *,
+:root[data-platform="linux"] .artifacts-body > * {
+  -webkit-app-region: no-drag;
+}
+:root[data-platform="win32"] .artifact-bar,
+:root[data-platform="linux"] .artifact-bar {
+  border-top: 1px solid var(--line);
+}
 .artifact-name {
   font-weight: 600;
   overflow: hidden;
@@ -5420,12 +5494,6 @@ kbd {
   flex: 1;
 }
 /* Council: a branch of the session button and its side pane */
-.subagents-btn .badge-icon {
-  position: absolute;
-  bottom: 3px;
-  right: 2px;
-  color: var(--muted);
-}
 .branch-tabs {
   display: flex;
   gap: 2px;
@@ -6083,4 +6151,8 @@ kbd {
 .cn-entry.dropped .cn-label {
   color: var(--text-3);
   text-decoration: line-through;
+}
+/* While a menu is open, a click anywhere closes it: drag regions would swallow the click. */
+html.pop-open * {
+  -webkit-app-region: no-drag !important;
 }
