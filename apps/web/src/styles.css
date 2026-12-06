@@ -2266,6 +2266,10 @@ select {
   min-height: 0;
 }
 .sp-editor {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
   flex: 1;
   min-height: 0;
   display: flex;

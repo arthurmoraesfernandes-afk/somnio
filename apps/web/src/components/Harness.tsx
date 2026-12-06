@@ -187,6 +187,13 @@ const ID_PREFIX: Record<PromptArea, string> = { base: "custom-", native: "tools.
 /** Unsaved edits and the agent conversation outlive the view. */
 let keptDraft: PromptSection[] | null = null;
 let keptTurns: Turn[] = [];
+/**
+ * The agent request in flight lives outside the page: leaving and coming back while it runs keeps
+ * it busy, and its answer lands in whichever page is open (or waits for the next one).
+ */
+let agentBusy = false;
+let agentResult: { turn: Turn; changes: PromptAgentChange[] } | null = null;
+let agentWake: (() => void) | null = null;
 
 interface Turn extends PromptAgentTurn {
   /** The draft before this answer's edits, while they can still be undone. */
@@ -215,7 +222,8 @@ export function Harness() {
   const [whenOpen, setWhenOpen] = useState(false);
   const whenRef = useRef<HTMLButtonElement>(null);
   const [ask, setAsk] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(agentBusy);
+  const [wake, setWake] = useState(0);
   const [turns, setTurnsState] = useState<Turn[]>(keptTurns);
   const setTurns = (fn: (t: Turn[]) => Turn[]) => setTurnsState((t) => (keptTurns = fn(t)));
   const turnsRef = useRef<HTMLDivElement>(null);
@@ -264,11 +272,14 @@ export function Harness() {
     setSel(items[0]?.id ?? null);
   }, [items, sel, cur, area]);
   useEffect(() => setWhenOpen(false), [sel]);
-  const mounted = useRef(true);
   useEffect(() => {
-    mounted.current = true;
+    if (busy) setWhenOpen(false);
+  }, [busy]);
+  useEffect(() => {
+    const fn = () => setWake((n) => n + 1);
+    agentWake = fn;
     return () => {
-      mounted.current = false;
+      if (agentWake === fn) agentWake = null;
     };
   }, []);
 
@@ -326,41 +337,45 @@ export function Harness() {
 
   const send = async (text = ask) => {
     const request = text.trim();
-    if (!request || busy) return;
+    if (!request || busy || agentBusy) return;
     setAsk("");
     const history = turns.filter((t) => !t.error).map(({ role, text: t }) => ({ role, text: t }));
     setTurns((t) => [...t.map(({ undo: _u, ...rest }) => rest), { role: "user", text: request }]);
     setBusy(true);
+    agentBusy = true;
+    const before = draft;
     try {
-      const before = draft;
       const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area, focus: cur?.id, history });
-      if (!mounted.current) {
-        // The page was left meanwhile: the edits and the answer wait for it in the kept state.
-        if (r.changes.length) keptDraft = apply(keptDraft ?? before, r.changes);
-        keptTurns = [...keptTurns, { role: "agent", text: r.reply }];
-        return;
-      }
-      if (r.changes.length) {
-        setDraft((d) => apply(d, r.changes));
-        // Show what changed: the first edited section opens in its own area.
-        const first = r.changes.find((c) => c.section) ?? r.changes[0]!;
-        const firstArea = promptArea(first.id);
-        if (first.section && (firstArea !== area || first.id !== sel)) {
-          setArea(firstArea);
-          if (!applies(first.section, scope, agents)) setScope({ kind: "all" });
-          setSel(first.id);
-        }
-      }
-      setTurns((t) => [...t, { role: "agent", text: r.reply, ...(r.changes.length ? { undo: before } : {}) }]);
+      agentResult = { changes: r.changes, turn: { role: "agent", text: r.reply, ...(r.changes.length ? { undo: before } : {}) } };
     } catch (e) {
-      const turn: Turn = { role: "agent", text: e instanceof Error ? e.message : String(e), error: true };
-      if (!mounted.current) keptTurns = [...keptTurns, turn];
-      else setTurns((t) => [...t, turn]);
+      agentResult = { changes: [], turn: { role: "agent", text: e instanceof Error ? e.message : String(e), error: true } };
     } finally {
-      setBusy(false);
-      askRef.current?.focus();
+      agentBusy = false;
+      agentWake?.();
     }
   };
+
+  // The agent's answer lands once the saved sections are loaded (the page may have been reopened).
+  useEffect(() => {
+    if (!views.length || !agentResult || agentBusy) return;
+    const { turn, changes } = agentResult;
+    agentResult = null;
+    setBusy(false);
+    if (changes.length) {
+      setDraft((d) => apply(d, changes));
+      // Show what changed: the first edited section opens in its own area.
+      const first = changes.find((c) => c.section) ?? changes[0]!;
+      const firstArea = promptArea(first.id);
+      if (first.section && (firstArea !== area || first.id !== sel)) {
+        setArea(firstArea);
+        if (!applies(first.section, scope, agents)) setScope({ kind: "all" });
+        setSel(first.id);
+      }
+    }
+    setTurns((t) => [...t, turn]);
+    askRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wake, views.length]);
 
   const pickScope = (k: Scope["kind"]) => {
     const first = agents.find((a) => a.id === defaultAgent) ?? agents[0];
@@ -422,7 +437,7 @@ export function Harness() {
                     </button>
                   </>
                 )}
-                <button className="sp-link sp-add" onClick={add}>
+                <button className="sp-link sp-add" disabled={busy} onClick={add}>
                   New section
                 </button>
               </div>
@@ -520,9 +535,9 @@ export function Harness() {
               <textarea className="harness-text" readOnly value={preview?.text ?? ""} aria-label="Preview" spellCheck={false} />
             </div>
           ) : cur ? (
-            <div className="sp-editor">
+            <fieldset className="sp-editor" disabled={busy}>
               <div className="sp-head">
-                <input className="sp-title" readOnly={busy} value={cur.title} aria-label="Title" title={cur.id} spellCheck={false} onChange={(e) => set(cur.id, { title: e.target.value })} />
+                <input className="sp-title" value={cur.title} aria-label="Title" title={cur.id} spellCheck={false} onChange={(e) => set(cur.id, { title: e.target.value })} />
                 <button ref={whenRef} type="button" className="sp-applies" title="Where this section loads" onClick={() => setWhenOpen(!whenOpen)}>
                   {whenText(cur.when, agents) || "Every session"}
                 </button>
@@ -544,7 +559,7 @@ export function Harness() {
                   </button>
                 )}
               </div>
-              <textarea className="harness-text sp-body" readOnly={busy} value={cur.body} aria-label="Text" spellCheck={false} onChange={(e) => set(cur.id, { body: e.target.value })} />
+              <textarea className="harness-text sp-body" value={cur.body} aria-label="Text" spellCheck={false} onChange={(e) => set(cur.id, { body: e.target.value })} />
               <Popover anchor={whenRef.current} open={whenOpen} onClose={() => setWhenOpen(false)} placement="bottom" width={420}>
                 <div className="sp-when">
                   <label className="sp-order">
@@ -554,7 +569,7 @@ export function Harness() {
                   <JsonForm value={(cur.when ?? {}) as Record<string, never>} shape={WHEN} onChange={(v) => set(cur.id, { when: Object.keys(v).length ? (v as PromptCondition) : undefined })} />
                 </div>
               </Popover>
-            </div>
+            </fieldset>
           ) : (
             <div className="empty" />
           )}
