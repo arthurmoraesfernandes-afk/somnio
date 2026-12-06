@@ -669,6 +669,11 @@ export function toggleSidebar(): void {
   set({ sidebarOpen: open });
 }
 
+/** On a window too narrow for both panes the sidebar covers the main view: picking something there hides it (the saved preference stays). */
+export function leaveNarrowSidebar(): void {
+  if (state.sidebarOpen && matchMedia("(max-width: 760px)").matches) set({ sidebarOpen: false });
+}
+
 /** Shows the sidebar if hidden and focuses its search. */
 export function openSearch(): void {
   localStorage.setItem("somnio-sidebar", "1");
