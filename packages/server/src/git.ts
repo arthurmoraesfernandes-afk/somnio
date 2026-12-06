@@ -149,30 +149,33 @@ export async function diff(cwd: string, file: string, staged: boolean): Promise<
   const root = await rootOf(cwd);
   const [p] = clean([file]);
   let patch: string;
-  const untracked = !staged && (await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", p!])).length > 0;
-  if (untracked) patch = await git(root, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", p!], { okCodes: [1] });
-  else patch = await git(root, ["diff", "--no-color", "--no-ext-diff", ...(staged ? ["--cached"] : []), "--", p!]);
+  const untracked = !staged && (await git(root, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", p!])).length > 0;
+  if (untracked) patch = await git(root, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", p!], { okCodes: [1] });
+  else patch = await git(root, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", ...(staged ? ["--cached"] : []), "--", p!]);
   return patch.length > MAX_PATCH ? { patch: patch.slice(0, MAX_PATCH), truncated: true } : { patch };
 }
 
 export async function stage(cwd: string, paths: string[], on: boolean): Promise<void> {
   const root = await rootOf(cwd);
   const files = clean(paths);
-  if (on) await git(root, ["add", "-A", "--", ...files]);
+  if (on) await git(root, ["--literal-pathspecs", "add", "-A", "--", ...files]);
   else {
     const hasHead = await git(root, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
-    await git(root, hasHead ? ["reset", "-q", "HEAD", "--", ...files] : ["rm", "-q", "--cached", "-r", "--", ...files]);
+    await git(root, hasHead ? ["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...files] : ["--literal-pathspecs", "rm", "-q", "--cached", "-r", "--", ...files]);
   }
 }
 
-/** Throw away worktree changes: tracked files go back to the index, untracked ones are deleted. */
+/**
+ * Throw away worktree changes: tracked files go back to the index, untracked ones are deleted.
+ * Paths are literal everywhere here, so `a[1].txt` never matches `a1.txt` as a glob.
+ */
 export async function discard(cwd: string, paths: string[]): Promise<void> {
   const root = await rootOf(cwd);
   const files = clean(paths);
-  const untracked = new Set((await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...files])).split("\0").filter(Boolean));
+  const untracked = new Set((await git(root, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", ...files])).split("\0").filter(Boolean));
   const tracked = files.filter((f) => !untracked.has(f));
-  if (tracked.length) await git(root, ["checkout", "--", ...tracked]);
-  if (untracked.size) await git(root, ["clean", "-f", "-q", "--", ...untracked]);
+  if (tracked.length) await git(root, ["--literal-pathspecs", "checkout", "--", ...tracked]);
+  if (untracked.size) await git(root, ["--literal-pathspecs", "clean", "-f", "-q", "--", ...untracked]);
 }
 
 export async function commit(cwd: string, message: string, opts: { all?: boolean; amend?: boolean } = {}): Promise<{ head: string }> {
@@ -252,9 +255,17 @@ async function copyIncluded(repo: string, root: string): Promise<void> {
     const from = path.join(repo, rel);
     const to = path.join(root, rel);
     if (!fs.existsSync(from) || fs.existsSync(to)) continue;
+    // A tracked symlinked folder on the way could point either side outside its checkout.
+    if (!inside(fs.realpathSync(repo), fs.realpathSync(from))) continue;
     fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (!inside(fs.realpathSync(root), fs.realpathSync(path.dirname(to)))) continue;
     fs.cpSync(from, to, { recursive: true });
   }
+}
+
+function inside(base: string, p: string): boolean {
+  const rel = path.relative(base, p);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 /** Remove a session's worktree when it holds no uncommitted work; its branch (and commits) stay. */

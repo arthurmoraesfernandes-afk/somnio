@@ -146,6 +146,12 @@ function socketUrl(): string {
   const params = new URLSearchParams(location.search);
   const token = params.get("token") ?? sessionStorage.getItem("somnio-token");
   if (token) sessionStorage.setItem("somnio-token", token);
+  // Drop the token from the address so no frame or page can read it from the URL (srcdoc base URL, referrer).
+  if (params.has("token")) {
+    params.delete("token");
+    const q = params.toString();
+    history.replaceState(history.state, "", `${location.pathname}${q ? `?${q}` : ""}${location.hash}`);
+  }
   return `${backendId}/ws${token ? `?token=${encodeURIComponent(token)}` : ""}`;
 }
 

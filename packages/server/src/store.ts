@@ -46,6 +46,15 @@ export class Store {
   readonly profile: SomnioProfile;
 
   constructor(readonly dataDir: string) {
+    // Settings hold API keys and env overrides, sessions hold transcripts: owner-only on shared machines.
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      try {
+        fs.chmodSync(dataDir, 0o700);
+      } catch {
+        // A folder we can't chmod (not ours) keeps its permissions.
+      }
+    }
     fs.mkdirSync(path.join(dataDir, "sessions"), { recursive: true });
     this.instanceId = loadInstanceId(path.join(dataDir, "instance-id"));
     this.config = this.readConfig();
@@ -231,7 +240,7 @@ export class Store {
 
 export function writeAtomic(file: string, data: string): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data);
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 

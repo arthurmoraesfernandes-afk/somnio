@@ -285,7 +285,7 @@ export function locate(arg: { ref?: string; selector?: string }): { x: number; y
   const y = Math.round(r.top + Math.min(r.height / 2, Math.max(1, r.height - 1)));
   const top = document.elementFromPoint(x, y);
   const hit = !!top && (top === el || el.contains(top) || top.contains(el) && top.tagName === "LABEL");
-  const label = (el.getAttribute("aria-label") || (el as HTMLElement).innerText || (el as HTMLInputElement).value || el.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60);
+  const label = (el.getAttribute("aria-label") || (el as HTMLElement).innerText || ((el as HTMLInputElement).type === "password" ? "" : (el as HTMLInputElement).value) || el.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60);
   return { x, y, hit, label, covered: hit || !top ? undefined : top.tagName.toLowerCase() + (top.id ? "#" + top.id : "") };
 }
 
@@ -376,7 +376,7 @@ export function findText(arg: { text: string; limit: number }): string {
     if (out.length >= arg.limit) break;
     if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName)) continue;
     const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? "").join(" ");
-    const attrs = [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("title"), el.getAttribute("alt"), (el as HTMLInputElement).value].filter(Boolean).join(" ");
+    const attrs = [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("title"), el.getAttribute("alt"), (el as HTMLInputElement).type === "password" ? "" : (el as HTMLInputElement).value].filter(Boolean).join(" ");
     if (!(own + " " + attrs).toLowerCase().includes(needle)) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;

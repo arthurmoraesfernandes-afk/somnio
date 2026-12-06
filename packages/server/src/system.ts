@@ -56,7 +56,8 @@ export function openCommand(target: string, opener: string, platform = process.p
     return { command: "xdg-open", args: [dir] };
   }
   if (opener === "terminal") {
-    if (platform === "win32") return resolveCommand("wt") ? { command: "wt", args: ["-d", dir] } : { command: "cmd.exe", args: ["/c", "start", "cmd.exe", "/K", "cd", "/d", dir] };
+    // The folder goes in as the working directory, never through cmd's parser, where & or ^ in a name would run.
+    if (platform === "win32") return resolveCommand("wt") ? { command: "wt", args: ["-d", dir] } : { command: "cmd.exe", args: ["/c", "start", "cmd.exe"], cwd: dir };
     if (platform === "darwin") return { command: "open", args: ["-a", "Terminal", dir] };
     return { command: linuxTerminal() ?? "x-terminal-emulator", args: [], cwd: dir };
   }

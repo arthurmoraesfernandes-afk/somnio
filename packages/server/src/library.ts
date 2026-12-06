@@ -395,8 +395,18 @@ async function cloneInto(parent: string, url: string, opts: { ref?: string; sha?
   if (sub) await gitRun(root, ["sparse-checkout", "set", "--", sub]);
   const sha = opts.sha ?? (opts.ref && !ref ? opts.ref : undefined);
   if (sha && /^[0-9a-f]{7,40}$/i.test(sha)) {
-    await gitRun(root, ["fetch", "--depth", "1", "origin", sha]).catch(() => undefined);
-    await gitRun(root, ["checkout", "--quiet", sha]).catch(() => undefined);
+    // A pin the remote no longer serves fails the install rather than quietly installing the branch tip.
+    try {
+      const head = (await gitRun(root, ["rev-parse", "HEAD"])).trim();
+      if (!head.toLowerCase().startsWith(sha.toLowerCase())) {
+        await gitRun(root, ["fetch", "--depth", "1", "origin", sha]).catch(() => undefined);
+        await gitRun(root, ["checkout", "--quiet", sha]);
+        if (!(await gitRun(root, ["rev-parse", "HEAD"])).trim().toLowerCase().startsWith(sha.toLowerCase())) throw new Error("pin");
+      }
+    } catch {
+      await fsp.rm(root, { recursive: true, force: true });
+      throw new Error(`Commit ${sha} not found in ${url}`);
+    }
   }
   const dir = sub ? inside(root, sub) : root;
   if (!dir || !isDir(dir)) {
@@ -406,10 +416,22 @@ async function cloneInto(parent: string, url: string, opts: { ref?: string; sha?
   return { root, dir };
 }
 
-async function copyDir(from: string, to: string): Promise<void> {
+/** Copies `from` (which must sit inside `within`, its checkout) without following links out of `within`. */
+async function copyDir(from: string, to: string, within = from): Promise<void> {
   const tmp = `${to}.tmp-${randomUUID().slice(0, 6)}`;
   await fsp.rm(tmp, { recursive: true, force: true });
-  await fsp.cp(from, tmp, { recursive: true, filter: (src) => path.basename(src) !== ".git", dereference: true });
+  // A symlink that leads outside the imported folder would pull an unrelated local file into an agent's context.
+  const base = await fsp.realpath(within);
+  const top = path.relative(base, await fsp.realpath(from));
+  if (top.startsWith("..") || path.isAbsolute(top)) throw new Error(`${from} leads outside its source`);
+  const filter = async (src: string): Promise<boolean> => {
+    if (path.basename(src) === ".git") return false;
+    if (!(await fsp.lstat(src)).isSymbolicLink()) return true;
+    const real = await fsp.realpath(src).catch(() => undefined);
+    const rel = real === undefined ? ".." : path.relative(base, real);
+    return !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+  await fsp.cp(from, tmp, { recursive: true, filter, dereference: true });
   await fsp.rm(to, { recursive: true, force: true });
   await fsp.mkdir(path.dirname(to), { recursive: true });
   await fsp.rename(tmp, to);
@@ -553,7 +575,7 @@ export class LibraryStore {
       }
       const sc = this.scan(p);
       const vars = { ...env, CLAUDE_PLUGIN_ROOT: root };
-      for (const m of Object.values(sc.mcps)) add(m, vars, cleanName(`${sc.name}_${m.name}`));
+      for (const m of Object.values(sc.mcps)) if (m.enabled) add(m, vars, cleanName(`${sc.name}_${m.name}`));
       for (const s of sc.skills) if (!skills.some((x) => x.name === s.name)) skills.push(s);
       for (const c of sc.commands) if (!commands.some((x) => x.name === c.name)) commands.push(c);
     }
@@ -631,7 +653,7 @@ export class LibraryStore {
           const info = readSkill(dir)!;
           const name = cleanName(info.name) || cleanName(path.basename(dir));
           if (!NAME.test(name)) continue;
-          await copyDir(dir, this.skillDir(name));
+          await copyDir(dir, this.skillDir(name), clone?.root);
           const have = this.data.skills.find((s) => s.name === name);
           if (have) have.source = origin ?? src;
           else this.data.skills.push({ name, enabled: true, source: origin ?? src });
@@ -781,7 +803,7 @@ export class LibraryStore {
           clone = await cloneInto(tmpParent, url, { ref: src.ref, sha: src.sha, subdir: src.path });
           from = clone.dir;
         } else throw new Error("Plugin has no source");
-        await copyDir(from, dest);
+        await copyDir(from, dest, clone?.root ?? root);
         // A marketplace entry can describe the plugin itself (strict: false); write it down for Claude.
         const manifest = path.join(dest, ".claude-plugin", "plugin.json");
         if (!fs.existsSync(manifest)) {

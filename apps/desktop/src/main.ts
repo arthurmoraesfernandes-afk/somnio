@@ -68,19 +68,30 @@ async function createWindow(): Promise<void> {
   });
   win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openOutside(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith(server!.url)) {
       e.preventDefault();
-      void shell.openExternal(url);
+      openOutside(url);
     }
   });
   nativeTheme.on("updated", () => {
     if (process.platform !== "darwin") win?.setTitleBarOverlay({ color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#ecebe7" : "#1f1d1a", height: 40 });
   });
   await win.loadURL(`${server.url}/?token=${token}`);
+}
+
+/** Pages, artifacts and transcripts are agent-written: only web and mail links leave the app, never other protocol handlers. */
+function openOutside(url: string): void {
+  let scheme: string;
+  try {
+    scheme = new URL(url).protocol;
+  } catch {
+    return;
+  }
+  if (scheme === "http:" || scheme === "https:" || scheme === "mailto:") void shell.openExternal(url);
 }
 
 if (!app.requestSingleInstanceLock()) {

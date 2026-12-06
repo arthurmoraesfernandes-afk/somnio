@@ -504,7 +504,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       res.end("Somnio server is running. Build the web UI (npm run build) to serve it here.");
       return;
     }
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    let rel: string;
+    try {
+      rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
+      return;
+    }
     let file = path.join(webDir, rel);
     if (!file.startsWith(webDir) || !rel || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(webDir, "index.html");
     res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": file.endsWith("index.html") ? "no-cache" : "max-age=31536000" });
