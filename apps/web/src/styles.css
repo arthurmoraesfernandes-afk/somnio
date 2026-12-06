@@ -1181,6 +1181,7 @@ select {
   gap: 6px;
 }
 .tool-body pre,
+.perm-diffs pre,
 .perm-detail {
   margin: 0;
   background: var(--code-bg);
@@ -5058,4 +5059,7 @@ kbd {
     opacity: 0;
     transform: translateX(6px);
   }
+}
+.tool-stopped {
+  color: var(--text-3);
 }
