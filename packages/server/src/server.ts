@@ -16,6 +16,8 @@ import * as gitOps from "./git.js";
 import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
+import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
+import { readImage } from "./files.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -100,12 +102,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
   if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
+  const artifacts = new ArtifactStore(path.join(dataDir, "artifacts"));
+  mcp.addHost(new ArtifactTools(artifacts, () => mcp.url.replace(/\/mcp$/, ""), (id) => manager.summaryOf(id)?.agentId));
   const clients = new Set<WebSocket>();
 
   const broadcast = <E extends ServerEvent>(event: E, data: ServerEvents[E]) => {
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
+  artifacts.onChange((list) => broadcast("artifacts.changed", list));
   const terminals = new TerminalManager((event, data) => broadcast(event, data));
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
   scheduler.begin();
@@ -287,6 +292,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
     "files.read": ({ path: p, cwd }) => readFile(String(p ?? ""), cwd || undefined),
     "files.open": ({ path: p, cwd, reveal }) => openFile(String(p ?? ""), cwd || undefined, !!reveal),
+    "files.image": ({ path: p, cwd }) => readImage(String(p ?? ""), cwd || undefined),
+    "artifacts.list": (p) => artifacts.list(p?.sessionId),
+    "artifacts.get": ({ id, version }) => artifacts.get(id, version),
+    "artifacts.delete": ({ id }) => artifacts.delete(id),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());
       const entries = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);
@@ -320,6 +329,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       });
       return;
     }
+    if (url.pathname.startsWith("/a/")) {
+      await serveArtifact(url.pathname, res);
+      return;
+    }
     if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, version: VERSION }));
@@ -337,10 +350,39 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     fs.createReadStream(file).pipe(res);
   });
 
+  /**
+   * /a/<id>/ (latest) or /a/<id>/<version>/. Agent-written pages run in a sandbox (an opaque
+   * origin, also when opened in a browser tab), so they can reach neither the app nor the RPC socket.
+   */
+  const serveArtifact = async (pathname: string, res: http.ServerResponse) => {
+    const m = /^\/a\/(art_[a-z0-9]{16})\/(?:(\d+)\/)?$/.exec(pathname);
+    const meta = m ? artifacts.meta(m[1]!) : undefined;
+    if (!m || !meta) {
+      // /a/<id> without the slash still opens it.
+      if (/^\/a\/art_[a-z0-9]{16}$/.test(pathname)) res.writeHead(308, { location: `${pathname}/` }).end();
+      else res.writeHead(404, { "content-type": "text/plain" }).end("Not found");
+      return;
+    }
+    try {
+      const a = await artifacts.get(meta.id, m[2] ? Number(m[2]) : undefined);
+      const page = artifactPage(a.meta, a.content);
+      res.writeHead(200, {
+        "content-type": page.type,
+        "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
+        "x-content-type-options": "nosniff",
+        "cache-control": "no-store",
+      });
+      res.end(page.body);
+    } catch {
+      res.writeHead(404, { "content-type": "text/plain" }).end("Not found");
+    }
+  };
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname !== "/ws" || (opts.token && url.searchParams.get("token") !== opts.token)) {
+    // A sandboxed page (an artifact, an HTML block in a chat) has the opaque origin "null": it never drives the app.
+    if (url.pathname !== "/ws" || req.headers.origin === "null" || (opts.token && url.searchParams.get("token") !== opts.token)) {
       socket.destroy();
       return;
     }

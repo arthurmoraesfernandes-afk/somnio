@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { FileContent } from "@somnio/protocol";
 
@@ -159,6 +160,33 @@ export async function readFile(p: string, cwd?: string): Promise<FileContent> {
   } finally {
     await fh.close();
   }
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+};
+/** Bytes of one image shown in a transcript at most. */
+export const IMAGE_LIMIT = 20 * 1024 * 1024;
+
+/** A local image file (by extension) as base64, for a transcript that shows it by path. */
+export async function readImage(p: string, cwd?: string): Promise<{ mimeType: string; data: string }> {
+  let file = p.trim();
+  if (/^file:\/\//i.test(file)) file = fileURLToPath(file);
+  const abs = resolveFile(file, cwd);
+  const mimeType = IMAGE_TYPES[path.extname(abs).toLowerCase()];
+  if (!mimeType) throw new Error(`Not an image: ${abs}`);
+  const st = await fsp.stat(abs).catch(() => null);
+  if (!st?.isFile()) throw new Error(`No such file: ${abs}`);
+  if (st.size > IMAGE_LIMIT) throw new Error(`Image is over ${IMAGE_LIMIT / 1024 / 1024} MB: ${abs}`);
+  return { mimeType, data: (await fsp.readFile(abs)).toString("base64") };
 }
 
 /** Opens a file with the system's default app, or shows it in the file manager. */

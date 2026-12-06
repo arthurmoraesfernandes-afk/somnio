@@ -580,6 +580,39 @@ export interface RpcMethods {
   "files.read": { params: { path: string; cwd?: string }; result: FileContent };
   /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
   "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+  /** A local image file as base64, for images a transcript shows by path. */
+  "files.image": { params: { path: string; cwd?: string }; result: { mimeType: string; data: string } };
+  /** Artifacts every session can publish, newest first; `sessionId` narrows to one session's. */
+  "artifacts.list": { params: { sessionId?: string } | undefined; result: ArtifactMeta[] };
+  "artifacts.get": { params: { id: string; version?: number }; result: ArtifactContent };
+  "artifacts.delete": { params: { id: string }; result: void };
+}
+
+/** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
+export const ARTIFACT_KINDS = ["html", "react", "svg", "markdown", "mermaid", "vega-lite", "vega"] as const;
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+/** A page or visual an agent published through Somnio's MCP server, served at /a/<id>/ by the local server. */
+export interface ArtifactMeta {
+  id: string;
+  title: string;
+  kind: ArtifactKind;
+  description?: string;
+  /** Latest version, from 1. */
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  /** The session that published it last, and its agent. */
+  sessionId?: string;
+  agentId?: string;
+  size: number;
+}
+
+export interface ArtifactContent {
+  meta: ArtifactMeta;
+  version: number;
+  content: string;
+  versions: { version: number; at: number; size: number; sessionId?: string }[];
 }
 
 export interface FileContent {
@@ -608,6 +641,7 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "artifacts.changed": ArtifactMeta[];
   "tasks.changed": ScheduledTask[];
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
