@@ -95,7 +95,6 @@ async function fetchRefs(files: string[]): Promise<{ blob: Blob; name: string }[
   );
 }
 
-const loadRefs = async (files: string[]) => Promise.all((await fetchRefs(files)).map((b) => toAttachment(b.blob, b.name)));
 const refBytes = (r: ImageAttachment) => (r.data.length * 3) / 4;
 
 async function toAttachment(blob: Blob, name?: string): Promise<ImageAttachment> {
@@ -115,7 +114,6 @@ export function Art() {
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
-  const [restoring, setRestoring] = useState(false);
   /** References that couldn't be read back: Generate waits until they're dismissed. */
   const [lost, setLost] = useState(false);
   const restoreSeq = useRef(0);
@@ -126,7 +124,7 @@ export function Art() {
   const reserved = useRef({ count: 0, bytes: 0 });
   const refsRef = useRef(refs);
   refsRef.current = refs;
-  const ingest = async (count: number, load: () => Promise<{ blob: Blob; name: string }[]>) => {
+  const ingest = async (count: number, load: () => Promise<{ blob: Blob; name: string }[]>, opts: { live?: () => boolean; failed?: () => void } = {}) => {
     const fits = (n: number, b: number) => {
       const cur = refsRef.current;
       if (cur.length + reserved.current.count + n > MAX_REFS) return `≤ ${MAX_REFS}`;
@@ -151,11 +149,14 @@ export function Art() {
       count = blobs.length;
       held = size;
       const added = await Promise.all(blobs.map((b) => toAttachment(b.blob, b.name)));
+      if (opts.live && !opts.live()) return;
       // Committed before the reservation is released, so the next check sees these refs.
       refsRef.current = [...refsRef.current, ...added];
       setRefs(refsRef.current);
       return true;
     } catch (e) {
+      if (opts.live && !opts.live()) return;
+      opts.failed?.();
       toast(String((e as Error)?.message ?? e));
     } finally {
       reserved.current.count -= count;
@@ -214,7 +215,7 @@ export function Art() {
 
   const send = () => {
     const text = prompt.trim();
-    if (!text || !choice || restoring || pending > 0 || lost || !refsFit) return;
+    if (!text || !choice || pending > 0 || lost || !refsFit) return;
     void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(refs.length ? { images: refs } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
   };
 
@@ -226,19 +227,9 @@ export function Art() {
     const seq = ++restoreSeq.current;
     setRefs([]);
     setLost(false);
-    if (item.inputs?.length) {
-      setRestoring(true);
-      void loadRefs(item.inputs)
-        .then(
-          (a) => seq === restoreSeq.current && setRefs(a),
-          (e) => {
-            if (seq !== restoreSeq.current) return;
-            setLost(true);
-            toast(String(e?.message ?? e));
-          },
-        )
-        .finally(() => seq === restoreSeq.current && setRestoring(false));
-    } else setRestoring(false);
+    // Restored through the same reserve-and-commit step as any other add.
+    refsRef.current = [];
+    if (item.inputs?.length) void ingest(item.inputs.length, () => fetchRefs(item.inputs!), { live: () => seq === restoreSeq.current, failed: () => setLost(true) });
     taRef.current?.focus();
   };
 
@@ -353,7 +344,7 @@ export function Art() {
               );
             })}
             <div className="grow" />
-            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring || pending > 0 || lost || !refsFit} onClick={send}>
+            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || pending > 0 || lost || !refsFit} onClick={send}>
               <ArrowUp size={17} />
             </button>
           </div>
