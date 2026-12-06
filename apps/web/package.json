@@ -1,6 +1,6 @@
 {
   "name": "@somnio/web",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -24,7 +24,7 @@
     "vega-lite": "^6.5.0"
   },
   "devDependencies": {
-    "@somnio/protocol": "0.1.4",
+    "@somnio/protocol": "0.1.5",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
     "@vitejs/plugin-react": "^5.0.2",
