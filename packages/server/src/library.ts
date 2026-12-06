@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -44,6 +44,8 @@ interface LibraryFile {
   skills: StoredSkill[];
   plugins: StoredPlugin[];
   marketplaces: LibraryMarketplace[];
+  /** Per project folder: items turned on or off there, by "<kind>:<name>" (plugins by id). */
+  projects: Record<string, Record<string, boolean>>;
 }
 
 /** What a plugin folder holds, read from its files. */
@@ -454,7 +456,7 @@ async function copyDir(from: string, to: string, within = from): Promise<void> {
 // The library
 // ---------------------------------------------------------------------------
 
-type FetchLike = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
+type FetchLike = (url: string, init?: { headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<any>; text?: () => Promise<string> }>;
 
 export class LibraryStore {
   private data: LibraryFile;
@@ -484,6 +486,7 @@ export class LibraryStore {
       skills: Array.isArray(raw.skills) ? raw.skills : [],
       plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
       marketplaces: Array.isArray(raw.marketplaces) ? raw.marketplaces : [{ name: "claude-plugins-official", source: OFFICIAL_MARKETPLACE, plugins: [] }],
+      projects: raw.projects && typeof raw.projects === "object" && !Array.isArray(raw.projects) ? raw.projects : {},
     };
   }
 
@@ -504,6 +507,11 @@ export class LibraryStore {
     const run = this.queue.then(fn);
     this.queue = run.catch(() => undefined);
     return run;
+  }
+
+  /** Drops a removed item's project overrides. */
+  private forget(key: string): void {
+    for (const o of Object.values(this.data.projects)) delete o[key];
   }
 
   skillDir(name: string): string {
@@ -555,12 +563,63 @@ export class LibraryStore {
     }
     const installed = new Map(this.data.plugins.map((p) => [p.id, p.id]));
     const marketplaces = this.data.marketplaces.map((m) => ({ ...m, plugins: m.plugins.map((pl) => ({ ...pl, installed: installed.get(`${pl.name}@${m.name}`) })) }));
-    return { mcps: this.data.mcps, skills, commands, plugins, marketplaces, dir: this.dir };
+    const projects = Object.entries(this.data.projects).map(([p, overrides]) => ({ path: p, overrides }));
+    return { mcps: this.data.mcps, skills, commands, plugins, marketplaces, projects, dir: this.dir };
+  }
+
+  /** The project folder whose overrides apply to `cwd`: the deepest one containing it. */
+  projectFor(cwd?: string): string | undefined {
+    if (!cwd) return undefined;
+    const norm = (p: string) => {
+      const r = path.resolve(p);
+      return process.platform === "win32" ? r.toLowerCase() : r;
+    };
+    const c = norm(cwd);
+    let best: string | undefined;
+    for (const p of Object.keys(this.data.projects)) {
+      const n = norm(p);
+      const rel = path.relative(n, c);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      if (!best || n.length > norm(best).length) best = p;
+    }
+    return best;
+  }
+
+  /** Whether an item is on for sessions in `cwd`: the project's override, else its own switch. */
+  private on(kind: "mcp" | "skill" | "plugin", name: string, enabled: boolean, project?: string): boolean {
+    const o = project ? this.data.projects[project]?.[`${kind}:${name}`] : undefined;
+    return o ?? enabled;
+  }
+
+  /** Turn an item on or off in one project folder; null follows the item's own switch again. */
+  setProjectOverride(project: string, kind: "mcp" | "skill" | "plugin", name: string, enabled: boolean | null): Promise<Library> {
+    return this.op(() => {
+      const folder = String(project ?? "").trim();
+      if (!folder || !path.isAbsolute(folder)) throw new Error("Pick a project folder");
+      const known = kind === "mcp" ? this.data.mcps.some((m) => m.name === name) : kind === "skill" ? this.data.skills.some((x) => x.name === name) : this.data.plugins.some((x) => x.id === name);
+      if (!known) throw new Error(`Unknown ${kind}`);
+      const o = (this.data.projects[folder] ??= {});
+      if (enabled === null) delete o[`${kind}:${name}`];
+      else o[`${kind}:${name}`] = !!enabled;
+      return this.save();
+    });
+  }
+
+  /** Add a project folder (with no overrides yet) or forget one. */
+  setProject(project: string, keep: boolean): Promise<Library> {
+    return this.op(() => {
+      const folder = String(project ?? "").trim();
+      if (!folder || !path.isAbsolute(folder)) throw new Error("Pick a project folder");
+      if (keep) this.data.projects[folder] ??= {};
+      else delete this.data.projects[folder];
+      return this.save();
+    });
   }
 
   /** What one launch of `profile` gets, with `${VAR}` filled from the session's env. */
-  forLaunch(profile: AgentProfile, env: Record<string, string | undefined>): LaunchLibrary {
+  forLaunch(profile: AgentProfile, env: Record<string, string | undefined>, cwd?: string): LaunchLibrary {
     const native = nativePlugins(profile);
+    const project = this.projectFor(cwd);
     const servers: ResolvedMcp[] = [];
     const taken = new Set<string>(["somnio"]);
     const add = (m: LibraryMcp, vars: Record<string, string | undefined>, name = m.name) => {
@@ -570,20 +629,22 @@ export class LibraryStore {
       const fm = (o?: Record<string, string>) => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, f(v)]));
       servers.push({ name, transport: m.transport, command: f(m.command ?? ""), args: (m.args ?? []).map(f), env: fm(m.env), url: f(m.url ?? ""), headers: fm(m.headers) });
     };
-    for (const m of this.data.mcps) if (m.enabled && NAME.test(m.name)) add(m, env);
+    for (const m of this.data.mcps) if (this.on("mcp", m.name, m.enabled, project) && NAME.test(m.name)) add(m, env);
     const plugins: string[] = [];
     const skills: LaunchLibrary["skills"] = [];
     const commands: LibraryCommand[] = [];
     if (native) {
-      if (this.data.skills.some((s) => s.enabled)) plugins.push(this.claudePluginDir);
+      const on = this.data.skills.filter((s) => this.on("skill", s.name, s.enabled, project));
+      const same = on.length === this.data.skills.filter((s) => s.enabled).length && on.every((s) => s.enabled);
+      if (on.length) plugins.push(same ? this.claudePluginDir : this.projectPlugin(project!, on));
     } else {
       for (const s of this.data.skills) {
-        const info = s.enabled ? readSkill(this.skillDir(s.name)) : undefined;
+        const info = this.on("skill", s.name, s.enabled, project) ? readSkill(this.skillDir(s.name)) : undefined;
         if (info) skills.push({ name: s.name, description: info.description, path: this.skillDir(s.name) });
       }
     }
     for (const p of this.data.plugins) {
-      if (!p.enabled) continue;
+      if (!this.on("plugin", p.id, p.enabled, project)) continue;
       const root = this.pluginPath(p);
       if (native) {
         plugins.push(root);
@@ -634,6 +695,7 @@ export class LibraryStore {
   deleteMcp(name: string): Promise<Library> {
     return this.op(() => {
       this.data.mcps = this.data.mcps.filter((m) => m.name !== name);
+      this.forget(`mcp:${name}`);
       return this.save();
     });
   }
@@ -685,6 +747,7 @@ export class LibraryStore {
     return this.op(async () => {
       if (!this.data.skills.some((s) => s.name === name)) throw new Error("Not a library skill");
       this.data.skills = this.data.skills.filter((s) => s.name !== name);
+      this.forget(`skill:${name}`);
       await fsp.rm(this.skillDir(name), { recursive: true, force: true });
       return this.save();
     });
@@ -704,11 +767,17 @@ export class LibraryStore {
     return path.join(this.dir, "claude-plugin");
   }
 
-  private writeClaudePlugin(): void {
-    const root = this.claudePluginDir;
+  /** The standalone skills a project turns on, as their own generated plugin (rebuilt at each launch). */
+  private projectPlugin(project: string, skills: StoredSkill[]): string {
+    const root = path.join(this.dir, "claude-plugin-projects", createHash("sha256").update(project).digest("hex").slice(0, 16));
+    this.writeClaudePlugin(root, skills);
+    return root;
+  }
+
+  private writeClaudePlugin(root = this.claudePluginDir, skills = this.data.skills.filter((s) => s.enabled)): void {
     try {
       fs.rmSync(root, { recursive: true, force: true });
-      const on = this.data.skills.filter((s) => s.enabled && fs.existsSync(path.join(this.skillDir(s.name), "SKILL.md")));
+      const on = skills.filter((s) => fs.existsSync(path.join(this.skillDir(s.name), "SKILL.md")));
       if (!on.length) return;
       fs.mkdirSync(path.join(root, ".claude-plugin"), { recursive: true });
       fs.writeFileSync(path.join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "somnio", description: "Skills from Somnio's library", version: "1.0.0" }, null, 2));
@@ -844,6 +913,29 @@ export class LibraryStore {
     });
   }
 
+  /** A README for a detail page: a GitHub repository's, or the README.md / SKILL.md in a folder of the library. */
+  async readme(p: { repo?: string; path?: string }): Promise<{ text: string; from: string } | null> {
+    const cap = (t: string) => (t.length > 200_000 ? `${t.slice(0, 200_000)}\n\n…` : t);
+    if (p.path) {
+      const dir = path.resolve(p.path);
+      const rel = path.relative(path.resolve(this.dir), dir);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("Not in the library");
+      for (const f of ["README.md", "readme.md", "SKILL.md"]) {
+        const t = readText(path.join(dir, f));
+        if (t != null) return { text: cap(f === "SKILL.md" ? frontMatter(t).body : t), from: path.join(dir, f) };
+      }
+      return null;
+    }
+    const repo = String(p.repo ?? "");
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return null;
+    for (const f of ["README.md", "readme.md", "Readme.md", "README"]) {
+      const url = `https://raw.githubusercontent.com/${repo}/HEAD/${f}`;
+      const res = await this.fetch(url).catch(() => undefined);
+      if (res?.ok && res.text) return { text: cap(await res.text()), from: `https://github.com/${repo}` };
+    }
+    return null;
+  }
+
   /** Install a plugin, marketplace or skills entry of the catalog. */
   async installCatalog(item: CatalogItem): Promise<Library> {
     const i = item.install;
@@ -923,6 +1015,7 @@ export class LibraryStore {
       if (!p) throw new Error("Unknown plugin");
       const dir = this.pluginPath(p);
       this.data.plugins = this.data.plugins.filter((x) => x.id !== id);
+      this.forget(`plugin:${id}`);
       this.scans.delete(dir);
       await fsp.rm(dir, { recursive: true, force: true });
       return this.save();

@@ -332,3 +332,62 @@ describe("library hardening", () => {
     expect((libraryMcp(servers, { mcpCapabilities: { sse: true, http: true } }) as any[]).map((s) => s.type)).toEqual(["sse", "http"]);
   });
 });
+
+describe("library per project", () => {
+  it("turns items on or off for sessions in a project folder", async () => {
+    const lib = new LibraryStore(tmp("proj"));
+    const skills = tmp("projskills");
+    skill(skills, "alpha", "Alpha skill");
+    skill(skills, "beta", "Beta skill");
+    await lib.addSkills(skills);
+    await lib.saveMcp({ name: "web", enabled: true, transport: "http", url: "https://example.com/mcp" });
+    await lib.saveMcp({ name: "db", enabled: false, transport: "stdio", command: "db-mcp" });
+    const proj = tmp("project");
+    const deep = path.join(proj, "packages", "app");
+    fs.mkdirSync(deep, { recursive: true });
+
+    await lib.setProjectOverride(proj, "mcp", "web", false);
+    await lib.setProjectOverride(proj, "mcp", "db", true);
+    await lib.setProjectOverride(proj, "skill", "beta", false);
+    await lib.setProjectOverride(deep, "mcp", "web", true);
+    await expect(lib.setProjectOverride(proj, "mcp", "nope", true)).rejects.toThrow(/Unknown/);
+    await expect(lib.setProjectOverride("relative/dir", "mcp", "web", true)).rejects.toThrow(/folder/);
+
+    const names = (cwd?: string) => lib.forLaunch(acp, {}, cwd).servers.map((s) => s.name).sort();
+    expect(names()).toEqual(["web"]);
+    expect(names(path.join(proj, "src"))).toEqual(["db"]);
+    // The deepest project folder decides, and it only turns web on.
+    expect(names(deep)).toEqual(["web"]);
+    expect(lib.forLaunch(acp, {}, proj).skills.map((s) => s.name)).toEqual(["alpha"]);
+    expect(lib.forLaunch(acp, {}, os.tmpdir()).skills.map((s) => s.name).sort()).toEqual(["alpha", "beta"]);
+
+    // Claude gets a plugin with only the project's skills; elsewhere the shared one.
+    const inProj = lib.forLaunch(claude, {}, proj).plugins;
+    expect(inProj).toHaveLength(1);
+    expect(inProj[0]).not.toBe(lib.claudePluginDir);
+    expect(fs.readdirSync(path.join(inProj[0]!, "skills"))).toEqual(["alpha"]);
+    expect(lib.forLaunch(claude, {}).plugins).toEqual([lib.claudePluginDir]);
+
+    expect(lib.get().projects.find((p) => p.path === proj)?.overrides).toEqual({ "mcp:web": false, "mcp:db": true, "skill:beta": false });
+    await lib.setProjectOverride(proj, "mcp", "db", null);
+    await lib.deleteSkill("beta");
+    expect(lib.get().projects.find((p) => p.path === proj)?.overrides).toEqual({ "mcp:web": false });
+    await lib.setProject(proj, false);
+    expect(lib.get().projects.map((p) => p.path)).toEqual([deep]);
+  });
+});
+
+describe("library readme", () => {
+  it("reads a library folder's README or SKILL.md and a repository's README, nothing outside", async () => {
+    const lib = new LibraryStore(tmp("readme"));
+    const skills = tmp("readmeskills");
+    skill(skills, "notes", "Notes", "Write the notes.");
+    await lib.addSkills(skills);
+    const r = await lib.readme({ path: lib.skillDir("notes") });
+    expect(r?.text.trim()).toBe("Write the notes.");
+    await expect(lib.readme({ path: os.tmpdir() })).rejects.toThrow(/Not in the library/);
+    lib.fetch = (async (url: string) => ({ ok: url.endsWith("/README.md"), status: 200, json: async () => ({}), text: async () => `# ${url}` })) as never;
+    expect((await lib.readme({ repo: "a/b" }))?.text).toBe("# https://raw.githubusercontent.com/a/b/HEAD/README.md");
+    expect(await lib.readme({ repo: "../x/y" })).toBeNull();
+  });
+});

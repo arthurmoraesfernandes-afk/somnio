@@ -988,7 +988,7 @@ export class SessionManager extends EventEmitter {
       const env = this.store.profile.env(profile, s.summary.env);
       this.store.profile.prepare(profile);
       if (opts.resume) this.adoptHistory(profile, opts.resume);
-      const library = this.library?.forLaunch(profile, env);
+      const library = this.library?.forLaunch(profile, env, s.summary.cwd);
       // Somnio's system prompt for this session, with the agent's own harness prompt after it.
       const built = this.systemPrompt(s, profile, env, library);
       const sys = built.harness;
@@ -1508,7 +1508,7 @@ export class SessionManager extends EventEmitter {
     const cwd = p.cwd || this.store.settings().defaultCwd || os.homedir();
     const now = Date.now();
     const summary = { id: "preview", agentId: profile.id, title: "", cwd, origin: "somnio", kind: "top", createdAt: now, updatedAt: now, status: "idle", live: false, model: p.model, role: p.role, side: p.kind === "side" || undefined, nestedUnder: p.kind === "nested" ? "parent" : undefined, wakeParent: p.kind === "nested" || undefined } as SessionSummary;
-    const library = this.library?.forLaunch(profile, env);
+    const library = this.library?.forLaunch(profile, env, cwd);
     return this.systemPrompt({ summary } as Session, profile, env, library, p.sections).preview;
   }
 
