@@ -53,8 +53,6 @@ describe("Codex driver", () => {
     const s = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access", effort: "low" });
     await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
     expect((await mgr.open(s.id)).summary.effort).toBe("low");
-    // The picks come back for the next new session of this agent, after a restart too.
-    expect(store.settings().lastPicks?.codex).toEqual({ mode: "full-access", effort: "low" });
     await mgr.send(s.id, "hi");
     const perm = (await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "permission"))) as any;
     mgr.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "accept" });

@@ -1185,10 +1185,7 @@ export class SessionManager extends EventEmitter {
     if (!internal.role) try {
       const settings = this.store.settings();
       const recent = [params.cwd, ...settings.recentCwds.filter((c) => c !== params.cwd)].slice(0, 12);
-      const pick = { ...(params.model ? { model: params.model } : {}), ...(params.mode ? { mode: params.mode } : {}), ...(params.effort ? { effort: params.effort } : {}) };
-      // Only the user's own new sessions set the next one's picks; agents' and scheduled tasks' don't.
-      const mine = !internal.from && !params.task && !params.nestedUnder;
-      this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id, ...(mine ? { lastPicks: { ...settings.lastPicks, [profile.id]: pick } } : {}) });
+      this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
     } catch (e) {
       // Recents are a convenience: the session is already committed, so it goes ahead.
       console.warn(`[somnio] could not save settings: ${errorText(e)}`);

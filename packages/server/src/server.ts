@@ -328,6 +328,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "server.info": () => ({ version: VERSION, platform: process.platform, home: os.homedir(), dataDir, pid: process.pid, instanceId: store.instanceId }),
     "agents.list": () => store.agents(),
     "agents.save": (p) => {
+      // New defaults for an agent replace the picks remembered from its last new session.
+      const before = store.agent(p.id);
+      const picks = store.settings().lastPicks;
+      if (before && picks?.[p.id] && (before.defaultModel !== p.defaultModel || before.defaultMode !== p.defaultMode || before.defaultEffort !== p.defaultEffort)) {
+        const { [p.id]: _dropped, ...rest } = picks;
+        broadcast("settings.changed", store.saveSettings({ lastPicks: rest }));
+      }
       const agents = store.saveAgent(p);
       availableMemo = null;
       broadcast("agents.changed", agents);

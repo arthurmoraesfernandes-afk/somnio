@@ -150,7 +150,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !server) return;
     e.preventDefault();
     quitting = true;
-    // The page's own storage (list view, panes, Art picks, the outbox) is written lazily: flush it before quitting.
+    // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it before quitting.
     session.defaultSession.flushStorageData();
     void server.close().finally(() => app.quit());
   });
