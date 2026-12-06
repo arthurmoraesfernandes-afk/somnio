@@ -390,7 +390,7 @@ function useTightHeader(head: RefObject<HTMLElement | null>, key: string): boole
     const check = () => {
       const title = el.querySelector<HTMLElement>(".session-title");
       const name = el.querySelector<HTMLElement>("button.cwd span");
-      if (name?.offsetWidth) nameWidth.current = name.offsetWidth + 4;
+      if (name?.offsetWidth) nameWidth.current = name.offsetWidth + 12; // The chip's 4px gap plus slack for rounding.
       const clipped = !!title && title.scrollWidth > title.clientWidth;
       const room = el.querySelector<HTMLElement>(".grow")?.offsetWidth ?? 0;
       setTight((was) => clipped || (was && room < nameWidth.current));
@@ -398,6 +398,9 @@ function useTightHeader(head: RefObject<HTMLElement | null>, key: string): boole
     check();
     const ro = new ResizeObserver(check);
     ro.observe(el);
+    // Icons that come and go (resume, terminal) change the spacer, not the header.
+    const grow = el.querySelector(".grow");
+    if (grow) ro.observe(grow);
     return () => ro.disconnect();
   }, [head, key]);
   return tight;
