@@ -1848,7 +1848,7 @@ export class SessionManager extends EventEmitter {
     return { sessionId: s.summary.id, agentId: s.summary.agentId, title: s.summary.title };
   }
 
-  private agentName(agentId: string): string {
+  agentName(agentId: string): string {
     return this.store.agent(agentId)?.name ?? agentId;
   }
 

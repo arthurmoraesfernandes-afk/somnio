@@ -341,6 +341,106 @@ export interface ReviewSettings {
   kindsCatalog?: ReviewerKind[];
 }
 
+/**
+ * Swarm: many cheap workers run in parallel on the same question (research, each on another model)
+ * or on shards of a list (sweeps, mechanical maps); a bigger model digests their answers. A planner
+ * seat may split the task first, and the synthesizer may ask for another round (loops).
+ */
+export type SwarmPattern = "research" | "sweep" | "map";
+
+/** A swarm recipe: how a task is split, what each worker is told and how answers are digested. */
+export interface SwarmRecipe {
+  id: string;
+  name: string;
+  description: string;
+  pattern: SwarmPattern;
+  /** Brief every worker gets ({task}, {item}, {angle} are filled in). */
+  worker: string;
+  /** Brief the synthesizer gets ({task}, {answers}); none = answers are returned as they are. */
+  synth?: string;
+  /** A planner seat splits the task into items (sweep/map) or angles (research) when none are given. */
+  plan?: boolean;
+  /** Research angles, one per worker, when not planned. */
+  angles?: string[];
+  /** Rounds at most: the synthesizer can ask for more work (NEXT: lines) until this. Default 1. */
+  rounds?: number;
+  builtin?: boolean;
+  off?: boolean;
+}
+
+export interface SwarmSettings {
+  /** Default on. */
+  enabled?: boolean;
+  /** Worker pool: cheap models, used in turn (research spreads one question across all of them). */
+  workers?: SeatChoice[];
+  /** The bigger model that digests answers. */
+  synth?: SeatChoice;
+  /** The seat that splits tasks (default: the synthesizer). */
+  planner?: SeatChoice;
+  /** Workers running at once (default 4, max 16). */
+  concurrency?: number;
+  /** Worker tasks per run at most (default 12, max 64). */
+  maxTasks?: number;
+  /** Extra instructions every worker gets. */
+  instructions?: string;
+  /** Edited built-in recipes and custom recipes, by id. */
+  recipes?: SwarmRecipe[];
+}
+
+/** One worker task in a swarm run. */
+export interface SwarmTask {
+  id: string;
+  round: number;
+  /** The item (sweep/map) or angle (research) it works on. */
+  item?: string;
+  agentId: string;
+  model?: string;
+  seatId?: string;
+  state: "queued" | "running" | "done" | "error" | "stopped";
+  /** Its answer (clipped). */
+  text?: string;
+  error?: string;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export interface SwarmRun {
+  id: string;
+  /** The session that started it (it gets the result as a turn when done), if any. */
+  sessionId?: string;
+  recipe: string;
+  pattern: SwarmPattern;
+  task: string;
+  cwd: string;
+  state: "planning" | "running" | "synthesizing" | "done" | "error" | "stopped";
+  round: number;
+  rounds: number;
+  tasks: SwarmTask[];
+  planner?: { seatId?: string; agentId: string; model?: string; state: "running" | "done" | "error" };
+  synth?: { seatId?: string; agentId: string; model?: string; state: "running" | "done" | "error" };
+  /** The digest (or the joined answers when the recipe has no synthesizer). */
+  result?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What starts a swarm run (from the app or the swarm tool). */
+export interface SwarmStartParams {
+  task: string;
+  recipe?: string;
+  sessionId?: string;
+  cwd?: string;
+  /** Explicit items (sweep/map) or angles (research): skips the planner. */
+  items?: string[];
+  /** Override the worker pool / synthesizer for this run. */
+  workers?: SeatChoice[];
+  synth?: SeatChoice;
+  rounds?: number;
+  /** Hand the result to the session as a turn when done (default true when a session started it). */
+  wake?: boolean;
+}
+
 /** A subagent (or a nested session started from a session) as its parent's side pane shows it. */
 export interface SubagentInfo {
   id: string;
@@ -581,6 +681,8 @@ export interface AppSettings {
   transcriptWidth?: number;
   /** Review before ready: reviewers, their seats and rounds. */
   review?: ReviewSettings;
+  /** Swarm: cheap models in parallel, a bigger one digests. */
+  swarm?: SwarmSettings;
 }
 
 export interface HelperSettings {
@@ -1074,6 +1176,12 @@ export interface RpcMethods {
   "reviews.run": { params: { id: string }; result: SessionSummary };
   /** Stop a running review. */
   "reviews.stop": { params: { id: string }; result: SessionSummary };
+  /** Every swarm recipe: built-ins (with edits) and custom ones. */
+  "swarm.recipes": { params: void; result: SwarmRecipe[] };
+  /** Swarm runs, newest first (a session's runs when sessionId is given). */
+  "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
+  "swarm.start": { params: SwarmStartParams; result: SwarmRun };
+  "swarm.stop": { params: { id: string }; result: SwarmRun };
 }
 
 /** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
@@ -1169,6 +1277,8 @@ export interface ServerEvents {
   "art.removed": { id: string };
   /** A session's reviews did not pass `rounds` times in a row: the tension goes to the council. */
   "review.tension": { sessionId: string; rounds: number; findings: string };
+  /** A swarm run changed. */
+  "swarm.run": SwarmRun;
 }
 
 export type ServerEvent = keyof ServerEvents;

@@ -32,6 +32,7 @@ import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 import { Reviews } from "./reviews.js";
+import { Swarm } from "./swarm.js";
 
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
@@ -57,6 +58,7 @@ export interface RunningServer {
   port: number;
   manager: SessionManager;
   store: Store;
+  swarm: Swarm;
   close(): Promise<void>;
 }
 
@@ -159,6 +161,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
   manager.helpers = helpers;
   const reviews = new Reviews(manager, store);
+  const swarm = new Swarm(manager, store);
   const helpersOn = (): true => {
     if (!helpers.enabled()) throw new Error("Helper models are off");
     return true;
@@ -371,6 +374,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return manager.summaryOf(id)!;
     },
     "reviews.stop": ({ id }) => reviews.stop(id),
+    "swarm.recipes": () => swarm.recipes(),
+    "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
+    "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
+    "swarm.stop": ({ id }) => swarm.stop(id),
     "sessions.export": async ({ id }) => {
       const { summary, items } = await manager.open(id);
       const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;
@@ -640,11 +647,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     port,
     manager,
     store,
+    swarm,
     async close() {
       clearInterval(rescan);
       scheduler.stop();
       art.close();
       terminals.shutdown();
+      swarm.shutdown();
       await manager.shutdown();
       for (const ws of clients) ws.close();
       wss.close();
