@@ -723,6 +723,10 @@ select {
   position: sticky;
   right: 0;
 }
+/* Stop with a Send beside it (a draft while running): Stop sits one button further left. */
+.composer-bar > .send.stop:has(+ .send) {
+  right: calc(var(--send-size, 32px) + 4px);
+}
 .composer-bar[data-tight="2"],
 .composer-bar[data-tight="3"] {
   gap: 2px;
