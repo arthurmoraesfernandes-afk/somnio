@@ -130,8 +130,9 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
       onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    // A click into an iframe (an artifact, the browser pane) never reaches this window: it blurs it.
-    const onBlur = () => setTimeout(() => ["IFRAME", "WEBVIEW"].includes(document.activeElement?.tagName ?? "") && onClose(), 0);
+    // A click into an iframe (an artifact) or the desktop browser pane (its own native view) never
+    // reaches this window: it only blurs it. Like native menus, leaving the window closes the menu.
+    const onBlur = () => onClose();
     // Capture, so a handler that stops propagation can't keep the menu open. Window drag regions
     // send no events at all, so they stop dragging while a menu is open (styles: html.pop-open).
     window.addEventListener("mousedown", onDown, true);
