@@ -7,6 +7,7 @@ import { RpcError, rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { shapeFor } from "../settingsSchema";
 import { HarnessPrompts } from "./HarnessPrompts";
+import { SystemPrompt } from "./SystemPrompt";
 import { JsonForm } from "./JsonForm";
 import { FolderPicker } from "./NewSession";
 import { AgentMark, IconButton, Popover, baseName } from "./ui";
@@ -54,6 +55,8 @@ export function Harness() {
   const home = useStore((s) => s.home);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const [agentId, setAgentId] = useState<string>(() => settings?.defaultAgentId ?? "claude");
+  /** Somnio's own system prompt (every agent) instead of one agent's files. */
+  const [somnio, setSomnio] = useState(false);
   const [scope, setScope] = useState<"user" | "project">("user");
   const [cwd, setCwd] = useState<string>(settings?.recentCwds[0] ?? settings?.defaultCwd ?? "");
   const [entries, setEntries] = useState<HarnessEntry[]>([]);
@@ -250,12 +253,19 @@ export function Harness() {
     <div className="harness">
       <div className="harness-rail">
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
+        <button className={`snav ${somnio ? "on" : ""}`} title="System prompt" aria-label="System prompt" onClick={() => setSomnio(true)}>
+          <TextQuote size={18} />
+        </button>
         {agents.map((a) => (
-          <button key={a.id} className={`snav ${a.id === agentId ? "on" : ""}`} title={a.name} aria-label={a.name} onClick={() => setAgentId(a.id)}>
+          <button key={a.id} className={`snav ${!somnio && a.id === agentId ? "on" : ""}`} title={a.name} aria-label={a.name} onClick={() => (setAgentId(a.id), setSomnio(false))}>
             <AgentMark agent={a} size={20} />
           </button>
         ))}
       </div>
+      {somnio ? (
+        <SystemPrompt />
+      ) : (
+      <>
       <div className="harness-list">
         <div className="harness-scope" role="radiogroup">
           <button role="radio" aria-checked={scope === "user"} className={`chip-icon ${scope === "user" ? "on" : ""}`} title="User" aria-label="User" onClick={() => setScope("user")}>
@@ -385,6 +395,8 @@ export function Harness() {
           <div className="empty" />
         )}
       </div>
+      </>
+      )}
       <Popover anchor={folderRef.current} open={folderOpen} onClose={() => setFolderOpen(false)} width={380}>
         <FolderPicker
           start={cwd}

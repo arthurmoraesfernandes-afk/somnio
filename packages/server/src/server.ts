@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, councilTools, sessionSeats } from "./council.js";
@@ -267,6 +267,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     emitRemoved: (id) => broadcast("council.removed", { id }),
   }, sessionSeats(manager));
   manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
+  // Which Somnio features a session's prompt sections may describe.
+  manager.promptFeatures = () => {
+    const st = store.settings();
+    const on: PromptFeature[] = ["artifacts"];
+    if (opts.browser) on.push("browser");
+    if (st.review?.enabled !== false) on.push("review");
+    if (st.swarm?.enabled !== false) on.push("swarm");
+    if (council.enabled()) on.push("council");
+    return on;
+  };
   manager.on("event", (event: ServerEvent, data: any) => {
     if (event === "session.item") council.onItem(data.sessionId, data.item);
     else if (event === "session.summary" && data?.review?.streak) council.onReview(data);
@@ -406,6 +416,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await deleteHarness(t, rev);
     },
     "settings.get": () => store.settings(),
+    "prompt.get": () => manager.prompts.list(),
+    "prompt.save": ({ sections }) => manager.prompts.save(sections),
+    "prompt.preview": (p) => manager.previewPrompt(p),
     "settings.save": (p) => {
       // Each agent's last picks merge in, so a save for one agent never drops another's.
       if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };

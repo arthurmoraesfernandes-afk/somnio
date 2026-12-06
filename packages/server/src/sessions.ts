@@ -22,6 +22,10 @@ import {
   type ImageAttachment,
   type MessageSender,
   type PermissionRequest,
+  type PromptFeature,
+  type PromptKind,
+  type PromptPreview,
+  type PromptSection,
   type QuestionRequest,
   type ServerEvent,
   type ServerEvents,
@@ -65,6 +69,7 @@ import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
+import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
@@ -127,6 +132,8 @@ interface Session {
   startGen?: number;
   /** The driver generation that last got the harness system prompt inline. */
   harnessGen?: number;
+  /** The system prompt this driver generation runs with (Somnio's sections and the agent's harness), and how it goes in. */
+  sysPrompt?: { text: string; mode: "append" | "replace" };
   /** The driver generation that last got Passive Memory's notes. */
   memoryGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
@@ -267,9 +274,14 @@ export class SessionManager extends EventEmitter {
   memory?: PassiveMemory;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
+  /** Somnio's system prompt sections, as edited in Harness. */
+  readonly prompts: PromptStore;
+  /** Features the server offers sessions beyond the session tools (browser, artifacts, reviews...), for prompt sections. */
+  promptFeatures?: () => PromptFeature[];
 
   constructor(private readonly store: Store) {
     super();
+    this.prompts = new PromptStore(store.dataDir);
     for (const s of store.loadSessions()) {
       const summary = { ...s.summary };
       if (summary.live || ["running", "starting", "awaiting", "idle"].includes(summary.status)) {
@@ -971,6 +983,11 @@ export class SessionManager extends EventEmitter {
       const env = this.store.profile.env(profile, s.summary.env);
       this.store.profile.prepare(profile);
       if (opts.resume) this.adoptHistory(profile, opts.resume);
+      const library = this.library?.forLaunch(profile, env);
+      // Somnio's system prompt for this session, with the agent's own harness prompt after it.
+      const sys = this.systemPrompt(s, profile, env, library).harness;
+      s.sysPrompt = sys?.systemPrompt?.trim() ? { text: sys.systemPrompt.trim(), mode: sys.systemPromptMode === "replace" ? "replace" : "append" } : undefined;
+      if (sys !== profile.harness) profile = { ...profile, harness: sys };
       // Harness parts the CLI reads at startup (files, flags, variables).
       const launch = await harnessLaunch(profile, this.store.dataDir);
       if (!this.owns(s, gen)) return false;
@@ -984,7 +1001,6 @@ export class SessionManager extends EventEmitter {
       this.mcp?.revoke(s.mcpToken);
       const issued = this.mcp?.issue(s.summary.id);
       s.mcpToken = issued?.token;
-      const library = this.library?.forLaunch(profile, env);
       s.library = library;
       const ctx: DriverContext = Object.assign(Object.create(null), sink, {
         get sessionId() {
@@ -1418,10 +1434,11 @@ export class SessionManager extends EventEmitter {
     }
     const profile = this.store.agent(s.summary.agentId);
     const h = profile?.harness;
-    if (!profile || !h) return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire };
+    if (!profile || (!h && !s.sysPrompt)) return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire };
     const sup = harnessSupport(profile);
-    const sys = h.systemPrompt?.trim();
-    const inlineSys = h.systemPromptMode === "replace" ? sup.replace === "none" : sup.append === "inline";
+    // The system prompt as this process started with it; reminders as the agent has them now.
+    const sys = s.sysPrompt?.text;
+    const inlineSys = s.sysPrompt?.mode === "replace" ? sup.replace === "none" : sup.append === "inline";
     if (sys && inlineSys && s.harnessGen !== s.gen) {
       parts.push(`<system-instructions>\n${sys}\n</system-instructions>`);
       s.harnessGen = s.gen;
@@ -1432,6 +1449,50 @@ export class SessionManager extends EventEmitter {
     if (due.length && sup.reminders === "native") context = due.join("\n");
     else parts.push(...due);
     return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire, context };
+  }
+
+  /** Features on for a session, for prompt sections. */
+  private features(library: LaunchLibrary | undefined): Set<PromptFeature> {
+    const f = new Set<PromptFeature>(this.promptFeatures?.() ?? []);
+    if (this.mcp) f.add("sessions");
+    else f.delete("sessions");
+    if (library?.skills.length) f.add("skills");
+    if (this.memory?.enabled()) f.add("memory");
+    return f;
+  }
+
+  /** The system prompt a session starts with (see sysprompt.ts). */
+  private systemPrompt(s: Session, profile: AgentProfile, env: Record<string, string>, library: LaunchLibrary | undefined, sections?: PromptSection[]) {
+    const x = s.summary;
+    const kind: PromptKind = x.side ? "side" : x.nestedUnder && x.wakeParent && !x.role ? "nested" : "top";
+    return sessionHarness(profile, this.store.settings().systemPrompt, sections ?? this.prompts.sections(), {
+      agentId: profile.id,
+      agentName: profile.name,
+      model: x.model || profile.defaultModel || undefined,
+      effort: x.effort,
+      mode: x.mode,
+      cwd: x.cwd,
+      kind,
+      role: x.role,
+      parent: x.nestedUnder,
+      session: x.id,
+      features: this.features(library),
+      os: osName(),
+      shell: shellName(env),
+      git: inGit(x.cwd),
+      date: localDate(),
+    });
+  }
+
+  /** What a session of this agent would start with, for Harness. */
+  previewPrompt(p: { agentId: string; model?: string; kind?: PromptKind; role?: SeatRole; cwd?: string; sections?: PromptSection[] }): PromptPreview {
+    const profile = this.profile(p.agentId);
+    const env = this.store.profile.env(profile);
+    const cwd = p.cwd || this.store.settings().defaultCwd || os.homedir();
+    const now = Date.now();
+    const summary = { id: "preview", agentId: profile.id, title: "", cwd, origin: "somnio", kind: "top", createdAt: now, updatedAt: now, status: "idle", live: false, model: p.model, role: p.role, side: p.kind === "side" || undefined, nestedUnder: p.kind === "nested" ? "parent" : undefined, wakeParent: p.kind === "nested" || undefined } as SessionSummary;
+    const library = this.library?.forLaunch(profile, env);
+    return this.systemPrompt({ summary } as Session, profile, env, library, p.sections).preview;
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
