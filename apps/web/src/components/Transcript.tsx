@@ -230,6 +230,26 @@ function StatusIcon({ status }: { status: string }) {
   return <Check size={13} className="ok" />;
 }
 
+/** Something just expanded below the fold: scroll it up into view, keeping its head on screen. */
+function useReveal(open: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    // After the next frame, once the opened body has its final size.
+    const frame = requestAnimationFrame(() => {
+      const el = ref.current;
+      const box = el?.closest(".transcript");
+      if (!el || !box) return;
+      const r = el.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      const by = Math.min(r.bottom - b.bottom + 8, r.top - b.top - 8);
+      if (by > 0) box.scrollBy({ top: by, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  return ref;
+}
+
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const [open, setOpen] = useState(false);
   const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
@@ -239,8 +259,9 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
   const stat = diffs.length ? diffStat(diffs) : null;
   const links = useFileLinks();
   const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
+  const ref = useReveal(open);
   return (
-    <div className={`tool ${item.status} ${open ? "open" : ""}`}>
+    <div ref={ref} className={`tool ${item.status} ${open ? "open" : ""}`}>
       <button
         className="tool-head"
         onClick={() => {
@@ -316,8 +337,9 @@ function Diff({ path, oldText, newText }: { path: string; oldText?: string; newT
 
 function Thinking({ text, live }: { text: string; live: boolean }) {
   const [open, setOpen] = useState(false);
+  const ref = useReveal(open);
   return (
-    <div className={`thinking ${open ? "open" : ""}`}>
+    <div ref={ref} className={`thinking ${open ? "open" : ""}`}>
       <button className="thinking-head" onClick={() => setOpen(!open)} aria-label="Thinking">
         <Sparkles size={13} className={live ? "pulse" : ""} />
         {!open && (
@@ -628,8 +650,9 @@ function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
   }
   const errors = tools.filter((t) => t.status === "error").length;
   const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
+  const ref = useReveal(open);
   return (
-    <div className={`tool-group ${open ? "open" : ""}`}>
+    <div ref={ref} className={`tool-group ${open ? "open" : ""}`}>
       <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${tools.length}`} title={tools.map((t) => relativeTo(t.title, cwd)).join("\n")}>
         {[...counts].map(([Icon, n], k) => (
           <span key={k} className="tool-count">
