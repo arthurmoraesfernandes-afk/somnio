@@ -1,0 +1,202 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { AgentProfile, TranscriptItem } from "@somnio/protocol";
+
+import { BUILTIN_KINDS, recommend } from "../src/reviewers.js";
+import { readChange } from "../src/reviews.js";
+import { countFindings, defaultSeat, parseVerdict, worstVerdict } from "../src/seats.js";
+import { startServer, type RunningServer } from "../src/server.js";
+import { Store } from "../src/store.js";
+import { fixtures, waitFor } from "./helpers.js";
+
+// vitest.config.ts turns reviews off for every other test file.
+delete process.env.SOMNIO_REVIEWS;
+
+let server: RunningServer | undefined;
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+});
+
+function repo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-review-repo-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+  g("init", "-q");
+  g("config", "user.email", "t@example.com");
+  g("config", "user.name", "t");
+  fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
+  g("add", ".");
+  g("commit", "-qm", "init");
+  return dir;
+}
+
+async function setup(review: Record<string, unknown> = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-reviews-"));
+  const verdictFile = path.join(dataDir, "verdict.txt");
+  const store = new Store(dataDir);
+  // The built-in agents (claude, codex...) are configured too: reviews pick the fakes explicitly.
+  store.saveSettings({ scanHistory: false, review: { seat: { agentId: "beta" }, ...review } });
+  const fake = (id: string): AgentProfile => ({ id, name: id[0]!.toUpperCase() + id.slice(1), driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { FAKE_ACP_VERDICT_FILE: verdictFile }, enabled: true });
+  store.saveAgent(fake("alpha"));
+  store.saveAgent(fake("beta"));
+  store.flush();
+  server = await startServer({ dataDir, port: 0 });
+  return { m: server.manager, verdictFile };
+}
+
+const users = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "user" }> => i.type === "user");
+
+describe("review before ready", () => {
+  it("reviews a turn's changes on another agent, sends findings back, and re-reviews the fix with the same seat", async () => {
+    const { m, verdictFile } = await setup();
+    const cwd = repo();
+    fs.writeFileSync(verdictFile, "FAIL\n- a.txt:1 · critical · drops the second line · any edit · keep it");
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\n");
+    fs.writeFileSync(path.join(cwd, "new.txt"), "fresh\n");
+    await m.send(a.id, "edit the file");
+
+    // The author gets the findings as a message from the reviewer seat.
+    const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("## Correctness")), 15000).catch(async (e) => {
+      console.log(JSON.stringify((await m.open(a.id)).summary, null, 1), JSON.stringify((await m.open(a.id)).items.map((i: any) => [i.type, i.text?.slice(0, 200)])));
+      throw e;
+    });
+    const after = (await m.open(a.id)).summary;
+    expect(after.review).toMatchObject({ state: "changes", verdict: "FAIL", round: 1, streak: 1 });
+    const run = after.review!.runs![0]!;
+    expect(run).toMatchObject({ kind: "correctness", agentId: "beta", verdict: "FAIL", critical: 1 });
+    expect(findings.from?.sessionId).toBe(run.seatId);
+    // The agent got the framed findings; the transcript shows them plainly.
+    expect(findings.text).not.toContain("<somnio-review-findings");
+    const echoed = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "assistant" && i.text.includes("<somnio-review-findings")));
+    expect(echoed).toBeTruthy();
+    const seat = (await m.open(run.seatId!)).summary;
+    expect(seat).toMatchObject({ role: "reviewer", nestedUnder: a.id, agentId: "beta", title: "Review · Correctness" });
+    expect(seat.wakeParent).toBeUndefined();
+    // The brief carried the manifest: changed and new files.
+    const brief = users((await m.open(run.seatId!)).items)[0]!.text;
+    expect(brief).toContain("- a.txt");
+    expect(brief).toContain("- new.txt");
+    expect(brief).toContain("+two");
+
+    // The author's reply to the findings changed nothing: no new review.
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await m.open(a.id)).summary.review?.round).toBe(1);
+
+    // A fix: the same seat re-reviews the delta and passes it.
+    fs.writeFileSync(verdictFile, "PASS");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\nthree\n");
+    await m.send(a.id, "fixed");
+    const passed = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 15000);
+    expect(passed.review).toMatchObject({ verdict: "PASS", round: 2, streak: 0 });
+    expect(passed.review!.runs![0]!.seatId).toBe(run.seatId);
+    const seatItems = (await m.open(run.seatId!)).items;
+    const last = [...seatItems].reverse().find((i) => i.type === "assistant") as any;
+    expect(last.text).toContain("round=2 delta=true");
+    // Seats stay out of the session list.
+    expect(m.page({ all: true }).sessions.map((s) => s.id)).not.toContain(run.seatId);
+  });
+
+  it("hands the tension on after the round limit and lets an agent call ready", async () => {
+    const { m, verdictFile } = await setup({ maxRounds: 1, trigger: "ready" });
+    const cwd = repo();
+    fs.writeFileSync(verdictFile, "PASS-WITH-FIXES\n- a.txt:1 · important · x · y · z");
+    const tension: any[] = [];
+    m.on("event", (e: string, d: unknown) => e === "review.tension" && tension.push(d));
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "changed\n");
+    // trigger "ready": a turn with changes alone does not review.
+    await m.send(a.id, "hello");
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "assistant"));
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await m.open(a.id)).summary.review?.state).toBeUndefined();
+
+    const kinds = JSON.parse(await m.mcpHost.call(a.id, "review_kinds", {}));
+    expect(kinds.kinds.map((k: any) => k.id)).toContain("correctness");
+    expect(kinds.kinds.length).toBe(BUILTIN_KINDS.length);
+    await expect(m.mcpHost.call(a.id, "ready", { kinds: ["nope"] })).rejects.toThrow(/Unknown reviewer kinds/);
+    expect(await m.mcpHost.call(a.id, "ready", { kinds: ["tests"] })).toContain("A review started");
+    const stopped = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "stopped" ? (await m.open(a.id)).summary : undefined), 15000);
+    expect(stopped.review!.runs!.map((r) => r.kind)).toEqual(["tests"]);
+    await waitFor(() => tension.length === 1);
+    expect(tension[0]).toMatchObject({ sessionId: a.id, rounds: 1 });
+    expect(tension[0].findings).toContain("PASS-WITH-FIXES");
+    // Seats themselves are never reviewed.
+    expect(await m.mcpHost.call(stopped.review!.runs![0]!.seatId!, "ready", {})).toMatch(/not reviewed/);
+  });
+});
+
+describe("review helpers", () => {
+  it("parses verdicts and counts findings", () => {
+    expect(parseVerdict("**Verdict:** PASS-WITH-FIXES (1 important)")).toBe("PASS-WITH-FIXES");
+    expect(parseVerdict("1. Verdict: FAIL — 2 critical")).toBe("FAIL");
+    expect(parseVerdict("\n\nPASS\nFindings: none")).toBe("PASS");
+    expect(parseVerdict("NEEDS IMPROVEMENT")).toBe("NEEDS_IMPROVEMENT");
+    expect(parseVerdict("Looks fine to me")).toBeUndefined();
+    expect(parseVerdict("PASSING tests")).toBeUndefined();
+    expect(countFindings("- src/a.ts:12 · critical · x\n- b.ts:3 · minor · y\ncritical words without a cite")).toEqual({ critical: 1, important: 0, minor: 1 });
+    expect(worstVerdict(["PASS", "FAIL", "PASS-WITH-FIXES"])).toBe("FAIL");
+    expect(worstVerdict([undefined])).toBeUndefined();
+  });
+
+  it("ranks reviewer kinds from changed paths and the task", () => {
+    const ui = recommend(BUILTIN_KINDS, ["apps/web/src/components/Menu.tsx", "apps/web/src/styles.css"], "make the menu nicer");
+    expect(ui[0]!.kind).toBe("ui");
+    const sec = recommend(BUILTIN_KINDS, ["packages/server/src/auth.ts"], "check the token");
+    expect(sec[0]!.kind).toBe("security");
+    const deps = recommend(BUILTIN_KINDS, ["package.json", "package-lock.json"], "bump vitest");
+    expect(deps[0]!.kind).toBe("dependencies");
+    expect(recommend(BUILTIN_KINDS, [], "")[0]!.kind).toBe("correctness");
+  });
+
+  it("picks a reviewer from another vendor family than the author", () => {
+    const p = (id: string, driver: AgentProfile["driver"], enabled = true): AgentProfile => ({ id, name: id, driver, command: id, args: [], env: {}, enabled });
+    const agents = [p("claude", "claude"), p("codex", "codex"), p("gemini", "acp")];
+    expect(defaultSeat("claude", agents)).toEqual({ agentId: "codex" });
+    expect(defaultSeat("codex", agents)).toEqual({ agentId: "claude" });
+    expect(defaultSeat("claude", [p("claude", "claude"), p("codex", "codex", false)])).toEqual({ agentId: "claude" });
+    expect(defaultSeat("claude", [])).toBeUndefined();
+  });
+
+  it("reads a change against its base, new files included", async () => {
+    const cwd = repo();
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd }).toString().trim();
+    expect((await readChange(cwd, base))!.files).toEqual([]);
+    fs.writeFileSync(path.join(cwd, "a.txt"), "two\n");
+    execFileSync("git", ["commit", "-qam", "edit"], { cwd });
+    fs.writeFileSync(path.join(cwd, "b.txt"), "new\n");
+    const ch = (await readChange(cwd, base))!;
+    expect(ch.files.sort()).toEqual(["a.txt", "b.txt"]);
+    expect(ch.diff).toContain("+two");
+    expect(ch.diff).toContain("+new");
+    const again = (await readChange(cwd, base))!;
+    expect(again.fingerprint).toBe(ch.fingerprint);
+    fs.writeFileSync(path.join(cwd, "b.txt"), "newer\n");
+    expect((await readChange(cwd, base))!.fingerprint).not.toBe(ch.fingerprint);
+    expect(await readChange(os.tmpdir())).toBeNull();
+    // An untracked symlink is listed, never followed.
+    const secret = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-secret-")), "s.txt");
+    fs.writeFileSync(secret, "TOPSECRET\n");
+    fs.symlinkSync(secret, path.join(cwd, "link.txt"));
+    const linked = (await readChange(cwd, base))!;
+    expect(linked.files).toContain("link.txt");
+    expect(linked.diff).not.toContain("TOPSECRET");
+  });
+
+  it("reviews the first commit of a new repository against the empty tree", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-review-empty-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    fs.writeFileSync(path.join(dir, "x.txt"), "x\n");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "first"], { cwd: dir });
+    const ch = (await readChange(dir, "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))!;
+    expect(ch.files).toEqual(["x.txt"]);
+  });
+});

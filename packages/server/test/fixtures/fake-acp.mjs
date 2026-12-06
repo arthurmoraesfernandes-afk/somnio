@@ -100,6 +100,14 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(out) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.includes("<somnio-review ")) {
+        // A reviewer seat: answers with the verdict in FAKE_ACP_VERDICT_FILE (read on every turn), else PASS.
+        const { readFileSync } = await import("node:fs");
+        let verdict = "PASS";
+        try { verdict = readFileSync(process.env.FAKE_ACP_VERDICT_FILE, "utf8"); } catch {}
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${verdict}\nround=${/round="(\d+)"/.exec(text)?.[1]} delta=${text.includes('delta="true"')}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
