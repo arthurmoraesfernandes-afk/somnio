@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
@@ -6,6 +6,7 @@ import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, t
 import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
+import { useGitStatus } from "./Changes";
 import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
@@ -41,6 +42,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
   const [cwd, setCwd] = useState<string>("");
+  const [worktree, setWorktree] = useState(() => localStorage.getItem("somnio-worktree") === "1");
+  const [repo] = useGitStatus(cwd || undefined, 0);
   const [values, setValues] = useState<ComposerValues>({});
   const [probes, setProbes] = useState<Record<string, AgentProbe>>(probeCache);
   const [folderOpen, setFolderOpen] = useState(false);
@@ -188,12 +191,27 @@ export function NewSession({ under }: { under?: string } = {}) {
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
                 </button>
+                {repo && (
+                  <button
+                    className={`chip ${worktree ? "on" : ""}`}
+                    role="switch"
+                    aria-checked={worktree}
+                    aria-label="Worktree"
+                    title={worktree ? `Worktree from ${repo.branch ?? "HEAD"}` : "Worktree"}
+                    onClick={() => {
+                      localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
+                      setWorktree(!worktree);
+                    }}
+                  >
+                    <GitBranchPlus size={14} />
+                  </button>
+                )}
               </>
             }
             onSend={async (text, images) => {
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, worktree: worktree && !!repo });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));

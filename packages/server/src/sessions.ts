@@ -35,6 +35,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
+import { createWorktree, removeWorktree } from "./git.js";
 import { claudeHistory } from "./history/claude.js";
 import { claudeDesktopDir, readDesktopIndex, type DesktopIndex } from "./history/claude-desktop.js";
 import { codexHistory } from "./history/codex.js";
@@ -1007,13 +1008,15 @@ export class SessionManager extends EventEmitter {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
+    const wt = params.worktree ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name) : undefined;
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const s = record({
       id,
       agentId: profile.id,
       title: params.title || (params.prompt ? firstLine(params.prompt) : "New session"),
-      cwd: params.cwd,
+      cwd: wt?.cwd ?? params.cwd,
+      worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       origin: "somnio",
       kind: "top",
       createdAt: now,
@@ -1539,6 +1542,8 @@ export class SessionManager extends EventEmitter {
           }
         }
         await stopping;
+        // A worktree Somnio made goes too, unless it holds uncommitted work.
+        for (const x of gone) if (x.summary.worktree) void removeWorktree(x.summary.worktree).catch(() => undefined);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
       }
       this.emitEvent("session.removed", { id });
@@ -1744,13 +1749,13 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
-  async startNested(fromId: string, params: { agent: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean }): Promise<SessionSummary> {
+  async startNested(fromId: string, params: { agent: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean }): Promise<SessionSummary> {
     const from = this.get(fromId);
     const profile = this.findAgent(params.agent);
     if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
     return this.create(
-      { agentId: profile.id, cwd, prompt: params.prompt, model: params.model, mode: params.mode, effort: params.effort, title: params.title, nestedUnder: from.summary.id },
+      { agentId: profile.id, cwd, prompt: params.prompt, model: params.model, mode: params.mode, effort: params.effort, title: params.title, nestedUnder: from.summary.id, worktree: params.worktree },
       { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false },
     );
   }
@@ -1807,7 +1812,7 @@ export class SessionManager extends EventEmitter {
         const prompt = str("prompt");
         if (!agent || !prompt) throw new Error("agent and prompt are required");
         const wake = a.wake_when_done !== false && a.wake_when_done !== "false";
-        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake });
+        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true" });
         return JSON.stringify(
           {
             session_id: created.id,
@@ -1951,6 +1956,7 @@ const SESSION_TOOLS: McpTool[] = [
         prompt: { type: "string", description: "The task for the new session." },
         background: { type: "string", description: "Context the new session needs beyond the task (it does not see your conversation)." },
         wake_when_done: { type: "boolean", description: "Report its finished turns back to you (default true)." },
+        worktree: { type: "boolean", description: "Run it in a new git worktree on its own branch, so parallel sessions don't edit the same checkout (default false)." },
         cwd: { type: "string", description: "Working folder (default: yours; relative paths resolve against yours)." },
         model: { type: "string", description: "Model id (default: the agent's own default)." },
         mode: { type: "string", description: "Permission/approval mode (default: the CLI's own configuration)." },

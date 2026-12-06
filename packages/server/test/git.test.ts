@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { commit, diff, discard, parseNumstat, parseStatus, push, stage, status } from "../src/git.js";
+import { commit, createWorktree, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status } from "../src/git.js";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 
@@ -104,5 +104,38 @@ describe("git operations", () => {
     const s = (await status(dir))!;
     expect(s.upstream).toBe("origin/main");
     expect(s.ahead).toBe(0);
+  });
+
+  it("gives a session its own worktree and branch, copying .worktreeinclude files", async () => {
+    fs.mkdirSync(path.join(dir, "pkg"));
+    fs.writeFileSync(path.join(dir, "pkg", "x.txt"), "x\n");
+    fs.writeFileSync(path.join(dir, ".gitignore"), ".env\n");
+    run(dir, "add", "-A");
+    run(dir, "commit", "-q", "-m", "pkg");
+    fs.writeFileSync(path.join(dir, ".env"), "SECRET=1\n");
+    fs.writeFileSync(path.join(dir, ".worktreeinclude"), "# local files\n.env\n../escape\n");
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-wt-"));
+    const wt = await createWorktree(path.join(dir, "pkg"), base, "Fix the Login bug!");
+    expect(wt.branch).toMatch(/^somnio\/fix-the-login-bug-[a-z0-9]+$/);
+    expect(path.dirname(wt.root)).toBe(base);
+    expect(wt.cwd).toBe(path.join(wt.root, "pkg"));
+    expect(fs.readFileSync(path.join(wt.root, ".env"), "utf8")).toBe("SECRET=1\n");
+    expect((await status(wt.cwd))!.branch).toBe(wt.branch);
+    expect(run(dir, "branch", "--list", wt.branch).trim()).toContain(wt.branch);
+    // Removed only while clean; the branch stays.
+    fs.writeFileSync(path.join(wt.cwd, "x.txt"), "dirty\n");
+    expect(await removeWorktree(wt)).toBe(false);
+    fs.writeFileSync(path.join(wt.cwd, "x.txt"), "x\n");
+    expect(await removeWorktree(wt)).toBe(true);
+    expect(fs.existsSync(wt.root)).toBe(false);
+    expect(run(dir, "branch", "--list", wt.branch)).toContain(wt.branch);
+  });
+});
+
+describe("slug", () => {
+  it("makes branch-safe names", () => {
+    expect(slug("Add OAuth & refresh tokens: v2")).toBe("add-oauth-refresh-tokens-v2");
+    expect(slug("***")).toBe("session");
+    expect(slug("a".repeat(60))).toHaveLength(40);
   });
 });

@@ -134,6 +134,8 @@ export interface SessionSummary {
   historyPath?: string;
   /** Context window use as the agent last reported it (tokens). */
   context?: { used: number; max?: number };
+  /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
+  worktree?: { branch: string; repo: string; root: string };
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -387,6 +389,8 @@ export interface CreateSessionParams {
   title?: string;
   /** Start it as a nested session of this Somnio session (any vendor under any vendor). */
   nestedUnder?: string;
+  /** Run it in a new git worktree (own branch) of the repository holding cwd. */
+  worktree?: boolean;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
