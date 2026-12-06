@@ -369,10 +369,10 @@ function containsSelected(n: Node, id: string | null): boolean {
   return !!id && n.children.some((c) => c.s.id === id || containsSelected(c, id));
 }
 
-/** Indent per nesting level; a child's rail runs under its parent's caret. */
+/** Indent per nesting level; the guide for a row's children runs under its caret. */
 const INDENT = 20;
 
-function Row({ node, depth, selectedId, searching, last = false }: { node: Node; depth: number; selectedId: string | null; searching: boolean; last?: boolean }) {
+function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
   const agents = useStore((s) => s.agents);
   const home = useStore((s) => s.home);
   const { s, children } = node;
@@ -388,8 +388,8 @@ function Row({ node, depth, selectedId, searching, last = false }: { node: Node;
   return (
     <>
       <div
-        className={`sb-row ${depth > 0 ? "child" : ""} ${last ? "last" : ""} ${children.length ? "" : "leaf"} ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
-        style={{ paddingLeft: pad, ["--rail" as string]: `${pad - INDENT + 7}px` }}
+        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
+        style={{ paddingLeft: pad }}
         data-session-row={s.id}
         onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
         onDoubleClick={() => setRenaming(true)}
@@ -447,10 +447,10 @@ function Row({ node, depth, selectedId, searching, last = false }: { node: Node;
         </span>
       </div>
       {expanded && children.length > 0 && (
-        // Nested sessions hang off a rail under this row's caret; a child that isn't last carries the rail on past its own children.
-        <div className={`sb-sub ${depth > 0 && !last ? "cont" : ""}`} style={{ ["--rail" as string]: `${pad - INDENT + 7}px` }}>
-          {children.map((c, i) => (
-            <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} last={i === children.length - 1} />
+        // Nested sessions sit beside a guide line under this row's caret.
+        <div className="sb-sub" style={{ ["--rail" as string]: `${pad + 7}px` }}>
+          {children.map((c) => (
+            <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />
           ))}
         </div>
       )}
