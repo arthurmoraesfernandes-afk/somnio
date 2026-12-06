@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+type NavView = "new" | { session: string };
+// A navigation sent before the page subscribed (a window just made) is kept for the first subscriber.
+let navListener: ((view: NavView) => void) | null = null;
+let pendingNav: NavView | null = null;
+ipcRenderer.on("somnio:navigate", (_e, view: NavView) => {
+  if (navListener) navListener(view);
+  else pendingNav = view;
+});
+
 contextBridge.exposeInMainWorld("somnioDesktop", {
   platform: process.platform,
   /** Version of a downloaded update waiting to be installed, or null. */
@@ -25,4 +34,22 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
   setAttention: (count: number): void => ipcRenderer.send("somnio:attention", count),
   /** Raise and focus the window (a clicked notification). */
   focus: (): void => ipcRenderer.send("somnio:focus"),
+  /** Tray and quick-entry options; quickEntry is false when the shortcut could not be bound. */
+  applyShell: (opts: { quickEntry?: string; closeToTray?: boolean }): Promise<{ quickEntry: boolean }> => ipcRenderer.invoke("somnio:shell", opts),
+  /** From the quick-entry window: show the main window on a session or the new-session page. */
+  openMain: (view: "new" | { session: string }): void => ipcRenderer.send("somnio:open-main", view),
+  hideQuick: (): void => ipcRenderer.send("somnio:quick-hide"),
+  onNavigate: (cb: (view: "new" | { session: string }) => void): (() => void) => {
+    navListener = cb;
+    if (pendingNav) cb(pendingNav);
+    pendingNav = null;
+    return () => {
+      if (navListener === cb) navListener = null;
+    };
+  },
+  onQuickShown: (cb: () => void): (() => void) => {
+    const listener = () => cb();
+    ipcRenderer.on("somnio:quick-shown", listener);
+    return () => ipcRenderer.removeListener("somnio:quick-shown", listener);
+  },
 });

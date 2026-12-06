@@ -13,13 +13,17 @@ import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
 import * as gitOps from "./git.js";
+import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
+import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
+import { transcribe } from "./voice.js";
+import { toMarkdown } from "./export.js";
 
 export const VERSION = "0.1.0";
 
@@ -103,6 +107,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
   const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
+  scheduler.begin();
   manager.on("event", (event: ServerEvent, data: unknown) => {
     broadcast(event, data as never);
     // A deleted session takes its terminals with it.
@@ -225,7 +231,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.items": ({ id, beforeId, limit }) => manager.olderItems(id, beforeId, limit),
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
-    "sessions.fork": ({ id }) => manager.fork(id),
+    "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
     "sessions.send": ({ id, text, images, clientId, backend }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
@@ -244,6 +250,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
+    "sessions.export": async ({ id }) => {
+      const { summary, items } = await manager.open(id);
+      const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;
+      return { markdown: toMarkdown(summary, items, store.agent(summary.agentId)?.name ?? summary.agentId), name };
+    },
     "git.status": ({ cwd }) => gitOps.status(cwd),
     "git.diff": ({ cwd, path: p, staged }) => gitOps.diff(cwd, p, !!staged),
     "git.stage": ({ cwd, paths, staged }) => gitOps.stage(cwd, paths, !!staged),
@@ -251,6 +262,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
+    "git.pr": ({ cwd }) => prOps.prStatus(cwd),
+    "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
+    "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
+    "tasks.list": () => scheduler.list(),
+    "tasks.save": (p) => scheduler.save(p),
+    "tasks.delete": ({ id }) => scheduler.delete(id),
+    "tasks.run": ({ id }) => scheduler.run(id),
     "terminal.list": ({ owner } = {}) => terminals.list(owner),
     "terminal.create": ({ owner, cwd, cols, rows }) => {
       const s = owner ? manager.summaryOf(owner) : undefined;
@@ -385,6 +403,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     store,
     async close() {
       clearInterval(rescan);
+      scheduler.stop();
       terminals.shutdown();
       await manager.shutdown();
       for (const ws of clients) ws.close();

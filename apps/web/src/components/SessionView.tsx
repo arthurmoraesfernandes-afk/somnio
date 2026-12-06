@@ -1,10 +1,10 @@
-import { CornerDownRight, CornerLeftUp, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, getState, loadChildren, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
@@ -17,10 +17,41 @@ import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 
+/** Save the whole conversation as a Markdown file. */
+async function exportMarkdown(id: string): Promise<void> {
+  const r = await act(rpc.call("sessions.export", { id }));
+  if (!r) return;
+  const url = URL.createObjectURL(new Blob([r.markdown], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = r.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Close the split pane; a side chat is a throwaway fork, so closing it deletes it. */
+export function closeSplit(id: string): void {
+  openSplit(null);
+  if (getState().sessions[id]?.side) void act(rpc.call("sessions.delete", { id }));
+}
+
+/**
+ * With two sessions on screen, window-wide keys go to the one holding focus; with focus in neither,
+ * to the main one.
+ */
+function ownsKeys(root: HTMLElement | null, secondary: boolean): boolean {
+  const a = document.activeElement;
+  if (root && a && root.contains(a)) return true;
+  if (a instanceof Element && a.closest(".session")) return false;
+  return !secondary;
+}
+
 /** Sessions whose terminal panel is showing; kept across navigation. */
 const openTerminals = new Set<string>();
 
-export function SessionView({ id }: { id: string }) {
+export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
+  const secondary = pane === "split";
+  const rootRef = useRef<HTMLDivElement>(null);
   const summary = useStore((s) => s.sessions[id]);
   const transcript = useStore((s) => s.transcripts[id]);
   const options = useStore((s) => s.options[id]) ?? EMPTY_OPTIONS;
@@ -46,14 +77,14 @@ export function SessionView({ id }: { id: string }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "`" || e.code === "Backquote")) {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "`" || e.code === "Backquote") && ownsKeys(rootRef.current, secondary)) {
         e.preventDefault();
         setTermOpen(!openTerminals.has(id));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [id, setTermOpen]);
+  }, [id, setTermOpen, secondary]);
   // One side pane at a time: a file replaces the changes pane and the other way round.
   const setViewing = useCallback((p: string | null) => {
     setViewingRaw(p);
@@ -67,7 +98,7 @@ export function SessionView({ id }: { id: string }) {
   const logsRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!transcript) void openSession(id);
+    if (!transcript) void loadSession(id);
   }, [id, transcript]);
 
   const items = transcript?.items ?? [];
@@ -81,7 +112,7 @@ export function SessionView({ id }: { id: string }) {
   useEffect(() => setFinding(false), [id]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && ownsKeys(rootRef.current, secondary)) {
         e.preventDefault();
         if (finding) mainRef.current?.querySelector<HTMLInputElement>(".find-bar input")?.select();
         else setFinding(true);
@@ -89,7 +120,7 @@ export function SessionView({ id }: { id: string }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [finding]);
+  }, [finding, secondary]);
 
   // Number keys answer a pending permission when focus is not in a text field, or is in an empty
   // composer (it holds focus during a live session, so it would otherwise swallow every answer).
@@ -97,6 +128,7 @@ export function SessionView({ id }: { id: string }) {
     if (!pending || pending.type !== "permission") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !/^[1-9]$/.test(e.key)) return;
+      if (!ownsKeys(rootRef.current, secondary)) return;
       const t = e.target as HTMLElement;
       if (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (!t.closest(".composer") || (t as HTMLTextAreaElement).value !== ""))) return;
       const n = Number(e.key);
@@ -107,7 +139,7 @@ export function SessionView({ id }: { id: string }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pending, id]);
+  }, [pending, id, secondary]);
 
   if (!summary) return <div className="empty" />;
   const running = ["running", "starting", "awaiting"].includes(summary.status);
@@ -115,7 +147,7 @@ export function SessionView({ id }: { id: string }) {
   const canResume = !summary.live && !isSub && !!summary.nativeId;
 
   return (
-    <div className="session">
+    <div className={`session ${secondary ? "secondary" : ""}`} ref={rootRef}>
       <header className="session-head">
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         {isSub && summary.parentId && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.parentId!)} />}
@@ -156,6 +188,18 @@ export function SessionView({ id }: { id: string }) {
         <div className="grow" />
         {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
         {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
+        {!isSub && !summary.side && summary.nativeId && (
+          <IconButton
+            icon={MessageSquareDashed}
+            label="Side chat"
+            onClick={async () => {
+              const s = await act(rpc.call("sessions.fork", { id, side: true }));
+              if (!s) return;
+              if (secondary) void openSession(id);
+              openSplit(s.id);
+            }}
+          />
+        )}
         {!isSub && summary.nativeId && <IconButton icon={GitFork} label="Fork" onClick={async () => {
           const s = await act(rpc.call("sessions.fork", { id }));
           if (s) void openSession(s.id);
@@ -173,6 +217,7 @@ export function SessionView({ id }: { id: string }) {
         )}
         <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
         {summary.cwd && <OpenIn path={summary.cwd} />}
+        <IconButton icon={Download} label="Export" onClick={() => void exportMarkdown(id)} />
         {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         <button
           ref={logsRef}
@@ -187,6 +232,7 @@ export function SessionView({ id }: { id: string }) {
           <Info size={16} strokeWidth={1.8} />
         </button>
         <SubagentsButton id={id} />
+        {secondary && <IconButton icon={X} label="Close pane" onClick={() => closeSplit(id)} />}
       </header>
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
         <dl className="details">
@@ -238,7 +284,7 @@ export function SessionView({ id }: { id: string }) {
                   trailing={<ContextMeter sessionId={id} />}
                   running={running}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
-                  autoFocus
+                  autoFocus={!secondary || !!summary.side}
                   onSend={(text, images, clear) =>
                     sendMessage(id, text, images, clear).catch((e) => {
                       toast(e instanceof Error ? e.message : String(e));

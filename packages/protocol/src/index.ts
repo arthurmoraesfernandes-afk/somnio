@@ -115,6 +115,8 @@ export interface SessionSummary {
   nestedUnder?: string;
   /** A nested session an agent started reports each finished turn back to that session. */
   wakeParent?: boolean;
+  /** A side chat: a fork of the session it's nested under, opened beside it and removed when closed. */
+  side?: boolean;
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -134,6 +136,8 @@ export interface SessionSummary {
   historyPath?: string;
   /** Context window use as the agent last reported it (tokens). */
   context?: { used: number; max?: number };
+  /** The scheduled task that started this session. */
+  task?: string;
   /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
   worktree?: { branch: string; repo: string; root: string };
 }
@@ -318,6 +322,12 @@ export interface AppSettings {
   notifications?: boolean;
   /** Last app used to open a folder or file (an Opener id or a command). */
   opener?: string;
+  /** Desktop: global shortcut (Electron accelerator) that opens quick entry; "" turns it off. Default CommandOrControl+Shift+Space. */
+  quickEntry?: string;
+  /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
+  closeToTray?: boolean;
+  /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
+  dictation?: string;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
@@ -343,6 +353,49 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   files: GitFile[];
+}
+
+export interface GitCheck {
+  name: string;
+  state: "pass" | "fail" | "pending" | "skip";
+  url?: string;
+}
+
+/** The current branch's pull request, read through the user's own `gh` CLI. */
+export interface GitPullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "closed" | "merged";
+  draft?: boolean;
+  /** approved, changes_requested, review_required. */
+  review?: string;
+  checks: GitCheck[];
+  summary: "pass" | "fail" | "pending" | "none";
+}
+
+/** A prompt Somnio sends to a new session on a schedule. */
+export interface ScheduledTask {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  /** Cron expression (5 or 6 fields, or @hourly/@daily/@weekly), in the machine's local time. */
+  cron: string;
+  agentId: string;
+  cwd: string;
+  prompt: string;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  /** Each run gets its own git worktree. */
+  worktree?: boolean;
+  createdAt: number;
+  lastRun?: number;
+  /** Session the last run started. */
+  lastSessionId?: string;
+  lastError?: string;
+  /** Next time it fires (computed; absent while disabled or when the expression never fires). */
+  nextRun?: number;
 }
 
 /** A shell running in a pseudo-terminal on the server's machine. */
@@ -391,6 +444,8 @@ export interface CreateSessionParams {
   nestedUnder?: string;
   /** Run it in a new git worktree (own branch) of the repository holding cwd. */
   worktree?: boolean;
+  /** The scheduled task starting it. */
+  task?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -458,7 +513,8 @@ export interface RpcMethods {
   /** Items older than beforeId (newest last), at most limit of them. stale: beforeId is no longer in the transcript (it was re-read); open it again. */
   "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean; stale?: boolean } };
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
-  "sessions.fork": { params: { id: string }; result: SessionSummary };
+  /** side: a side chat, nested under the source and removed when its pane closes. */
+  "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
   /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
   "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };
@@ -474,6 +530,8 @@ export interface RpcMethods {
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
+  /** The whole conversation as Markdown. */
+  "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
   "agents.registry": { params: void; result: RegistryAgent[] };
@@ -494,6 +552,18 @@ export interface RpcMethods {
   "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
   "git.push": { params: { cwd: string }; result: void };
   "git.pull": { params: { cwd: string }; result: void };
+  /** null when gh is missing or can't read the repo; pr null when the branch has none. */
+  "git.pr": { params: { cwd: string }; result: { pr: GitPullRequest | null } | null };
+  /** Push if needed, then `gh pr create --fill`. */
+  "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
+  /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
+  "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
+  "tasks.list": { params: void; result: ScheduledTask[] };
+  /** Create (no id) or update a task; rejects an invalid cron expression. */
+  "tasks.save": { params: Partial<ScheduledTask> & Pick<ScheduledTask, "cron" | "agentId" | "cwd" | "prompt">; result: ScheduledTask };
+  "tasks.delete": { params: { id: string }; result: void };
+  /** Run it now, outside its schedule. */
+  "tasks.run": { params: { id: string }; result: SessionSummary };
   "terminal.list": { params: { owner?: string }; result: TerminalInfo[] };
   /** owner: a session id (its folder and env apply); else cwd. */
   "terminal.create": { params: { owner?: string; cwd?: string; cols?: number; rows?: number }; result: TerminalInfo };
@@ -538,6 +608,7 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "tasks.changed": ScheduledTask[];
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
 }

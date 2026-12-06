@@ -1,3 +1,5 @@
+import fs from "node:fs";
+
 import { build } from "esbuild";
 
 const common = {
@@ -16,4 +18,6 @@ await build({
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
 });
 await build({ ...common, format: "cjs", entryPoints: ["src/preload.ts"], outfile: "dist/preload.cjs" });
+// Tray icon, read at runtime from next to main.mjs (dist/** is what gets packaged).
+fs.copyFileSync("build/icon.png", "dist/tray.png");
 console.log("desktop built");

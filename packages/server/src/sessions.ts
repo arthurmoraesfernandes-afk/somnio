@@ -1017,6 +1017,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt ? firstLine(params.prompt) : "New session"),
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
+      task: params.task,
       origin: "somnio",
       kind: "top",
       createdAt: now,
@@ -1209,10 +1210,11 @@ export class SessionManager extends EventEmitter {
    * Fork into a new Somnio session. The source id stays private (forkOf) until the vendor reports
    * the fork's own id, so nothing can ever resume or tombstone the source through the fork.
    */
-  async fork(id: string): Promise<SessionSummary> {
+  async fork(id: string, side = false): Promise<SessionSummary> {
     const src = await this.open(id);
     if (!src.summary.nativeId) throw new Error("Nothing to fork yet");
-    const s = this.createShell(src.summary, src.items);
+    if (side && src.summary.kind === "subagent") throw new Error("Subagents have no side chats");
+    const s = this.createShell(src.summary, src.items, side ? { nestedUnder: src.summary.id, side: true, title: `${src.summary.title} (side)` } : {});
     s.forkOf = src.summary.nativeId;
     let ok = false;
     try {
@@ -1234,12 +1236,12 @@ export class SessionManager extends EventEmitter {
     await this.delete(s.summary.id).catch(() => undefined);
   }
 
-  private createShell(from: SessionSummary, items: TranscriptItem[]): Session {
+  private createShell(from: SessionSummary, items: TranscriptItem[], extra: Partial<SessionSummary> = {}): Session {
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const copy = items.map((it) => ({ ...it })) as TranscriptItem[];
     const s = record(
-      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, kind: "top", historyPath: undefined, pinned: false },
+      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
       copy
     );
     this.sessions.set(id, s);

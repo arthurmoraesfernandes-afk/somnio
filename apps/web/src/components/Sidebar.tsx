@@ -1,11 +1,11 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -232,6 +232,7 @@ export function Sidebar() {
       <div className="sb-bottom">
         <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
         <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
+        <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
         <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
@@ -261,7 +262,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
         style={{ paddingLeft: 8 + depth * 14 }}
         data-session-row={s.id}
-        onClick={() => openSession(s.id)}
+        onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
         onDoubleClick={() => setRenaming(true)}
         role="button"
         tabIndex={0}

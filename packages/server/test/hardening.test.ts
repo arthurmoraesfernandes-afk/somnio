@@ -165,6 +165,18 @@ describe("lifecycle hardening", () => {
     expect(f.nativeId).toBe("fake-session-1-fork");
   });
 
+  it("opens a side chat as a fork nested under its source", async () => {
+    const { m } = setup({ FAKE_ACP_FORK: "1" });
+    const s = await m.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const f = await m.fork(s.id, true);
+    expect(f).toMatchObject({ side: true, nestedUnder: s.id, nativeId: "fake-session-1-fork" });
+    expect(f.title).toMatch(/\(side\)$/);
+    const plain = await m.fork(s.id);
+    expect(plain.side).toBeUndefined();
+    expect(plain.nestedUnder).toBeUndefined();
+  });
+
   it("does not duplicate a transcript the session already shows when the agent replays it", async () => {
     const { m } = setup();
     const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "first" });

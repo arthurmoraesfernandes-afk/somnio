@@ -1,5 +1,8 @@
 import {
   Bell,
+  Mic,
+  Keyboard,
+  PanelBottomClose,
   Bot,
   Braces,
   Eye,
@@ -29,6 +32,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
+import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
@@ -46,7 +50,7 @@ export function joinArgs(a: string[]): string {
   return a.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
 }
 
-function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
+export function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
   return (
     <label className="field" title={label}>
       <Icon size={15} strokeWidth={1.8} aria-label={label} />
@@ -74,7 +78,7 @@ function Suggest({ value, options, onChange, placeholder = "—" }: { value: str
   );
 }
 
-function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return <button type="button" role="switch" aria-checked={on} aria-label={label} title={label} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)} />;
 }
 
@@ -152,6 +156,24 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
         <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
+      </Field>
+      {desktop?.applyShell && (
+        <>
+          <Field icon={Keyboard} label="Quick entry shortcut">
+            <input
+              className="mono"
+              defaultValue={settings.quickEntry ?? "CommandOrControl+Shift+Space"}
+              onBlur={(e) => e.target.value.trim() !== (settings.quickEntry ?? "CommandOrControl+Shift+Space") && save({ quickEntry: e.target.value.trim() })}
+              spellCheck={false}
+            />
+          </Field>
+          <Field icon={PanelBottomClose} label="Keep running in the tray when closed">
+            <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
+          </Field>
+        </>
+      )}
+      <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
+        <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
       </Field>
       <Field icon={Bell} label="Notifications">
         <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />

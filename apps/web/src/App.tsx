@@ -7,13 +7,20 @@ import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
+import { QuickEntry } from "./components/QuickEntry";
+import { Shortcuts } from "./components/Shortcuts";
+import { Tasks } from "./components/Tasks";
 import { browserCommand, desktop, useBrowser } from "./desktop";
-import { openSearch, setView, toggleSidebar, useStore } from "./store";
+import { openSearch, openSession, setView, toast as showToast, toggleSidebar, useStore } from "./store";
 
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
+/** The quick-entry window loads the same page with ?quick=1. */
+const QUICK = new URLSearchParams(location.search).has("quick");
+if (QUICK) document.documentElement.dataset.quick = "1";
 
 export function App() {
   const view = useStore((s) => s.view);
+  const split = useStore((s) => s.split);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
   const theme = useStore((s) => s.settings?.theme ?? "system");
@@ -33,6 +40,26 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
 
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const quickEntry = useStore((s) => s.settings?.quickEntry);
+  const closeToTray = useStore((s) => s.settings?.closeToTray);
+  const loaded = useStore((s) => !!s.settings);
+  useEffect(() => {
+    if (QUICK || !loaded || !desktop?.applyShell) return;
+    void desktop.applyShell({ quickEntry: quickEntry ?? "CommandOrControl+Shift+Space", closeToTray: closeToTray ?? true }).then((r) => {
+      if (!r.quickEntry) showToast(`${quickEntry || "CommandOrControl+Shift+Space"} ✕`);
+    }, () => undefined);
+  }, [quickEntry, closeToTray, loaded]);
+
+  useEffect(
+    () =>
+      desktop?.onNavigate?.((v) => {
+        if (v === "new") setView({ kind: "new" });
+        else void openSession(v.session);
+      }),
+    [],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -48,6 +75,9 @@ export function App() {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "b" && desktop?.browser) {
         e.preventDefault();
         browserCommand({ kind: "toggle" });
+      } else if (mod && e.key === "/") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setView({ kind: "settings" });
@@ -57,14 +87,30 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const showSplit = view.kind === "session" && split && split !== view.id ? split : null;
+
+  if (QUICK)
+    return (
+      <>
+        <QuickEntry />
+        {toast && <div className="toast">{toast.text}</div>}
+      </>
+    );
+
   return (
     <div className={`app ${sidebarOpen ? "with-sidebar" : ""} ${browserOpen ? "with-browser" : ""}`} style={{ "--browser-w": `${browserW}px` } as CSSProperties}>
       {sidebarOpen && <Sidebar />}
-      <main className="main">
+      <main className={`main ${showSplit ? "split" : ""}`}>
         {view.kind === "new" && <NewSession key={view.under ?? ""} under={view.under} />}
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
+        {showSplit && (
+          <div className="split-pane">
+            <SessionView key={showSplit} id={showSplit} pane="split" />
+          </div>
+        )}
         {view.kind === "settings" && <Settings />}
         {view.kind === "harness" && <Harness />}
+        {view.kind === "tasks" && <Tasks />}
       </main>
       {browserOpen && (
         <BrowserPane
@@ -82,6 +128,7 @@ export function App() {
         </div>
       )}
       {toast && <div className="toast">{toast.text}</div>}
+      {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
     </div>
   );
 }
