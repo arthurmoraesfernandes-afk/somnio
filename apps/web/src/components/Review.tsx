@@ -210,13 +210,24 @@ export function SeatPicker({ value, onChange, autoIcon = Network }: { value: Sea
 export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
   const r = settings.review ?? {};
   const kinds = useKinds();
-  // Built on the latest settings, so two quick edits don't undo each other.
-  const save = (p: Partial<ReviewSettings>) => act(rpc.call("settings.save", { review: { ...(getState().settings?.review ?? {}), ...p } }));
+  // Only the changed fields go out (null clears one): the server applies them to its latest settings.
+  const save = (p: Partial<ReviewSettings>) => act(rpc.call("settings.save", { review: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v === undefined ? null : v])) as ReviewSettings }));
+  const [resets, setResets] = useState<Record<string, number>>({});
   const [open, setOpen] = useState<string | null>(null);
   const catalog = r.kindsCatalog ?? [];
   const latestCatalog = () => getState().settings?.review?.kindsCatalog ?? [];
   const saveKind = (k: ReviewerKind) => save({ kindsCatalog: [...latestCatalog().filter((x) => x.id !== k.id), k] });
-  const resetKind = (id: string) => save({ kindsCatalog: latestCatalog().filter((x) => x.id !== id) });
+  // A reset editor remounts once the reset kind has come back, so its fields show the built-in values.
+  const [resetting, setResetting] = useState<string | null>(null);
+  useEffect(() => {
+    if (!resetting) return;
+    setResets((r) => ({ ...r, [resetting]: (r[resetting] ?? 0) + 1 }));
+    setResetting(null);
+  }, [kinds]);
+  const resetKind = (id: string) => {
+    setResetting(id);
+    void save({ kindsCatalog: latestCatalog().filter((x) => x.id !== id) });
+  };
   const addKind = () => {
     let n = 1;
     while (kinds.some((k) => k.id === `custom-${n}`)) n++;
@@ -294,7 +305,7 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
               <IconButton icon={Star} label="Default for every session" size={14} active={!!r.kinds?.includes(k.id)} onClick={() => save({ kinds: r.kinds?.includes(k.id) ? r.kinds.filter((x) => x !== k.id) : [...(r.kinds ?? []), k.id] })} />
               <Toggle on={!k.off} onChange={(v) => saveKind({ ...k, off: !v || undefined })} label={k.name} />
             </div>
-            {open === k.id && <KindEditor key={JSON.stringify(k)} kind={k} edited={catalog.some((x) => x.id === k.id)} onSave={saveKind} onReset={() => resetKind(k.id)} />}
+            {open === k.id && <KindEditor key={`${k.id}:${resets[k.id] ?? 0}`} kind={k} edited={catalog.some((x) => x.id === k.id)} onSave={saveKind} onReset={() => resetKind(k.id)} />}
           </div>
         ))}
         <IconButton icon={Plus} label="Add reviewer kind" onClick={addKind} />

@@ -286,7 +286,7 @@ export class Reviews {
     const task = this.sessions.taskText(id);
     const report = this.sessions.lastReply(id);
     const answers = await Promise.all(
-      kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string }> => {
+      kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string; seat?: SeatChoice }> => {
         const run = runs[i]!;
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
         const seat = this.seatFor(s, kind)!;
@@ -310,6 +310,11 @@ export class Reviews {
     answers.forEach((ans, i) => {
       const run = runs[i]!;
       if (ans.sessionId) run.seatId = ans.sessionId;
+      // The seat that answered (a fallback, when the default could not run) is the one a delta round reuses.
+      if (ans.seat) {
+        run.agentId = ans.seat.agentId;
+        run.model = ans.seat.model;
+      }
       const verdict = ans.text ? parseVerdict(ans.text) : undefined;
       // A turn that errored counts as not run, whatever it printed first.
       if (ans.error) {
@@ -359,7 +364,7 @@ export class Reviews {
     await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
-  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string }> {
+  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
     const r = this.settings();
     const prompt = fullBrief(kind, round, ch, task, report, r.instructions);
     const title = `Review · ${kind.name}`;
@@ -370,7 +375,7 @@ export class Reviews {
       const now = this.sessions.summaryOf(s.id);
       if (now?.review?.runs) this.sessions.setReview(s.id, { ...now.review, runs: now.review.runs.map((x) => (x.kind === kind.id ? { ...x, seatId: created.id, agentId: c.agentId, model: c.model } : x)) });
       const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
-      return { sessionId: created.id, text: t.text, error: t.error };
+      return { sessionId: created.id, text: t.text, error: t.error, seat: c };
     };
     try {
       const a = await start(seat);
