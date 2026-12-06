@@ -45,7 +45,7 @@ rl.on("line", async (line) => {
   switch (method) {
     case "initialize":
       if (process.env.FAKE_ACP_HANG_INIT) return; // never answers
-      return send({ id, result: { protocolVersion: 1, agentCapabilities: caps, authMethods: needsLogin() ? [{ id: "login", name: "Log in", type: "terminal", args: ["--login"] }] : [] } });
+      return send({ id, result: { protocolVersion: 1, agentCapabilities: caps, authMethods: needsLogin() ? [process.env.FAKE_ACP_AGENT_AUTH ? { id: "agent.com", name: "Agent" } : { id: "login", name: "Log in", type: "terminal", args: ["--login"] }] : [] } });
     case "session/new":
     case "session/load": {
       if (needsLogin()) return send({ id, error: { code: -32000, message: "Authentication required" } });
