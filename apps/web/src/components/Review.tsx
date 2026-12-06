@@ -33,7 +33,8 @@ import type { AppSettings, ReviewerKind, ReviewerPick, ReviewSettings, SeatChoic
 
 import { rpc } from "../rpc";
 import { act, getState, openSession, useStore } from "../store";
-import { Field, Toggle } from "./Settings";
+import { Toggle } from "./Settings";
+import { AgentSelect, Choice, Field, ModelSelect, NumberChoice, TextButton } from "./SettingsKit";
 import { AgentMark, IconButton, Popover } from "./ui";
 
 /** Reviewer kinds, fetched once and refreshed when settings change. */
@@ -154,42 +155,12 @@ function ReviewPanel({ summary, enabled }: { summary: SessionSummary; enabled: b
   );
 }
 
-/** An agent (with an optional model) to run reviews with; the first button means another vendor than the author's. */
-export function SeatPicker({ value, onChange, autoIcon = Network }: { value: SeatChoice | undefined; onChange: (v: SeatChoice | null) => void; autoIcon?: LucideIcon }) {
-  const all = useStore((s) => s.agents);
-  const agents = all.filter((a) => a.enabled);
-  const AutoIcon = autoIcon;
-  const [model, setModel] = useState(value?.model ?? "");
-  useEffect(() => setModel(value?.model ?? ""), [value?.model]);
-  // A model still being typed is saved when the picker goes away (a popover closing on an outside click).
-  const pending = useRef<() => void>(() => undefined);
-  pending.current = () => {
-    if (value?.agentId && model.trim() !== (value.model ?? "")) onChange({ ...value, model: model.trim() || undefined });
-  };
-  useEffect(() => () => pending.current(), []);
+/** An agent and model to run reviews with; the empty choice means another vendor than the author's (or none, for a fallback). */
+export function SeatPicker({ value, onChange, empty = "Another vendor than the author" }: { value: SeatChoice | undefined; onChange: (v: SeatChoice | null) => void; empty?: string; autoIcon?: unknown }) {
   return (
     <div className="seat-picker">
-      <div className="seg wrap">
-        <button type="button" className={!value?.agentId ? "on" : ""} onClick={() => onChange(null)} title="Another vendor" aria-label="Another vendor">
-          <AutoIcon size={14} />
-        </button>
-        {agents.map((a) => (
-          <button key={a.id} type="button" className={value?.agentId === a.id ? "on" : ""} onClick={() => onChange({ agentId: a.id })} title={a.name} aria-label={a.name}>
-            <AgentMark agent={a} size={16} />
-          </button>
-        ))}
-      </div>
-      {value?.agentId && (
-        <input
-          className="mono"
-          value={model}
-          placeholder={agents.find((a) => a.id === value.agentId)?.defaultModel || "—"}
-          spellCheck={false}
-          onChange={(e) => setModel(e.target.value)}
-          onBlur={() => pending.current()}
-          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        />
-      )}
+      <AgentSelect value={value?.agentId} empty={empty} onChange={(id) => onChange(id ? { agentId: id } : null)} label="Reviewer agent" />
+      {value?.agentId && <ModelSelect agentId={value.agentId} value={value.model} onChange={(model) => onChange({ ...value, model })} label="Reviewer model" />}
     </div>
   );
 }
@@ -226,76 +197,37 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
   };
   return (
     <div className="panel">
-      <div className="panel-hero">
-        <ShieldCheck size={30} strokeWidth={1.5} />
-      </div>
-      <Field icon={Shield} label="Review before ready">
+      <Field label="Review before ready" hint="Before a session reports its work as done, independent reviewers check the changes. Off: agents can still ask for a review with the review tool.">
         <Toggle on={r.enabled !== false} onChange={(v) => save({ enabled: v })} label="Review" />
       </Field>
-      <Field icon={Flag} label="When: a turn with new changes, or only when the agent calls ready">
-        <div className="seg">
-          {(
-            [
-              ["changes", FileDiff],
-              ["ready", Flag],
-            ] as const
-          ).map(([t, Icon]) => (
-            <button key={t} className={(r.trigger ?? "ready") === t ? "on" : ""} onClick={() => save({ trigger: t })} title={t} aria-label={t}>
-              <Icon size={14} />
-            </button>
-          ))}
-        </div>
+      <Field label="When reviews run" hint="Only when the agent calls the ready or review tool (default), or after every turn that changed files.">
+        <Choice value={r.trigger ?? "ready"} options={[{ id: "ready", label: "When the agent asks" }, { id: "changes", label: "After every turn with changes" }]} onChange={(t) => save({ trigger: (t as ReviewSettings["trigger"]) ?? "ready" })} label="When reviews run" />
       </Field>
-      <Field icon={Bot} label="Reviewer">
+      <Field label="Reviewer" hint="The agent and model that reviews. Default: a model from another vendor than the one that wrote the change.">
         <SeatPicker value={r.seat} onChange={(seat) => save({ seat: seat ?? undefined })} />
       </Field>
-      <Field icon={Undo2} label="Fallback reviewer">
-        <SeatPicker value={r.fallback} onChange={(fallback) => save({ fallback: fallback ?? undefined })} autoIcon={ShieldOff} />
+      <Field label="Fallback reviewer" hint="Used when the reviewer can't run (not installed, signed out or failing).">
+        <SeatPicker value={r.fallback} onChange={(fallback) => save({ fallback: fallback ?? undefined })} empty="None" />
       </Field>
-      <Field icon={Gauge} label="Reviewer effort">
-        <div className="seg text">
-          {(
-            [
-              ["", "CLI"],
-              ["low", "low"],
-              ["medium", "medium"],
-              ["high", "high"],
-            ] as const
-          ).map(([v, label]) => (
-            <button key={label} className={(r.effort ?? "medium") === v ? "on" : ""} onClick={() => save({ effort: v })}>
-              {label}
-            </button>
-          ))}
-        </div>
+      <Field label="Reviewer effort" hint="How hard reviewers think. Higher finds more but takes longer and costs more.">
+        <Choice value={r.effort ?? "medium"} options={[{ id: "", label: "The CLI's own default" }, { id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }]} onChange={(v) => save({ effort: v ?? "" })} label="Reviewer effort" />
       </Field>
-      <Field icon={Layers} label="Reviewers per change (top recommendations)">
-        <div className="seg text">
-          {[1, 2, 3].map((n) => (
-            <button key={n} className={(r.count ?? 1) === n ? "on" : ""} onClick={() => save({ count: n })}>
-              {n}
-            </button>
-          ))}
-        </div>
+      <Field label="Reviewers per change" hint="How many reviewer kinds check each change, picked from the best matches for what changed.">
+        <NumberChoice value={r.count ?? 1} values={[1, 2, 3]} onChange={(n) => n && save({ count: n })} label="Reviewers per change" />
       </Field>
-      <Field icon={Repeat} label="Fix rounds before the council">
-        <div className="seg text">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <button key={n} className={(r.maxRounds ?? 3) === n ? "on" : ""} onClick={() => save({ maxRounds: n })}>
-              {n}
-            </button>
-          ))}
-        </div>
+      <Field label="Fix rounds before the council" hint="After this many review-and-fix rounds without approval, the council settles it (when the council is on).">
+        <NumberChoice value={r.maxRounds ?? 3} values={[1, 2, 3, 4, 5]} onChange={(n) => n && save({ maxRounds: n })} label="Fix rounds" />
       </Field>
-      <Field icon={Wrench} label="Send findings back to fix">
+      <Field label="Send findings back to fix" hint="Findings go back to the session's agent to fix, then get reviewed again.">
         <Toggle on={r.autoFix !== false} onChange={(v) => save({ autoFix: v })} label="Auto fix" />
       </Field>
-      <Field icon={CopyCheck} label="Security changes get a second reviewer">
+      <Field label="Security changes get a second reviewer" hint="Changes to authentication, permissions, secrets or similar get one more reviewer from another vendor.">
         <Toggle on={r.guard !== false} onChange={(v) => save({ guard: v })} label="Second reviewer" />
       </Field>
-      <Field icon={Network} label="Review nested sessions too">
+      <Field label="Review nested sessions too" hint="Sessions started inside another session are reviewed as well, not only top-level ones.">
         <Toggle on={!!r.nested} onChange={(v) => save({ nested: v })} label="Nested" />
       </Field>
-      <Field icon={MessageSquareText} label="Instructions for every reviewer">
+      <Field label="Instructions for every reviewer" hint="Extra instructions added to every reviewer's prompt.">
         <LazyArea value={r.instructions ?? ""} onCommit={(v) => save({ instructions: v || undefined })} />
       </Field>
       <div className="review-catalog">
@@ -305,15 +237,16 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
               <button type="button" className="review-cat-name" onClick={() => setOpen(open === k.id ? null : k.id)} title={k.description}>
                 {k.name}
               </button>
-              {r.kinds?.includes(k.id) && <CircleCheck size={13} className="review-star" aria-label="Default" />}
               <div className="grow" />
-              <IconButton icon={Star} label="Default for every session" size={14} active={!!r.kinds?.includes(k.id)} onClick={() => save({ kinds: r.kinds?.includes(k.id) ? r.kinds.filter((x) => x !== k.id) : [...(r.kinds ?? []), k.id] })} />
+              <button type="button" className={`text-btn ${r.kinds?.includes(k.id) ? "on" : ""}`} aria-pressed={!!r.kinds?.includes(k.id)} title="Always run this reviewer, for every session" onClick={() => save({ kinds: r.kinds?.includes(k.id) ? r.kinds.filter((x) => x !== k.id) : [...(r.kinds ?? []), k.id] })}>
+                {r.kinds?.includes(k.id) ? "Always" : "When it fits"}
+              </button>
               <Toggle on={!k.off} onChange={(v) => saveKind({ ...k, off: !v || undefined })} label={k.name} />
             </div>
             {open === k.id && <KindEditor key={`${k.id}:${resets[k.id] ?? 0}`} kind={k} edited={catalog.some((x) => x.id === k.id)} onSave={saveKind} onReset={() => resetKind(k.id)} />}
           </div>
         ))}
-        <IconButton icon={Plus} label="Add reviewer kind" onClick={addKind} />
+        <TextButton onClick={addKind}>+ Add reviewer kind</TextButton>
       </div>
     </div>
   );
@@ -338,7 +271,13 @@ function KindEditor({ kind, edited, onSave, onReset }: { kind: ReviewerKind; edi
       <input className="mono" defaultValue={list(kind.words)} placeholder="ui, layout" title="Words" onBlur={(e) => commit({ words: parse(e.target.value) })} />
       <SeatPicker value={kind.seat} onChange={(seat) => commit({ seat: seat ?? undefined })} />
       <div className="kind-actions">
-        {kind.builtin ? edited && <IconButton icon={RotateCcw} label="Reset" onClick={onReset} /> : <IconButton icon={Trash2} label="Delete" onClick={onReset} />}
+        {kind.builtin ? (
+          edited && <TextButton onClick={onReset}>Reset</TextButton>
+        ) : (
+          <TextButton onClick={onReset} danger>
+            Delete
+          </TextButton>
+        )}
       </div>
     </div>
   );
