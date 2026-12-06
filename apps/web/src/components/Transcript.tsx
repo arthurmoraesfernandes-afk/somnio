@@ -21,10 +21,12 @@ import {
   Wrench,
   X,
   OctagonAlert,
+  PanelRight,
+  RotateCcw,
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -32,7 +34,8 @@ import remarkGfm from "remark-gfm";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, openSession, toast, useStore } from "../store";
+import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
+import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
 import { AgentMark } from "./ui";
 
@@ -89,6 +92,7 @@ export function Markdown({ text, streaming = false }: { text: string; streaming?
             </a>
           ),
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+          code: InlineCode,
         }}
       >
         {text}
@@ -97,12 +101,36 @@ export function Markdown({ text, streaming = false }: { text: string; streaming?
   );
 }
 
+/** Set inside fenced blocks, whose code is never a file link. */
+const InPre = createContext(false);
+
+/** Inline code that names a file opens it beside the transcript. */
+function InlineCode({ children, className, node: _node, ...rest }: React.ComponentProps<"code"> & { node?: unknown }) {
+  const inPre = useContext(InPre);
+  const links = useFileLinks();
+  const text = typeof children === "string" ? children : Array.isArray(children) && children.every((c) => typeof c === "string") ? children.join("") : null;
+  if (inPre || !links || text === null || !looksLikeFile(text)) {
+    return (
+      <code className={className} {...rest}>
+        {children}
+      </code>
+    );
+  }
+  return (
+    <code className={`${className ?? ""} file-link`.trim()} role="link" tabIndex={0} title={text} onClick={() => links.open(text)} onKeyDown={(e) => e.key === "Enter" && links.open(text)} {...rest}>
+      {children}
+    </code>
+  );
+}
+
 function CodeBlock({ children }: { children: React.ReactNode }) {
   const ref = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   return (
     <div className="code-wrap">
-      <pre ref={ref}>{children}</pre>
+      <pre ref={ref}>
+        <InPre.Provider value={true}>{children}</InPre.Provider>
+      </pre>
       <button
         className="copy-btn"
         aria-label="Copy"
@@ -116,6 +144,14 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
     </div>
+  );
+}
+
+function IconButtonSmall({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <button className="icon-btn msg-action" aria-label={label} title={label} onClick={onClick}>
+      <Icon size={14} />
+    </button>
   );
 }
 
@@ -151,6 +187,8 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
   const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input ? String(item.input) : "";
   const diffs = item.diff?.length ? item.diff : item.kind === "edit" ? inputDiffs(item.input) : [];
   const stat = diffs.length ? diffStat(diffs) : null;
+  const links = useFileLinks();
+  const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
   return (
     <div className={`tool ${item.status} ${open ? "open" : ""}`}>
       <button
@@ -171,6 +209,11 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
         <StatusIcon status={item.status} />
         {isAgent ? <ChevronRight size={13} className="tool-go" /> : <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />}
       </button>
+      {file && (
+        <button className="tool-open" aria-label="Open file" title={file} onClick={() => links!.open(file)}>
+          <PanelRight size={13} />
+        </button>
+      )}
       {open && (
         <div className="tool-body">
           {diffs.map((d, i) => (
@@ -188,12 +231,27 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
 /** Rendered lines per diff; the rest are left out (the tool output still has them). */
 const MAX_DIFF_LINES = 400;
 
+/** The file a read or edit tool names in its input. */
+function toolFile(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const i = input as Record<string, unknown>;
+  const p = [i.file_path, i.path, i.filePath, i.notebook_path, i.absolute_path].find((v): v is string => typeof v === "string" && v.length > 0);
+  return p;
+}
+
 function Diff({ path, oldText, newText }: { path: string; oldText?: string; newText: string }) {
   const rows = diffRows({ path, oldText, newText });
+  const links = useFileLinks();
   const shown = rows.length > MAX_DIFF_LINES ? rows.slice(0, MAX_DIFF_LINES) : rows;
   return (
     <div className="diff">
-      <div className="diff-path">{path}</div>
+      {links ? (
+        <button className="diff-path" title={path} onClick={() => links.open(path)}>
+          {path}
+        </button>
+      ) : (
+        <div className="diff-path">{path}</div>
+      )}
       <pre>
         {shown.map((r, i) => (
           <div key={i} className={r.kind}>
@@ -381,7 +439,7 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
   );
 }
 
-const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean }) {
+const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user":
       if (item.from) return <PeerMessage item={item} />;
@@ -389,9 +447,19 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last }:
         <div className="msg user">
           {item.images?.map((img, i) => <img key={i} className="msg-img" src={`data:${img.mediaType};base64,${img.data}`} alt="" />)}
           <div className="bubble">{item.text}</div>
-          {item.text && (
+          {(item.text || !!item.images?.length) && (
             <div className="msg-actions">
-              <CopyButton text={item.text} />
+              <IconButtonSmall
+                icon={Pencil}
+                label="Edit"
+                onClick={() => {
+                  // Into the composer, to change and send again.
+                  setDraft(sessionId, { text: item.text, images: item.images ?? [] });
+                  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
+                }}
+              />
+              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, item.text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
+              {item.text && <CopyButton text={item.text} />}
             </div>
           )}
         </div>
@@ -533,6 +601,7 @@ function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
 export function Transcript({
   sessionId,
   cwd,
+  canRetry = false,
   items,
   running,
   active = running,
@@ -543,6 +612,8 @@ export function Transcript({
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
   cwd?: string;
+  /** The last prompt can be sent again (a session that takes prompts, between turns). */
+  canRetry?: boolean;
   items: TranscriptItem[];
   running: boolean;
   active?: boolean;
@@ -618,7 +689,7 @@ export function Transcript({
           if (u.group) return <ToolGroup key={u.group[0]!.id} tools={u.group} cwd={cwd} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} />;
+          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
         {running && (
           <div className="working">

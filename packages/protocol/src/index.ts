@@ -436,6 +436,20 @@ export interface RpcMethods {
   "fs.list": { params: { path: string }; result: { path: string; parent: string | null; entries: DirEntry[] } };
   /** Paths under a folder (relative, folders end with "/") ranked against a query, for @-mentions. */
   "files.search": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+  /** A file's text for the in-app viewer; a relative path resolves against cwd. */
+  "files.read": { params: { path: string; cwd?: string }; result: FileContent };
+  /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
+  "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+}
+
+export interface FileContent {
+  /** Absolute path. */
+  path: string;
+  size: number;
+  /** Text, cut at the read limit when truncated is set; empty for a binary file. */
+  content: string;
+  truncated: boolean;
+  binary: boolean;
 }
 
 export type RpcMethod = keyof RpcMethods;
