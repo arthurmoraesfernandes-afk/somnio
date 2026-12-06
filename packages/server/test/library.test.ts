@@ -386,6 +386,12 @@ describe("library readme", () => {
     const r = await lib.readme({ path: lib.skillDir("notes") });
     expect(r?.text.trim()).toBe("Write the notes.");
     await expect(lib.readme({ path: os.tmpdir() })).rejects.toThrow(/Not in the library/);
+    const outside = path.join(tmp("secret"), "key.md");
+    fs.writeFileSync(outside, "SECRET");
+    const linked = path.join(lib.dir, "skills", "linked");
+    fs.mkdirSync(linked, { recursive: true });
+    fs.symlinkSync(outside, path.join(linked, "README.md"));
+    expect(await lib.readme({ path: linked })).toBeNull();
     lib.fetch = (async (url: string) => ({ ok: url.endsWith("/README.md"), status: 200, json: async () => ({}), text: async () => `# ${url}` })) as never;
     expect((await lib.readme({ repo: "a/b" }))?.text).toBe("# https://raw.githubusercontent.com/a/b/HEAD/README.md");
     expect(await lib.readme({ repo: "../x/y" })).toBeNull();

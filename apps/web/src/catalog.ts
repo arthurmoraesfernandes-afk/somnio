@@ -55,6 +55,8 @@ export function sourceLabel(source?: string): string {
 export function cleanReadme(text: string): string {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
+    // Only web images: a path would make the app read a local file.
+    .replace(/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/gi, "")
     .replace(/<(img|source|br|hr)\b[^>]*\/?>/gi, "")
     .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, n: string, t: string) => `\n${"#".repeat(Number(n))} ${t.replace(/<[^>]+>/g, "").trim()}\n`)
     .replace(/<\/?(p|div|picture|a|em|strong|b|i|u|sup|sub|details|summary|table|tr|td|th|tbody|thead|span|center|kbd|code|ul|ol|li|font|small|big|nobr)\b[^>]*>/gi, "")

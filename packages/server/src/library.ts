@@ -494,7 +494,11 @@ export class LibraryStore {
     this.listeners.push(fn);
   }
 
+  /** Bumped on every change, so generated per-project plugins know to rebuild. */
+  private version = Date.now();
+
   private save(): Library {
+    this.version++;
     writeAtomic(this.file, JSON.stringify(this.data, null, 2));
     this.writeClaudePlugin();
     const lib = this.get();
@@ -611,7 +615,10 @@ export class LibraryStore {
       const folder = String(project ?? "").trim();
       if (!folder || !path.isAbsolute(folder)) throw new Error("Pick a project folder");
       if (keep) this.data.projects[folder] ??= {};
-      else delete this.data.projects[folder];
+      else {
+        delete this.data.projects[folder];
+        fs.rmSync(this.projectPluginDir(folder), { recursive: true, force: true });
+      }
       return this.save();
     });
   }
@@ -769,9 +776,24 @@ export class LibraryStore {
 
   /** The standalone skills a project turns on, as their own generated plugin (rebuilt at each launch). */
   private projectPlugin(project: string, skills: StoredSkill[]): string {
-    const root = path.join(this.dir, "claude-plugin-projects", createHash("sha256").update(project).digest("hex").slice(0, 16));
-    this.writeClaudePlugin(root, skills);
+    const root = this.projectPluginDir(project);
+    // Rebuilt only when the project's skills or the library changed, so a session loading it is not raced.
+    const stamp = JSON.stringify([skills.map((x) => x.name), this.version]);
+    const mark = path.join(root, ".somnio-stamp");
+    if (readText(mark) !== stamp) {
+      this.writeClaudePlugin(root, skills);
+      try {
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(mark, stamp);
+      } catch {
+        /* rebuilt next launch */
+      }
+    }
     return root;
+  }
+
+  private projectPluginDir(project: string): string {
+    return path.join(this.dir, "claude-plugin-projects", createHash("sha256").update(project).digest("hex").slice(0, 16));
   }
 
   private writeClaudePlugin(root = this.claudePluginDir, skills = this.data.skills.filter((s) => s.enabled)): void {
@@ -917,11 +939,18 @@ export class LibraryStore {
   async readme(p: { repo?: string; path?: string }): Promise<{ text: string; from: string } | null> {
     const cap = (t: string) => (t.length > 200_000 ? `${t.slice(0, 200_000)}\n\n…` : t);
     if (p.path) {
-      const dir = path.resolve(p.path);
-      const rel = path.relative(path.resolve(this.dir), dir);
-      if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("Not in the library");
+      const root = fs.realpathSync(this.dir);
+      const within = (x: string) => {
+        const rel = path.relative(root, x);
+        return !rel.startsWith("..") && !path.isAbsolute(rel);
+      };
+      const dir = fs.realpathSync(path.resolve(p.path));
+      if (!within(dir)) throw new Error("Not in the library");
       for (const f of ["README.md", "readme.md", "SKILL.md"]) {
-        const t = readText(path.join(dir, f));
+        const file = path.join(dir, f);
+        // A link out of the library (to a key, a dotfile) is never read.
+        const real = fs.existsSync(file) ? fs.realpathSync(file) : undefined;
+        const t = real && within(real) ? readText(real) : undefined;
         if (t != null) return { text: cap(f === "SKILL.md" ? frontMatter(t).body : t), from: path.join(dir, f) };
       }
       return null;
