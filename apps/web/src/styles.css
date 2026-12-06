@@ -6076,6 +6076,7 @@ kbd {
   overflow: auto;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
+}
 .picker-row:has(.picker-price) .picker-id {
   max-width: 30%;
 }
