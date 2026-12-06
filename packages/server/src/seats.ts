@@ -24,6 +24,8 @@ export interface SeatParams extends SeatChoice {
   timeoutMs?: number;
   /** Aborting interrupts the seat's turn and rejects. */
   signal?: AbortSignal;
+  /** Called with the seat's id as soon as it exists (before its turn ends). */
+  onStart?: (seatId: string) => void;
 }
 
 export interface SeatAnswer {
@@ -64,6 +66,7 @@ async function settle(sessions: SessionManager, seatId: string, wait: Promise<{ 
 export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<SeatAnswer> {
   if (p.signal?.aborted) throw new Error("Stopped");
   const created = await sessions.startSeat(p);
+  p.onStart?.(created.id);
   const wait = sessions.waitTurn(created.id, p.timeoutMs, { sent: true });
   return settle(sessions, created.id, wait, p.signal);
 }

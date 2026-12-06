@@ -1,9 +1,9 @@
-import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
-import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
+import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
@@ -65,7 +65,6 @@ export function Sidebar() {
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
-  const browserOpen = useBrowser().open;
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const searchNonce = useStore((s) => s.searchNonce);
@@ -172,7 +171,6 @@ export function Sidebar() {
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
-        {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
       <nav className="sb-nav" aria-label="Somnio">
@@ -215,6 +213,11 @@ export function Sidebar() {
           <IconButton icon={X} label="Clear" size={13} onClick={() => setListQuery({ cwd: undefined })} />
         </div>
       )}
+      <div className="sb-list-head">
+        <span ref={filtersBtn} className="anchor">
+          <IconButton icon={ListFilter} label="Filter, sort and group" size={14} active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
+        </span>
+      </div>
       <nav className="sb-list" aria-label="Sessions">
         {groups.map((g) => {
           const folded = !!g.key && listView.folded.includes(`${listView.group}:${g.key}`) && !g.rows.some((n) => n.s.id === selectedId || containsSelected(n, selectedId));
@@ -233,7 +236,7 @@ export function Sidebar() {
         })}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
-      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} width={240}>
+      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} placement="bottom" width={240} maxHeight={720}>
         <div className="menu sb-menu">
           <div className="menu-head">Show</div>
           <MenuItem on={!q.all && originFilter.size === 0} onClick={() => (setListQuery({ origins: undefined }), q.all && act(rpc.call("settings.save", { showAll: false })))}>
@@ -268,21 +271,13 @@ export function Sidebar() {
             </>
           )}
           <div className="menu-head">Updated</div>
-          {WITHIN.map(([ms, label]) => (
-            <MenuItem key={label} on={(q.updatedWithin ?? 0) === ms} onClick={() => setListQuery({ updatedWithin: ms || undefined })}>
-              {label}
-            </MenuItem>
-          ))}
+          <SegRadio label="Updated" options={WITHIN} value={q.updatedWithin ?? 0} onPick={(ms) => setListQuery({ updatedWithin: ms || undefined })} />
           <div className="menu-sep" />
           <MenuItem on={!!q.archived} icon={<Archive size={14} />} onClick={() => setListQuery({ archived: !q.archived || undefined })}>
             Archived
           </MenuItem>
           <div className="menu-head">Sort</div>
-          {SORTS.map(([id, label]) => (
-            <MenuItem key={id} on={listView.sort === id} onClick={() => setListView({ sort: id })}>
-              {label}
-            </MenuItem>
-          ))}
+          <SegRadio label="Sort" options={SORTS} value={listView.sort} onPick={(id) => setListView({ sort: id })} />
           <div className="menu-head">Group</div>
           {GROUPS.map(([id, label]) => (
             <MenuItem key={id} on={listView.group === id} onClick={() => setListView({ group: id })}>
@@ -310,9 +305,6 @@ export function Sidebar() {
         <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
-        <span ref={filtersBtn} className="anchor">
-          <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
-        </span>
       </div>
     </aside>
   );
@@ -320,7 +312,7 @@ export function Sidebar() {
 
 const DAY = 86_400_000;
 const WITHIN: [number, string][] = [
-  [0, "Any time"],
+  [0, "All"],
   [DAY, "24h"],
   [3 * DAY, "3d"],
   [7 * DAY, "7d"],
@@ -329,7 +321,7 @@ const WITHIN: [number, string][] = [
 ];
 
 const SORTS: [ListSort, string][] = [
-  ["recent", "Last activity"],
+  ["recent", "Recent"],
   ["created", "Created"],
   ["name", "Name"],
 ];
@@ -340,6 +332,28 @@ const GROUPS: [ListGroup, string][] = [
   ["agent", "Agent"],
   ["source", "Source"],
 ];
+
+/** A one-line radio group: one tab stop, arrow keys move the choice. */
+function SegRadio<T extends string | number>({ label, options, value, onPick }: { label: string; options: [T, string][]; value: T; onPick: (v: T) => void }) {
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = Math.max(0, options.findIndex(([v]) => v === value));
+    const next = (i + step + options.length) % options.length;
+    onPick(options[next]![0]);
+    (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div className="seg menu-seg" role="radiogroup" aria-label={label} onKeyDown={onKey}>
+      {options.map(([v, text]) => (
+        <button key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} className={v === value ? "on" : ""} onClick={() => onPick(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function MenuItem({ on, icon, onClick, children }: { on?: boolean; icon?: ReactNode; onClick: () => void; children: ReactNode }) {
   return (

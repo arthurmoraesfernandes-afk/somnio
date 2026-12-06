@@ -700,7 +700,42 @@ select {
   gap: 4px;
   margin-top: 6px;
   margin-left: -6px;
-  flex-wrap: wrap;
+  /* One line always: chips drop their labels (data-tight, set by Composer) instead of wrapping. */
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+.composer-bar > * {
+  flex-shrink: 0;
+}
+.composer-bar > .grow {
+  flex-shrink: 1;
+  min-width: 0;
+}
+/* Labels are the chips' bare spans; logos and counts carry a class and stay. */
+.composer-bar[data-tight="1"] .chip:not(.model-chip) > span:not([class]),
+.composer-bar[data-tight="2"] .chip > span:not([class]),
+.composer-bar[data-tight="3"] .chip > span:not([class]) {
+  display: none;
+}
+/* Send and Stop stay reachable even if a very narrow pane still clips the chips. */
+.composer-bar > .send {
+  position: sticky;
+  right: 0;
+}
+/* Stop with a Send beside it (a draft while running): Stop sits one button further left. */
+.composer-bar > .send.stop:has(+ .send) {
+  right: calc(var(--send-size, 32px) + 4px);
+}
+.composer-bar[data-tight="2"],
+.composer-bar[data-tight="3"] {
+  gap: 2px;
+}
+.composer-bar[data-tight="2"] .chip {
+  padding: 0 6px;
+}
+.composer-bar[data-tight="3"] .chip {
+  padding: 0 4px;
 }
 .chip {
   display: inline-flex;
@@ -5061,6 +5096,163 @@ kbd {
   }
 }
 
+/* Swarm: popover branch, side pane, settings */
+.sw-start {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.sw-start.compact {
+  margin: 4px 6px 6px;
+}
+.sw-start textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 40px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.sw-start-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sw-start .send {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.sw-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sw-progress .sa-ctx-bar {
+  width: 54px;
+}
+.sw-marks {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: auto;
+}
+.sw-seat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.sw-seat .icon-btn,
+.sw-tasks .icon-btn {
+  width: 20px;
+  height: 20px;
+}
+.sw-tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.sw-tasks li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sw-item {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.sw-tasks li.t-error .sw-item {
+  color: var(--err);
+}
+.sw-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--err);
+}
+.sw-result {
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+.sw-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  width: 100%;
+}
+.sw-seat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.sw-seat-row select {
+  max-width: 160px;
+}
+.sw-seat-row input {
+  flex: 1;
+  min-width: 0;
+}
+.sw-settings textarea {
+  width: 100%;
+  resize: vertical;
+}
+.sw-recipes {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.sw-recipes > .icon-btn {
+  align-self: flex-start;
+}
+.sw-recipe.off .sa-card-title {
+  color: var(--muted);
+}
+.sw-recipe-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.sw-recipe-body textarea {
+  font: 12px/1.5 var(--mono);
+}
+.sw-recipe-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sw-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--muted);
+}
+.sw-label textarea {
+  flex: 1;
+}
 /* Council: a branch of the session button and its side pane */
 .subagents-btn .badge-icon {
   position: absolute;
@@ -5349,6 +5541,52 @@ kbd {
 }
 .tool-stopped {
   color: var(--text-3);
+}
+.menu-seg {
+  display: flex;
+  margin: 2px 8px 4px;
+}
+.menu-seg button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+}
+.env-item {
+  width: 100%;
+  padding: 0 10px;
+}
+.env-item .count {
+  font-size: 10.5px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.chip .count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.sb-list-head {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 10px 0;
+  margin-bottom: -4px;
+}
+.wt-toggle {
+  width: 100%;
+  padding: 0 10px;
+  margin-bottom: 4px;
+}
+.wt-toggle .wt-branch {
+  font: 11.5px var(--mono);
+  color: var(--text-3);
+}
+.wt-toggle .toggle {
+  transform: scale(0.8);
+  pointer-events: none;
+}
+.chip .wt-on {
+  color: var(--accent);
 }
 
 /* ---------------------------------------------------------------- reviews */

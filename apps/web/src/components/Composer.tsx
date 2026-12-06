@@ -1,5 +1,5 @@
 import { ArrowUp, Braces, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
@@ -158,6 +158,8 @@ export function Composer(p: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
+  const barRef = useRef<HTMLDivElement>(null);
+  useFitBar(barRef);
 
   const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
   const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
@@ -475,12 +477,7 @@ export function Composer(p: Props) {
           }
         }}
       />
-      <div className="composer-bar">
-        {p.leading}
-        {p.envWithLeading && envChip}
-        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
-          <Paperclip size={14} />
-        </button>
+      <div className="composer-bar" ref={barRef}>
         <MicButton
           onText={(t) => {
             // Transcription finishes after Stop: read the draft as it is now, not as it was then.
@@ -495,6 +492,11 @@ export function Composer(p: Props) {
             ta?.focus();
           }}
         />
+        {p.leading}
+        {p.envWithLeading && envChip}
+        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
+          <Paperclip size={14} />
+        </button>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
@@ -509,8 +511,13 @@ export function Composer(p: Props) {
         <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
           <Shield size={14} />
           {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
+          {!p.envWithLeading && envCount > 0 && (
+            <span className="count" title="Environment">
+              <Braces size={11} />
+              {envCount}
+            </span>
+          )}
         </button>
-        {!p.envWithLeading && envChip}
         <div className="grow" />
         {p.trailing}
         {p.running ? (
@@ -531,6 +538,17 @@ export function Composer(p: Props) {
 
       <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
         <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
+        {/* A session's environment sits with its permissions (a new session keeps it beside the folder). */}
+        {!p.envWithLeading && (
+          <>
+            <div className="menu-sep" />
+            <button className="menu-item env-item" onClick={() => setMenu("env")}>
+              <Braces size={14} />
+              <span className="grow">Environment</span>
+              {envCount > 0 && <span className="count">{envCount}</span>}
+            </button>
+          </>
+        )}
       </Popover>
       <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={modelRows.length > 12 ? 440 : 360}>
         <ModelPicker
@@ -546,16 +564,45 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={anchors.current.env ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
-        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} />
+      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.mode) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
       </Popover>
     </div>
   );
 }
 
+/**
+ * Keeps the composer's controls on one line: as room runs out, chips drop their labels (all but
+ * the model's first, then that too) and keep only their icons.
+ */
+export function useFitBar(ref: React.RefObject<HTMLDivElement | null>): void {
+  const fit = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    for (let level = 0; level <= 3; level++) {
+      el.dataset.tight = String(level);
+      if (el.scrollWidth <= el.clientWidth + 1) break;
+    }
+  }, [ref]);
+  // Labels change with picks and loads: refit after every render (a few layout reads).
+  useLayoutEffect(fit);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit, ref]);
+}
+
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
-export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
+export function EnvEditor({ value, onChange, compact, autoFocus }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean; autoFocus?: boolean }) {
   const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value));
+  const box = useRef<HTMLDivElement>(null);
+  // Opened from a menu by keyboard: focus goes into the editor, not back to the page.
+  useEffect(() => {
+    if (autoFocus) box.current?.querySelector<HTMLElement>("input, button")?.focus();
+  }, [autoFocus]);
   useEffect(() => setRows(Object.entries(value)), [JSON.stringify(value)]);
   const commit = (next: [string, string][]) => {
     setRows(next);
@@ -564,7 +611,7 @@ export function EnvEditor({ value, onChange, compact }: { value: Record<string, 
     onChange(obj);
   };
   return (
-    <div className={`env-editor ${compact ? "compact" : ""}`}>
+    <div ref={box} className={`env-editor ${compact ? "compact" : ""}`}>
       {rows.map(([k, v], i) => (
         <div key={i} className="env-row">
           <input className="env-key" value={k} placeholder="KEY" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} onBlur={() => commit(rows)} />
