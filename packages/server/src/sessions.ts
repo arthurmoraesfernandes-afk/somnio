@@ -271,7 +271,7 @@ export class SessionManager extends EventEmitter {
       const root = branchRoot(s, (id) => byId.get(id));
       if (!root || !originAllowed(root, query)) continue;
       // A match keeps its ancestors, so the tree stays intact.
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) keep.add(cur.id);
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth <= 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) keep.add(cur.id);
     }
     const children = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];

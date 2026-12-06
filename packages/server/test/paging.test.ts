@@ -262,6 +262,14 @@ describe("session list paging", () => {
     expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
     expect(ids({ all: true })).not.toContain("orphan");
     expect(ids({ all: true })).not.toContain("lost");
+    // The deepest supported branch (32 links) keeps its root when only the leaf matches.
+    const deep = [row("root", "desktop")];
+    for (let i = 1; i <= 32; i++) deep.push(row(`d${i}`, "unknown", i === 1 ? "root" : `d${i - 1}`, { title: i === 32 ? "needle" : `d${i}` }));
+    (m as any).list = () => deep;
+    (m as any).listMemo = null;
+    const found = m.page({ query: "needle" }).sessions.map((s) => s.id);
+    expect(found[0]).toBe("root");
+    expect(found).toHaveLength(33);
   });
 
   it("matches the same way on client and server", () => {
