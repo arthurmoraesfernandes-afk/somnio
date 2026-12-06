@@ -10,6 +10,7 @@ import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
 import { Changes, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
+import { FindBar } from "./FindBar";
 import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
@@ -72,6 +73,23 @@ export function SessionView({ id }: { id: string }) {
   const items = transcript?.items ?? [];
   const prompts = useMemo(() => (transcript?.items ?? []).flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [transcript?.items]);
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
+
+  // Ctrl/Cmd+F finds in the transcript; a new session starts without the bar.
+  const [finding, setFinding] = useState(false);
+  const mainRef = useRef<HTMLDivElement>(null);
+  const findRoot = useCallback(() => mainRef.current?.querySelector(".transcript-inner") ?? null, []);
+  useEffect(() => setFinding(false), [id]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (finding) mainRef.current?.querySelector<HTMLInputElement>(".find-bar input")?.select();
+        else setFinding(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [finding]);
 
   // Number keys answer a pending permission when focus is not in a text field, or is in an empty
   // composer (it holds focus during a live session, so it would otherwise swallow every answer).
@@ -196,7 +214,17 @@ export function SessionView({ id }: { id: string }) {
       </Popover>
       <FileLinks.Provider value={fileLinks}>
         <div className={`session-body ${viewing || changesOpen ? "with-file" : ""}`}>
-          <div className="session-main">
+          <div className="session-main" ref={mainRef}>
+            {finding && (
+              <FindBar
+                root={findRoot}
+                rev={items}
+                onClose={() => {
+                  setFinding(false);
+                  mainRef.current?.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+                }}
+              />
+            )}
             <Transcript sessionId={id} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
