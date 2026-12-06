@@ -5,7 +5,7 @@ import path from "node:path";
 import type { ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice, SessionReview, SessionSummary, Verdict } from "@somnio/protocol";
 
 import { git } from "./git.js";
-import { buildEnv, resolveCommand } from "./proc.js";
+import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
 import { BASE_BRIEF, recommend, reviewerKinds } from "./reviewers.js";
 import { countFindings, defaultSeat, follow, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
@@ -202,7 +202,8 @@ export class Reviews {
     }
     const ch = await readChange(s.cwd, s.review?.base).catch(() => null);
     if (!opts.force) {
-      if (!ch || !ch.files.length) return { started: false, why: "No changes" };
+      // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
+      if (!ch || (!ch.files.length && !(s.review?.state === "changes" && ch.fingerprint !== s.review.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
     }
     // A review that started meanwhile wins.
@@ -217,7 +218,7 @@ export class Reviews {
       })
       .finally(() => {
         this.active.delete(id);
-        if (act.again && !act.stop) void this.request(id, { force: false }).catch(() => {});
+        if (act.again && !act.stop && this.sessions.summaryOf(id)?.review?.state !== "stopped") void this.request(id, { force: false }).catch(() => {});
       });
     return { started: true };
   }
@@ -248,8 +249,8 @@ export class Reviews {
     const agents = this.store.agents();
     if (pick?.agentId && agents.some((a) => a.id === pick.agentId && a.enabled)) return pick;
     // Only agents whose CLI is installed here, so the default never names a missing one.
-    const env = buildEnv(this.store.settings().env);
-    const installed = agents.filter((a) => a.enabled && (a.id === s.agentId || !!resolveCommand(a.command, buildEnv(env, a.env))));
+    // The Claude driver falls back to the SDK's bundled Claude Code, so it is always runnable.
+    const installed = agents.filter((a) => a.enabled && (a.id === s.agentId || a.driver === "claude" || !!resolveCommand(a.command, this.store.profile.env(a))));
     return defaultSeat(s.agentId, installed.length ? installed : agents);
   }
 
@@ -262,7 +263,9 @@ export class Reviews {
     // A fresh change after a pass (or nothing yet) starts at round 1 with fresh seats; after findings it is a delta round.
     const delta = prev.state === "changes" || stored.state === "stopped";
     const round = delta ? (prev.round ?? 0) + 1 : 1;
-    const kinds = this.chooseKinds(s, ch, override);
+    // A delta round re-runs the kinds that raised the findings.
+    const earlierKinds = delta && !override?.length ? prev.runs?.map((x) => x.kind) : undefined;
+    const kinds = this.chooseKinds(s, ch, override?.length ? override : earlierKinds);
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
       const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId) : undefined;
@@ -302,7 +305,8 @@ export class Reviews {
       const run = runs[i]!;
       if (ans.sessionId) run.seatId = ans.sessionId;
       const verdict = ans.text ? parseVerdict(ans.text) : undefined;
-      if (ans.error && !verdict) {
+      // A turn that errored counts as not run, whatever it printed first.
+      if (ans.error) {
         run.state = "error";
         run.error = ans.error.slice(0, 300);
         return;
