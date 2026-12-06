@@ -590,6 +590,8 @@ export const VENDORS: Record<string, Vendor> = {
     },
     login: ["login"],
     status: ["login", "status"],
+    // When `codex login status` can't tell (an odd exit code, a slow start), its auth file can.
+    signedIn: (s) => exists(path.join(s.dir, "auth.json")) || anyEnv(s, ["OPENAI_API_KEY", "CODEX_API_KEY"]),
   },
   gemini: geminiLike("gemini"),
   qwen: geminiLike("qwen"),
@@ -836,18 +838,23 @@ export class SomnioProfile {
     return Promise.all(
       list.map(async ([vendor, { agents: as, src, dst, rehomed }]) => {
         const v = VENDORS[vendor];
-        const a = as[0];
+        // Probe with a profile whose command is found, so one stale profile can't hide an installed CLI.
+        const found = as.map((x) => ({ a: x, path: resolveCommand(x.command, dst.env) })).find((x) => x.path);
+        const a = found?.a ?? as[0];
         let signedIn: boolean | undefined;
-        if (v.status) {
-          const resolved = resolveCommand(a.command, dst.env);
-          if (resolved) signedIn = await exitsZero(resolved, v.status, dst.env);
-        } else signedIn = v.signedIn?.(dst);
+        const resolved = found?.path ?? null;
+        // A CLI that isn't installed can't be signed in, whatever keys or files are around.
+        if (resolved) {
+          if (v.status) signedIn = await exitsZero(resolved, v.status, dst.env);
+          if (signedIn === undefined) signedIn = v.signedIn?.(dst);
+        }
         return {
           vendor,
-          agentIds: as.map((x) => x.id),
+          agentIds: [a.id, ...as.filter((x) => x !== a).map((x) => x.id)],
           home: rehomed ? this.homeOf(vendor) : dst.dir,
           original: src.dir,
           rehomed,
+          ...(resolved ? {} : { installed: false }),
           ...(signedIn === undefined ? {} : { signedIn }),
           ...(this.state.copied?.[vendor]?.length ? { migrated: this.state.copied[vendor] } : {}),
         };
