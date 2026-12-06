@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 
-import type { AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
 import { killTree, spawnAgent } from "../proc.js";
@@ -615,4 +615,31 @@ export const codexDriver: Driver = {
       killTree(child);
     }
   },
+  /** Codex's effective config for this folder (config/read), with the catalog's default model and effort as fallback. */
+  async defaults(profile, env, cwd) {
+    const { child, peer } = spawnAppServer(profile, env, cwd);
+    try {
+      await initializeAppServer(peer);
+      const [cfg, list]: any[] = await Promise.all([
+        peer.request("config/read", { cwd }, { timeoutMs: 20_000 }).catch(() => null),
+        peer.request("model/list", { cursor: null, includeHidden: true, limit: 100 }, { timeoutMs: 20_000 }).catch(() => null),
+      ]);
+      return codexDefaults(cfg?.config, list?.data);
+    } finally {
+      killTree(child);
+    }
+  },
 };
+
+/** Exported for tests. config: config/read's effective config; models: model/list rows. */
+export function codexDefaults(config: any, models: any[] | undefined): AgentDefaults {
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const rows = Array.isArray(models) ? models : [];
+  const model = str(config?.model) ?? str(rows.find((m) => m?.isDefault)?.model);
+  const row = rows.find((m) => m?.model === model || m?.id === model);
+  const effort = str(config?.model_reasoning_effort) ?? str(row?.defaultReasoningEffort);
+  // Codex's own defaults when nothing is configured: ask on request, write inside the workspace.
+  const approval = str(config?.approval_policy) ?? (config?.approval_policy == null ? "on-request" : undefined);
+  const sandbox = str(config?.sandbox_mode) ?? "workspace-write";
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approval ? { mode: presetFor(approval, sandbox) } : {}) };
+}

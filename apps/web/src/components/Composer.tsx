@@ -1,7 +1,7 @@
 import { ArrowUp, Braces, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
 import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
 import { desktop } from "../desktop";
@@ -60,11 +60,15 @@ interface Props {
   catalogLoading?: boolean;
   options: SessionOptions;
   values: ComposerValues;
+  /** What the CLI runs with for anything not picked, so chips name it instead of saying "default". */
+  defaults?: AgentDefaults;
   running: boolean;
   disabled?: boolean;
   autoFocus?: boolean;
   /** Extra chips on the left (agent and folder pickers for a new session). */
   leading?: ReactNode;
+  /** Env vars sit with the leading chips: for a new session they are part of its environment, beside the folder. */
+  envWithLeading?: boolean;
   /** Extra controls before the send button (the context meter). */
   trailing?: ReactNode;
   /**
@@ -287,7 +291,7 @@ export function Composer(p: Props) {
 
   const cycleMode = () => {
     if (!modes.length) return;
-    const i = modes.findIndex((m) => m.id === p.values.mode);
+    const i = modes.findIndex((m) => m.id === (p.values.mode || shown.mode));
     p.onMode(modes[(i + 1) % modes.length]!.id);
   };
 
@@ -304,8 +308,21 @@ export function Composer(p: Props) {
   const toItems = (list: ChoiceOption[]): PickItem[] => list.map((x) => ({ id: x.id, label: x.label, hint: x.description }));
   const envCount = Object.keys(p.values.env ?? {}).length;
   const modelRows: ModelRow[] = useMemo(() => p.catalog ?? models.map((m) => ({ agentId: p.agentId, model: m, vendor: vendorOf(m, p.agentId) })), [p.catalog, models, p.agentId]);
-  const modelOption = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === p.values.model)?.model ?? models.find((m) => m.id === p.values.model)) || (p.values.model ? { id: p.values.model, label: prettyModel(p.values.model) } : undefined);
+  const shown = {
+    model: p.values.model || p.defaults?.model || p.options.current?.model,
+    effort: p.values.effort || p.defaults?.effort || p.options.current?.effort,
+    mode: p.values.mode || p.defaults?.mode || p.options.current?.mode,
+  };
+  const modelOption: ChoiceOption | undefined = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === shown.model)?.model ?? models.find((m) => m.id === shown.model)) || (shown.model ? { id: shown.model, label: prettyModel(shown.model) } : undefined);
+  // An alias names the model it points at ("Default (recommended)" -> "Opus 5.5").
+  const modelLabel = modelOption && (modelOption.resolved ? prettyModel(modelOption.resolved) : modelOption.label);
   const agent = p.agents.find((a) => a.id === p.agentId);
+  const envChip = (
+    <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
+      <Braces size={14} />
+      {envCount > 0 && <span className="count">{envCount}</span>}
+    </button>
+  );
 
   return (
     <div
@@ -459,6 +476,7 @@ export function Composer(p: Props) {
       />
       <div className="composer-bar">
         {p.leading}
+        {p.envWithLeading && envChip}
         <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
           <Paperclip size={14} />
         </button>
@@ -474,24 +492,21 @@ export function Composer(p: Props) {
           }}
         />
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
-        <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={p.values.model || "Model"} onClick={() => openMenu("model")}>
+        <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
-          <span>{modelOption?.label ?? "default"}</span>
+          {modelLabel && <span>{modelLabel}</span>}
         </button>
-        {(efforts.length > 0 || p.values.effort) && (
+        {(efforts.length > 0 || shown.effort) && (
           <button ref={(el) => void (anchors.current.effort = el)} className="chip value" aria-label="Effort" title="Effort" onClick={() => openMenu("effort")}>
             <Gauge size={14} />
-            <span>{labelOf(efforts, p.values.effort) ?? "default"}</span>
+            {shown.effort && <span>{labelOf(efforts, shown.effort)}</span>}
           </button>
         )}
-        <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${p.values.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
+        <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
           <Shield size={14} />
-          <span>{labelOf(modes, p.values.mode) ?? "default"}</span>
+          {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
         </button>
-        <button ref={(el) => void (anchors.current.env = el)} className={`chip ${envCount ? "on" : ""}`} title="Environment" onClick={() => openMenu("env")}>
-          <Braces size={14} />
-          {envCount > 0 && <span className="count">{envCount}</span>}
-        </button>
+        {!p.envWithLeading && envChip}
         <div className="grow" />
         {p.trailing}
         {p.running ? (

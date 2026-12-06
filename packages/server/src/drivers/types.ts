@@ -1,4 +1,5 @@
 import type {
+  AgentDefaults,
   AgentProfile,
   ChoiceOption,
   ContextUsage,
@@ -90,6 +91,8 @@ export interface Driver {
    * session the CLI had to create to answer, so it can be kept out of the history list.
    */
   listModels?(profile: AgentProfile, env: Record<string, string>, cwd: string, onSession?: (nativeId: string) => void): Promise<ChoiceOption[]>;
+  /** What a new session runs with when Somnio passes no model, mode or effort. models: listModels' answer. */
+  defaults?(profile: AgentProfile, env: Record<string, string>, cwd: string, models: ChoiceOption[]): Promise<AgentDefaults>;
 }
 
 /** Async queue usable as an AsyncIterable input stream. */

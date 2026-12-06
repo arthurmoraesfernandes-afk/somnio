@@ -238,9 +238,19 @@ export function parseMcpMap(raw: any, source: string): Record<string, LibraryMcp
   for (const [name, v] of Object.entries<any>(map)) {
     if (!v || typeof v !== "object") continue;
     const url = typeof v.url === "string" ? v.url : typeof v.httpUrl === "string" ? v.httpUrl : undefined;
-    const strMap = (o: any) => (o && typeof o === "object" ? Object.fromEntries(Object.entries(o).filter(([, x]) => typeof x === "string")) as Record<string, string> : undefined);
-    if (typeof v.command === "string") out[name] = { name, enabled: true, transport: "stdio", command: v.command, args: asList(v.args), env: strMap(v.env), source };
-    else if (url) out[name] = { name, enabled: true, transport: v.type === "sse" ? "sse" : "http", url, headers: strMap(v.headers), source };
+    const strMap = (o: any) => (o && typeof o === "object" ? (Object.fromEntries(Object.entries(o).filter(([, x]) => typeof x === "string")) as Record<string, string>) : undefined);
+    // Claude/Gemini/Cursor shape, plus OpenCode (command array, environment, enabled) and Codex/Grok (http_headers, env_http_headers, bearer_token_env_var, enabled).
+    const enabled = v.enabled !== false && v.disabled !== true;
+    const command = Array.isArray(v.command) ? v.command : typeof v.command === "string" ? [v.command, ...asList(v.args)] : undefined;
+    if (command?.length && typeof command[0] === "string") {
+      out[name] = { name, enabled, transport: "stdio", command: command[0], args: command.slice(1).filter((a: unknown): a is string => typeof a === "string"), env: strMap(v.env ?? v.environment), source };
+      continue;
+    }
+    if (!url) continue;
+    const headers: Record<string, string> = { ...strMap(v.headers), ...strMap(v.http_headers) };
+    for (const [h, envName] of Object.entries(strMap(v.env_http_headers) ?? {})) headers[h] = `\${${envName}}`;
+    if (typeof v.bearer_token_env_var === "string") headers.Authorization = `Bearer \${${v.bearer_token_env_var}}`;
+    out[name] = { name, enabled, transport: v.type === "sse" || v.transport === "sse" ? "sse" : "http", url, headers: Object.keys(headers).length ? headers : undefined, source };
   }
   return out;
 }
@@ -561,6 +571,25 @@ export class LibraryStore {
       if (at >= 0) this.data.mcps[at] = m;
       else this.data.mcps.push(m);
       return this.save();
+    });
+  }
+
+  /** Add servers read from a CLI's own config (raw entries by name); names already in the library are kept. Returns the names added. */
+  importMcps(raw: Record<string, unknown>, origin: string): Promise<string[]> {
+    return this.op(() => {
+      const added: string[] = [];
+      for (const m of Object.values(parseMcpMap(raw, origin))) {
+        const name = cleanName(m.name);
+        if (!NAME.test(name) || name === "somnio" || this.data.mcps.some((x) => x.name === name)) continue;
+        try {
+          this.data.mcps.push(normalizeMcp({ ...m, name, source: origin }));
+          added.push(name);
+        } catch {
+          /* an entry Somnio can't run is left in the CLI's own config */
+        }
+      }
+      if (added.length) this.save();
+      return added;
     });
   }
 

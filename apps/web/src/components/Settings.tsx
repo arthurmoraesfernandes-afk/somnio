@@ -6,6 +6,8 @@ import {
   Bot,
   Braces,
   Eye,
+  Fingerprint,
+  LogIn,
   KeyRound,
   Check,
   Cpu,
@@ -21,6 +23,11 @@ import {
   Power,
   RotateCw,
   Shield,
+  Sparkles,
+  Split,
+  Tag,
+  Type,
+  Zap,
   SlidersHorizontal,
   Sun,
   Terminal,
@@ -30,12 +37,14 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HistoryFormat, RegistryAgent } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
+import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
+import { ProfilePanel } from "./ProfileSettings";
 import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
@@ -86,7 +95,8 @@ export function Settings() {
   const agents = useStore((s) => s.agents);
   const settings = useStore((s) => s.settings);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const [sel, setSel] = useState<string>("general");
+  const tab = useStore((s) => (s.view.kind === "settings" ? s.view.tab : undefined));
+  const [sel, setSel] = useState<string>(tab ?? "general");
 
   return (
     <div className="settings">
@@ -94,6 +104,9 @@ export function Settings() {
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         <button className={`snav ${sel === "general" ? "on" : ""}`} onClick={() => setSel("general")} title="General">
           <SlidersHorizontal size={16} />
+        </button>
+        <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
+          <Fingerprint size={16} />
         </button>
         <div className="snav-sep" />
         {agents.map((a) => (
@@ -108,6 +121,7 @@ export function Settings() {
       </div>
       <div className="settings-body">
         {sel === "general" && settings && <General settings={settings} />}
+        {sel === "profile" && settings && <ProfilePanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
       </div>
@@ -172,6 +186,7 @@ function General({ settings }: { settings: AppSettings }) {
           </Field>
         </>
       )}
+      <Helpers settings={settings} save={save} />
       <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
         <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
       </Field>
@@ -182,6 +197,77 @@ function General({ settings }: { settings: AppSettings }) {
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
       </Field>
     </div>
+  );
+}
+
+const LLM_OPTIONS: ChoiceOption[] = [
+  "deepseek/deepseek-v4.1-flash",
+  "z-ai/glm-5.3-flash",
+  "tencent/hy4-flash",
+  "anthropic/claude-haiku-5.5",
+  "openai/gpt-6-luna",
+  "gemini:gemini-flash-lite-latest",
+  "claude:haiku",
+  "codex:gpt-6-luna",
+].map((id) => ({ id, label: id }));
+const CLASSIFIER_OPTIONS: ChoiceOption[] = [
+  { id: "gemini", label: "Gemini Decisions" },
+  { id: "jev", label: "TypeSafe Jev" },
+  { id: "llm", label: "Fast model" },
+];
+
+/** Holds an edit locally and saves it when focus leaves, so typing doesn't save every keystroke. */
+function Lazy({ value, commit, children }: { value: string; commit: (v: string) => void; children: (v: string, onChange: (v: string) => void) => ReactNode }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  return (
+    <div className="cmdline" onBlur={() => v.trim() !== value && commit(v.trim())}>
+      {children(v, setV)}
+    </div>
+  );
+}
+
+/** Small cheap models Somnio uses for its own features. Empty pickers show what "auto" resolves to here. */
+function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
+  const h = settings.helpers ?? {};
+  const [status, setStatus] = useState<HelperStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    void rpc.call("helpers.status").then(
+      (st) => live && setStatus(st),
+      () => undefined
+    );
+    return () => {
+      live = false;
+    };
+  }, [settings.env, h.llm, h.classifier, h.enabled]);
+  const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
+  return (
+    <>
+      <Field icon={Sparkles} label="Helper models for titles and tags">
+        <Toggle on={!!h.enabled} onChange={(v) => set({ enabled: v })} label="Helper models" />
+      </Field>
+      {h.enabled && (
+        <>
+          <Field icon={Zap} label="Fast model">
+            <Lazy value={h.llm && h.llm !== "auto" ? h.llm : ""} commit={(v) => set({ llm: v || undefined })}>
+              {(v, onChange) => <Suggest value={v} options={LLM_OPTIONS} onChange={onChange} placeholder={status?.llm.join(" › ") || "—"} />}
+            </Lazy>
+          </Field>
+          <Field icon={Split} label="Classifier">
+            <Lazy value={h.classifier && h.classifier !== "auto" ? h.classifier : ""} commit={(v) => set({ classifier: v || undefined })}>
+              {(v, onChange) => <Suggest value={v} options={CLASSIFIER_OPTIONS} onChange={onChange} placeholder={status?.classifier ?? "—"} />}
+            </Lazy>
+          </Field>
+          <Field icon={Type} label="Generated session titles">
+            <Toggle on={h.titles !== false} onChange={(v) => set({ titles: v })} label="Titles" />
+          </Field>
+          <Field icon={Tag} label="Tag sessions by kind of work">
+            <Toggle on={h.topics !== false} onChange={(v) => set({ topics: v })} label="Tags" />
+          </Field>
+        </>
+      )}
+    </>
   );
 }
 
@@ -230,6 +316,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           {probe?.version && <span>{probe.version}</span>}
         </span>
         <div className="grow" />
+        <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />
         <Toggle on={draft.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />
       </div>
       <Field icon={Power} label="Driver">

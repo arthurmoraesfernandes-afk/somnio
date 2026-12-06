@@ -27,11 +27,16 @@ function key(engine: Exclude<Engine, "whisper">, env: Record<string, string | un
   return undefined;
 }
 
+/** Every engine "auto" may use, in the order it tries them: cloud first, a local whisper last. */
+export function autoEngines(env: Record<string, string | undefined>): Engine[] {
+  const out: Engine[] = (["openai", "groq", "gemini", "openrouter"] as const).filter((e) => key(e, env));
+  if (WHISPER_COMMANDS.some((c) => resolveCommand(c, env))) out.push("whisper");
+  return out;
+}
+
 /** The engine "auto" would use, or null when none is set up. */
 export function pickEngine(env: Record<string, string | undefined>): Engine | null {
-  for (const e of ["openai", "groq", "gemini", "openrouter"] as const) if (key(e, env)) return e;
-  if (WHISPER_COMMANDS.some((c) => resolveCommand(c, env))) return "whisper";
-  return null;
+  return autoEngines(env)[0] ?? null;
 }
 
 async function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<any> {
@@ -90,8 +95,22 @@ export async function transcribe(wavBase64: string, setting: string | undefined,
   if (!wav.length) return { text: "", engine: "" };
   if (wav.length > MAX_AUDIO) throw new Error("Recording too long");
   const want = (setting ?? "auto").trim() || "auto";
-  const engine = want === "auto" ? pickEngine(env) : (want as Engine);
-  if (!engine) throw new Error("Dictation needs OPENAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY in the environment settings, or a whisper command");
+  if (want !== "auto") return runEngine(want, wav, env, language);
+  const engines = autoEngines(env);
+  if (!engines.length) throw new Error("Dictation needs OPENAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY in the environment settings, or a whisper command");
+  // A provider that is down or out of credit hands over to the next one, and finally to a local whisper.
+  let last: unknown;
+  for (const e of engines) {
+    try {
+      return await runEngine(e, wav, env, language);
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw last instanceof Error ? last : new Error(String(last));
+}
+
+async function runEngine(engine: string, wav: Buffer, env: Record<string, string>, language?: string): Promise<{ text: string; engine: string }> {
   const audio = wav.toString("base64");
   switch (engine) {
     case "openai":
@@ -119,7 +138,7 @@ export async function transcribe(wavBase64: string, setting: string | undefined,
     case "whisper":
       return { text: await localWhisper(undefined, wav, env), engine };
     default:
-      return { text: await localWhisper(want, wav, env), engine: want };
+      return { text: await localWhisper(engine, wav, env), engine };
   }
 }
 

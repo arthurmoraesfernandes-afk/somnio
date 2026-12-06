@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
 import type { ResolvedMcp } from "../library.js";
@@ -832,6 +832,29 @@ class AcpSession implements DriverSession {
   }
 }
 
+/** What session/new reported as current, kept from the model probe so naming defaults costs no extra session. */
+const probedDefaults = new Map<string, AgentDefaults>();
+const defaultsKey = (profile: AgentProfile, env: Record<string, string>, cwd: string) => JSON.stringify([profile, env, cwd]);
+
+/** Exported for tests: the current model, mode and effort from a session/new answer. */
+export function acpDefaults(res: any): AgentDefaults {
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const out: AgentDefaults = {};
+  const model = str(res?.models?.currentModelId);
+  const mode = str(res?.modes?.currentModeId);
+  if (model) out.model = model;
+  if (mode) out.mode = mode;
+  for (const o of Array.isArray(res?.configOptions) ? res.configOptions : []) {
+    const cat = String(o?.category ?? o?.id ?? "").toLowerCase();
+    const value = str(o?.currentValue ?? o?.value);
+    if (!value) continue;
+    if (cat === "model") out.model ??= value;
+    else if (cat === "mode") out.mode ??= value;
+    else if (cat === "thought_level" || cat === "effort" || cat === "reasoning_effort") out.effort ??= value;
+  }
+  return out;
+}
+
 export const acpDriver: Driver = {
   create: (ctx) => new AcpSession(ctx),
   async listModels(profile, env, cwd, onSession) {
@@ -840,6 +863,11 @@ export const acpDriver: Driver = {
       await initialize(peer);
       const res: any = await peer.request("session/new", { cwd, mcpServers: [] }, { timeoutMs: SETUP_TIMEOUT });
       if (typeof res?.sessionId === "string" && res.sessionId) onSession?.(res.sessionId);
+      const key = defaultsKey(profile, env, cwd);
+      probedDefaults.delete(key);
+      probedDefaults.set(key, acpDefaults(res));
+      // Bounded: one entry per agent, folder and environment recently asked about.
+      while (probedDefaults.size > 64) probedDefaults.delete(probedDefaults.keys().next().value!);
       const models = (res?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, label: m.name ?? m.modelId, description: m.description }));
       if (models.length) return models;
       const opt = (res?.configOptions ?? []).find((o: any) => String(o.category ?? o.id).toLowerCase() === "model");
@@ -847,6 +875,9 @@ export const acpDriver: Driver = {
     } finally {
       killTree(child);
     }
+  },
+  async defaults(profile, env, cwd) {
+    return probedDefaults.get(defaultsKey(profile, env, cwd)) ?? {};
   },
 };
 

@@ -53,6 +53,8 @@ export interface AgentProfile {
   historyFormat?: HistoryFormat;
   /** True for profiles Somnio ships with; they can be edited but are re-created if deleted. */
   builtin?: boolean;
+  /** Arguments that sign the CLI in (run in a terminal, in the agent's home); empty uses the vendor's own. */
+  login?: string[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -140,6 +142,8 @@ export interface SessionSummary {
   task?: string;
   /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
   worktree?: { branch: string; repo: string; root: string };
+  /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
+  topic?: string;
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -164,6 +168,15 @@ export interface ChoiceOption {
   id: string;
   label: string;
   description?: string;
+  /** The concrete model an alias points at right now (Claude's "default" -> claude-opus-5-5). */
+  resolved?: string;
+}
+
+/** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
+export interface AgentDefaults {
+  model?: string;
+  mode?: string;
+  effort?: string;
 }
 
 /** What the live process says it supports right now. Everything is advisory, never a gate. */
@@ -172,6 +185,8 @@ export interface SessionOptions {
   modes: ChoiceOption[];
   efforts: ChoiceOption[];
   commands: SlashCommand[];
+  /** Values in effect that the session summary doesn't carry (Claude's effort level). */
+  current?: AgentDefaults;
   /** Extra vendor-specific knobs (ACP config options, Codex sandbox...). */
   config: ConfigOption[];
 }
@@ -326,8 +341,35 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /**
+   * "somnio" (default): every CLI runs from its own home inside Somnio's data folder, so Somnio
+   * keeps a profile apart from the user's terminal setup. "shared": CLIs use their usual homes.
+   */
+  profile?: "somnio" | "shared";
   /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
   dictation?: string;
+  /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
+  helpers?: HelperSettings;
+}
+
+export interface HelperSettings {
+  enabled?: boolean;
+  /** Fast LLM: "auto" (default), "openrouter:<id>" or a bare "vendor/model" id, "gemini:<model>", "claude:<model>", "codex:<model>". */
+  llm?: string;
+  /** Classifier: "auto" (default), "gemini" (Decisions API), "jev" (TypeSafe), "llm". */
+  classifier?: string;
+  /** Title new sessions with the fast LLM. Default on while helpers are on. */
+  titles?: boolean;
+  /** Tag new sessions with the kind of work they ask for. Default on while helpers are on. */
+  topics?: boolean;
+}
+
+/** What the helper models would use on this machine right now. */
+export interface HelperStatus {
+  enabled: boolean;
+  /** Fast LLM routes in the order they're tried, e.g. "openrouter:deepseek/deepseek-v4.1-flash". */
+  llm: string[];
+  classifier: string | null;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
@@ -602,6 +644,8 @@ export interface RpcMethods {
   "agents.probe": { params: { id: string }; result: AgentProbe };
   /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
   "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
+  /** What a new session would run with if nothing is picked, so the UI can name it. */
+  "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
@@ -681,6 +725,11 @@ export interface RpcMethods {
   /** Push if needed, then `gh pr create --fill`. */
   "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
+  "helpers.status": { params: void; result: HelperStatus };
+  /** One short completion from the helper fast LLM: `task` is the instruction, `input` the text it applies to. */
+  "helpers.ask": { params: { task: string; input: string; maxTokens?: number }; result: { text: string; engine: string } };
+  /** Pick one option (id -> description) for `input` with the helper classifier. */
+  "helpers.classify": { params: { question: string; input: string; options: Record<string, string> }; result: { choice: string; probabilities?: Record<string, number>; engine: string } };
   "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
   /** Create (no id) or update a task; rejects an invalid cron expression. */
@@ -696,6 +745,13 @@ export interface RpcMethods {
   "terminal.write": { params: { id: string; data: string }; result: void };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: void };
   "terminal.close": { params: { id: string }; result: void };
+  /** Each CLI's home and sign-in state. */
+  "profile.homes": { params: void; result: VendorHome[] };
+  /** Opens a terminal that runs the CLI's sign-in in Somnio's home for it. */
+  "profile.login": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
+  "profile.imports": { params: void; result: ImportOption[] };
+  /** Copies items (all when omitted) from the usual home; existing names are kept. */
+  "profile.import": { params: { vendor: string; kind: ImportKind; items?: string[] }; result: { imported: string[] } };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
@@ -704,6 +760,35 @@ export interface RpcMethods {
   "files.read": { params: { path: string; cwd?: string }; result: FileContent };
   /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
   "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+}
+
+/** One vendor CLI's home as Somnio runs it. */
+export interface VendorHome {
+  /** "claude", "codex", "gemini", "opencode", … */
+  vendor: string;
+  /** Profiles that run this CLI. */
+  agentIds: string[];
+  /** Folder the CLI runs from (Somnio's own when rehomed). */
+  home: string;
+  /** The CLI's usual home, which history keeps reading. */
+  original: string;
+  rehomed: boolean;
+  /** true / false when the CLI can tell; absent when unknown. */
+  signedIn?: boolean;
+  /** Settings copied from the usual home on first run. */
+  migrated?: string[];
+}
+
+export type ImportKind = "memory" | "skills" | "mcp" | "plugins";
+
+/** Something "Import your settings" can bring over from a CLI's usual home. */
+export interface ImportOption {
+  vendor: string;
+  kind: ImportKind;
+  /** Names of what would be imported (files, skills, servers, plugins). */
+  items: string[];
+  /** Names already in Somnio's home. */
+  present: string[];
 }
 
 export interface FileContent {
@@ -734,6 +819,8 @@ export interface ServerEvents {
   "settings.changed": AppSettings;
   "library.changed": Library;
   "tasks.changed": ScheduledTask[];
+  /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
+  "profile.changed": { vendor?: string };
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
 }
