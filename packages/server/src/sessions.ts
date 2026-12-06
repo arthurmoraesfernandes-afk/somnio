@@ -2055,7 +2055,7 @@ export class SessionManager extends EventEmitter {
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
-        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived);
+        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived && !x.summary.role);
         if (scope === "nested") list = list.filter((x) => x.summary.nestedUnder === callerId);
         else if (scope === "live") list = list.filter((x) => x.summary.live);
         list.sort((x, y) => y.summary.updatedAt - x.summary.updatedAt);

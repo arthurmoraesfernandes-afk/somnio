@@ -13,6 +13,9 @@ import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
 import { fixtures, waitFor } from "./helpers.js";
 
+// vitest.config.ts turns reviews off for every other test file.
+delete process.env.SOMNIO_REVIEWS;
+
 let server: RunningServer | undefined;
 afterEach(async () => {
   await server?.close();

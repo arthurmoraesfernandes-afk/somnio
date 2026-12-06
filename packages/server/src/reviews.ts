@@ -120,6 +120,8 @@ export class Reviews {
   /** Whether this session's work is reviewed. */
   reviewed(s: SessionSummary): boolean {
     if (s.role || s.kind !== "top" || s.origin !== "somnio") return false;
+    // SOMNIO_REVIEWS=off turns automatic and agent-called reviews off for the whole server.
+    if (process.env.SOMNIO_REVIEWS === "off") return false;
     if (s.review?.off) return false;
     if (s.review?.on) return true;
     const r = this.settings();
