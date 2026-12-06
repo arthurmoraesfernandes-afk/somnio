@@ -182,7 +182,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         {summary.cwd && (
           <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
             <FolderOpen size={13} />
-            {baseName(summary.cwd)}
+            <span>{baseName(summary.cwd)}</span>
           </button>
         )}
         <div className="grow" />

@@ -2488,6 +2488,15 @@ select {
   border: 1px solid var(--line);
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
 }
+/* In a cramped header the title keeps the room and the folder chip shrinks to its icon. */
+.session-head {
+  container-type: inline-size;
+}
+@container (max-width: 600px) {
+  button.cwd span {
+    display: none;
+  }
+}
 button.cwd {
   padding: 3px 7px;
   margin-left: -3px;
