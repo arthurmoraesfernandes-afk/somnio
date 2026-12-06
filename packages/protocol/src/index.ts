@@ -140,6 +140,8 @@ export interface SessionSummary {
   task?: string;
   /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
   worktree?: { branch: string; repo: string; root: string };
+  /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
+  topic?: string;
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -339,6 +341,28 @@ export interface AppSettings {
   closeToTray?: boolean;
   /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
   dictation?: string;
+  /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
+  helpers?: HelperSettings;
+}
+
+export interface HelperSettings {
+  enabled?: boolean;
+  /** Fast LLM: "auto" (default), "openrouter:<id>" or a bare "vendor/model" id, "gemini:<model>", "claude:<model>", "codex:<model>". */
+  llm?: string;
+  /** Classifier: "auto" (default), "gemini" (Decisions API), "jev" (TypeSafe), "llm". */
+  classifier?: string;
+  /** Title new sessions with the fast LLM. Default on while helpers are on. */
+  titles?: boolean;
+  /** Tag new sessions with the kind of work they ask for. Default on while helpers are on. */
+  topics?: boolean;
+}
+
+/** What the helper models would use on this machine right now. */
+export interface HelperStatus {
+  enabled: boolean;
+  /** Fast LLM routes in the order they're tried, e.g. "openrouter:deepseek/deepseek-v4.1-flash". */
+  llm: string[];
+  classifier: string | null;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
@@ -570,6 +594,11 @@ export interface RpcMethods {
   /** Push if needed, then `gh pr create --fill`. */
   "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
+  "helpers.status": { params: void; result: HelperStatus };
+  /** One short completion from the helper fast LLM: `task` is the instruction, `input` the text it applies to. */
+  "helpers.ask": { params: { task: string; input: string; maxTokens?: number }; result: { text: string; engine: string } };
+  /** Pick one option (id -> description) for `input` with the helper classifier. */
+  "helpers.classify": { params: { question: string; input: string; options: Record<string, string> }; result: { choice: string; probabilities?: Record<string, number>; engine: string } };
   "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
   /** Create (no id) or update a task; rejects an invalid cron expression. */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { openrouterAudioModel, pickEngine, transcribe } from "../src/voice.js";
 
@@ -27,5 +27,22 @@ describe("dictation", () => {
       { id: "google/text-only", architecture: { input_modalities: ["text"] }, pricing: { prompt: "0" } },
     ];
     expect(await openrouterAudioModel(async () => models)).toBe("google/gemini-b");
+  });
+
+  it("hands over to the next engine when one fails", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      if (url.includes("groq")) return new Response("down", { status: 503 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: " hello there " }] } }] }));
+    });
+    try {
+      expect(await transcribe(Buffer.from("RIFF").toString("base64"), "auto", { PATH: "", GROQ_API_KEY: "g", GEMINI_API_KEY: "k" })).toEqual({ text: "hello there", engine: "gemini" });
+      expect(urls.map((u) => new URL(u).host)).toEqual(["api.groq.com", "generativelanguage.googleapis.com"]);
+      // A named engine reports its own failure.
+      await expect(transcribe(Buffer.from("RIFF").toString("base64"), "groq", { PATH: "", GROQ_API_KEY: "g", GEMINI_API_KEY: "k" })).rejects.toThrow(/503/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

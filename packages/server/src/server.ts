@@ -16,6 +16,7 @@ import * as gitOps from "./git.js";
 import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
+import { Helpers } from "./helper-models.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -97,6 +98,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
+  const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
+  manager.helpers = helpers;
+  const helpersOn = (): true => {
+    if (!helpers.enabled()) throw new Error("Helper models are off");
+    return true;
+  };
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
   if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
@@ -275,6 +282,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
     "git.pr": ({ cwd }) => prOps.prStatus(cwd),
     "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
+    "helpers.status": () => helpers.status(),
+    "helpers.ask": ({ task, input, maxTokens }) => helpersOn() && helpers.ask(String(task ?? ""), String(input ?? ""), Math.min(Math.max(Number(maxTokens) || 200, 1), 4000)),
+    "helpers.classify": ({ question, input, options }) => helpersOn() && helpers.classify(String(question ?? ""), String(input ?? ""), options ?? {}),
     "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
