@@ -26,6 +26,7 @@ import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
 import { onPlan, PriceIndex } from "./prices.js";
+import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -478,7 +479,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
-    "sessions.context": ({ id }) => manager.context(id),
+    "sessions.context": async ({ id }) => {
+      const usage = await manager.context(id);
+      if (!usage) return usage;
+      // Lifetime tokens beside the window's contents; priced at list rates when the catalog answers in time.
+      const totals = await manager.tokenTotals(id).catch(() => undefined);
+      if (!totals) return usage;
+      await prices.ready(1200);
+      const model = totals.model ?? usage.model;
+      return { ...usage, tokens: tokenLines(totals, model ? prices.rates(model) : undefined) };
+    },
     "sessions.subagents": ({ id }) => manager.subagents(id),
     "reviews.kinds": () => reviews.kinds(),
     "reviews.recommend": ({ id }) => reviews.recommendFor(id),

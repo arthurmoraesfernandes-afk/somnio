@@ -22,13 +22,31 @@ const COLORS: Record<string, string> = {
   thinking: "#c9a7ff",
   tools: "#3fb4c7",
   images: "#e07aa5",
+  peers: "#2f9e6a",
+  tool_calls: "#5b8def",
+  tool_results: "#3fb4c7",
+  plans: "#e0a43c",
   autocompact_buffer: "var(--line-2)",
   compact_buffer: "var(--line-2)",
+};
+/** Colours for token lines. */
+const TOKEN_COLORS: Record<string, string> = {
+  input: "#5b8def",
+  output: "#7b6cf0",
+  thinking: "#c9a7ff",
+  cache_read: "#3fb4c7",
+  cache_write: "#e0a43c",
 };
 const SPARE = ["#5b8def", "#e0a43c", "#2f9e6a", "#e07aa5", "#c27cd6", "#3fb4c7"];
 
 function colorOf(c: ContextCategory, i: number): string {
   return (c.id && COLORS[c.id]) || SPARE[i % SPARE.length]!;
+}
+
+function fmtUsd(v: number): string {
+  if (v === 0) return "$0";
+  if (v < 0.01) return "<$0.01";
+  return `$${v.toFixed(v < 10 ? 2 : v < 1000 ? 1 : 0)}`;
 }
 
 export function fmtTokens(n: number): string {
@@ -98,13 +116,15 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
   const label = `${fmtTokens(used)}${max ? ` / ${fmtTokens(max)} · ${pct}%` : ""}`;
   const rows = usage?.categories ?? [];
   const inWindow = rows.filter((r) => r.kind !== "free");
+  const tokens = usage?.tokens;
+  const tokenTotal = tokens ? tokens.lines.reduce((sum, l) => sum + l.tokens, 0) : 0;
 
   return (
     <>
       <button ref={ref} type="button" className="chip ctx-meter" aria-label={`Context ${label}`} title={label} onClick={() => setOpen(!open)}>
         <Donut fraction={fraction} />
       </button>
-      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} width={300}>
+      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} width={tokens && tokenTotal ? 360 : 300} maxHeight={720}>
         <div className="ctx-pop">
           <div className="ctx-head">
             <Donut
@@ -118,6 +138,15 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
               <span className="ctx-of">{snapMax ? `${fmtTokens(snapUsed)} / ${fmtTokens(snapMax)}` : ""}</span>
               {usage?.estimated && <span className="ctx-est" title="≈">≈</span>}
             </div>
+            {tokens && tokenTotal > 0 && (
+              <div className="ctx-total ctx-total-tokens">
+                <span className="ctx-pct">{fmtTokens(tokenTotal)}</span>
+                <span className="ctx-of">{tokens.usd === undefined ? "" : fmtUsd(tokens.usd)}</span>
+              </div>
+            )}
+            {tokens && tokenTotal > 0 && (
+              <Donut fraction={1} size={64} stroke={9} segments={tokens.lines.map((l) => ({ value: l.tokens / tokenTotal, color: TOKEN_COLORS[l.id] ?? "var(--line-2)" }))} />
+            )}
           </div>
           <div className="ctx-rows">
             {rows.map((r, i) => (
@@ -129,6 +158,30 @@ export function ContextMeter({ sessionId }: { sessionId: string }) {
               </div>
             ))}
           </div>
+          {tokens && tokenTotal > 0 && (
+            <div className="ctx-rows ctx-token-rows">
+              <div className="ctx-row ctx-sub">
+                <span className="ctx-name">{tokens.model ?? "Tokens"}</span>
+                {tokens.estimated && <span className="ctx-est" title="≈">≈</span>}
+              </div>
+              {tokens.lines.map((l) => (
+                <div key={l.id} className="ctx-row">
+                  <span className="ctx-dot" style={{ background: TOKEN_COLORS[l.id] }} />
+                  <span className="ctx-name">{l.name}</span>
+                  <span className="ctx-tokens">{fmtTokens(l.tokens)}</span>
+                  <span className="ctx-share">{((l.tokens / tokenTotal) * 100).toFixed(l.tokens / tokenTotal < 0.1 ? 1 : 0)}%</span>
+                  <span className="ctx-usd">{l.usd === undefined ? "" : fmtUsd(l.usd)}</span>
+                </div>
+              ))}
+              <div className="ctx-row ctx-sum">
+                <span className="ctx-dot" style={{ background: "transparent", boxShadow: "none" }} />
+                <span className="ctx-name">Total</span>
+                <span className="ctx-tokens">{fmtTokens(tokenTotal)}</span>
+                <span className="ctx-share" />
+                <span className="ctx-usd">{tokens.usd === undefined ? "" : fmtUsd(tokens.usd)}</span>
+              </div>
+            </div>
+          )}
         </div>
       </Popover>
     </>

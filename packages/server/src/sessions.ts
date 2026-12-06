@@ -44,6 +44,7 @@ import {
 } from "@somnio/protocol";
 
 import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
+import { vendorTotals, transcriptTotals, type TokenTotals } from "./tokens.js";
 import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
@@ -1880,6 +1881,24 @@ export class SessionManager extends EventEmitter {
       if (usage) return usage;
     }
     return estimateContext(s.items, s.summary);
+  }
+
+  /**
+   * Tokens the session used over its life: the vendor's own records where its transcript keeps them
+   * (Claude, Codex), else a count from the transcript.
+   */
+  async tokenTotals(id: string): Promise<TokenTotals> {
+    const s = this.sessions.get(id) ?? (await this.load(id));
+    const sum = s.summary;
+    const agent = this.store.agent(sum.agentId);
+    const format = agent?.historyFormat ?? (agent?.driver === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : undefined);
+    if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
+      let file = sum.historyPath;
+      if (!file && sum.nativeId) for (const h of this.history.values()) if (h.agentId === sum.agentId && h.nativeId === sum.nativeId && h.kind === "top" && h.path) file = h.path;
+      const t = file ? await vendorTotals(file, format).catch(() => null) : null;
+      if (t) return { ...t, model: t.model ?? sum.model };
+    }
+    return transcriptTotals(s.items, sum.model);
   }
 
   /** Per child: the stats last computed, keyed by what they were computed from. */
