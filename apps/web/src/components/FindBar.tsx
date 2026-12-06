@@ -30,8 +30,12 @@ export function FindBar({ root, rev, onClose }: { root: () => Element | null; re
 
   useEffect(() => {
     if (!supported) return;
-    if (ranges.length) CSS.highlights.set("find", new Highlight(...ranges));
-    else CSS.highlights.delete("find");
+    if (ranges.length) {
+      // Added one by one: a common letter can match more ranges than a spread call accepts.
+      const all = new Highlight();
+      for (const r of ranges) all.add(r);
+      CSS.highlights.set("find", all);
+    } else CSS.highlights.delete("find");
     const cur = ranges[current];
     if (cur) CSS.highlights.set("find-current", new Highlight(cur));
     else CSS.highlights.delete("find-current");
