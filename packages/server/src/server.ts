@@ -305,6 +305,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
+    "sessions.subagents": ({ id }) => manager.subagents(id),
     "sessions.export": async ({ id }) => {
       const { summary, items } = await manager.open(id);
       const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;

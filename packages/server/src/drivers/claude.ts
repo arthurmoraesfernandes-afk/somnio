@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { AgentDefaults, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
+import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
 import { resolveCommand } from "../proc.js";
 import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
@@ -55,6 +55,11 @@ export class ClaudeMapper {
    * block), so a final block takes the streamed item of its kind that holds the same text.
    */
   private streamed = new Map<string, { assistant: string[]; thinking: string[]; claimed: Set<string>; extra: Map<string, string> }>();
+
+  /** Each subagent's latest reply text, by the Agent tool call that started it. */
+  private childText = new Map<string, string>();
+  /** Background task id -> the Agent tool call that started it. */
+  private taskTools = new Map<string, string>();
 
   /** A prompt was sent and its result has not arrived: `init` (which the SDK emits on the first prompt) must not end the turn. */
   turnOpen = false;
@@ -116,9 +121,31 @@ export class ClaudeMapper {
       this.ctx.patchSummary({ mode: msg.permissionMode });
     } else if (msg.subtype === "local_command_output" && msg.content) {
       this.ctx.upsert({ type: "assistant", id: msg.uuid ?? `local-${Date.now()}`, text: String(msg.content), at: Date.now() });
+    } else if (msg.subtype === "task_started" || msg.subtype === "task_updated" || msg.subtype === "task_notification") {
+      this.onTask(msg);
     } else if (msg.subtype === "informational" && msg.content) {
       this.ctx.upsert({ type: "notice", id: msg.uuid ?? `info-${Date.now()}`, level: "info", text: String(msg.content), at: Date.now() });
     }
+  }
+
+  /** Background task events: a background subagent's state, which its own tool result can't tell. */
+  private onTask(msg: any): void {
+    if (msg.task_id && msg.tool_use_id) this.taskTools.set(msg.task_id, msg.tool_use_id);
+    const toolId: string | undefined = msg.tool_use_id ?? this.taskTools.get(msg.task_id);
+    if (!toolId || this.tools.get(toolId)?.kind !== "agent") return;
+    const child = this.toolSink.get(`child:${toolId}`);
+    const raw = msg.subtype === "task_started" ? "running" : msg.subtype === "task_updated" ? msg.patch?.status : msg.status;
+    if (!child || typeof raw !== "string") return;
+    if (msg.subtype === "task_started" && typeof msg.task_id === "string") child.patchSummary({ nativeId: `agent-${msg.task_id}` });
+    const status = raw === "running" || raw === "pending" ? "running" : raw === "failed" || raw === "error" ? "error" : raw === "completed" || raw === "killed" || raw === "stopped" || raw === "cancelled" ? "closed" : undefined;
+    // A background subagent's report, when its own last message never reached the stream.
+    const report = typeof msg.summary === "string" ? msg.summary.trim() : "";
+    if (msg.subtype === "task_notification" && report && msg.summary_is_report !== false && this.childText.get(toolId)?.trim() !== report) {
+      child.upsert({ type: "assistant", id: `${toolId}:report`, text: report, at: Date.now() });
+      this.childText.set(toolId, report);
+    }
+    if (status) child.patchSummary({ status, live: false });
+    if (status && status !== "running") this.taskTools.delete(msg.task_id);
   }
 
   private onStream(msg: any): void {
@@ -150,6 +177,15 @@ export class ClaudeMapper {
     const sink = this.sinkFor(parent);
     const m = msg.message ?? {};
     const content: any[] = Array.isArray(m.content) ? m.content : [];
+    if (parent) {
+      // A subagent's own model and window use, which its card and the side pane show.
+      const u = m.usage;
+      const used = u ? (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0) : 0;
+      const p: { model?: string; context?: { used: number } } = {};
+      if (typeof m.model === "string" && m.model && m.model !== "<synthetic>") p.model = m.model;
+      if (used > 0) p.context = { used };
+      if (p.model || p.context) sink.patchSummary(p);
+    }
     const seen = m.id ? this.streamed.get(m.id) : undefined;
     // Each final block takes one streamed item of its kind: an untaken one holding its text, else a
     // taken one holding it (the same block sent again), else the first untaken one. A block with
@@ -182,6 +218,7 @@ export class ClaudeMapper {
       if (block.type === "text") {
         const sid = match("assistant", block.text ?? "", id);
         if (block.text) sink.upsert({ type: "assistant", id: sid, text: block.text, at: Date.now() });
+        if (block.text && parent) this.childText.set(parent, block.text);
       } else if (block.type === "thinking" || block.type === "redacted_thinking") {
         const sid = match("thinking", block.thinking ?? "", id);
         if (block.thinking) sink.upsert({ type: "thinking", id: sid, text: block.thinking, at: Date.now() });
@@ -237,7 +274,12 @@ export class ClaudeMapper {
       this.tools.set(tool.id, updated);
       sink.upsert(updated);
       if (tool.kind === "agent") {
-        this.toolSink.get(`child:${tool.id}`)?.patchSummary({ status: block.is_error ? "error" : "closed", live: false });
+        const r = msg.tool_use_result;
+        // The subagent's own id names its transcript (subagents/agent-<id>.jsonl), which history lists.
+        const model = { ...(typeof r?.resolvedModel === "string" && r.resolvedModel ? { model: r.resolvedModel } : {}), ...(typeof r?.agentId === "string" && r.agentId ? { nativeId: `agent-${r.agentId}` } : {}) };
+        // A subagent launched in the background keeps working after its tool returns; task events end it.
+        const background = !block.is_error && (r?.isAsync === true || r?.status === "async_launched");
+        this.toolSink.get(`child:${tool.id}`)?.patchSummary(background ? { status: "running", ...model } : { status: block.is_error ? "error" : "closed", live: false, ...model });
       }
     }
   }
@@ -267,12 +309,21 @@ export class ClaudeMapper {
   }
 }
 
+/** The SDK system prompt for a harness: Claude Code's own, with the harness text appended, or the harness text alone. */
+export function claudeSystemPrompt(h: AgentHarness | undefined): string | { type: "preset"; preset: "claude_code"; append?: string } {
+  const text = h?.systemPrompt?.trim();
+  if (text && h?.systemPromptMode === "replace") return text;
+  return text ? { type: "preset", preset: "claude_code", append: text } : { type: "preset", preset: "claude_code" };
+}
+
 class ClaudeSession implements DriverSession {
   private input = new AsyncQueue<any>();
   private query: any = null;
   private mapper: ClaudeMapper;
   private abort = new AbortController();
   private reported?: { used: number; max?: number };
+  /** Harness reminders by prompt text, for prompts the prompt hook has not seen yet. */
+  private reminders = new Map<string, string>();
 
   constructor(private readonly ctx: DriverContext) {
     this.mapper = new ClaudeMapper(ctx, !!ctx.resumeNativeId);
@@ -288,11 +339,33 @@ class ClaudeSession implements DriverSession {
       abortController: this.abort,
       includePartialMessages: true,
       settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code" },
+      systemPrompt: claudeSystemPrompt(ctx.profile.harness),
       canUseTool: (toolName: string, input: Record<string, unknown>, opts: any) => this.canUseTool(toolName, input, opts),
       stderr: (data: string) => ctx.log(data.trimEnd()),
       extraArgs: argsToFlagMap(ctx.profile.args ?? []),
     };
+    const h = ctx.profile.harness;
+    const allow = (h?.allowTools ?? []).map((t) => t.trim()).filter(Boolean);
+    const deny = (h?.denyTools ?? []).map((t) => t.trim()).filter(Boolean);
+    if (allow.length) options.allowedTools = allow;
+    if (deny.length) options.disallowedTools = deny;
+    // Harness reminders reach Claude through its own prompt hook, as context beside the prompt.
+    if (h?.reminders?.length) {
+      options.hooks = {
+        UserPromptSubmit: [
+          {
+            hooks: [
+              async (input: any) => {
+                const prompt = typeof input?.prompt === "string" ? input.prompt : "";
+                const context = this.reminders.get(prompt);
+                this.reminders.delete(prompt);
+                return context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {};
+              },
+            ],
+          },
+        ],
+      };
+    }
     if (executable) options.pathToClaudeCodeExecutable = executable;
     // Somnio's session tools (nested sessions, messaging), next to the user's own MCP servers.
     const servers: Record<string, unknown> = {};
@@ -414,7 +487,12 @@ class ClaudeSession implements DriverSession {
     }
   }
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
+    // Taken by the prompt hook, which sees the prompt's text.
+    if (context) {
+      this.reminders.set(text, context);
+      if (this.reminders.size > 50) this.reminders.delete(this.reminders.keys().next().value!);
+    }
     const content: any[] = [];
     for (const img of images ?? []) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
     content.push({ type: "text", text });

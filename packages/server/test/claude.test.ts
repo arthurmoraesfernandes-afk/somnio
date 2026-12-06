@@ -86,6 +86,27 @@ describe("Claude mapper", () => {
     expect(b.costUsd).toBeCloseTo(0.1);
   });
 
+  it("keeps a background subagent working until its task ends, with its model and window use", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "tool_use", id: "tu9", name: "Agent", input: { description: "List files", prompt: "ls" } }] } });
+    m.handle({ type: "system", subtype: "task_started", task_id: "t9", tool_use_id: "tu9" });
+    m.handle({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "tu9", content: "launched" }] }, tool_use_result: { isAsync: true, status: "async_launched", resolvedModel: "claude-haiku-5-5" } });
+    const child = sessions.get("root~tu9")!;
+    expect(child.summary).toMatchObject({ status: "running", model: "claude-haiku-5-5", nativeId: "agent-t9" });
+    m.handle({ type: "assistant", parent_tool_use_id: "tu9", message: { id: "c1", model: "claude-haiku-5-5", usage: { input_tokens: 10, cache_read_input_tokens: 20000, output_tokens: 90 }, content: [{ type: "text", text: "empty folder" }] } });
+    expect(child.summary.context).toEqual({ used: 20100 });
+    // Task events for other tools (a background shell) are not subagents.
+    m.handle({ type: "system", subtype: "task_updated", task_id: "other", patch: { status: "completed" } });
+    expect(child.summary.status).toBe("running");
+    m.handle({ type: "system", subtype: "task_notification", task_id: "t9", tool_use_id: "tu9", status: "completed", summary: "Folder is empty.", summary_is_report: true });
+    expect(child.summary.status).toBe("closed");
+    expect(child.items.filter((i) => i.type === "assistant").map((i) => (i as any).text)).toEqual(["empty folder", "Folder is empty."]);
+    // The same report again (or one equal to its last reply) adds nothing.
+    m.handle({ type: "system", subtype: "task_notification", task_id: "t9", tool_use_id: "tu9", status: "completed", summary: "Folder is empty." });
+    expect(child.items.filter((i) => i.type === "assistant")).toHaveLength(2);
+  });
+
   it("keeps a turn running when init arrives after the prompt", () => {
     const { ctx, sessions } = fakeCtx();
     const m = new ClaudeMapper(ctx as any);

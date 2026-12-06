@@ -55,6 +55,81 @@ export interface AgentProfile {
   builtin?: boolean;
   /** Arguments that sign the CLI in (run in a terminal, in the agent's home); empty uses the vendor's own. */
   login?: string[];
+  /** Somnio's own harness layer: system prompt, tool rules and reminders, applied through the CLI's own mechanism where it has one. */
+  harness?: AgentHarness;
+}
+
+/**
+ * Prompt-level customisation of an agent, on top of the CLI's own files. Each part goes through the
+ * CLI's own mechanism where it has one (see harnessSupport); otherwise Somnio adds it to the input.
+ */
+export interface AgentHarness {
+  systemPrompt?: string;
+  /** append: added to the CLI's own system prompt (default); replace: used instead of it. */
+  systemPromptMode?: "append" | "replace";
+  /** Tools the agent may use without asking. */
+  allowTools?: string[];
+  /** Tools the agent may not use. */
+  denyTools?: string[];
+  /** Nudges added to the agent's input as system reminders. */
+  reminders?: HarnessReminder[];
+}
+
+export interface HarnessReminder {
+  id: string;
+  text: string;
+  /** 0: the first prompt only; 1 (default): every prompt; N: every Nth prompt. */
+  every?: number;
+  /** Off keeps the reminder without sending it. */
+  off?: boolean;
+}
+
+/** How a CLI takes each harness part. native: its own mechanism; inline: Somnio adds it to the prompt; none: not possible. */
+export interface HarnessSupport {
+  append: "native" | "inline";
+  replace: "native" | "none";
+  tools: "native" | "none";
+  reminders: "native" | "inline";
+}
+
+/** Which harness family a profile belongs to (the CLI it runs). */
+export function harnessFamily(p: Pick<AgentProfile, "id" | "driver" | "command" | "historyFormat">): "claude" | "codex" | "gemini" | "other" {
+  if (p.driver === "claude") return "claude";
+  if (p.driver === "codex") return "codex";
+  const bin = (p.command.split(/[\\/]/).pop() ?? "").replace(/\.(cmd|exe|bat|ps1)$/i, "").toLowerCase();
+  if (p.id === "gemini" || bin === "gemini") return "gemini";
+  return "other";
+}
+
+export function harnessSupport(p: Pick<AgentProfile, "id" | "driver" | "command" | "historyFormat">): HarnessSupport {
+  switch (harnessFamily(p)) {
+    case "claude":
+      return { append: "native", replace: "native", tools: "native", reminders: "native" };
+    case "codex":
+      return { append: "native", replace: "native", tools: "none", reminders: "inline" };
+    case "gemini":
+      return { append: "inline", replace: "native", tools: "native", reminders: "inline" };
+    default:
+      return { append: "inline", replace: "none", tools: "none", reminders: "inline" };
+  }
+}
+
+/** The reminders due on a session's nth prompt (1-based). */
+export function dueReminders(h: AgentHarness | undefined, n: number): HarnessReminder[] {
+  return (h?.reminders ?? []).filter((r) => {
+    if (r.off || !r.text.trim()) return false;
+    const every = r.every ?? 1;
+    return every <= 0 ? n === 1 : (n - 1) % every === 0;
+  });
+}
+
+/** The tag Somnio wraps text it adds to a prompt in; the UI hides it from the transcript. */
+export const HARNESS_TAG = "somnio-harness";
+
+/** A prompt with Somnio's added harness text taken out (for display). */
+export function stripHarness(text: string): string {
+  if (!text.includes(HARNESS_TAG)) return text;
+  return text.replace(new RegExp(`\\s*<${HARNESS_TAG}>[\\s\\S]*?</${HARNESS_TAG}>\\s*`, "g"), "\n\n").trim();
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -144,6 +219,29 @@ export interface SessionSummary {
   worktree?: { branch: string; repo: string; root: string };
   /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
   topic?: string;
+}
+
+/** A subagent (or a nested session started from a session) as its parent's side pane shows it. */
+export interface SubagentInfo {
+  id: string;
+  agentId: string;
+  title: string;
+  /** subagent: the vendor's own subagent; nested: a full session of any vendor started from this one. */
+  kind: "subagent" | "nested";
+  status: SessionStatus;
+  model?: string;
+  /** First and latest activity (ms). While working, the work time runs to now. */
+  startedAt: number;
+  lastAt: number;
+  context?: { used: number; max?: number; estimated?: boolean };
+  /** The brief it was given. */
+  task?: string;
+  /** What it is doing now (the running tool), else its latest reply. */
+  latest?: string;
+  /** Tool calls made. */
+  tools: number;
+  /** Its own plan, when it keeps one. */
+  plan?: PlanEntry[];
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -695,6 +793,8 @@ export interface RpcMethods {
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
+  /** The session's subagents and the nested sessions started from it, with what each did. */
+  "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };
   "library.get": { params: void; result: Library };
   /** Add or replace (by name; rename passes the old name as `previous`). */

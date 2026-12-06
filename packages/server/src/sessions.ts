@@ -5,7 +5,10 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  HARNESS_TAG,
   branchRoot,
+  dueReminders,
+  harnessSupport,
   listedUnder,
   originAllowed,
   sessionMatches,
@@ -25,13 +28,14 @@ import {
   type SessionPage,
   type SessionQuery,
   type SessionSummary,
+  type SubagentInfo,
   type SlashCommand,
   type TranscriptItem,
   type UserResponse,
 } from "@somnio/protocol";
 
 import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
-import { estimateContext } from "./context.js";
+import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
@@ -55,6 +59,7 @@ import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibrarySt
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
+import { harnessLaunch } from "./prompts.js";
 import type { Helpers } from "./helper-models.js";
 import { promptTitle } from "./toolinfo.js";
 
@@ -114,6 +119,8 @@ interface Session {
   starting?: Promise<boolean>;
   /** Generation of the startup in progress, if any. */
   startGen?: number;
+  /** The driver generation that last got the harness system prompt inline. */
+  harnessGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -223,6 +230,9 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
 
 /** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out; 5: claude.ai project sessions). */
 const HISTORY_CACHE_VERSION = 5;
+/** Most children the side pane describes (the latest ones). */
+const SUBAGENT_CAP = 200;
+const isWorking = (st: SessionSummary["status"]) => st === "running" || st === "starting" || st === "awaiting";
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
@@ -496,6 +506,8 @@ export class SessionManager extends EventEmitter {
     const own = this.sessions.get(h.id);
     if (own && !own.ephemeral) return false;
     // The store key (a realpath) is only worth resolving when some managed record has this native id.
+    // A subagent transcript of a subagent Somnio recorded live (same id as its last id segment).
+    if (h.kind === "subagent" && taken.has(`${h.agentId}:${h.id.slice(h.id.lastIndexOf(":") + 1)}:subagent`)) return false;
     if (h.kind === "top" && taken.has(`#${h.nativeId}`) && (taken.has(`${h.agentId}:${h.nativeId}:top`) || (!!h.path && taken.has(`${storeKey(h.path)}:${h.nativeId}:top`)))) return false;
     return !this.hiddenEntry(h);
   }
@@ -842,6 +854,11 @@ export class SessionManager extends EventEmitter {
         // The driver reports its process gone: requests it asked can no longer be answered.
         if (s === owner && p.live === false) {
           mgr.cancelPending(owner.summary.id, gen);
+          // Background subagents die with it too.
+          for (const cid of owner.children.values()) {
+            const c = mgr.sessions.get(cid);
+            if (c && (c.summary.status === "running" || c.summary.status === "starting" || c.summary.status === "awaiting")) mgr.patch(c, { status: "closed" });
+          }
           // Its session tools die with the process.
           mgr.mcp?.revoke(owner.mcpToken);
           owner.mcpToken = undefined;
@@ -925,12 +942,17 @@ export class SessionManager extends EventEmitter {
     let driver: DriverSession | undefined;
     let name = s.summary.agentId;
     try {
-      const profile = this.profile(s.summary.agentId);
+      let profile = this.profile(s.summary.agentId);
       name = profile.name;
       const settings = this.store.settings();
       const env = this.store.profile.env(profile, s.summary.env);
       this.store.profile.prepare(profile);
       if (opts.resume) this.adoptHistory(profile, opts.resume);
+      // Harness parts the CLI reads at startup (files, flags, variables).
+      const launch = await harnessLaunch(profile, this.store.dataDir);
+      if (!this.owns(s, gen)) return false;
+      if (launch.args.length) profile = { ...profile, args: [...profile.args, ...launch.args] };
+      Object.assign(env, launch.env);
       const source = catalogSource(profile, env);
       if (profile.driver !== "claude" && !resolveCommand(profile.command, env)) throw Object.assign(new Error(`${profile.command || profile.name} is not installed or not on PATH`), { bare: true });
       const sink = this.makeSink(s, s, gen);
@@ -1341,6 +1363,31 @@ export class SessionManager extends EventEmitter {
     return s;
   }
 
+  /**
+   * The prompt as the agent receives it: the agent's harness parts that its CLI can't take natively
+   * are added inline (system prompt once per process, reminders when due); native reminders go to
+   * the driver separately. Call after the user item is recorded.
+   */
+  private harnessWire(s: Session, wire: string): { text: string; context?: string } {
+    const profile = this.store.agent(s.summary.agentId);
+    const h = profile?.harness;
+    if (!profile || !h) return { text: wire };
+    const sup = harnessSupport(profile);
+    const parts: string[] = [];
+    const sys = h.systemPrompt?.trim();
+    const inlineSys = h.systemPromptMode === "replace" ? sup.replace === "none" : sup.append === "inline";
+    if (sys && inlineSys && s.harnessGen !== s.gen) {
+      parts.push(`<system-instructions>\n${sys}\n</system-instructions>`);
+      s.harnessGen = s.gen;
+    }
+    const n = s.items.reduce((k, it) => (it.type === "user" ? k + 1 : k), 0);
+    const due = dueReminders(h, Math.max(1, n)).map((r) => `<system-reminder>\n${r.text.trim()}\n</system-reminder>`);
+    let context: string | undefined;
+    if (due.length && sup.reminders === "native") context = due.join("\n");
+    else parts.push(...due);
+    return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire, context };
+  }
+
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
   private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; onReject?: () => void } = {}): void {
     const driver = s.driver;
@@ -1378,7 +1425,11 @@ export class SessionManager extends EventEmitter {
     }
     this.upsertItem(s, item);
     this.patch(s, { status: "running" });
-    driver.send(extra.wire ?? text, images).catch((e) => {
+    const sysGen = s.harnessGen;
+    const wire = this.harnessWire(s, extra.wire ?? text);
+    driver.send(wire.text, images, wire.context).catch((e) => {
+      // Not delivered: the next prompt carries the inline system prompt again.
+      if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       extra.onReject?.();
       this.fail(s, e, gen);
     });
@@ -1700,6 +1751,66 @@ export class SessionManager extends EventEmitter {
       if (usage) return usage;
     }
     return estimateContext(s.items, s.summary);
+  }
+
+  /** Per child: the stats last computed, keyed by what they were computed from. */
+  private subagentMemo = new Map<string, { key: string; info: SubagentInfo }>();
+
+  /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
+  async subagents(id: string): Promise<SubagentInfo[]> {
+    const host = this.sessions.get(id) ?? (await this.load(id));
+    const hostId = host.summary.id;
+    const kids = this.catalog()
+      .filter((c) => c.parentId === hostId || (c.nestedUnder === hostId && !c.side))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(-SUBAGENT_CAP);
+    // What each subagent's tool call returned: its report, for subagents whose own last reply never streamed.
+    const reports = new Map<string, string>();
+    for (const it of host.items) if (it.type === "tool" && it.childSessionId && it.output && it.status !== "running") reports.set(it.childSessionId, it.output);
+    const out: SubagentInfo[] = new Array(kids.length);
+    let next = 0;
+    const work = async () => {
+      while (next < kids.length) {
+        const i = next++;
+        const info = await this.subagentInfo(kids[i]!);
+        const report = info.latest || isWorking(info.status) ? undefined : reports.get(info.id);
+        out[i] = report ? { ...info, latest: subagentReport(report) } : info;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, kids.length) }, work));
+    return out;
+  }
+
+  private async subagentInfo(c: SessionSummary): Promise<SubagentInfo> {
+    const rec = this.sessions.get(c.id);
+    // A record in memory grows without its summary changing: its item count is part of the key.
+    const key = `${c.updatedAt}:${c.status}:${rec?.items.length ?? c.itemCount ?? ""}:${c.model ?? ""}:${c.context?.used ?? ""}`;
+    const memo = this.subagentMemo.get(c.id);
+    if (memo && memo.key === key) return memo.info;
+    const base: SubagentInfo = {
+      id: c.id,
+      agentId: c.agentId,
+      title: c.title,
+      kind: c.kind === "subagent" ? "subagent" : "nested",
+      status: c.status,
+      model: c.model,
+      startedAt: c.createdAt,
+      lastAt: c.updatedAt,
+      tools: 0,
+    };
+    let info = base;
+    try {
+      // A record already in memory, else the transcript read straight from disk (not kept: a session
+      // can have dozens of subagents, and only their figures are needed here).
+      const h = this.history.get(c.id);
+      const items = rec && (rec.loaded || !h) ? rec.items : h ? await this.readHistory(h) : [];
+      info = { ...base, ...subagentStats(items, rec?.summary ?? c) };
+    } catch {
+      // Unreadable transcript: the summary alone.
+    }
+    if (this.subagentMemo.size > 2000) this.subagentMemo.clear();
+    this.subagentMemo.set(c.id, { key, info });
+    return info;
   }
 
   // -------------------------------------------------------------------------
