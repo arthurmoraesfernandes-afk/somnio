@@ -68,9 +68,9 @@ export interface State {
   sidebarOpen: boolean;
   /** Bumped to open and focus the sidebar's search. */
   searchNonce: number;
-  toast: { id: number; text: string; undo?: () => void } | null;
+  toast: { id: number; text: string } | null;
   /** Sessions the user deleted that are still waiting out their undo window: hidden, not gone yet. */
-  pendingDelete: Record<string, true>;
+  pendingDelete: Record<string, { title: string; undo: () => void }>;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
@@ -126,16 +126,12 @@ export function useStore<T>(selector: (s: State) => T): T {
 }
 
 let toastSeq = 0;
-export function toast(text: string, undo?: () => void, ms = 4000): void {
+export function toast(text: string): void {
   const id = ++toastSeq;
-  set({ toast: { id, text, ...(undo ? { undo } : {}) } });
+  set({ toast: { id, text } });
   setTimeout(() => {
     if (state.toast?.id === id) set({ toast: null });
-  }, ms);
-}
-
-export function dismissToast(): void {
-  set({ toast: null });
+  }, 4000);
 }
 
 const UNDO_MS = 6000;
@@ -146,7 +142,6 @@ const UNDO_MS = 6000;
  */
 export function deleteSession(id: string, title: string): void {
   if (state.pendingDelete[id]) return;
-  set({ pendingDelete: { ...state.pendingDelete, [id]: true } });
   const restore = () => {
     const { [id]: _, ...rest } = state.pendingDelete;
     set({ pendingDelete: rest });
@@ -154,11 +149,19 @@ export function deleteSession(id: string, title: string): void {
   const timer = setTimeout(() => {
     void act(rpc.call("sessions.delete", { id })).finally(restore);
   }, UNDO_MS);
-  toast(title, () => {
-    clearTimeout(timer);
-    restore();
-    dismissToast();
-  }, UNDO_MS);
+  // Each pending delete keeps its own undo until its own window ends; other toasts don't replace it.
+  set({
+    pendingDelete: {
+      ...state.pendingDelete,
+      [id]: {
+        title,
+        undo: () => {
+          clearTimeout(timer);
+          restore();
+        },
+      },
+    },
+  });
 }
 
 /** Run an RPC and surface failures as a toast. */

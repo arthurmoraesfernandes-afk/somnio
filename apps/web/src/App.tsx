@@ -111,7 +111,7 @@ export function App() {
     return (
       <>
         <QuickEntry />
-        {toast && <Toast toast={toast} />}
+        <Toasts toast={toast} />
       </>
     );
 
@@ -150,7 +150,7 @@ export function App() {
         </div>
       )}
       <LoginDialog />
-      {toast && <Toast toast={toast} />}
+      <Toasts toast={toast} />
       {shortcutsOpen && (
         <Suspense fallback={null}>
           <Shortcuts onClose={() => setShortcutsOpen(false)} />
@@ -160,16 +160,22 @@ export function App() {
   );
 }
 
-function Toast({ toast }: { toast: { text: string; undo?: () => void } }) {
+function Toasts({ toast }: { toast: { text: string } | null }) {
+  const pending = useStore((s) => s.pendingDelete);
+  const rows = Object.entries(pending);
+  if (!toast && !rows.length) return null;
   return (
-    <div className="toast">
-      {toast.undo && <Trash2 size={14} />}
-      <span className="toast-text">{toast.text}</span>
-      {toast.undo && (
-        <button type="button" className="toast-undo" title="Undo" aria-label="Undo" onClick={toast.undo}>
-          <Undo2 size={15} />
-        </button>
-      )}
+    <div className="toasts">
+      {rows.map(([id, p]) => (
+        <div key={id} className="toast undo">
+          <Trash2 size={14} />
+          <span className="toast-text">{p.title}</span>
+          <button type="button" className="toast-undo" title="Undo" aria-label="Undo" onClick={p.undo}>
+            <Undo2 size={15} />
+          </button>
+        </div>
+      ))}
+      {toast && <div className="toast">{toast.text}</div>}
     </div>
   );
 }

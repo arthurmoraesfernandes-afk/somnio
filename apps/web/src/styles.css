@@ -1006,7 +1006,7 @@ select {
 }
 
 .md {
-  font-size: 15px;
+  font-size: calc(var(--transcript-size, 14px) + 1px);
   line-height: 1.68;
   word-break: break-word;
 }
@@ -4229,13 +4229,13 @@ kbd {
 .sb-group-count {
   opacity: 0.7;
 }
-.toast:has(.toast-undo) {
+.toast.undo {
   display: flex;
   align-items: center;
   gap: 8px;
   padding-right: 6px;
 }
-.toast:has(.toast-undo) .toast-text {
+.toast.undo .toast-text {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -4499,4 +4499,21 @@ kbd {
   width: 24px;
   height: 24px;
   border-radius: 6px;
+}
+/* Toasts stack: undo rows for pending deletes above the latest message. */
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 200;
+  -webkit-app-region: no-drag;
+}
+.toasts .toast {
+  position: static;
+  transform: none;
 }

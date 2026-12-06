@@ -75,6 +75,21 @@ describe("Claude mapper", () => {
     ]);
   });
 
+  it("treats a zero total as a reset baseline", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    for (const [uuid, total] of [["r1", 0.05], ["r2", 0], ["r3", 0.08]] as const) m.handle({ type: "result", subtype: "success", uuid, total_cost_usd: total, is_error: false });
+    const r = sessions.get("root")!.items.filter((i) => i.type === "result") as any[];
+    expect(r[2].costUsd).toBeCloseTo(0.08);
+    // A resumed session whose first total is zero prices the next turn in full.
+    const fresh = fakeCtx();
+    const m2 = new ClaudeMapper(fresh.ctx as any, true);
+    m2.handle({ type: "result", subtype: "success", uuid: "a", total_cost_usd: 0, is_error: false });
+    m2.handle({ type: "result", subtype: "success", uuid: "b", total_cost_usd: 0.04, is_error: false });
+    const r2 = fresh.sessions.get("root")!.items.filter((i) => i.type === "result") as any[];
+    expect(r2[1].costUsd).toBeCloseTo(0.04);
+  });
+
   it("leaves a resumed session's first turn unpriced, since its total carries earlier turns", () => {
     const { ctx, sessions } = fakeCtx();
     const m = new ClaudeMapper(ctx as any, true);

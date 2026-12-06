@@ -322,9 +322,9 @@ function StatusIcon({ status }: { status: string }) {
  * A fold that starts the way the transcript view setting says and stays the user's once toggled.
  * Only a fold the user opened scrolls itself into view.
  */
-function useFold(level: "thinking" | "verbose"): [boolean, () => void, RefObject<HTMLDivElement | null>] {
+function useFold(level: "thinking" | "verbose" | "never"): [boolean, () => void, RefObject<HTMLDivElement | null>] {
   const view = useStore((s) => s.settings?.transcriptView ?? "normal");
-  const byDefault = view === "verbose" || (level === "thinking" && view === "thinking");
+  const byDefault = level !== "never" && (view === "verbose" || (level === "thinking" && view === "thinking"));
   const [user, setUser] = useState<boolean | null>(null);
   const open = user ?? byDefault;
   const ref = useReveal(user === true);
@@ -351,7 +351,8 @@ function useReveal(open: boolean) {
 }
 
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
-  const [open, toggleOpen, ref] = useFold("verbose");
+  // A subagent row's head opens the subagent, so it never starts open: its result stays one click away.
+  const [open, toggleOpen, ref] = useFold(item.kind === "agent" && item.childSessionId ? "never" : "verbose");
   const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
   const isAgent = item.kind === "agent" && item.childSessionId;
   const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input ? String(item.input) : "";
@@ -964,7 +965,11 @@ function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }>
       </button>
       {from.kind === "event" ? (
         // A report starts folded; a click opens it and folds it again.
-        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => e.key === "Enter" && setOpen(!open)}>
+        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            setOpen(!open);
+          }}>
           {item.text}
         </div>
       ) : (

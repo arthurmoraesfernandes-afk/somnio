@@ -99,6 +99,8 @@ function cssVar(name: string): string {
 export function TerminalView({ id }: { id: string }) {
   const host = useRef<HTMLDivElement>(null);
   const theme = useStore((s) => s.settings?.theme);
+  // A new code font rebuilds the terminal (as a theme change does); the server replays its scrollback.
+  const fontMono = useStore((s) => s.settings?.fontMono);
 
   useEffect(() => {
     let disposed = false;
@@ -155,7 +157,7 @@ export function TerminalView({ id }: { id: string }) {
       disposed = true;
       cleanup();
     };
-  }, [id, theme]);
+  }, [id, theme, fontMono]);
 
   return <div className="term-view" ref={host} />;
 }

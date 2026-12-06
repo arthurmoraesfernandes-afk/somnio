@@ -285,7 +285,7 @@ export class ClaudeMapper {
   }
 
   private turnCost(total: unknown): { costUsd?: number; sessionCostUsd?: number } {
-    if (typeof total !== "number" || !Number.isFinite(total) || total <= 0) return {};
+    if (typeof total !== "number" || !Number.isFinite(total) || total < 0) return {};
     const prev = this.lastTotal;
     this.lastTotal = total;
     // A lower total means the running total restarted (/clear).

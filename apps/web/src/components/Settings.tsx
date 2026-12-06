@@ -208,15 +208,15 @@ function General({ settings }: { settings: AppSettings }) {
         </div>
       </Field>
       <Field icon={CaseSensitive} label="Font">
-        <FontInput key={settings.fontUi ?? ""} value={settings.fontUi ?? ""} options={UI_FONTS} onCommit={(v) => save({ fontUi: v || undefined })} />
+        <FontInput key={settings.fontUi ?? ""} value={settings.fontUi ?? ""} options={UI_FONTS} onCommit={(v) => save({ fontUi: v })} />
       </Field>
       <Field icon={Code} label="Code font">
-        <FontInput key={settings.fontMono ?? ""} value={settings.fontMono ?? ""} options={MONO_FONTS} onCommit={(v) => save({ fontMono: v || undefined })} mono />
+        <FontInput key={settings.fontMono ?? ""} value={settings.fontMono ?? ""} options={MONO_FONTS} onCommit={(v) => save({ fontMono: v })} mono />
       </Field>
       <Field icon={ALargeSmall} label="Text size">
         <div className="seg text">
           {TEXT_SIZES.map((n) => (
-            <button key={n} className={(settings.textSize ?? 14) === n ? "on" : ""} onClick={() => save({ textSize: n === 14 ? undefined : n })}>
+            <button key={n} className={(settings.textSize ?? 14) === n ? "on" : ""} onClick={() => save({ textSize: n })}>
               {n}
             </button>
           ))}
@@ -225,7 +225,7 @@ function General({ settings }: { settings: AppSettings }) {
       <Field icon={MoveHorizontal} label="Transcript width">
         <div className="seg text">
           {WIDTHS.map(([w, label]) => (
-            <button key={w} className={(settings.transcriptWidth ?? 780) === w ? "on" : ""} onClick={() => save({ transcriptWidth: w === 780 ? undefined : w })}>
+            <button key={w} className={(settings.transcriptWidth ?? 780) === w ? "on" : ""} onClick={() => save({ transcriptWidth: w })}>
               {label}
             </button>
           ))}
