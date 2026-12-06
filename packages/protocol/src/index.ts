@@ -449,6 +449,8 @@ export interface AppSettings {
   dictation?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
   helpers?: HelperSettings;
+  /** Passive Memory: Somnio distills what sessions learn and hands it to later sessions in the same folder. Off by default. */
+  memory?: MemorySettings;
   /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
   transcriptView?: "normal" | "thinking" | "verbose";
   /** CSS font-family for the interface and transcript; empty keeps the system font. */
@@ -471,6 +473,81 @@ export interface HelperSettings {
   titles?: boolean;
   /** Tag new sessions with the kind of work they ask for. Default on while helpers are on. */
   topics?: boolean;
+}
+
+export interface MemorySettings {
+  enabled?: boolean;
+  /** Model that distills finished turns into memories: "auto" (default), "openrouter:<id>", "claude:<model>", "codex:<model>", "gemini:<model>". */
+  distill?: string;
+  /** Model that consolidates a folder's memories into durable facts: "auto" (default) or a route like distill. */
+  consolidate?: string;
+  /** Add relevant memories to the first prompt a session's agent receives. Default on. */
+  inject?: boolean;
+  /** Most tokens of memories one injection adds (default 700). */
+  injectTokens?: number;
+  /** Most dollars a week paid (OpenRouter, Gemini) models may spend on memory; past it "auto" uses local models. Default 1. */
+  weeklyBudgetUsd?: number;
+  /** Consolidate a folder once this many new memories wait (default 15). */
+  consolidateEvery?: number;
+  /** Folders (and their subfolders) whose sessions are never captured. */
+  exclude?: string[];
+}
+
+export type MemoryKind = "decision" | "fact" | "preference" | "procedure" | "incident" | "context";
+
+export interface MemoryRecord {
+  id: string;
+  /** Folder the memory belongs to (the session's working directory). */
+  project: string;
+  /** "observation": distilled from one stretch of a session; "fact": consolidated from observations. */
+  level: "observation" | "fact";
+  kind: MemoryKind;
+  title: string;
+  claim: string;
+  why?: string;
+  howToApply?: string;
+  facts?: string[];
+  files?: string[];
+  /** 0..1 */
+  confidence: number;
+  status: "active" | "superseded" | "retracted";
+  createdAt: number;
+  updatedAt: number;
+  /** Session and agent an observation came from. */
+  sessionId?: string;
+  agentId?: string;
+  /** Observation ids a fact was built from. */
+  sources?: string[];
+  supersededBy?: string;
+  /** When consolidation last took this observation in. */
+  consolidatedAt?: number;
+  /** Engine that wrote it ("openrouter:z-ai/glm-5.3-flash", "import:memctl", "agent"). */
+  engine?: string;
+  reason?: string;
+}
+
+export interface MemoryStatus {
+  enabled: boolean;
+  /** Routes distillation and consolidation would use now, in the order tried. */
+  distill: string[];
+  consolidate: string[];
+  observations: number;
+  facts: number;
+  /** Sessions with turns waiting to be distilled. */
+  pending: number;
+  /** Paid model spend over the last 7 days, USD. */
+  weekCostUsd: number;
+  /** Model calls over the last 7 days. */
+  weekCalls: number;
+  /** Average distillation latency over the last 7 days, ms. */
+  avgDistillMs?: number;
+  busy: boolean;
+  lastError?: { at: number; text: string };
+}
+
+export interface MemoryHit {
+  record: MemoryRecord;
+  score: number;
 }
 
 /** What the helper models would use on this machine right now. */
@@ -893,6 +970,14 @@ export interface RpcMethods {
   "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
   "helpers.status": { params: void; result: HelperStatus };
+  "memory.status": { params: void; result: MemoryStatus };
+  /** Search memories; empty query lists the newest. cwd narrows to a folder (and its parents and children). */
+  "memory.search": { params: { query?: string; cwd?: string; limit?: number; includeRetired?: boolean }; result: MemoryHit[] };
+  "memory.forget": { params: { id: string; reason?: string }; result: void };
+  /** Consolidate now: one folder, or every folder with waiting memories. */
+  "memory.consolidate": { params: { cwd?: string }; result: { folders: number; added: number; updated: number; retired: number } };
+  /** Import notes from a memctl store (default ~/.memctl). */
+  "memory.import": { params: { path?: string }; result: { imported: number; skipped: number } };
   /** One short completion from the helper fast LLM: `task` is the instruction, `input` the text it applies to. */
   "helpers.ask": { params: { task: string; input: string; maxTokens?: number }; result: { text: string; engine: string } };
   /** Pick one option (id -> description) for `input` with the helper classifier. */
@@ -1035,6 +1120,7 @@ export interface ServerEvents {
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;
   "art.removed": { id: string };
+  "memory.changed": MemoryStatus;
 }
 
 export type ServerEvent = keyof ServerEvents;
