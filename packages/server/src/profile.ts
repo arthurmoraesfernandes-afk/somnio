@@ -590,6 +590,8 @@ export const VENDORS: Record<string, Vendor> = {
     },
     login: ["login"],
     status: ["login", "status"],
+    // When `codex login status` can't tell (an odd exit code, a slow start), its auth file can.
+    signedIn: (s) => exists(path.join(s.dir, "auth.json")) || anyEnv(s, ["OPENAI_API_KEY", "CODEX_API_KEY"]),
   },
   gemini: geminiLike("gemini"),
   qwen: geminiLike("qwen"),
@@ -838,16 +840,19 @@ export class SomnioProfile {
         const v = VENDORS[vendor];
         const a = as[0];
         let signedIn: boolean | undefined;
-        if (v.status) {
-          const resolved = resolveCommand(a.command, dst.env);
-          if (resolved) signedIn = await exitsZero(resolved, v.status, dst.env);
-        } else signedIn = v.signedIn?.(dst);
+        const resolved = resolveCommand(a.command, dst.env);
+        // A CLI that isn't installed can't be signed in, whatever keys or files are around.
+        if (resolved) {
+          if (v.status) signedIn = await exitsZero(resolved, v.status, dst.env);
+          if (signedIn === undefined) signedIn = v.signedIn?.(dst);
+        }
         return {
           vendor,
           agentIds: as.map((x) => x.id),
           home: rehomed ? this.homeOf(vendor) : dst.dir,
           original: src.dir,
           rehomed,
+          ...(resolved ? {} : { installed: false }),
           ...(signedIn === undefined ? {} : { signedIn }),
           ...(this.state.copied?.[vendor]?.length ? { migrated: this.state.copied[vendor] } : {}),
         };

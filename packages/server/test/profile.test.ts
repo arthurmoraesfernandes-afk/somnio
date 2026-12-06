@@ -65,6 +65,23 @@ describe("Somnio profile", () => {
     expect(store.profile.env(claude).CLAUDE_CONFIG_DIR).toBe("/usual");
   });
 
+  it("reports a CLI that isn't installed as such, not as signed in by a key", async () => {
+    const store = tempStore();
+    store.saveSettings({ env: { OPENROUTER_API_KEY: "sk-test" } });
+    const or = store.agent("openrouter")!;
+    store.saveAgent({ ...or, command: path.join(tmp(), "opencode") });
+    const homes = await store.profile.homes([store.agent("openrouter")!]);
+    expect(homes[0]).toMatchObject({ vendor: "opencode", installed: false });
+    expect(homes[0]?.signedIn).toBeUndefined();
+    const bin = path.join(tmp(), process.platform === "win32" ? "opencode.cmd" : "opencode");
+    write(bin, "");
+    fs.chmodSync(bin, 0o755);
+    store.saveAgent({ ...or, command: bin });
+    const found = await store.profile.homes([store.agent("openrouter")!]);
+    expect(found[0]).toMatchObject({ vendor: "opencode", signedIn: true });
+    expect(found[0]?.installed).toBeUndefined();
+  });
+
   it("copies settings on first run, never plugins, skills, MCP servers, memory or sign-ins", () => {
     const usual = claudeHome();
     setEnv("CLAUDE_CONFIG_DIR", usual);

@@ -553,9 +553,13 @@ export function Composer(p: Props) {
   );
 }
 
+/** Values of variables named like credentials stay masked until their field is focused. */
+const SECRET_KEY = /KEY|TOKEN|SECRET|PASSW|AUTH|CREDENTIAL/i;
+
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
 export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
   const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value));
+  const [reveal, setReveal] = useState<number | null>(null);
   useEffect(() => setRows(Object.entries(value)), [JSON.stringify(value)]);
   const commit = (next: [string, string][]) => {
     setRows(next);
@@ -569,7 +573,17 @@ export function EnvEditor({ value, onChange, compact }: { value: Record<string, 
         <div key={i} className="env-row">
           <input className="env-key" value={k} placeholder="KEY" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} onBlur={() => commit(rows)} />
           <span className="eq">=</span>
-          <input className="env-val" value={v} placeholder="∅" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} onBlur={() => commit(rows)} />
+          <input
+            className="env-val"
+            type={SECRET_KEY.test(k) && reveal !== i ? "password" : "text"}
+            autoComplete="off"
+            value={v}
+            placeholder="∅"
+            spellCheck={false}
+            onFocus={() => setReveal(i)}
+            onChange={(e) => setRows(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))}
+            onBlur={() => (setReveal(null), commit(rows))}
+          />
           <button className="icon-btn" aria-label="Remove" onClick={() => commit(rows.filter((_, j) => j !== i))}>
             <Trash2 size={13} />
           </button>

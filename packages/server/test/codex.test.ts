@@ -35,6 +35,8 @@ describe("Codex driver", () => {
     const items = (await mgr.open(s.id)).items;
     expect(items.find((i) => i.type === "tool")).toMatchObject({ status: "done", output: "decision=acceptForSession sandbox=dangerFullAccess approval=never" });
     expect(items.find((i) => i.type === "assistant")).toMatchObject({ text: "Hello gpt-other/high" });
+    // Somnio's echo is the only copy of the message; Codex's own userMessage item doesn't add a second.
+    expect(items.filter((i) => i.type === "user").map((i) => (i as any).text)).toEqual(["hi"]);
     // The window holds the last request's tokens; the meter's breakdown is fitted to that total.
     expect((await mgr.open(s.id)).summary.context).toEqual({ used: 4321, max: 272000 });
     expect(await mgr.context(s.id)).toMatchObject({ used: 4321, max: 272000, estimated: true });
@@ -42,6 +44,20 @@ describe("Codex driver", () => {
     expect(children).toHaveLength(1);
     expect(children[0]).toMatchObject({ kind: "subagent", nativeId: "sub-1" });
     expect((await mgr.open(children[0]!.id)).items[0]).toMatchObject({ type: "assistant", text: "sub says hi" });
+  });
+
+  it("keeps the effort picked at create over the config default the thread reports", async () => {
+    const store = tempStore();
+    store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: { FAKE_CODEX_EFFORT: "xhigh" }, enabled: true });
+    mgr = new SessionManager(store);
+    const s = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access", effort: "low" });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    expect((await mgr.open(s.id)).summary.effort).toBe("low");
+    await mgr.send(s.id, "hi");
+    const perm = (await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "permission"))) as any;
+    mgr.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "accept" });
+    const reply = await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "assistant" && (i as any).text.includes("/")));
+    expect((reply as any).text).toBe("Hello gpt-fake/low");
   });
 
   it("maps presets both ways and accepts free text", () => {

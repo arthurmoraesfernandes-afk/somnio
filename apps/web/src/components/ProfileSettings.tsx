@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown, ChevronRight, CircleHelp, Download, Fingerprint, FolderOpen, LogIn, Plug, Puzzle, Sparkles, X, type LucideIcon } from "lucide-react";
+import { Brain, Check, ChevronDown, ChevronRight, CircleHelp, Download, Fingerprint, FolderOpen, LogIn, PackageX, Plug, Puzzle, Sparkles, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import type { AgentProfile, AppSettings, ImportKind, ImportOption, VendorHome } from "@somnio/protocol";
@@ -17,6 +17,7 @@ const KINDS: [ImportKind, LucideIcon, string][] = [
 ];
 
 function signedLabel(h: VendorHome): string {
+  if (h.installed === false) return "Not installed";
   return h.signedIn === true ? "Signed in" : h.signedIn === false ? "Not signed in" : "Sign-in state unknown";
 }
 
@@ -52,10 +53,10 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
               <span className="mono home-path" title={h.rehomed ? `${h.home}\n${h.original}` : h.home}>
                 {h.home}
               </span>
-              <span className={`probe ${h.signedIn === true ? "ok" : h.signedIn === false ? "bad" : ""}`} title={signedLabel(h)} aria-label={signedLabel(h)}>
-                {h.signedIn === true ? <Check size={14} /> : h.signedIn === false ? <X size={14} /> : <CircleHelp size={14} />}
+              <span className={`probe ${h.installed === false ? "bad" : h.signedIn === true ? "ok" : h.signedIn === false ? "bad" : ""}`} title={signedLabel(h)} aria-label={signedLabel(h)}>
+                {h.installed === false ? <PackageX size={14} /> : h.signedIn === true ? <Check size={14} /> : h.signedIn === false ? <X size={14} /> : <CircleHelp size={14} />}
               </span>
-              {agent && <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />}
+              {agent && h.installed !== false && <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />}
               <IconButton icon={FolderOpen} label="Open folder" onClick={() => act(rpc.call("system.open", { path: h.home }))} />
             </div>
           );
