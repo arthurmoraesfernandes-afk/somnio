@@ -121,9 +121,10 @@ const MD_COMPONENTS = {
   img: MdImage,
 };
 
-/** Local image paths (absolute, ~, file://, or relative with an image extension) survive; other URLs get react-markdown's usual filter. */
+/** Local image paths (absolute, ~, file://, or relative with an image extension) and inline image data survive; other URLs get react-markdown's usual filter. */
 function urlTransform(url: string, key: string, node: { tagName?: string }): string {
-  if (node.tagName === "img" && isLocalImage(url)) return url;
+  // An <img> runs no script, so inline image data is safe to show.
+  if (node.tagName === "img" && (isLocalImage(url) || /^(data:image\/|blob:)/i.test(url))) return url;
   return defaultUrlTransform(url);
 }
 
