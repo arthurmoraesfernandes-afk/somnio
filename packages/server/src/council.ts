@@ -442,7 +442,7 @@ export class Council {
       // Pass 3: the chair's synthesis (councils only).
       if (o.passes >= 3 && run.mode === "council" && o.chair && last.entries.some((e) => e.status === "done")) {
         const chair = o.chair;
-        const memberAt = o.members.findIndex((m) => m.agentId === chair.agentId && (m.model ?? "") === (chair.model ?? "") && seatIds[o.members.indexOf(m)]);
+        const memberAt = o.members.findIndex((m, i) => m.agentId === chair.agentId && (m.model ?? "") === (chair.model ?? "") && (m.mode ?? "") === (chair.mode ?? "") && (m.effort ?? "") === (chair.effort ?? "") && seatIds[i]);
         const entry: CouncilEntry = { seat: chair, label: seatLabel(chair, agents), status: "running", sessionId: memberAt >= 0 ? seatIds[memberAt] : chairSeat };
         const p3: CouncilPass = { kind: "synthesis", entries: [entry] };
         round.passes.push(p3);
@@ -522,11 +522,6 @@ export class Council {
     const plan = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "permission" }> => it.type === "permission" && isPlanApproval(it));
     const lastUser = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from && !!it.text.trim());
     if (lastUser) parts.push(`The user's latest request:\n${clip(lastUser.text, 4000)}`);
-    if (use === "tension") {
-      // The reviewers' latest findings, as they were sent to the session.
-      const findings = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !!it.from && it.from.title !== "Council");
-      if (findings) parts.push(`The latest review findings:\n${clip(findings.text, 8000)}`);
-    }
     if (use === "plan" && plan?.request.detail) parts.push(`The plan:\n${plan.request.detail}`);
     const answer = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && !it.parentToolId && !!it.text.trim());
     if (answer && !(use === "plan" && plan?.request.detail)) parts.push(`The session's latest answer:\n${clip(answer.text, 12000)}`);
@@ -557,21 +552,33 @@ export class Council {
 
   /** A session's review record changed: `tensionAfter` failing reviews in a row call the tension council. */
   onReview(s: SessionSummary): void {
-    const streak = s.review?.streak ?? 0;
-    if (!this.enabled() || s.role || streak < (this.host.settings()?.tensionAfter ?? DEFAULTS.tensionAfter)) return;
-    const key = `${s.id}:${s.review?.base ?? ""}:${streak}`;
+    const r = s.review;
+    const streak = r?.streak ?? 0;
+    // A finished round only (findings in), at the threshold, or when the reviewers gave up below it.
+    if (!this.enabled() || s.role || !r || (r.state !== "changes" && r.state !== "stopped") || r.runs?.some((x) => x.state === "running")) return;
+    if (streak < (this.host.settings()?.tensionAfter ?? DEFAULTS.tensionAfter) && !(r.state === "stopped" && streak > 0)) return;
+    const key = `${s.id}:${r.base ?? ""}:${streak}`;
     if (this.tensionSeen.has(key)) return;
     this.tensionSeen.add(key);
-    const findings = (s.review?.runs ?? []).map((r) => `${r.kind}: ${r.verdict ?? r.state} (critical ${r.critical ?? 0}, important ${r.important ?? 0}, minor ${r.minor ?? 0})`).join("\n");
-    this.onTension({ sessionId: s.id, rounds: streak, findings: findings || undefined });
+    void (async () => {
+      // This round's findings, as each reviewer seat wrote them.
+      const parts = await Promise.all(
+        (r.runs ?? []).map(async (x) => {
+          const items = x.seatId ? await this.host.items(x.seatId).catch(() => []) : [];
+          const reply = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && !it.parentToolId && !!it.text.trim());
+          return `${x.kind} (${x.verdict ?? x.state}):\n${clip(reply?.text ?? x.error ?? "", 6000)}`;
+        }),
+      );
+      this.onTension({ sessionId: s.id, rounds: streak, findings: parts.join("\n\n") || undefined, force: true });
+    })();
   }
 
   /** Reviews of a session failed `rounds` times in a row: call the tension council. */
-  onTension(e: { sessionId: string; rounds: number; findings?: string }): void {
+  onTension(e: { sessionId: string; rounds: number; findings?: string; force?: boolean }): void {
     if (!this.enabled()) return;
     const settings = this.host.settings();
     const us = useSettings(settings, "tension");
-    if (!us.enabled || !us.auto || e.rounds < (settings?.tensionAfter ?? DEFAULTS.tensionAfter)) return;
+    if (!us.enabled || !us.auto || (!e.force && e.rounds < (settings?.tensionAfter ?? DEFAULTS.tensionAfter))) return;
     if (this.tensionStarting.has(e.sessionId) || this.list(e.sessionId).some((r) => r.use === "tension" && r.status === "running")) return;
     this.tensionStarting.add(e.sessionId);
     void (async () => {

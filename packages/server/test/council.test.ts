@@ -268,15 +268,15 @@ describe("council triggers and hill climbing", () => {
 
   it("calls a tension council once a session's review streak reaches the threshold", async () => {
     const { council, runs } = harness({ settings: { enabled: true, passes: 1, tensionAfter: 2 }, answers: () => "VERDICT: PASS\nSCORE: 9" });
-    const s = (streak: number) => ({ id: "s1", review: { streak, base: "b", runs: [{ kind: "correctness", agentId: "codex", state: "done", verdict: "FAIL", critical: 1 }] } }) as any;
+    const s = (streak: number, state = "changes") => ({ id: "s1", review: { streak, state, base: "b", runs: [{ kind: "correctness", agentId: "codex", seatId: "r1", state: "done", verdict: "FAIL", critical: 1 }] } }) as any;
     council.onReview(s(1));
+    council.onReview(s(2, "reviewing"));
     await new Promise((r) => setTimeout(r, 30));
     expect(runs).toHaveLength(0);
     council.onReview(s(2));
     council.onReview(s(2));
-    council.onTension({ sessionId: "s1", rounds: 2 });
     await waitFor(() => runs[0]?.status === "done");
     expect(runs).toHaveLength(1);
-    expect(runs[0]!.subject).toContain("correctness: FAIL (critical 1");
+    expect(runs[0]!.subject).toContain("correctness (FAIL):\ndone");
   });
 });
