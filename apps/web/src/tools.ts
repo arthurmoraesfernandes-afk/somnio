@@ -77,3 +77,39 @@ export function relativeTo(text: string, cwd: string | undefined): string {
   }
   return out;
 }
+
+export interface PatchRow {
+  kind: "ctx" | "del" | "add" | "hunk";
+  text: string;
+  /** Line numbers on the old and new side (absent where the row has none). */
+  old?: number;
+  new?: number;
+}
+
+/** Rows of a unified diff (`git diff` output); file headers are dropped, hunk headers kept. */
+export function parsePatch(patch: string): PatchRow[] {
+  const rows: PatchRow[] = [];
+  let o = 0;
+  let n = 0;
+  let inHunk = false;
+  for (const line of patch.split("\n")) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+    if (h) {
+      o = Number(h[1]);
+      n = Number(h[2]);
+      inHunk = true;
+      rows.push({ kind: "hunk", text: line });
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("+")) rows.push({ kind: "add", text: line.slice(1), new: n++ });
+    else if (line.startsWith("-")) rows.push({ kind: "del", text: line.slice(1), old: o++ });
+    else if (line.startsWith(" ")) rows.push({ kind: "ctx", text: line.slice(1), old: o++, new: n++ });
+    // "\ No newline at end of file" and the trailing empty line carry no content.
+  }
+  return rows;
+}

@@ -12,6 +12,7 @@ import { cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalo
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
+import * as gitOps from "./git.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -231,6 +232,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
+    "git.status": ({ cwd }) => gitOps.status(cwd),
+    "git.diff": ({ cwd, path: p, staged }) => gitOps.diff(cwd, p, !!staged),
+    "git.stage": ({ cwd, paths, staged }) => gitOps.stage(cwd, paths, !!staged),
+    "git.discard": ({ cwd, paths }) => gitOps.discard(cwd, paths),
+    "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
+    "git.push": ({ cwd }) => gitOps.push(cwd),
+    "git.pull": ({ cwd }) => gitOps.pull(cwd),
     "system.openers": () => listOpeners(),
     "system.open": async ({ path: p, with: opener }) => {
       await openPath(String(p ?? ""), typeof opener === "string" ? opener : undefined);

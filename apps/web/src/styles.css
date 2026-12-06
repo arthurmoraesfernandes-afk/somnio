@@ -2632,3 +2632,144 @@ button.diff-path:hover {
   background: transparent;
   padding: 0;
 }
+
+/* Git changes pane (shares the file pane's slot and frame). */
+.git-ab {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+.changes-body {
+  padding: 6px 6px 12px;
+}
+.chg-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+  min-height: 28px;
+}
+.chg-row:hover {
+  background: var(--hover);
+}
+.chg-stage {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+  flex: none;
+}
+.chg-stage.on {
+  color: var(--ok);
+}
+.chg-stage.part {
+  color: var(--warn);
+}
+.chg-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  padding: 3px 2px;
+}
+.chg-letter {
+  font: 600 10.5px var(--mono);
+  width: 12px;
+  flex: none;
+  color: var(--warn);
+}
+.chg-letter.s-A,
+.chg-letter.s-U {
+  color: var(--ok);
+}
+.chg-letter.s-D,
+.chg-letter.s-\! {
+  color: var(--err);
+}
+.chg-name {
+  white-space: nowrap;
+}
+.chg-dir {
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.chg-stat {
+  font: 11px var(--mono);
+  display: flex;
+  gap: 5px;
+  padding: 0 4px;
+  flex: none;
+}
+.chg-stat .add {
+  color: var(--ok);
+}
+.chg-stat .del {
+  color: var(--err);
+}
+.chg-actions {
+  display: none;
+  flex: none;
+}
+.chg-row:hover .chg-actions,
+.chg-row:focus-within .chg-actions {
+  display: flex;
+}
+.chg-actions .danger {
+  color: var(--err);
+}
+.chg-diff {
+  margin: 4px 0 8px 24px;
+}
+.chg-diff pre {
+  overflow-x: auto;
+}
+.chg-diff .hunk {
+  color: var(--muted);
+  background: var(--bg-2);
+}
+.chg-diff .ln {
+  display: inline-block;
+  min-width: 3.5ch;
+  margin-right: 8px;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.7;
+  user-select: none;
+}
+.chg-clean {
+  display: grid;
+  place-items: center;
+  height: 40%;
+  color: var(--muted);
+}
+.chg-commit {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.chg-commit textarea {
+  flex: 1;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-2);
+  padding: 7px 9px;
+  outline: 0;
+  font: inherit;
+  color: inherit;
+}
+.chg-commit textarea:focus {
+  border-color: var(--line-2);
+}
+.icon-btn.spin svg {
+  animation: spin 0.9s linear infinite;
+}
