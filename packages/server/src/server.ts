@@ -31,6 +31,9 @@ import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 
+/** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
+const DEV_UI_PORT = "5317";
+
 export const VERSION = "0.1.0";
 
 export interface ServerOptions {
@@ -480,9 +483,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     if (origin === undefined) return true; // Not a browser.
     try {
       const o = new URL(origin);
-      if (["localhost", "127.0.0.1", "[::1]"].includes(o.hostname)) return true;
-      // The page this server served on a LAN address. Only an IP literal: a name could be rebound to this machine.
-      return o.host === host && isIP(o.hostname.replace(/^\[|\]$/g, "")) !== 0;
+      // The page this server served, or the dev UI (Vite on 5317) on this machine; other local services don't count.
+      // A name other than localhost must be an IP literal: a name could be rebound to this machine.
+      const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(o.hostname);
+      if (loopback && o.port === DEV_UI_PORT) return true;
+      return o.host === host && (loopback || isIP(o.hostname.replace(/^\[|\]$/g, "")) !== 0);
     } catch {
       return false;
     }

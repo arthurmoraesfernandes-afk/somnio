@@ -20,9 +20,13 @@ export const KIND_ICON: Record<ArtifactKind, LucideIcon> = {
 
 const REF = /\bartifact: (art_[a-z0-9]{16})@(\d+)/;
 
-/** The artifact a tool call published (Somnio's artifact_publish answers with a marker line), whatever the vendor. */
+/**
+ * The artifact a call of Somnio's artifact_publish published, whatever the vendor: each names the tool its own way
+ * (mcp__somnio__artifact_publish, somnio_artifact_publish, ...), and the result ends with a marker line.
+ */
 export function artifactRef(item: TranscriptItem): { id: string; version: number } | undefined {
   if (item.type !== "tool" || item.status !== "done" || !item.output || !item.output.includes("artifact: art_")) return undefined;
+  if (!/artifact_publish/.test(`${item.name} ${item.title}`) || !item.output.startsWith("Published ")) return undefined;
   const m = REF.exec(item.output);
   return m ? { id: m[1]!, version: Number(m[2]) } : undefined;
 }
@@ -33,29 +37,34 @@ export function artifactUrl(id: string, version?: number, absolute = false): str
   return absolute ? new URL(p, location.href).href : p;
 }
 
-// Versions never change once published, so their content is kept for the session.
-const cache = new Map<string, Promise<ArtifactContent>>();
+// A version's source never changes once published; the version list does, so it comes from the newest fetch.
+const sources = new Map<string, string>();
+const MAX_CACHED = 32;
 
-export function useArtifact(id: string, version?: number, bump?: number): { data?: ArtifactContent; error?: string } {
+export function useArtifact(id: string, version?: number, latest?: number): { data?: ArtifactContent; error?: string } {
   const [state, setState] = useState<{ key: string; data?: ArtifactContent; error?: string }>({ key: "" });
-  const key = `${id}@${version ?? `latest:${bump ?? 0}`}`;
+  // A new latest version refreshes the version list.
+  const key = `${id}@${version ?? "latest"}#${latest ?? 0}`;
   useEffect(() => {
     let live = true;
-    let p = cache.get(key);
-    if (!p) {
-      p = rpc.call("artifacts.get", { id, version });
-      if (version) cache.set(key, p);
-      p.catch(() => cache.delete(key));
-    }
-    p.then(
-      (data) => live && setState({ key, data }),
+    void rpc.call("artifacts.get", { id, version }).then(
+      (data) => {
+        const k = `${id}@${data.version}`;
+        sources.delete(k);
+        sources.set(k, data.content);
+        while (sources.size > MAX_CACHED) sources.delete(sources.keys().next().value!);
+        if (live) setState({ key, data });
+      },
       (e) => live && setState({ key, error: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       live = false;
     };
   }, [key, id, version]);
-  return state.key === key ? state : {};
+  if (state.key === key) return state;
+  // Meanwhile, a source seen before shows at once.
+  const cached = version !== undefined ? sources.get(`${id}@${version}`) : undefined;
+  return cached !== undefined && state.data?.meta.id === id ? { data: { ...state.data, version: version!, content: cached } } : {};
 }
 
 /** One version, drawn natively when the app can (charts, diagrams, SVG, Markdown), else the served page in a sandbox. */
@@ -75,7 +84,7 @@ export function ArtifactBody({ id, version, kind, content, height }: { id: strin
 export function ArtifactCard({ id, version }: { id: string; version: number }) {
   const meta = useStore((s) => s.artifacts?.find((a) => a.id === id));
   const loaded = useStore((s) => s.artifacts !== null);
-  const { data } = useArtifact(id, version);
+  const { data } = useArtifact(id, version, meta?.version);
   const kind = data?.meta.kind ?? meta?.kind;
   // Deleted since: the tool row alone remains.
   if (loaded && !meta) return null;

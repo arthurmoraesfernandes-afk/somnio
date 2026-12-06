@@ -51,7 +51,7 @@ function ArtifactPane({ id }: { id: string }) {
   // Following the latest version until another is picked.
   const [picked, setPicked] = useState<number | undefined>(undefined);
   const version = picked ?? meta?.version;
-  const { data, error } = useArtifact(id, version);
+  const { data, error } = useArtifact(id, version, meta?.version);
   const [source, setSource] = useState(false);
   const [copied, setCopied] = useState<"link" | "code" | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

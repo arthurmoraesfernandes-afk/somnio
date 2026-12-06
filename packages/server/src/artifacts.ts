@@ -122,7 +122,7 @@ export class ArtifactStore {
     return { meta, version: v, content, versions: [...versions] };
   }
 
-  /** Publishes run one at a time, so two versions of one artifact never take the same number. */
+  /** Publishes and deletes run one at a time, so two versions never take one number and a delete never races a publish. */
   private queue: Promise<unknown> = Promise.resolve();
 
   publish(input: PublishInput): Promise<ArtifactMeta> {
@@ -173,7 +173,13 @@ export class ArtifactStore {
     return meta;
   }
 
-  async delete(id: string): Promise<void> {
+  delete(id: string): Promise<void> {
+    const run = this.queue.then(() => this.deleteNow(id));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async deleteNow(id: string): Promise<void> {
     if (typeof id !== "string" || !ID.test(id) || !this.load().has(id)) throw new Error(`No artifact ${String(id)}`);
     await fsp.rm(path.join(this.dir, id), { recursive: true, force: true });
     this.load().delete(id);

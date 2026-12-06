@@ -162,6 +162,7 @@ describe("artifacts over the local server", () => {
     expect(await open("https://example.com")).toBe(false);
     expect(await open(server.url)).toBe(true);
     expect(await open("http://localhost:5317")).toBe(true);
+    expect(await open("http://localhost:8080")).toBe(false);
     // A name pointed at this machine (DNS rebinding) is refused even when it matches the Host header.
     const port = new URL(server.url).port;
     const rebound = await new Promise<boolean>((resolve) => {

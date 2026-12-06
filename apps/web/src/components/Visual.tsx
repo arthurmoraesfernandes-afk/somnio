@@ -92,6 +92,11 @@ function VegaChart({ spec, mode }: { spec: string; mode: "vega" | "vega-lite" })
     void vegaLoad
       .then(async ([embed, expr]) => {
         if (!live || !ref.current) return;
+        // Embed options stay the app's: a spec's usermeta.embedOptions could restyle the app's own page.
+        if (parsed && typeof parsed === "object" && "usermeta" in parsed) {
+          const { usermeta: _u, ...rest } = parsed as Record<string, unknown>;
+          parsed = rest;
+        }
         // The AST interpreter evaluates expressions without generated code.
         const res = await embed(ref.current, parsed as never, {
           mode,

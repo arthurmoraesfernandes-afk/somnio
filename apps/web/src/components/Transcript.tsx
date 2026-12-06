@@ -177,17 +177,24 @@ function VisualBlock({ kind, source, children }: { kind: ArtifactKind; source: s
 function MdImage({ src, alt }: React.ComponentProps<"img">) {
   const s = typeof src === "string" ? src : "";
   const cwd = useContext(SessionCwd);
-  const local = isLocalImage(s) && !/^(https?|data|blob):/i.test(s);
-  const [data, setData] = useState<string | null>(local ? null : s);
+  if (!isLocalImage(s) || /^(https?|data|blob):/i.test(s)) return <ZoomImage src={s} alt={alt} />;
+  // Keyed, so another path starts from a clean slate.
+  return <LocalImage key={`${cwd ?? ""}\0${s}`} src={s} cwd={cwd} alt={alt} />;
+}
+
+function LocalImage({ src, cwd, alt }: { src: string; cwd?: string; alt?: string }) {
+  const [data, setData] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!local) return;
     let live = true;
-    let file = s;
-    try {
-      file = decodeURI(s);
-    } catch {
-      // Malformed escapes: the path as written.
+    // file:// URLs are decoded once, on the server; a plain path may carry Markdown's %20 escapes.
+    let file = src;
+    if (!/^file:/i.test(src)) {
+      try {
+        file = decodeURI(src);
+      } catch {
+        // Malformed escapes: the path as written.
+      }
     }
     rpc.call("files.image", { path: file, cwd }).then(
       (r) => live && setData(`data:${r.mimeType};base64,${r.data}`),
@@ -196,8 +203,8 @@ function MdImage({ src, alt }: React.ComponentProps<"img">) {
     return () => {
       live = false;
     };
-  }, [s, cwd, local]);
-  if (failed) return <span className="img-missing" title={s}><ImageOff size={14} /></span>;
+  }, [src, cwd]);
+  if (failed) return <span className="img-missing" title={src}><ImageOff size={14} /></span>;
   if (!data) return <span className="img-wait" />;
   return <ZoomImage src={data} alt={alt} />;
 }
