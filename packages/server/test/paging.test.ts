@@ -293,6 +293,17 @@ describe("session list paging", () => {
     expect(found).toHaveLength(33);
   });
 
+  it("filters by last update, keeping live sessions and judging subagents by their branch", () => {
+    const now = 10 * 86_400_000;
+    const base = { agentId: "claude", title: "t", cwd: "/p", origin: "somnio", kind: "top", status: "idle", createdAt: 0 } as any;
+    const day = 86_400_000;
+    expect(sessionMatches({ ...base, id: "a", updatedAt: now - 2 * day }, { updatedWithin: 3 * day }, now)).toBe(true);
+    expect(sessionMatches({ ...base, id: "b", updatedAt: now - 4 * day }, { updatedWithin: 3 * day }, now)).toBe(false);
+    expect(sessionMatches({ ...base, id: "c", updatedAt: now - 40 * day, live: true }, { updatedWithin: day }, now)).toBe(true);
+    expect(sessionMatches({ ...base, id: "d", kind: "subagent", parentId: "a", updatedAt: 0 }, { updatedWithin: day }, now)).toBe(true);
+    expect(sessionMatches({ ...base, id: "e", updatedAt: 0 }, {}, now)).toBe(true);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);
