@@ -462,7 +462,8 @@ export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
 /** The top-level session a row's branch hangs from, or undefined when the chain is broken (a parent not known). */
 export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummary | undefined): SessionSummary | undefined {
   let cur: SessionSummary | undefined = s;
-  for (let depth = 0; cur && depth < 32; depth++) {
+  // Up to 32 parent links, as page() and the sidebar walk.
+  for (let depth = 0; cur && depth <= 32; depth++) {
     if (cur.kind !== "subagent") return cur;
     cur = cur.parentId ? get(cur.parentId) : undefined;
   }

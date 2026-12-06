@@ -230,6 +230,10 @@ describe("session list paging", () => {
       fs.writeFileSync(path.join(dir, "rc1.jsonl"), [JSON.stringify({ type: "tools-used", sessionId: "rc1" }), rec({ type: "attachment", uuid: "a", projectsSession: true }, "rc1"), prompt("rc1")].join("\n") + "\n");
       fs.writeFileSync(path.join(dir, "rc2.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "rc2", sessions: [{ type: "unknown", id: null, via: "launch" }] }), prompt("rc2")].join("\n") + "\n");
       fs.writeFileSync(path.join(dir, "tab.jsonl"), [JSON.stringify({ type: "bridge-session", sessionId: "tab" }), prompt("tab")].join("\n") + "\n");
+      // Markers past the head window: the tail is read too.
+      const pad = Array.from({ length: 40 }, (_, i) => rec({ type: "assistant", uuid: `p${i}`, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(2000) }] } }, "SID"));
+      fs.writeFileSync(path.join(dir, "tailrc.jsonl"), [prompt("tailrc"), ...pad.map((l) => l.replace(/SID/g, "tailrc")), rec({ type: "attachment", uuid: "z", projectsSession: true }, "tailrc")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "tailtab.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "tailtab", sessions: [{ type: "unknown", id: null, via: "launch" }] }), prompt("tailtab"), ...pad.map((l) => l.replace(/SID/g, "tailtab")), JSON.stringify({ type: "bridge-session", sessionId: "tailtab" })].join("\n") + "\n");
       fs.writeFileSync(path.join(dir, "cron.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "cron", sessions: [{ type: "unknown", id: null, via: "launch", started: 1 }] }), prompt("cron")].join("\n") + "\n");
     });
     const m = manager(root);
@@ -239,7 +243,9 @@ describe("session list paging", () => {
     expect(by.rc2!.origin).toBe("cloud");
     expect(by.tab!.origin).toBe("desktop");
     expect(by.cron!.origin).toBe("desktop");
-    expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab"]);
+    expect(by.tailrc!.origin).toBe("cloud");
+    expect(by.tailtab!.origin).toBe("desktop");
+    expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab", "tailtab"]);
   });
 
   it("judges a branch by its top-level session's origin and drops broken chains", () => {
