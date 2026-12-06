@@ -77,6 +77,10 @@ describe("art", () => {
     expect(by("gemini-x-tts")?.kind).toBe("audio");
     expect(by("lyria-3")?.kind).toBe("audio");
     expect(by("veo-9")?.kind).toBe("video");
+    expect(by("veo-9")).toMatchObject({ images: true, maxImages: 1 });
+    const img = { mediaType: "image/png", data: PNG.toString("base64") };
+    expect(() => art.generate({ provider: "gemini", model: "veo-9", kind: "video", prompt: "p", images: [img, img] })).toThrow(/at most 1 image/);
+    expect(() => art.generate({ provider: "gemini", model: "gemini-x-tts", kind: "audio", prompt: "p", images: [img] })).toThrow(/takes no images/);
     expect(by("lyria-realtime-exp")).toBeUndefined();
     expect(by("gemini-x-pro")).toBeUndefined();
   });
@@ -267,6 +271,8 @@ describe("art", () => {
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: Array(9).fill(img) })).toThrow(/At most 8/);
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/x-raw", data: "AAAA" }] })).toThrow(/Unsupported image type/);
     expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: "image/png", data: "A".repeat(56 * 1024 * 1024) }] })).toThrow(/too large/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [{ mediaType: ["image/png"] as never, data: "AAAA" }] })).toThrow(/Unsupported/);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: [null as never] })).toThrow(/Bad image/);
   });
 
   it("builds a valid WAV header", () => {

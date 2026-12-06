@@ -199,11 +199,21 @@ export class ArtManager {
     if (!["image", "video", "audio"].includes(p.kind)) throw new Error(`Unknown kind ${String(p.kind)}`);
     const options: Record<string, string> = {};
     for (const [k, v] of Object.entries(p.options ?? {})) if (typeof v === "string" && v.trim()) options[k] = v.trim();
-    const images = Array.isArray(p.images) ? p.images.filter((i) => i && typeof i.data === "string") : [];
-    if (images.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
-    // Sized before decoding: base64 is 4 characters per 3 bytes.
-    if (images.reduce((n, i) => n + i.data.length, 0) * 0.75 > MAX_INPUT_BYTES) throw new Error("Images too large");
-    for (const i of images) if (!/^image\//.test(String(i.mediaType)) || !EXT[String(i.mediaType).toLowerCase()]) throw new Error(`Unsupported image type ${String(i.mediaType)}`);
+    const raw: unknown[] = Array.isArray(p.images) ? p.images : [];
+    if (raw.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
+    const images = raw.map((i: any) => {
+      const type = typeof i?.mediaType === "string" ? i.mediaType.toLowerCase() : "";
+      if (typeof i?.data !== "string") throw new Error("Bad image");
+      if (!type.startsWith("image/") || !EXT[type]) throw new Error(`Unsupported image type ${type || "?"}`);
+      return { type, data: i.data as string };
+    });
+    // Sized before decoding: base64 is 4 characters per 3 bytes, less its padding.
+    const bytes = images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4) - (i.data.endsWith("==") ? 2 : i.data.endsWith("=") ? 1 : 0), 0);
+    if (bytes > MAX_INPUT_BYTES) throw new Error("Images too large");
+    // A model known to take fewer images refuses more, rather than dropping them quietly.
+    const listed = this.cache?.models.find((m) => m.provider === p.provider && m.id === model);
+    if (images.length && listed && !listed.images) throw new Error("This model takes no images");
+    if (listed?.maxImages && images.length > listed.maxImages) throw new Error(`This model takes at most ${listed.maxImages} image${listed.maxImages > 1 ? "s" : ""}`);
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
     if (images.length) {
       // References are kept with the item, so "again" can send them once more.
@@ -211,9 +221,9 @@ export class ArtManager {
       const written: string[] = [];
       try {
         images.forEach((img, i) => {
-          const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.mediaType.toLowerCase()]}`;
-          fs.writeFileSync(path.join(this.dir, name), Buffer.from(img.data, "base64"));
+          const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.type]}`;
           written.push(name);
+          fs.writeFileSync(path.join(this.dir, name), Buffer.from(img.data, "base64"));
         });
       } catch (e) {
         for (const f of written) fs.rmSync(path.join(this.dir, f), { force: true });
