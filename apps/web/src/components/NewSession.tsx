@@ -1,12 +1,12 @@
-import { ArrowUp, Braces, ChevronLeft, ChevronRight, CornerDownRight, Folder, FolderOpen, FolderSearch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
+import { Braces, Check, ChevronLeft, ChevronRight, CornerDownRight, FolderOpen, FolderSearch, GitBranch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type GitBranches } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
-import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
+import { openSession, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
 import { Composer, EnvEditor, type ComposerValues } from "./Composer";
@@ -48,11 +48,23 @@ export function NewSession({ under }: { under?: string } = {}) {
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
   const [cwd, setCwd] = useState<string>("");
-  const [worktree, setWorktree] = useState(() => localStorage.getItem("somnio-worktree") === "1");
+  // Like Claude Code: a session works in the folder's own checkout unless a worktree is asked for.
+  const [worktree, setWorktree] = useState(false);
+  const coding = useCodingView();
   const [repo] = useGitStatus(cwd || undefined, 0);
   const [values, setValues] = useState<ComposerValues>({});
   const [probes, setProbes] = useState<Record<string, AgentProbe>>(probeCache);
   const [folderOpen, setFolderOpen] = useState(false);
+  const [branchesGot, setBranches] = useState<{ cwd: string; b: GitBranches | null } | null>(null);
+  const branches = branchesGot?.cwd === cwd ? branchesGot.b : null;
+  useEffect(() => {
+    if (!folderOpen || !repo) return;
+    let live = true;
+    void rpc.call("git.branches", { cwd }).then((b) => live && setBranches({ cwd, b }), () => live && setBranches({ cwd, b: null }));
+    return () => {
+      live = false;
+    };
+  }, [folderOpen, cwd, !!repo]);
   const folderRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [, setModelsRev] = useState(0);
@@ -216,7 +228,7 @@ export function NewSession({ under }: { under?: string } = {}) {
                 <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
-                  {repo && worktree && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
+                  {repo && worktree && coding && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
                   {envCount > 0 && <span className="count" aria-label="Environment">{envCount}</span>}
                 </button>
               </>
@@ -224,7 +236,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             onSend={async (text, images) => {
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, worktree: worktree && !!repo });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, worktree: worktree && coding && !!repo });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
@@ -259,40 +271,56 @@ export function NewSession({ under }: { under?: string } = {}) {
           </>
         ) : (
         <>
-        <button className={`menu-item ${envCount ? "on" : ""}`} onClick={() => setEnvOpen(true)}>
-          <Braces size={14} />
-          <span className="grow">Environment</span>
-          {envCount > 0 && <span className="count">{envCount}</span>}
-          <ChevronRight size={14} />
-        </button>
-        {repo && (
-          <button
-            className={`menu-item wt-toggle ${worktree ? "on" : ""}`}
-            role="switch"
-            aria-checked={worktree}
-            title={`Worktree from ${repo.branch ?? "HEAD"}`}
-            onClick={() => {
-              localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
-              setWorktree(!worktree);
+        <div className="pick-section">
+          <div className="pick-title">Working folder</div>
+          <FolderPicker
+            start={cwd}
+            recent={settings?.recentCwds ?? []}
+            home={home}
+            onPick={(p) => {
+              setCwd(p);
+              setFolderOpen(false);
+              const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
+              if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
             }}
-          >
-            <GitBranchPlus size={14} />
-            <span className="grow">Worktree</span>
-            <span className="wt-branch">{repo.branch ?? "HEAD"}</span>
-            <span className={`toggle ${worktree ? "on" : ""}`} aria-hidden />
-          </button>
+          />
+        </div>
+        {repo && coding && (
+          <div className="pick-section">
+            <div className="pick-title">Branch and worktree</div>
+            {(branches?.worktrees.length ? branches.worktrees : [{ path: repo.root, branch: repo.branch }]).map((w) => {
+              const here = sameFolder(w.path, repo.root);
+              return (
+                <button
+                  key={w.path}
+                  className={`menu-item ${here ? "on" : ""}`}
+                  title={w.path}
+                  onClick={() => {
+                    if (!here) setCwd(w.path);
+                  }}
+                >
+                  <GitBranch size={14} />
+                  <span className="grow">{w.branch ?? w.head?.slice(0, 8) ?? "detached"}</span>
+                  <span className="pick-sub">{sameFolder(w.path, branches?.worktrees[0]?.path ?? repo.root) ? "main checkout" : baseName(w.path)}</span>
+                  {here && <Check size={13} />}
+                </button>
+              );
+            })}
+            <button className={`menu-item wt-toggle ${worktree ? "on" : ""}`} role="switch" aria-checked={worktree} title={`A new branch from ${repo.branch ?? "HEAD"}, in its own folder`} onClick={() => setWorktree(!worktree)}>
+              <GitBranchPlus size={14} />
+              <span className="grow">New worktree for this session</span>
+              <span className={`toggle ${worktree ? "on" : ""}`} aria-hidden />
+            </button>
+          </div>
         )}
-        <FolderPicker
-          start={cwd}
-          recent={settings?.recentCwds ?? []}
-          home={home}
-          onPick={(p) => {
-            setCwd(p);
-            setFolderOpen(false);
-            const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
-            if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
-          }}
-        />
+        <div className="pick-section">
+          <div className="pick-title">Environment</div>
+          <button className={`menu-item ${envCount ? "on" : ""}`} onClick={() => setEnvOpen(true)}>
+            <Braces size={14} />
+            <span className="grow">{envCount ? `${envCount} variable${envCount > 1 ? "s" : ""}` : "Add variables"}</span>
+            <ChevronRight size={14} />
+          </button>
+        </div>
         </>
         )}
       </Popover>
@@ -300,65 +328,35 @@ export function NewSession({ under }: { under?: string } = {}) {
   );
 }
 
+/** Where to work: the system folder dialog, or a recent folder. Without the desktop app, a typed path. */
 export function FolderPicker({ start, recent, home, onPick }: { start: string; recent: string[]; home: string; onPick: (p: string) => void }) {
-  const [dir, setDir] = useState(start || home);
-  const [entries, setEntries] = useState<DirEntry[]>([]);
-  const [parent, setParent] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
-  useEffect(() => {
-    void rpc.call("fs.list", { path: dir }).then((r) => {
-      setEntries(r.entries.filter((e) => e.isDir));
-      setParent(r.parent);
-      setDir(r.path);
-    });
-  }, [dir]);
+  const rows = [...new Set([start, ...recent].filter(Boolean))].slice(0, 8);
   return (
     <div className="folder-picker">
-      <div className="fp-path">
-        <IconButton icon={ChevronLeft} label="Up" disabled={!parent} onClick={() => parent && setDir(parent)} size={14} />
-        <input
-          value={typed || dir}
-          spellCheck={false}
-          onChange={(e) => setTyped(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              setDir(typed || dir);
-              setTyped("");
-            }
-          }}
-        />
-        {desktop?.pickFolder && (
-          <button
-            className="icon-btn"
-            aria-label="Browse"
-            title="Browse"
-            onClick={() => void whileDialog(() => desktop!.pickFolder!(dir)).then((p) => p && onPick(p), () => {})}
-          >
-            <FolderSearch size={14} />
-          </button>
-        )}
-        <button className="icon-btn" aria-label="Use this folder" title="Use this folder" onClick={() => onPick(dir)}>
-          <ArrowUp size={14} style={{ transform: "rotate(90deg)" }} />
+      {desktop?.pickFolder ? (
+        <button className="menu-item" onClick={() => void whileDialog(() => desktop!.pickFolder!(start || home)).then((p) => p && onPick(p), () => {})}>
+          <FolderSearch size={14} />
+          <span className="grow">Browse…</span>
         </button>
-      </div>
-      {recent.length > 0 && !typed && (
-        <div className="fp-recent">
-          {recent.slice(0, 6).map((r) => (
-            <button key={r} className="fp-row recent" onClick={() => onPick(r)} title={r}>
-              <FolderOpen size={13} />
-              <span>{shortPath(r, home)}</span>
-            </button>
-          ))}
-        </div>
+      ) : (
+        <input
+          className="fp-typed mono"
+          value={typed}
+          placeholder={start || home}
+          spellCheck={false}
+          aria-label="Folder path"
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && typed.trim() && onPick(typed.trim())}
+        />
       )}
-      <div className="fp-list">
-        {entries.map((e) => (
-          <button key={e.path} className="fp-row" onClick={() => setDir(e.path)} onDoubleClick={() => onPick(e.path)}>
-            <Folder size={13} />
-            <span>{e.name}</span>
-          </button>
-        ))}
-      </div>
+      {rows.map((r) => (
+        <button key={r} className={`menu-item ${sameFolder(r, start) ? "on" : ""}`} onClick={() => onPick(r)} title={r}>
+          <FolderOpen size={14} />
+          <span className="grow fp-path-text">{shortPath(r, home)}</span>
+          {sameFolder(r, start) && <Check size={13} />}
+        </button>
+      ))}
     </div>
   );
 }
