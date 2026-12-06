@@ -116,18 +116,7 @@ function ArrayRows({ value, shape, onChange, depth }: { value: Json[]; shape?: S
 function Scalar({ value, shape, onChange }: { value: Json; shape?: Shape; onChange: (v: Json) => void }) {
   const listId = useId();
   if (typeof value === "boolean") return <button type="button" role="switch" aria-checked={value} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)} />;
-  if (typeof value === "number")
-    return (
-      <input
-        className="jf-val mono"
-        type="number"
-        value={Number.isFinite(value) ? value : 0}
-        onChange={(e) => {
-          const n = e.target.valueAsNumber;
-          if (Number.isFinite(n)) onChange(n);
-        }}
-      />
-    );
+  if (typeof value === "number") return <NumberInput value={value} onChange={onChange} />;
   return (
     <>
       <input className="jf-val mono" value={typeof value === "string" ? value : ""} placeholder={value === null ? "null" : ""} list={shape?.e ? listId : undefined} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
@@ -139,6 +128,33 @@ function Scalar({ value, shape, onChange }: { value: Json; shape?: Shape; onChan
         </datalist>
       )}
     </>
+  );
+}
+
+/** Keeps what is typed (an empty field, "1.") while only valid numbers reach the file. */
+function NumberInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const [was, setWas] = useState(value);
+  if (value !== was) {
+    setWas(value);
+    setText(String(value));
+  }
+  return (
+    <input
+      className="jf-val mono"
+      inputMode="decimal"
+      value={text}
+      spellCheck={false}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value.trim() && Number.isFinite(n)) {
+          setWas(n);
+          onChange(n);
+        }
+      }}
+      onBlur={() => setText(String(value))}
+    />
   );
 }
 
