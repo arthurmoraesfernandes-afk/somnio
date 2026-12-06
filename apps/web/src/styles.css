@@ -5350,3 +5350,27 @@ kbd {
 .tool-stopped {
   color: var(--text-3);
 }
+.menu-seg {
+  display: flex;
+  margin: 2px 8px 4px;
+}
+.menu-seg button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+}
+.env-item {
+  width: 100%;
+  padding: 0 10px;
+}
+.env-item .count {
+  font-size: 10.5px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.chip .count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}

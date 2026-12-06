@@ -509,8 +509,13 @@ export function Composer(p: Props) {
         <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
           <Shield size={14} />
           {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
+          {!p.envWithLeading && envCount > 0 && (
+            <span className="count" title="Environment">
+              <Braces size={11} />
+              {envCount}
+            </span>
+          )}
         </button>
-        {!p.envWithLeading && envChip}
         <div className="grow" />
         {p.trailing}
         {p.running ? (
@@ -531,6 +536,17 @@ export function Composer(p: Props) {
 
       <Popover anchor={anchors.current.mode ?? null} open={menu === "mode"} onClose={() => setMenu(null)} width={240}>
         <Picker items={toItems(modes)} value={p.values.mode} onPick={(v) => (p.onMode(v), setMenu(null))} />
+        {/* A session's environment sits with its permissions (a new session keeps it beside the folder). */}
+        {!p.envWithLeading && (
+          <>
+            <div className="menu-sep" />
+            <button className="menu-item env-item" onClick={() => setMenu("env")}>
+              <Braces size={14} />
+              <span className="grow">Environment</span>
+              {envCount > 0 && <span className="count">{envCount}</span>}
+            </button>
+          </>
+        )}
       </Popover>
       <Popover anchor={anchors.current.model ?? null} open={menu === "model"} onClose={() => setMenu(null)} width={modelRows.length > 12 ? 440 : 360}>
         <ModelPicker
@@ -546,16 +562,21 @@ export function Composer(p: Props) {
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
       </Popover>
-      <Popover anchor={anchors.current.env ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
-        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} />
+      <Popover anchor={(p.envWithLeading ? anchors.current.env : anchors.current.mode) ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
+        <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
       </Popover>
     </div>
   );
 }
 
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */
-export function EnvEditor({ value, onChange, compact }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean }) {
+export function EnvEditor({ value, onChange, compact, autoFocus }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void; compact?: boolean; autoFocus?: boolean }) {
   const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value));
+  const box = useRef<HTMLDivElement>(null);
+  // Opened from a menu by keyboard: focus goes into the editor, not back to the page.
+  useEffect(() => {
+    if (autoFocus) box.current?.querySelector<HTMLElement>("input, button")?.focus();
+  }, [autoFocus]);
   useEffect(() => setRows(Object.entries(value)), [JSON.stringify(value)]);
   const commit = (next: [string, string][]) => {
     setRows(next);
@@ -564,7 +585,7 @@ export function EnvEditor({ value, onChange, compact }: { value: Record<string, 
     onChange(obj);
   };
   return (
-    <div className={`env-editor ${compact ? "compact" : ""}`}>
+    <div ref={box} className={`env-editor ${compact ? "compact" : ""}`}>
       {rows.map(([k, v], i) => (
         <div key={i} className="env-row">
           <input className="env-key" value={k} placeholder="KEY" spellCheck={false} onChange={(e) => setRows(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} onBlur={() => commit(rows)} />
