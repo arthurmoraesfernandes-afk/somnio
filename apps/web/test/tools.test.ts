@@ -34,3 +34,11 @@ describe("displayTitle", () => {
     expect(displayTitle("Plain title", undefined, "")).toBe("Plain title");
   });
 });
+
+describe("path prefixes", () => {
+  it("only replaces a folder where a path starts", () => {
+    expect(displayTitle("See /var/lib/app/data and /app/x", undefined, "/app")).toBe("See /var/lib/app/data and ~/x");
+    expect(relativeTo("/srv/app/a.ts vs /srv/app2/b.ts vs x/srv/app/c", "/srv/app")).toBe("a.ts vs /srv/app2/b.ts vs x/srv/app/c");
+    expect(relativeTo("Read `/srv/app/a.ts`", "/srv/app/")).toBe("Read `a.ts`");
+  });
+});

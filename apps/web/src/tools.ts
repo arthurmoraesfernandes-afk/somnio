@@ -67,21 +67,19 @@ export function diffStat(diffs: FileDiff[]): { add: number; del: number } {
 
 /** A path, or a line that names one, shown relative to the session's folder when it lies inside it. */
 export function relativeTo(text: string, cwd: string | undefined): string {
-  if (!cwd) return text;
-  const base = cwd.replace(/[\\/]+$/, "");
-  if (!base) return text;
-  let out = text;
-  for (const sep of ["/", "\\"]) {
-    const prefix = base + sep;
-    if (out.includes(prefix)) out = out.split(prefix).join("");
-  }
-  return out;
+  const base = cwd?.replace(/[\\/]+$/, "");
+  return base ? replacePrefix(text, base, "") : text;
+}
+
+/** Replaces `base` followed by a path separator, only where it starts a path (not inside a longer one). */
+function replacePrefix(text: string, base: string, by: string): string {
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`(?<![\\w.~\\-/\\\\])${escaped}([\\\\/])`, "g"), by ? `${by}$1` : "");
 }
 
 /** A session title for display: paths under the session's folder become relative, other paths under home start with ~. */
 export function displayTitle(title: string, cwd: string | undefined, home: string | undefined): string {
-  let out = relativeTo(title, cwd);
+  const out = relativeTo(title, cwd);
   const base = home?.replace(/[\\/]+$/, "");
-  if (base) for (const sep of ["/", "\\"]) out = out.split(base + sep).join("~" + sep);
-  return out;
+  return base ? replacePrefix(out, base, "~") : out;
 }
