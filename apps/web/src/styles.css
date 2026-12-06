@@ -3913,7 +3913,9 @@ kbd {
   object-fit: contain;
   background: var(--hover);
 }
-.art-images img {
+.art-thumb {
+  display: block;
+  padding: 0;
   cursor: zoom-in;
 }
 .art-images {

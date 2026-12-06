@@ -85,7 +85,7 @@ export function Art() {
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<ArtItem | null>(null);
+  const [zoom, setZoom] = useState<{ item: ArtItem; file: string } | null>(null);
   const anchors = useRef<Record<string, HTMLElement | null>>({});
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -151,7 +151,7 @@ export function Art() {
         )}
         <div className="art-grid">
           {items.map((item) => (
-            <ArtCard key={item.id} item={item} agents={agents} onZoom={() => setZoom(item)} onAgain={() => again(item)} />
+            <ArtCard key={item.id} item={item} agents={agents} onZoom={(file) => setZoom({ item, file })} onAgain={() => again(item)} />
           ))}
         </div>
       </div>
@@ -229,9 +229,9 @@ export function Art() {
         </div>
       </div>
 
-      {zoom && zoom.files[0] && (
+      {zoom && (
         <div className="lightbox" role="dialog" onClick={() => setZoom(null)} onKeyDown={(e) => e.key === "Escape" && setZoom(null)} tabIndex={-1} ref={(el) => el?.focus()}>
-          <img src={mediaUrl(`/art/${zoom.files[0]}`)} alt={zoom.prompt} />
+          <img src={mediaUrl(`/art/${zoom.file}`)} alt={zoom.item.prompt} />
         </div>
       )}
     </div>
@@ -246,7 +246,7 @@ function artVendor(id: string, label: string, provider: ArtProvider): string {
   return provider === "gemini" ? "google" : provider === "openai" || provider === "codex" ? "openai" : "other";
 }
 
-function ArtCard({ item, agents, onZoom, onAgain }: { item: ArtItem; agents: AgentProfile[]; onZoom: () => void; onAgain: () => void }) {
+function ArtCard({ item, agents, onZoom, onAgain }: { item: ArtItem; agents: AgentProfile[]; onZoom: (file: string) => void; onAgain: () => void }) {
   const file = item.files[0];
   const src = file ? mediaUrl(`/art/${file}`) : "";
   const title = `${item.prompt}\n${item.model}`;
@@ -266,7 +266,9 @@ function ArtCard({ item, agents, onZoom, onAgain }: { item: ArtItem; agents: Age
       {item.status === "done" && item.kind === "image" && (
         <div className="art-images">
           {item.files.map((f) => (
-            <img key={f} src={mediaUrl(`/art/${f}`)} alt={item.prompt} loading="lazy" onClick={onZoom} />
+            <button key={f} type="button" className="art-thumb" aria-label="Zoom" onClick={() => onZoom(f)}>
+              <img src={mediaUrl(`/art/${f}`)} alt={item.prompt} loading="lazy" />
+            </button>
           ))}
         </div>
       )}

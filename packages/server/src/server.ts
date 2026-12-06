@@ -99,9 +99,20 @@ async function fetchRegistry(): Promise<RegistryAgent[]> {
 
 /** A file with HTTP range support, so media elements can seek. */
 function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string): void {
-  const size = fs.statSync(file).size;
+  const size = fs.statSync(file, { throwIfNoEntry: false })?.size;
+  if (size === undefined) {
+    res.writeHead(404);
+    res.end();
+    return;
+  }
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
-  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable" };
+  // Media only: never sniffed or run as a page if opened directly.
+  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" };
+  const pipe = (stream: fs.ReadStream) => {
+    stream.on("error", () => res.destroy());
+    res.on("close", () => stream.destroy());
+    stream.pipe(res);
+  };
   if (range && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -111,11 +122,11 @@ function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: st
       return;
     }
     res.writeHead(206, { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-    fs.createReadStream(file, { start, end }).pipe(res);
+    pipe(fs.createReadStream(file, { start, end }));
     return;
   }
   res.writeHead(200, { ...headers, "content-length": size });
-  fs.createReadStream(file).pipe(res);
+  pipe(fs.createReadStream(file));
 }
 
 export async function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
@@ -455,7 +466,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
     if (url.pathname.startsWith("/art/")) {
       // Gallery media for <img>/<video>/<audio>: the token rides in the query, as on /ws.
-      const file = opts.token && url.searchParams.get("token") !== opts.token ? undefined : art.filePath(decodeURIComponent(url.pathname.slice(5)));
+      // Gallery names are plain ASCII, so no decoding is needed (and a bad escape can't throw).
+      const file = opts.token && url.searchParams.get("token") !== opts.token ? undefined : art.filePath(url.pathname.slice(5));
       if (!file) {
         res.writeHead(404);
         res.end();

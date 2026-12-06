@@ -35,6 +35,7 @@ export interface ArtDeps {
 const OPENROUTER = "https://openrouter.ai/api/v1";
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 const OPENAI = "https://api.openai.com/v1";
+const ORIGIN = { openrouter: new URL(OPENROUTER).origin, gemini: new URL(GEMINI).origin };
 const MODELS_TTL = 3600_000;
 const JOB_LIMIT = 60 * 60_000;
 const GEMINI_VOICES = "Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix Sadachbia Sadaltager Sulafat".split(" ");
@@ -46,7 +47,6 @@ const EXT: Record<string, string> = {
   "image/jpg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
-  "image/svg+xml": "svg",
   "video/mp4": "mp4",
   "video/webm": "webm",
   "video/quicktime": "mov",
@@ -205,6 +205,7 @@ export class ArtManager {
   private async track(item: ArtItem, work: () => Promise<{ data: Buffer; mime: string }[]>): Promise<void> {
     try {
       const out = await work();
+      if (!this.items.includes(item)) return;
       if (!out.length) throw new Error("The model returned no media");
       const files: string[] = [];
       for (const [i, m] of out.entries()) {
@@ -215,6 +216,8 @@ export class ArtManager {
       }
       Object.assign(item, { status: "done", files, finishedAt: Date.now() });
     } catch (e: any) {
+      // A job the provider keeps running is picked up again after a restart.
+      if (this.closed && item.job) return;
       Object.assign(item, { status: "failed", error: String(e?.message ?? e), finishedAt: Date.now() });
     }
     delete item.job;
@@ -236,7 +239,7 @@ export class ArtManager {
   async models(refresh = false): Promise<ArtModel[]> {
     const env = this.deps.env();
     const codex = this.codexCli();
-    const sig = [keys.openrouter(env), keys.gemini(env), keys.openai(env), codex?.command].map((v) => (v ? "1" : "0")).join("");
+    const sig = crypto.createHash("sha256").update(JSON.stringify([keys.openrouter(env), keys.gemini(env), keys.openai(env), env.OPENAI_BASE_URL, codex?.command])).digest("hex");
     if (!refresh && this.cache && this.cache.sig === sig && Date.now() - this.cache.at < MODELS_TTL) return this.cache.models;
     const lists = await Promise.all([
       keys.openrouter(env) ? this.openrouterModels().catch(() => []) : [],
@@ -366,8 +369,25 @@ export class ArtManager {
     return res;
   }
 
-  private async download(url: string, headers: Record<string, string> = {}): Promise<{ data: Buffer; mime: string }> {
-    const res = await this.fetch(url, { headers });
+  /**
+   * A provider's result file. Only https URLs are fetched; credentials go only to the origin they
+   * belong to, and a redirect is followed without them.
+   */
+  private async download(url: string, headers: Record<string, string> = {}, origin?: string, hops = 0): Promise<{ data: Buffer; mime: string }> {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      throw new Error("Bad media URL");
+    }
+    if (u.protocol !== "https:") throw new Error("Bad media URL");
+    const authed = !!origin && u.origin === origin;
+    const res = await this.fetch(u.href, { headers: authed ? headers : {}, redirect: "manual" });
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (next) {
+      if (hops >= 5) throw new Error("Too many redirects");
+      return this.download(new URL(next, u).href, {}, undefined, hops + 1);
+    }
     if (!res.ok) throw await failure(res);
     return media(Buffer.from(await res.arrayBuffer()), res.headers.get("content-type") ?? "");
   }
@@ -429,7 +449,7 @@ export class ArtManager {
     const unsigned: string[] = done.unsigned_urls ?? [];
     const signed: string[] = done.urls ?? [];
     const out = [];
-    if (unsigned.length) for (const u of unsigned) out.push(await this.download(u, u.startsWith(OPENROUTER) ? auth : {}));
+    if (unsigned.length) for (const u of unsigned) out.push(await this.download(u, auth, ORIGIN.openrouter));
     else for (const u of signed) out.push(await this.download(u));
     return out;
   }
@@ -475,7 +495,7 @@ export class ArtManager {
     });
     const samples: any[] = done.response?.generateVideoResponse?.generatedSamples ?? [];
     const out = [];
-    for (const s of samples) if (s.video?.uri) out.push(await this.download(String(s.video.uri), auth));
+    for (const s of samples) if (s.video?.uri) out.push(await this.download(String(s.video.uri), auth, ORIGIN.gemini));
     if (!out.length) throw new Error(done.response?.generateVideoResponse?.raiMediaFilteredReasons?.[0] ?? "The model returned no media");
     return out;
   }
@@ -511,10 +531,11 @@ export class ArtManager {
       if (j.status === "failed") throw new Error(j.error?.message ?? "Video failed");
       return j.status === "completed";
     });
-    return [await this.download(`${url}/content`, auth)];
+    return [await this.download(`${url}/content`, auth, new URL(base).origin)];
   }
 
   private startJob(item: ArtItem, url: string): void {
+    if (!this.items.includes(item)) throw new Error("Deleted");
     item.job = { url, started: Date.now() };
     this.update(item);
   }
@@ -538,7 +559,16 @@ export class ArtManager {
     return c && resolveCommand(c.command, c.env) ? c : undefined;
   }
 
-  private async codexImage(item: ArtItem) {
+  private codexQueue: Promise<unknown> = Promise.resolve();
+
+  /** One Codex generation at a time: new files in its shared images folder belong to the run that saw them appear. */
+  private codexImage(item: ArtItem): Promise<{ data: Buffer; mime: string }[]> {
+    const run = this.codexQueue.then(() => this.codexRun(item));
+    this.codexQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async codexRun(item: ArtItem) {
     const cli = this.codexCli();
     if (!cli) throw new Error("codex not found on PATH");
     const home = cli.env.CODEX_HOME || path.join(os.homedir(), ".codex");

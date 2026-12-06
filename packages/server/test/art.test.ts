@@ -147,6 +147,31 @@ describe("art", () => {
     expect(calls.at(-1)!.headers.Authorization).toBe("Bearer or");
   });
 
+  it("sends the key only to the provider's origin, never across a redirect", async () => {
+    const { art, calls } = setup({
+      "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ name: "operations/op1" }),
+      "https://generativelanguage.googleapis.com/v1beta/operations/op1": () => json({ done: true, response: { generateVideoResponse: { generatedSamples: [{ video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/v:download" } }, { video: { uri: "http://169.254.169.254/x" } }] } } }),
+      "https://generativelanguage.googleapis.com/v1beta/files/": () => new Response(null, { status: 302, headers: { location: "https://storage.example.com/v.mp4" } }),
+      "https://storage.example.com/": () => bytes(Buffer.from("v"), "video/mp4"),
+    });
+    const item = await settle(art, art.generate({ provider: "gemini", model: "veo-9", kind: "video", prompt: "p" }).id);
+    expect(item).toMatchObject({ status: "failed", error: "Bad media URL" });
+    expect(calls.find((c) => c.url.includes("/files/"))!.headers["x-goog-api-key"]).toBe("gm");
+    expect(calls.find((c) => c.url.startsWith("https://storage.example.com"))!.headers).toEqual({});
+    expect(calls.some((c) => c.url.startsWith("http://"))).toBe(false);
+  });
+
+  it("writes nothing for an item deleted while it runs", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { art, dir } = setup({ "https://openrouter.ai/api/v1/images": async () => (await gate, json({ data: [{ b64_json: PNG.toString("base64") }] })) });
+    const { id } = art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p" });
+    await art.delete(id);
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fs.readdirSync(path.join(dir, "art"))).toEqual(["index.json"]);
+  });
+
   it("resumes a video job after a restart, and fails other running items", async () => {
     const dir = tmp();
     fs.mkdirSync(path.join(dir, "art"));
