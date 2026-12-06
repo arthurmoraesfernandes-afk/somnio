@@ -95,9 +95,9 @@ export async function transcribe(wavBase64: string, setting: string | undefined,
   const audio = wav.toString("base64");
   switch (engine) {
     case "openai":
-      return { text: await whisperApi(env.OPENAI_BASE_URL?.replace(/\/+$/, "") || "https://api.openai.com/v1", need(engine, env), env.SOMNIO_OPENAI_STT_MODEL || "gpt-4o-mini-transcribe", wav, language), engine };
+      return { text: await whisperApi(env.OPENAI_BASE_URL?.replace(/\/+$/, "") || "https://api.openai.com/v1", need(engine, env), env.SOMNIO_OPENAI_STT_MODEL || "gpt-transcribe", wav, language), engine };
     case "groq":
-      return { text: await whisperApi("https://api.groq.com/openai/v1", need(engine, env), "whisper-large-v3-turbo", wav, language), engine };
+      return { text: await whisperApi("https://api.groq.com/openai/v1", need(engine, env), env.SOMNIO_GROQ_STT_MODEL || "whisper-large-v3-turbo", wav, language), engine };
     case "gemini": {
       // Google's rolling alias, so a retired model name never breaks dictation.
       const model = env.SOMNIO_GEMINI_STT_MODEL || "gemini-flash-lite-latest";

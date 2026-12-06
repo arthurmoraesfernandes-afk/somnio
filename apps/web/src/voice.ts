@@ -57,7 +57,14 @@ export async function record(): Promise<Recording> {
           try {
             const blob = new Blob(chunks, { type: rec.mimeType });
             if (!blob.size) return resolve(null);
-            const decoded = await new AudioContext().decodeAudioData(await blob.arrayBuffer());
+            // Closed right after: browsers allow only a few live AudioContexts per page.
+            const ctx = new AudioContext();
+            let decoded: AudioBuffer;
+            try {
+              decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+            } finally {
+              void ctx.close();
+            }
             // Resample to 16 kHz mono by rendering offline.
             const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * RATE), RATE);
             const src = off.createBufferSource();
