@@ -498,51 +498,21 @@ select {
 .sb-row:hover {
   background: var(--hover);
 }
-/* Nested sessions read as one tree: a rail from the parent's caret, an elbow into each child. */
+/* Nested sessions: a single thin guide under the parent's caret runs down beside its children. */
 .sb-sub {
   position: relative;
 }
-.sb-sub.cont::before,
-.sb-row.child::before,
-.sb-row.child::after {
+.sb-sub::before {
   content: "";
   position: absolute;
   left: var(--rail);
+  top: 2px;
+  bottom: 6px;
+  border-left: 1px solid var(--line);
   pointer-events: none;
-  border-color: var(--line-2);
 }
-/* A child that isn't last keeps its parent's rail going through its own nested rows. */
-.sb-sub.cont::before {
-  top: 0;
-  bottom: 0;
-  border-left: 1px solid var(--line-2);
-}
-.sb-row.child::before {
-  top: 0;
-  bottom: 0;
-  border-left: 1px solid;
-}
-.sb-row.child::after {
-  top: 50%;
-  width: 12px;
-  border-top: 1px solid;
-}
-.sb-row.child.leaf::after {
-  width: 30px;
-}
-/* The last child ends the rail with a rounded elbow. */
-.sb-row.child.last::before {
-  bottom: 50%;
-  width: 8px;
-  border-bottom: 1px solid;
-  border-bottom-left-radius: 6px;
-}
-.sb-row.child.last::after {
-  left: calc(var(--rail) + 8px);
-  width: 4px;
-}
-.sb-row.child.last.leaf::after {
-  width: 22px;
+.sb-sub:hover::before {
+  border-left-color: var(--line-2);
 }
 .sb-row.selected {
   background: var(--active);
