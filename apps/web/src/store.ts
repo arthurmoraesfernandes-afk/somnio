@@ -70,6 +70,8 @@ export interface State {
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
+  /** Sessions whose turn ended while another view was showing: marked in the sidebar until opened. */
+  unseen: Record<string, true>;
 }
 
 /** Below this width the sidebar starts hidden, so the session keeps the room; the saved preference returns on a wider window. */
@@ -92,6 +94,7 @@ let state: State = {
   searchNonce: 0,
   toast: null,
   home: "",
+  unseen: {},
   backend: null,
 };
 
@@ -359,7 +362,12 @@ rpc.on((event, data: any) => {
         break;
       }
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
+      const prev = state.sessions[s.id];
+      const shown = (state.view.kind === "session" && state.view.id === s.id) || state.split === s.id;
+      const busy = (st?: string) => st === "running" || st === "starting";
+      const finished = busy(prev?.status) && !busy(s.status) && s.kind !== "subagent" && !shown;
       set({
+        unseen: finished && !state.unseen[s.id] ? { ...state.unseen, [s.id]: true } : state.unseen,
         sessions: { ...state.sessions, [s.id]: s },
         list,
         children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
@@ -539,9 +547,15 @@ rpc.onStatus((connected) => {
   }
 });
 
+function seen(id: string): Record<string, true> {
+  if (!state.unseen[id]) return state.unseen;
+  const { [id]: _, ...rest } = state.unseen;
+  return rest;
+}
+
 export async function openSession(id: string, force = false): Promise<void> {
   // The session moves out of the split pane when it becomes the main view.
-  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split });
+  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split, unseen: seen(id) });
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
   return loadSession(id, force);
 }
@@ -550,7 +564,7 @@ export async function openSession(id: string, force = false): Promise<void> {
 export function openSplit(id: string | null): void {
   const v = state.view;
   if (id && v.kind === "session" && v.id === id) return;
-  set({ split: id });
+  set({ split: id, unseen: id ? seen(id) : state.unseen });
   if (id) void loadSession(id);
 }
 

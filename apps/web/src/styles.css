@@ -3494,3 +3494,9 @@ kbd {
     display: none;
   }
 }
+
+/* A turn that ended while another view was showing. */
+.sb-row.unseen .sb-title {
+  font-weight: 600;
+  color: var(--text);
+}
