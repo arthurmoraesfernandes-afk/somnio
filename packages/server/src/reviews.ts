@@ -93,7 +93,9 @@ export class Reviews {
   private active = new Map<string, Active>();
   private baseLookups = new Set<string>();
   /** Fingerprint of the tree when each session's current turn started. */
-  private turnStart = new Map<string, Promise<string | undefined>>();
+  private turnStart = new Map<string, Promise<string | null | undefined>>();
+  /** Fingerprint of the tree when each session's last turn ended. */
+  private endPrint = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly sessions: SessionManager,
@@ -105,6 +107,7 @@ export class Reviews {
         const id = (data as { id: string }).id;
         this.status.delete(id);
         this.turnStart.delete(id);
+        this.endPrint.delete(id);
         const a = this.active.get(id);
         if (a) a.stop = true;
       }
@@ -142,17 +145,30 @@ export class Reviews {
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
     // The tree as the turn found it: only what the turn itself changes is reviewed automatically.
     if (working && !wasWorking && this.reviewed(s)) {
-      const start = readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
-      this.turnStart.set(s.id, start);
+      this.turnStart.set(s.id, this.baseline(s));
     }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
     const auto = this.settings().trigger !== "ready" || openFindings(s.review);
     if (s.status === "idle" && wasWorking) {
       const since = this.turnStart.get(s.id);
       this.turnStart.delete(s.id);
+      if (this.reviewed(s)) this.endPrint.set(s.id, readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined));
       if (!this.reviewed(s) || !auto || s.review?.state === "stopped") return;
       void this.request(s.id, { force: false, since }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
+  }
+
+  /**
+   * The tree as a turn found it. A fresh read, unless the agent already answered before git did (slow
+   * machines, big repos): then edits may be in that read, and the tree as the last turn left it is used, so
+   * the turn's work is still reviewed. null: unknown (a first turn that outran git), so changes are reviewed.
+   */
+  private async baseline(s: SessionSummary): Promise<string | null | undefined> {
+    const last = this.endPrint.get(s.id);
+    const mark = this.sessions.itemCount(s.id);
+    const fresh = await readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined);
+    if (!this.sessions.outputSince(s.id, mark)) return fresh;
+    return last ? await last : null;
   }
 
   /** Remember HEAD when the session first works, so the review covers commits it makes too. */
@@ -207,14 +223,14 @@ export class Reviews {
    * Review the session's change. force: even when this change was reviewed already (the user asked, or
    * the agent called ready). Resolves once the review is started or skipped, not when it ends.
    */
-  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | undefined> }): Promise<{ started: boolean; why?: string }> {
+  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | null | undefined> }): Promise<{ started: boolean; why?: string }> {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
       // A turn that changed nothing does not queue another round.
       if (opts.since) {
         const [start, now] = await Promise.all([opts.since, readChange(s.cwd, s.review?.base).catch(() => null)]);
-        if (start === undefined || start === now?.fingerprint) return { started: false, why: "This turn changed nothing" };
+        if (start !== null && (start === undefined || start === now?.fingerprint)) return { started: false, why: "This turn changed nothing" };
         if (this.active.get(id) !== a) {
           // The review ended meanwhile: a stopped review stays stopped.
           if (this.sessions.summaryOf(id)?.review?.state === "stopped") return { started: false, why: "Stopped" };
@@ -232,7 +248,7 @@ export class Reviews {
       // A turn that changed nothing is not reviewed for edits already in the folder (findings waiting aside).
       if (opts.since && !openFindings(s.review)) {
         const start = await opts.since;
-        if (start === undefined || start === ch.fingerprint) return { started: false, why: "This turn changed nothing" };
+        if (start !== null && (start === undefined || start === ch.fingerprint)) return { started: false, why: "This turn changed nothing" };
       }
     }
     // A review that started meanwhile wins.
