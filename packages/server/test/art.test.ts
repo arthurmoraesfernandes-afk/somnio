@@ -150,7 +150,7 @@ describe("art", () => {
   it("sends the key only to the provider's origin, never across a redirect", async () => {
     const { art, calls } = setup({
       "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ name: "operations/op1" }),
-      "https://generativelanguage.googleapis.com/v1beta/operations/op1": () => json({ done: true, response: { generateVideoResponse: { generatedSamples: [{ video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/v:download" } }, { video: { uri: "http://169.254.169.254/x" } }] } } }),
+      "https://generativelanguage.googleapis.com/v1beta/operations/op1": () => json({ done: true, response: { generateVideoResponse: { generatedSamples: [{ video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/v:download" } }, { video: { uri: "https://localhost./x" } }, { video: { uri: "http://169.254.169.254/x" } }] } } }),
       "https://generativelanguage.googleapis.com/v1beta/files/": () => new Response(null, { status: 302, headers: { location: "https://storage.example.com/v.mp4" } }),
       "https://storage.example.com/": () => bytes(Buffer.from("v"), "video/mp4"),
     });
@@ -158,7 +158,7 @@ describe("art", () => {
     expect(item).toMatchObject({ status: "failed", error: "Bad media URL" });
     expect(calls.find((c) => c.url.includes("/files/"))!.headers["x-goog-api-key"]).toBe("gm");
     expect(calls.find((c) => c.url.startsWith("https://storage.example.com"))!.headers).toEqual({});
-    expect(calls.some((c) => c.url.startsWith("http://"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("http://") || c.url.includes("localhost"))).toBe(false);
   });
 
   it("writes nothing for an item deleted while it runs", async () => {
@@ -228,7 +228,7 @@ describe("art", () => {
   });
 
   it("treats local and private hosts as off limits for result files", () => {
-    for (const h of ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "[::1]", "[fd00::1]", "[::ffff:127.0.0.1]", "box.local"]) expect(privateHost(h)).toBe(true);
+    for (const h of ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "[::1]", "[fd00::1]", "[::ffff:127.0.0.1]", "box.local", "localhost.", "box.local."]) expect(privateHost(h)).toBe(true);
     for (const h of ["openrouter.ai", "storage.googleapis.com", "8.8.8.8", "172.32.0.1"]) expect(privateHost(h)).toBe(false);
   });
 
