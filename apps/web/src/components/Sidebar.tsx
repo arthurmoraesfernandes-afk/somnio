@@ -49,12 +49,13 @@ const setView = (v: Parameters<typeof storeSetView>[0]) => {
 };
 
 /** Re-render every minute so relative times stay right. */
-function useMinuteTick(): void {
-  const [, setTick] = useState(0);
+function useMinuteTick(): number {
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 60_000);
     return () => clearInterval(t);
   }, []);
+  return tick;
 }
 
 export function Sidebar() {
@@ -90,7 +91,8 @@ export function Sidebar() {
     return id;
   });
   const q = list.query;
-  useMinuteTick();
+  // Rows age out of an "updated within" window while the list sits open.
+  const tick = useMinuteTick();
 
   // The server filters; typing waits for a pause before asking again.
   useEffect(() => {
@@ -112,7 +114,7 @@ export function Sidebar() {
       for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && !hidden(sessions[p]!) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
-  }, [sessions, list.ids, q, pendingDelete]);
+  }, [sessions, list.ids, q, pendingDelete, q.updatedWithin ? tick : 0]);
 
   const listView = useListView();
   const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);

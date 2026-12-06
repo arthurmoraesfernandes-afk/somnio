@@ -1061,7 +1061,7 @@ export interface SessionQuery {
   parentId?: string;
   /** Only sessions that ran in this folder. */
   cwd?: string;
-  /** Only top-level sessions updated in the last this-many milliseconds (live ones always show). */
+  /** Only sessions updated in the last this-many milliseconds (live ones always show). */
   updatedWithin?: number;
 }
 
@@ -1124,7 +1124,7 @@ export function sessionMatches(s: SessionSummary, q: SessionQuery, now = Date.no
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
   if (q.cwd && s.kind !== "subagent" && (!s.cwd || !sameFolder(s.cwd, q.cwd))) return false;
   if (!!s.archived !== !!q.archived) return false;
-  if (q.updatedWithin && s.kind !== "subagent" && !s.live && s.updatedAt < now - q.updatedWithin) return false;
+  if (q.updatedWithin && !s.live && s.updatedAt < now - q.updatedWithin) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();
   return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);
