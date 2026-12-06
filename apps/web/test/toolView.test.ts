@@ -30,6 +30,10 @@ describe("spawn cards", () => {
     const s = spawnOf(tool({ name: "Task", kind: "agent", childSessionId: "c1", input: { description: "Audit", prompt: "Look", subagent_type: "Explore", model: "haiku" } }));
     expect(s).toMatchObject({ kind: "subagent", title: "Audit", agent: "Explore", model: "haiku", prompt: "Look", childId: "c1" });
     expect(spawnOf(tool({ name: "Read", kind: "read" }))).toBeNull();
+    // Codex collaboration steps other than a spawn stay plain rows.
+    expect(spawnOf(tool({ name: "agent.spawnAgent", kind: "agent", input: { prompt: "Go" } }))).toMatchObject({ kind: "subagent", prompt: "Go" });
+    expect(spawnOf(tool({ name: "agent.sendInput", kind: "agent", input: { prompt: "More" }, childSessionId: "c" }))).toBeNull();
+    expect(spawnOf(tool({ name: "agent.sendInput", title: "Subagent: call start_session", kind: "agent", input: { agent: "x", prompt: "call start_session" } }))).toBeNull();
   });
 });
 
