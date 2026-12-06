@@ -302,8 +302,10 @@ export function Composer(p: Props) {
   const addPicked = async (files: FileList) => {
     const list = Array.from(files);
     await addFiles(list);
-    const paths = list.filter((f) => !f.type.startsWith("image/")).map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
+    const others = list.filter((f) => !f.type.startsWith("image/"));
+    const paths = others.map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
     if (paths.length) insertText(mentionTokens(paths, p.cwd) + " ");
+    if (paths.length < others.length) toast(`${others.length - paths.length} ✕ (images only)`);
   };
 
   /** Adds text at the end of the draft (or replaces it), then focuses the box. */
@@ -317,7 +319,11 @@ export function Composer(p: Props) {
   /** A command from the + menu goes in front of the draft, which becomes its arguments. */
   const prependCommand = (name: string) => {
     const cur = getState().drafts[p.draftKey];
-    const rest = (cur?.text ?? "").replace(/^\/\S+\s*/, "");
+    const now = cur?.text ?? "";
+    // Only a command already in front is replaced; a leading path ("/home/...") is kept.
+    const lead = /^\/(\S+)\s*/.exec(now);
+    const known = lead && p.options.commands.some((c) => c.name.replace(/^\//, "") === lead[1]);
+    const rest = known ? now.slice(lead![0].length) : now;
     setDraft(p.draftKey, { text: `/${name.replace(/^\//, "")} ${rest}`, images: cur?.images ?? NO_IMAGES });
     taRef.current?.focus();
   };
