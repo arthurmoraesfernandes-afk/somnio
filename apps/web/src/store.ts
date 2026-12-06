@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, PRIMARY_ORIGINS, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -469,10 +469,9 @@ function scheduleReload(): void {
   reloadTimer = setTimeout(() => void reloadList(true), 1000);
 }
 
-/** Hiding secondary origins also drops them from the filter, or the list would empty out. */
+/** Picked sources are shown as they are (see originAllowed). */
 function normalizeQuery(query: SessionQuery): SessionQuery {
-  if (query.all || !query.origins?.some((o) => !PRIMARY_ORIGINS.includes(o))) return query;
-  return { ...query, origins: query.origins.filter((o) => PRIMARY_ORIGINS.includes(o)) };
+  return query;
 }
 
 /** Fetch list rows after a cursor; replaces the list when there is none. */

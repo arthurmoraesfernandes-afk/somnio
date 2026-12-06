@@ -680,7 +680,7 @@ export interface SessionQuery {
   origins?: SessionOrigin[];
   agents?: string[];
   archived?: boolean;
-  /** Include every origin, not only desktop-app and Somnio sessions. */
+  /** Include every origin, not only Somnio's own sessions. */
   all?: boolean;
   /** Include subagent sessions. */
   subagents?: boolean;
@@ -710,7 +710,7 @@ export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
 }
 
 /** Origins the list shows by default: sessions from the vendors' desktop apps and from Somnio. */
-export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["desktop", "somnio"];
+export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["somnio"];
 
 /** Listed only when the list asks for every origin (CLI, IDE, cloud, automated runs). */
 export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
@@ -719,7 +719,8 @@ export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
 
 /** Whether a top-level session's origin passes the list's origin rules (chips, and the default set). Live ones always do. */
 export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
-  if (q.origins?.length && !q.origins.includes(top.origin)) return false;
+  // Picked sources are shown whatever they are; with none picked, Somnio's own (or every one with all).
+  if (q.origins?.length) return q.origins.includes(top.origin) || !!top.live;
   return !!q.all || !isSecondary(top) || !!top.live;
 }
 
