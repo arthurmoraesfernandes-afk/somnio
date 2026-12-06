@@ -100,6 +100,14 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(out) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.includes("<somnio-council")) {
+        // A council seat: FAKE_COUNCIL is "<VERDICT> <score>"; pass 3 (the chair) adds a dissent.
+        const [verdict = "PASS", score = "8"] = (process.env.FAKE_COUNCIL || "").split(" ").filter(Boolean);
+        const pass = /pass="(\d)"/.exec(text)?.[1] ?? "1";
+        const body = pass === "3" ? `Chair synthesis.\nDISSENT:\n"${process.env.FAKE_COUNCIL_DISSENT || "none"}"` : `Member answer, pass ${pass}.`;
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${body}\nVERDICT: ${verdict}\nSCORE: ${score}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text.includes("<somnio-review ")) {
         // A reviewer seat: answers with the verdict in FAKE_ACP_VERDICT_FILE (read on every turn), else PASS.
         const { readFileSync } = await import("node:fs");

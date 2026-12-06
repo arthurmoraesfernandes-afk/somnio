@@ -10,6 +10,7 @@ import {
   Fingerprint,
   LogIn,
   KeyRound,
+  Landmark,
   Check,
   Cpu,
   FolderOpen,
@@ -51,6 +52,7 @@ import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
+import { CouncilSettingsPanel } from "./CouncilSettings";
 import { ProfilePanel } from "./ProfileSettings";
 import { AgentMark, IconButton, Logo } from "./ui";
 
@@ -118,6 +120,9 @@ export function Settings() {
         <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
           <Boxes size={16} />
         </button>
+        <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
+          <Landmark size={16} />
+        </button>
         <div className="snav-sep" />
         {agents.map((a) => (
           <button key={a.id} className={`snav ${sel === a.id ? "on" : ""} ${a.enabled ? "" : "off"}`} onClick={() => setSel(a.id)} title={a.name}>
@@ -133,6 +138,7 @@ export function Settings() {
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
         {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
+        {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
       </div>

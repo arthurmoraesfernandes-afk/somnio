@@ -1377,7 +1377,7 @@ export class SessionManager extends EventEmitter {
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const copy = items.map((it) => ({ ...it })) as TranscriptItem[];
     const s = record(
-      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
+      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
       copy
     );
     this.sessions.set(id, s);
@@ -1788,7 +1788,7 @@ export class SessionManager extends EventEmitter {
     const host = this.sessions.get(id) ?? (await this.load(id));
     const hostId = host.summary.id;
     const kids = this.catalog()
-      .filter((c) => c.parentId === hostId || (c.nestedUnder === hostId && !c.side))
+      .filter((c) => c.parentId === hostId || (c.nestedUnder === hostId && !c.side && !c.role))
       .sort((a, b) => a.createdAt - b.createdAt)
       .slice(-SUBAGENT_CAP);
     // What each subagent's tool call returned: its report, for subagents whose own last reply never streamed.
