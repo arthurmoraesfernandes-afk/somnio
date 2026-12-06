@@ -30,15 +30,19 @@ export function SessionView({ id }: { id: string }) {
   const items = transcript?.items ?? [];
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
 
-  // Number keys answer a pending permission when focus is not in a text field.
+  // Number keys answer a pending permission when focus is not in a text field, or is in an empty
+  // composer (it holds focus during a live session, so it would otherwise swallow every answer).
   useEffect(() => {
     if (!pending || pending.type !== "permission") return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !/^[1-9]$/.test(e.key)) return;
       const t = e.target as HTMLElement;
-      if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
+      if (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (!t.closest(".composer") || (t as HTMLTextAreaElement).value !== ""))) return;
       const n = Number(e.key);
       const opt = pending.request.options[n - 1];
-      if (opt) void act(rpc.call("sessions.respond", { id, requestId: pending.request.requestId, response: { kind: "permission", optionId: opt.id } }));
+      if (!opt) return;
+      e.preventDefault();
+      void act(rpc.call("sessions.respond", { id, requestId: pending.request.requestId, response: { kind: "permission", optionId: opt.id } }));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
