@@ -394,6 +394,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "settings.get": () => store.settings(),
     "settings.save": (p) => {
+      // Review settings are patched field by field (null removes a field), so two quick edits from the app don't undo each other.
+      if (p.review && typeof p.review === "object") {
+        const review: Record<string, unknown> = { ...store.settings().review };
+        for (const [k, v] of Object.entries(p.review)) {
+          if (v === null) delete review[k];
+          else if (v !== undefined) review[k] = v;
+        }
+        p = { ...p, review };
+      }
       const s = store.saveSettings(p);
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();

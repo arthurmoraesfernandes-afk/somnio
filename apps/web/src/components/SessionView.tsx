@@ -17,6 +17,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { CouncilPane } from "./Council";
+import { ReviewButton, reviewable } from "./Review";
 import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
@@ -267,6 +268,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         </div>
         )}
         {isSub && subagents}
+        {reviewable(summary) && <ReviewButton summary={summary} />}
         {desktop?.browser && !secondary && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
           setActionsOpen(!actionsOpen);
