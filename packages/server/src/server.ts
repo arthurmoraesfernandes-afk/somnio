@@ -25,6 +25,7 @@ import { MemoryTools, PassiveMemory } from "./memory.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
+import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
 import { onPlan, PriceIndex } from "./prices.js";
 import { tokenLines } from "./tokens.js";
@@ -441,6 +442,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "prompt.get": () => manager.prompts.list(),
     "prompt.save": ({ sections }) => manager.prompts.save(sections),
     "prompt.preview": (p) => manager.previewPrompt(p),
+    "prompt.agent": (p) => runPromptAgent(p, (prompt) => helpers.local(prompt)),
     "settings.save": (p) => {
       // Each agent's last picks merge in, so a save for one agent never drops another's.
       if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };
