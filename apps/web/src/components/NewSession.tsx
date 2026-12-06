@@ -249,7 +249,8 @@ export function NewSession({ under }: { under?: string } = {}) {
           onPick={(p) => {
             setCwd(p);
             setFolderOpen(false);
-            if (settings && !sameFolder(settings.recentCwds[0] ?? "", p)) void rpc.call("settings.save", { recentCwds: [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12) }).catch(() => undefined);
+            const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
+            if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
           }}
         />
       </Popover>
