@@ -210,6 +210,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         {children.length > 0 ? (
           <button
             className={`caret ${expanded ? "open" : ""}`}
+            disabled={searching}
             onClick={(e) => {
               e.stopPropagation();
               setOpen(!expanded);
