@@ -99,6 +99,9 @@ describe("nested sessions and messaging", () => {
     expect(list.sessions.map((s: any) => s.id).sort()).toEqual([a.id, b.id].sort());
     await expect(m.mcpHost.call(a.id, "send_message", { session_id: a.id, message: "me" })).rejects.toThrow(/itself/);
     await expect(m.mcpHost.call(a.id, "start_session", { agent: "nobody", prompt: "x" })).rejects.toThrow(/Unknown agent/);
+    // Any session can look up another vendor's models for start_session.
+    m.modelsFor = async (id) => (id === "gamma" ? [{ id: "g-large", label: "G Large" }, { id: "g-small" }] : []);
+    expect(JSON.parse(await m.mcpHost.call(a.id, "list_models", { agent: "Gamma", query: "large" }))).toMatchObject({ agent: "gamma", models: [{ id: "g-large", name: "G Large" }] });
   });
 
   it("gives Codex sessions the same tools through their thread config", async () => {

@@ -1,4 +1,4 @@
-import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, Download, Ellipsis, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
@@ -62,6 +62,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const folderFilter = useStore((s) => s.list.query.cwd);
   const home = useStore((s) => s.home);
   const [infoOpen, setInfoOpen] = useState(false);
+  // The header's actions sit behind one icon until it is opened.
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
@@ -148,6 +150,20 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   if (!summary) return <div className="empty" />;
   const running = ["running", "starting", "awaiting"].includes(summary.status);
   const isSub = summary.kind === "subagent";
+  const subagents = (
+    <SubagentsButton
+      id={id}
+      paneOpen={subsOpen}
+      placement={isSub ? "bottom" : "top"}
+      onPane={() => {
+        setSubsOpen(!subsOpen);
+        if (!subsOpen) {
+          setViewingRaw(null);
+          setChangesOpen(false);
+        }
+      }}
+    />
+  );
   const canResume = !summary.live && !isSub && !!summary.nativeId;
 
   return (
@@ -190,6 +206,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           </button>
         )}
         <div className="grow" />
+        {actionsOpen && (
+        <div className="head-actions">
         {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
         {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
         {!isSub && !summary.side && summary.nativeId && (
@@ -238,17 +256,14 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
-        <SubagentsButton
-          id={id}
-          paneOpen={subsOpen}
-          onPane={() => {
-            setSubsOpen(!subsOpen);
-            if (!subsOpen) {
-              setViewingRaw(null);
-              setChangesOpen(false);
-            }
-          }}
-        />
+        </div>
+        )}
+        {isSub && subagents}
+        <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
+          setActionsOpen(!actionsOpen);
+          setInfoOpen(false);
+          setLogs(null);
+        }} />
         {secondary && <IconButton icon={X} label="Close pane" onClick={() => closeSplit(id)} />}
       </header>
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
@@ -298,7 +313,12 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   agentId={summary.agentId}
                   agents={agents}
                   options={options}
-                  trailing={<ContextMeter sessionId={id} />}
+                  trailing={
+                    <>
+                      {subagents}
+                      <ContextMeter sessionId={id} />
+                    </>
+                  }
                   running={running}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
                   autoFocus={!secondary || !!summary.side}
