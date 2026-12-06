@@ -318,6 +318,31 @@ export interface AppSettings {
   opener?: string;
 }
 
+/** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
+export interface GitFile {
+  /** Relative to the repository root. */
+  path: string;
+  /** Former path of a rename or copy. */
+  orig?: string;
+  index: string;
+  worktree: string;
+  conflict?: boolean;
+  /** Lines added and removed, staged and unstaged together (absent for untracked and binary files). */
+  add?: number;
+  del?: number;
+}
+
+export interface GitStatus {
+  root: string;
+  branch?: string;
+  detached?: boolean;
+  head?: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  files: GitFile[];
+}
+
 /** An app that can open a path on the server's machine. */
 export interface Opener {
   /** "files", "terminal", or the editor's launcher command. */
@@ -446,6 +471,15 @@ export interface RpcMethods {
   "harness.delete": { params: { path: string; cwd?: string; rev: string }; result: void };
   "fs.list": { params: { path: string }; result: { path: string; parent: string | null; entries: DirEntry[] } };
   /** Paths under a folder (relative, folders end with "/") ranked against a query, for @-mentions. */
+  /** null when the folder is not inside a git repository. */
+  "git.status": { params: { cwd: string }; result: GitStatus | null };
+  "git.diff": { params: { cwd: string; path: string; staged?: boolean }; result: { patch: string; truncated?: boolean } };
+  "git.stage": { params: { cwd: string; paths: string[]; staged: boolean }; result: void };
+  "git.discard": { params: { cwd: string; paths: string[] }; result: void };
+  /** all: stage everything first. */
+  "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
+  "git.push": { params: { cwd: string }; result: void };
+  "git.pull": { params: { cwd: string }; result: void };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };

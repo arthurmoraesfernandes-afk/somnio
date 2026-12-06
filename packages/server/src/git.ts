@@ -1,0 +1,203 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+import type { GitFile, GitStatus } from "@somnio/protocol";
+
+const MAX_PATCH = 2 * 1024 * 1024;
+
+export class GitError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null,
+  ) {
+    super(message);
+  }
+}
+
+/** Run git in `cwd`. Prompts are off so a push without credentials fails instead of hanging. */
+export function git(cwd: string, args: string[], opts: { okCodes?: number[]; timeout?: number; maxBuffer?: number } = {}): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      args,
+      { cwd, timeout: opts.timeout ?? 60_000, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
+      (err, stdout, stderr) => {
+        const code = err ? (typeof (err as any).code === "number" ? (err as any).code : null) : 0;
+        if (err && !(code !== null && opts.okCodes?.includes(code))) {
+          const msg = `${stderr}`.trim() || `${stdout}`.trim() || err.message;
+          return reject(new GitError(msg.split(/\r?\n/).slice(-6).join("\n"), code));
+        }
+        resolve(`${stdout}`);
+      },
+    );
+  });
+}
+
+function folder(cwd: string): string {
+  const dir = path.resolve(String(cwd ?? ""));
+  if (!cwd || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error("Not a folder");
+  return dir;
+}
+
+/** Parse `git status --porcelain=v2 --branch -z`. */
+export function parseStatus(out: string): Omit<GitStatus, "root"> {
+  const res: Omit<GitStatus, "root"> = { ahead: 0, behind: 0, files: [] };
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const line = parts[i]!;
+    if (!line) continue;
+    if (line.startsWith("# ")) {
+      const [, key, ...rest] = line.split(" ");
+      const val = rest.join(" ");
+      if (key === "branch.head") {
+        if (val === "(detached)") res.detached = true;
+        else res.branch = val;
+      } else if (key === "branch.oid" && val !== "(initial)") res.head = val;
+      else if (key === "branch.upstream") res.upstream = val;
+      else if (key === "branch.ab") {
+        const m = /\+(\d+) -(\d+)/.exec(val);
+        if (m) {
+          res.ahead = Number(m[1]);
+          res.behind = Number(m[2]);
+        }
+      }
+      continue;
+    }
+    const kind = line[0];
+    if (kind === "?") {
+      res.files.push({ path: line.slice(2), index: "?", worktree: "?" });
+    } else if (kind === "1" || kind === "u") {
+      // 1 XY sub mH mI mW hH hI path  |  u XY sub m1 m2 m3 mW h1 h2 h3 path
+      const fields = kind === "1" ? 8 : 10;
+      const f = line.split(" ");
+      res.files.push({ path: f.slice(fields).join(" "), index: f[1]![0]!, worktree: f[1]![1]!, conflict: kind === "u" || undefined });
+    } else if (kind === "2") {
+      // 2 XY sub mH mI mW hH hI Xscore path \0 origPath
+      const f = line.split(" ");
+      res.files.push({ path: f.slice(9).join(" "), orig: parts[++i], index: f[1]![0]!, worktree: f[1]![1]! });
+    }
+  }
+  return res;
+}
+
+/** Parse `git diff --numstat -z` into added/removed lines per path (binary files count 0). */
+export function parseNumstat(out: string): Map<string, { add: number; del: number }> {
+  const map = new Map<string, { add: number; del: number }>();
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i]!;
+    if (!rec) continue;
+    const [a, d, ...rest] = rec.split("\t");
+    let file = rest.join("\t");
+    // A rename leaves the path empty and names old and new in the next two fields.
+    if (!file) {
+      i++;
+      file = parts[++i] ?? "";
+    }
+    const add = Number(a) || 0;
+    const del = Number(d) || 0;
+    const cur = map.get(file);
+    map.set(file, cur ? { add: cur.add + add, del: cur.del + del } : { add, del });
+  }
+  return map;
+}
+
+export async function status(cwd: string): Promise<GitStatus | null> {
+  const dir = folder(cwd);
+  let root: string;
+  try {
+    root = (await git(dir, ["rev-parse", "--show-toplevel"])).trim();
+  } catch {
+    return null;
+  }
+  const [st, unstaged, staged] = await Promise.all([
+    git(root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]),
+    git(root, ["diff", "--numstat", "-z"]).catch(() => ""),
+    git(root, ["diff", "--cached", "--numstat", "-z"]).catch(() => ""),
+  ]);
+  const parsed = parseStatus(st);
+  const a = parseNumstat(unstaged);
+  const b = parseNumstat(staged);
+  for (const f of parsed.files) {
+    const x = a.get(f.path);
+    const y = b.get(f.path);
+    if (x || y) {
+      f.add = (x?.add ?? 0) + (y?.add ?? 0);
+      f.del = (x?.del ?? 0) + (y?.del ?? 0);
+    }
+  }
+  return { root: path.normalize(root), ...parsed };
+}
+
+async function rootOf(cwd: string): Promise<string> {
+  return (await git(folder(cwd), ["rev-parse", "--show-toplevel"])).trim();
+}
+
+/** Repo-relative paths only: nothing that climbs out of the repository or starts like an option. */
+function clean(paths: unknown): string[] {
+  if (!Array.isArray(paths) || !paths.length) throw new Error("No files");
+  return paths.map((p) => {
+    const s = String(p);
+    if (!s || path.isAbsolute(s) || s.split(/[\\/]/).includes("..")) throw new Error(`Bad path: ${s}`);
+    return s;
+  });
+}
+
+/** Unified diff of one file: staged (index vs HEAD) or unstaged (worktree vs index); untracked files diff against nothing. */
+export async function diff(cwd: string, file: string, staged: boolean): Promise<{ patch: string; truncated?: boolean }> {
+  const root = await rootOf(cwd);
+  const [p] = clean([file]);
+  let patch: string;
+  const untracked = !staged && (await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", p!])).length > 0;
+  if (untracked) patch = await git(root, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", p!], { okCodes: [1] });
+  else patch = await git(root, ["diff", "--no-color", "--no-ext-diff", ...(staged ? ["--cached"] : []), "--", p!]);
+  return patch.length > MAX_PATCH ? { patch: patch.slice(0, MAX_PATCH), truncated: true } : { patch };
+}
+
+export async function stage(cwd: string, paths: string[], on: boolean): Promise<void> {
+  const root = await rootOf(cwd);
+  const files = clean(paths);
+  if (on) await git(root, ["add", "-A", "--", ...files]);
+  else {
+    const hasHead = await git(root, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
+    await git(root, hasHead ? ["reset", "-q", "HEAD", "--", ...files] : ["rm", "-q", "--cached", "-r", "--", ...files]);
+  }
+}
+
+/** Throw away worktree changes: tracked files go back to the index, untracked ones are deleted. */
+export async function discard(cwd: string, paths: string[]): Promise<void> {
+  const root = await rootOf(cwd);
+  const files = clean(paths);
+  const untracked = new Set((await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...files])).split("\0").filter(Boolean));
+  const tracked = files.filter((f) => !untracked.has(f));
+  if (tracked.length) await git(root, ["checkout", "--", ...tracked]);
+  if (untracked.size) await git(root, ["clean", "-f", "-q", "--", ...untracked]);
+}
+
+export async function commit(cwd: string, message: string, opts: { all?: boolean; amend?: boolean } = {}): Promise<{ head: string }> {
+  const root = await rootOf(cwd);
+  const msg = String(message ?? "").trim();
+  if (!msg && !opts.amend) throw new Error("Empty message");
+  if (opts.all) await git(root, ["add", "-A"]);
+  await git(root, ["commit", ...(opts.amend ? ["--amend"] : []), ...(msg ? ["-m", msg] : ["--no-edit"])], { timeout: 300_000 });
+  return { head: (await git(root, ["rev-parse", "HEAD"])).trim() };
+}
+
+/** Push the current branch; a branch without an upstream is published to the first remote. */
+export async function push(cwd: string): Promise<void> {
+  const root = await rootOf(cwd);
+  const upstream = await git(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).then(() => true, () => false);
+  if (upstream) {
+    await git(root, ["push"], { timeout: 300_000 });
+    return;
+  }
+  const remote = (await git(root, ["remote"])).split(/\r?\n/).filter(Boolean);
+  const target = remote.includes("origin") ? "origin" : remote[0];
+  if (!target) throw new Error("No remote");
+  await git(root, ["push", "-u", target, "HEAD"], { timeout: 300_000 });
+}
+
+export async function pull(cwd: string): Promise<void> {
+  await git(await rootOf(cwd), ["pull", "--ff-only"], { timeout: 300_000 });
+}

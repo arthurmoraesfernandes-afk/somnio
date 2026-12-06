@@ -1,5 +1,5 @@
-import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CornerDownRight, CornerLeftUp, FolderOpen, GitCompare, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
@@ -8,6 +8,7 @@ import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage,
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
+import { Changes, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
@@ -25,10 +26,16 @@ export function SessionView({ id }: { id: string }) {
   const home = useStore((s) => s.home);
   const [infoOpen, setInfoOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [viewing, setViewing] = useState<string | null>(null);
+  const [viewing, setViewingRaw] = useState<string | null>(null);
+  const [changesOpen, setChangesOpen] = useState(false);
+  // One side pane at a time: a file replaces the changes pane and the other way round.
+  const setViewing = useCallback((p: string | null) => {
+    setViewingRaw(p);
+    if (p) setChangesOpen(false);
+  }, []);
   const cwd = summary?.cwd || undefined;
   // Stable, so memoised transcript rows never re-render because of it.
-  const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), []);
+  const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), [setViewing]);
   const [logs, setLogs] = useState<string[] | null>(null);
   const infoRef = useRef<HTMLButtonElement>(null);
   const logsRef = useRef<HTMLButtonElement>(null);
@@ -110,6 +117,17 @@ export function SessionView({ id }: { id: string }) {
           const s = await act(rpc.call("sessions.fork", { id }));
           if (s) void openSession(s.id);
         }} />}
+        {summary.cwd && (
+          <ChangesButton
+            cwd={summary.cwd}
+            rev={items.length}
+            open={changesOpen}
+            onClick={() => {
+              setChangesOpen(!changesOpen);
+              if (!changesOpen) setViewingRaw(null);
+            }}
+          />
+        )}
         {summary.cwd && <OpenIn path={summary.cwd} />}
         {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         <button
@@ -151,7 +169,7 @@ export function SessionView({ id }: { id: string }) {
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
       <FileLinks.Provider value={fileLinks}>
-        <div className={`session-body ${viewing ? "with-file" : ""}`}>
+        <div className={`session-body ${viewing || changesOpen ? "with-file" : ""}`}>
           <div className="session-main">
             <Transcript sessionId={id} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
@@ -185,10 +203,24 @@ export function SessionView({ id }: { id: string }) {
               </div>
             )}
           </div>
+          {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
     </div>
+  );
+}
+
+/** Opens the folder's git changes; shows how many files changed. Hidden outside a repository. */
+function ChangesButton({ cwd, rev, open, onClick }: { cwd: string; rev: number; open: boolean; onClick: () => void }) {
+  const [st] = useGitStatus(cwd, rev);
+  if (!st) return null;
+  const n = st.files.length;
+  return (
+    <button className={`icon-btn subagents-btn ${open ? "active" : ""}`} aria-label="Changes" title={st.branch ?? "Changes"} onClick={onClick}>
+      <GitCompare size={16} strokeWidth={1.8} />
+      {n > 0 && <span className="badge">{n > 99 ? "99+" : n}</span>}
+    </button>
   );
 }
 
