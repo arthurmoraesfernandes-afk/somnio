@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
+import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -388,11 +389,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
   };
 
+  const trustedOrigin = (origin: string | undefined, host: string | undefined): boolean => {
+    if (origin === undefined) return true; // Not a browser.
+    try {
+      const o = new URL(origin);
+      if (["localhost", "127.0.0.1", "[::1]"].includes(o.hostname)) return true;
+      // The page this server served on a LAN address. Only an IP literal: a name could be rebound to this machine.
+      return o.host === host && isIP(o.hostname.replace(/^\[|\]$/g, "")) !== 0;
+    } catch {
+      return false;
+    }
+  };
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     // A sandboxed page (an artifact, an HTML block in a chat) has the opaque origin "null": it never drives the app.
-    if (url.pathname !== "/ws" || req.headers.origin === "null" || (opts.token && url.searchParams.get("token") !== opts.token)) {
+    // Without a token, neither does another site: only the page this server (or a local dev server) served.
+    const origin = req.headers.origin;
+    if (url.pathname !== "/ws" || origin === "null" || (!opts.token && !trustedOrigin(origin, req.headers.host)) || (opts.token && url.searchParams.get("token") !== opts.token)) {
       socket.destroy();
       return;
     }

@@ -182,7 +182,13 @@ function MdImage({ src, alt }: React.ComponentProps<"img">) {
   useEffect(() => {
     if (!local) return;
     let live = true;
-    rpc.call("files.image", { path: decodeURI(s), cwd }).then(
+    let file = s;
+    try {
+      file = decodeURI(s);
+    } catch {
+      // Malformed escapes: the path as written.
+    }
+    rpc.call("files.image", { path: file, cwd }).then(
       (r) => live && setData(`data:${r.mimeType};base64,${r.data}`),
       () => live && setFailed(true),
     );

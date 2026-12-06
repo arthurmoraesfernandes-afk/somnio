@@ -139,7 +139,7 @@ describe("artifacts over the local server", () => {
     expect((await get(`${server.url}/a/art_0000000000000000/`)).status).toBe(404);
   });
 
-  it("refuses the RPC socket to sandboxed pages", async () => {
+  it("refuses the RPC socket to sandboxed pages and other sites", async () => {
     server = await startServer({ dataDir: tmp(), port: 0 });
     const open = (origin?: string) =>
       new Promise<boolean>((resolve) => {
@@ -151,7 +151,18 @@ describe("artifacts over the local server", () => {
         ws.on("error", () => resolve(false));
       });
     expect(await open("null")).toBe(false);
+    expect(await open("https://example.com")).toBe(false);
     expect(await open(server.url)).toBe(true);
+    expect(await open("http://localhost:5317")).toBe(true);
+    // A name pointed at this machine (DNS rebinding) is refused even when it matches the Host header.
+    const port = new URL(server.url).port;
+    const rebound = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`${server!.url.replace("http", "ws")}/ws`, { origin: `http://evil.test:${port}`, headers: { host: `evil.test:${port}` } });
+      ws.on("open", () => (ws.close(), resolve(true)));
+      ws.on("error", () => resolve(false));
+    });
+    expect(rebound).toBe(false);
+    expect(await open()).toBe(true);
   });
 });
 
