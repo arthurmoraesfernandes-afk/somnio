@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffRows, diffStat, inputDiffs, parsePatch, relativeTo } from "../src/tools";
+import { diffRows, diffStat, displayTitle, inputDiffs, parsePatch, relativeTo } from "../src/tools";
 
 describe("tool display helpers", () => {
   it("reads edits from tool inputs", () => {
@@ -40,5 +40,22 @@ describe("unified diffs", () => {
   it("ignores headers and empty patches", () => {
     expect(parsePatch("")).toEqual([]);
     expect(parsePatch("--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+new\n")).toEqual([{ kind: "hunk", text: "@@ -0,0 +1 @@" }, { kind: "add", text: "new", new: 1 }]);
+  });
+});
+
+describe("displayTitle", () => {
+  it("shortens paths in a session title", () => {
+    expect(displayTitle("In /home/a/proj, add tests", "/home/a", "/home/a")).toBe("In proj, add tests");
+    expect(displayTitle("Look at /home/a/x/y.ts", "/srv/app", "/home/a")).toBe("Look at ~/x/y.ts");
+    expect(displayTitle("Fix C:\\Users\\v\\app\\a.ts", "C:\\Users\\v\\app", "C:\\Users\\v")).toBe("Fix a.ts");
+    expect(displayTitle("Plain title", undefined, "")).toBe("Plain title");
+  });
+});
+
+describe("path prefixes", () => {
+  it("only replaces a folder where a path starts", () => {
+    expect(displayTitle("See /var/lib/app/data and /app/x", undefined, "/app")).toBe("See /var/lib/app/data and ~/x");
+    expect(relativeTo("/srv/app/a.ts vs /srv/app2/b.ts vs x/srv/app/c", "/srv/app")).toBe("a.ts vs /srv/app2/b.ts vs x/srv/app/c");
+    expect(relativeTo("Read `/srv/app/a.ts`", "/srv/app/")).toBe("Read `a.ts`");
   });
 });

@@ -23,6 +23,11 @@ describe("harness", () => {
     expect(paths("codex")).toEqual(expect.arrayContaining([`user:settings:${j(home, ".codex", "config.toml")}`, `user:skill:${j(home, ".agents", "skills")}`, `project:instructions:${j(cwd, "AGENTS.md")}`]));
     expect(paths("gemini")).toContain(`user:instructions:${j(home, ".gemini", "GEMINI.md")}`);
     expect(paths("kimi")).toContain(`user:mcp:${j(home, ".kimi-code", "mcp.json")}`);
+    // Output styles, keybindings, execpolicy rules and the CLIs' own .env files.
+    expect(paths("claude")).toEqual(expect.arrayContaining([`user:style:${j(home, ".claude", "output-styles")}`, `project:style:${j(cwd, ".claude", "output-styles")}`, `user:settings:${j(home, ".claude", "keybindings.json")}`]));
+    expect(paths("codex")).toContain(`user:rule:${j(home, ".codex", "rules")}`);
+    expect(paths("gemini")).toEqual(expect.arrayContaining([`user:settings:${j(home, ".gemini", ".env")}`, `project:settings:${j(cwd, ".gemini", ".env")}`]));
+    expect(template("style", ".md", "terse")).toMatch(/^---\nname: terse\n/);
     // Config-dir env overrides are honoured.
     const c = path.resolve("/c");
     expect(paths("claude", { CLAUDE_CONFIG_DIR: c })).toEqual(expect.arrayContaining([`user:instructions:${j(c, "CLAUDE.md")}`, `user:mcp:${j(c, ".claude.json")}`]));

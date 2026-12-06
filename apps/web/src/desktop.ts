@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 /** Bridge the Electron preload exposes; absent when the UI runs in a browser. */
 export interface DesktopBridge {
@@ -8,9 +8,68 @@ export interface DesktopBridge {
   installUpdate?: () => Promise<void>;
   setAttention?: (count: number) => void;
   focus?: () => void;
+  browser?: BrowserBridge;
+}
+
+export interface BrowserTabState {
+  id: string;
+  url: string;
+  title: string;
+  favicon?: string;
+  loading: boolean;
+  canBack: boolean;
+  canForward: boolean;
+  /** Session that opened or picked the tab; absent for the user's own tabs. */
+  owner?: string;
+}
+
+export interface BrowserState {
+  open: boolean;
+  active?: string;
+  tabs: BrowserTabState[];
+}
+
+export type BrowserCommand =
+  | { kind: "open" | "close" | "toggle" | "new" }
+  | { kind: "select" | "closeTab" | "back" | "forward" | "reload" | "stop"; id: string }
+  | { kind: "navigate"; id?: string; url: string };
+
+/** The built-in browser, run by the desktop app's main process. */
+export interface BrowserBridge {
+  state: () => Promise<BrowserState | null>;
+  onState: (cb: (state: BrowserState) => void) => () => void;
+  setBounds: (rect: { x: number; y: number; width: number; height: number } | null) => void;
+  command: (cmd: BrowserCommand) => Promise<void>;
 }
 
 export const desktop = (window as unknown as { somnioDesktop?: DesktopBridge }).somnioDesktop;
+
+const CLOSED: BrowserState = { open: false, tabs: [] };
+let browserState = CLOSED;
+const browserListeners = new Set<() => void>();
+if (desktop?.browser) {
+  const take = (s: BrowserState | null) => {
+    browserState = s ?? CLOSED;
+    for (const l of browserListeners) l();
+  };
+  desktop.browser.onState(take);
+  void desktop.browser.state().then(take, () => {});
+}
+
+/** The built-in browser's tabs and whether its pane is open (closed outside the desktop app). */
+export function useBrowser(): BrowserState {
+  return useSyncExternalStore(
+    (l) => {
+      browserListeners.add(l);
+      return () => browserListeners.delete(l);
+    },
+    () => browserState,
+  );
+}
+
+export function browserCommand(cmd: BrowserCommand): void {
+  void desktop?.browser?.command(cmd).catch(() => {});
+}
 
 /** Version of a downloaded update waiting for a restart, or null. */
 export function useUpdateReady(): string | null {

@@ -1,10 +1,12 @@
-import { Bot, Check, FileText, FolderOpen, PanelLeftOpen, Plug, Plus, RotateCcw, Ruler, Save, Settings2, Sparkles, SquareSlash, Trash2, User, type LucideIcon } from "lucide-react";
+import { Bot, Check, Code2, FileText, FolderOpen, ListTree, PanelLeftOpen, Plug, Plus, RotateCcw, Palette, Ruler, Save, Settings2, Sparkles, SquareSlash, Trash2, User, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { HarnessEntry, HarnessKind } from "@somnio/protocol";
 
 import { RpcError, rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
+import { shapeFor } from "../settingsSchema";
+import { JsonForm } from "./JsonForm";
 import { FolderPicker } from "./NewSession";
 import { AgentMark, IconButton, Popover, baseName } from "./ui";
 
@@ -16,8 +18,9 @@ const KIND_ICON: Record<HarnessKind, LucideIcon> = {
   command: SquareSlash,
   agent: Bot,
   rule: Ruler,
+  style: Palette,
 };
-const KIND_ORDER: HarnessKind[] = ["instructions", "settings", "mcp", "skill", "command", "agent", "rule"];
+const KIND_ORDER: HarnessKind[] = ["instructions", "settings", "mcp", "skill", "command", "agent", "rule", "style"];
 
 /** Syntax check for structured files; a broken file is flagged, never blocked from saving. */
 function invalid(format: HarnessEntry["format"], text: string, exists: boolean): boolean {
@@ -79,6 +82,8 @@ export function Harness() {
   const reading = useRef(new Set<string>());
   const [armed, setArmed] = useState<string | null>(null);
   const [folderOpen, setFolderOpen] = useState(false);
+  /** JSON files open as a form unless the raw text was asked for. */
+  const [raw, setRaw] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const [name, setName] = useState("");
   const folderRef = useRef<HTMLButtonElement>(null);
@@ -222,6 +227,21 @@ export function Harness() {
 
   const groups = KIND_ORDER.map((k) => ({ kind: k, items: visible.filter((e) => e.kind === k && !e.parent) })).filter((g) => g.items.length);
   const agent = agents.find((a) => a.id === agentId);
+  // Profiles that run Claude Code or Codex under another id share those CLIs' files.
+  const shapeAgent = agent?.driver === "claude" || agent?.historyFormat === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : agentId;
+  /** The open file as an object, when it is JSON that parses to one (an empty file is an empty object). */
+  const parsed = useMemo(() => {
+    if (!current || current.format !== "json" || !buf) return undefined;
+    if (!text.trim()) return {};
+    try {
+      const v = JSON.parse(text);
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, never>) : undefined;
+    } catch {
+      return undefined;
+    }
+  }, [current, buf, text]);
+  const formable = !!parsed;
+  const form = formable && !raw ? parsed : undefined;
 
   return (
     <div className="harness">
@@ -318,8 +338,12 @@ export function Harness() {
                 </span>
               )}
               {buf?.conflict && <IconButton icon={RotateCcw} label="Reload from disk" className="danger" onClick={() => void load(current, true)} />}
+              {formable && <IconButton icon={raw ? ListTree : Code2} label={raw ? "Form" : "Text"} onClick={() => setRaw(!raw)} />}
               <IconButton icon={dirty ? Save : Check} label={dirty ? "Save (Ctrl+S)" : "Saved"} active={dirty} onClick={save} />
             </div>
+            {form ? (
+              <JsonForm value={form} shape={shapeFor(current, shapeAgent)} onChange={(v) => setText(`${JSON.stringify(v, null, 2)}\n`)} />
+            ) : (
             <textarea
               className={`harness-text ${invalid(current.format, text, current.exists) ? "bad" : ""}`}
               value={text}
@@ -343,6 +367,7 @@ export function Harness() {
                 }
               }}
             />
+            )}
           </>
         ) : (
           <div className="empty" />
