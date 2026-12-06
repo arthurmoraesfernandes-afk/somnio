@@ -263,7 +263,8 @@ export class Reviews {
     // An explicit run after the round limit starts over.
     const prev: SessionReview = stored.state === "stopped" ? { ...stored, streak: 0, round: 0 } : stored;
     // A fresh change after a pass (or nothing yet) starts at round 1 with fresh seats; after findings it is a delta round.
-    const delta = prev.state === "changes" || stored.state === "stopped";
+    // A failed delta round is attempted again as a delta: its findings are still open.
+    const delta = prev.state === "changes" || stored.state === "stopped" || (prev.state === "failed" && (prev.round ?? 0) > 1);
     const round = delta ? (prev.round ?? 0) + 1 : 1;
     // A delta round re-runs the kinds that raised the findings.
     const earlierKinds = delta && !override?.length ? prev.runs?.map((x) => x.kind) : undefined;

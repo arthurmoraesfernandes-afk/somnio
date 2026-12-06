@@ -2148,7 +2148,7 @@ export class SessionManager extends EventEmitter {
       const st = s.summary.status;
       const answered = st === "idle" && s.items.some((it) => it.type === "user") && s.items[s.items.length - 1]?.type !== "user";
       if (st === "error" || st === "closed" || answered) {
-        return Promise.resolve({ status: st, text: this.lastReply(id), error: st === "error" ? s.turnError || s.summary.error || "The session stopped with an error" : st === "closed" ? "The session was closed" : undefined });
+        return Promise.resolve({ status: st, text: this.lastReply(id), error: st === "error" ? s.turnError || s.summary.error || "The session stopped with an error" : st === "closed" ? "The session was closed" : this.turnFailure(s) });
       }
     }
     return new Promise((resolve, reject) => {
@@ -2164,13 +2164,25 @@ export class SessionManager extends EventEmitter {
         const st = (data as SessionSummary).status;
         if (st === "running" || st === "awaiting") ran = true;
         else if ((ran && st === "idle") || st === "error" || st === "closed") {
-          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : undefined }));
+          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : this.turnFailure(s) }));
         }
       };
       const timer = setTimeout(() => finish(() => reject(new Error("Timed out waiting for the session"))), timeoutMs);
       timer.unref?.();
       this.on("event", onEvent);
     });
+  }
+
+  /** Why the latest turn failed though the session went back to idle (a refused send, a vendor error result). */
+  private turnFailure(s: Session): string | undefined {
+    if (s.turnError) return s.turnError;
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "user") break;
+      if (it.type === "result" && it.isError) return it.text || "The turn failed";
+      if (it.type === "notice" && it.level === "error") return it.text;
+    }
+    return undefined;
   }
 
   /** The session's last assistant reply in its latest turn ("" when it gave none). */
