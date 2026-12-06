@@ -8,10 +8,10 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
-import { cachedModels, fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
-import { searchFiles } from "./files.js";
+import { openFile, readFile, searchFiles } from "./files.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -164,9 +164,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
       const env = buildEnv(store.settings().env, agent.env);
       const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
+      const source = catalogSource(agent, env);
       const [live, catalog] = await Promise.all([
         d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
-        agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
+        source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
     },
@@ -236,6 +237,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (typeof opener === "string" && opener.trim() && store.settings().opener !== opener.trim()) broadcast("settings.changed", store.saveSettings({ opener: opener.trim() }));
     },
     "files.search": ({ cwd, query, limit }) => searchFiles(path.resolve(cwd || os.homedir()), String(query ?? ""), limit),
+    "files.read": ({ path: p, cwd }) => readFile(String(p ?? ""), cwd || undefined),
+    "files.open": ({ path: p, cwd, reveal }) => openFile(String(p ?? ""), cwd || undefined, !!reveal),
     "fs.list": async ({ path: p }) => {
       const target = path.resolve(p || os.homedir());
       const entries = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);

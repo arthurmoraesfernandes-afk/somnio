@@ -243,6 +243,13 @@ select {
   opacity: 0.55;
 }
 
+/* Portaled to <body>, so it sits outside the no-drag rules of the view under it: without this, the
+   desktop window treats clicks over a drag area (the empty new-session page, a session header) as
+   window drags, and rows over those areas cannot be clicked. */
+.popover,
+.toast {
+  -webkit-app-region: no-drag;
+}
 .popover {
   position: fixed;
   z-index: 100;
@@ -2498,4 +2505,130 @@ button.cwd.on {
 .sb-folder > svg,
 .sb-folder > .icon-btn {
   flex: none;
+}
+input.session-title.rename {
+  flex: 1;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 560;
+  color: var(--text);
+  background: var(--hover);
+  border: 0;
+  outline: 0;
+  border-radius: 7px;
+  padding: 3px 8px;
+  margin-left: -8px;
+}
+
+/* Session body: the transcript column, and a file beside it when one is open. */
+.session-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.file-view {
+  width: min(48%, 720px);
+  min-width: 320px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+.file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  flex: none;
+}
+.file-name {
+  font: 12.5px var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.file-body {
+  flex: 1;
+  overflow: auto;
+  padding: 14px 18px 24px;
+}
+.file-body .code-wrap pre {
+  margin: 0;
+}
+.file-binary {
+  display: grid;
+  place-items: center;
+  height: 50%;
+  color: var(--muted);
+}
+.file-more {
+  color: var(--muted);
+  padding: 6px 2px;
+}
+@media (max-width: 1000px) {
+  .session-body.with-file .session-main {
+    display: none;
+  }
+  .session-body.with-file .file-view {
+    width: 100%;
+    border-left: 0;
+  }
+}
+.md code.file-link {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.md code.file-link:hover {
+  color: var(--accent);
+}
+.tool {
+  position: relative;
+}
+.tool-open {
+  position: absolute;
+  right: 0;
+  top: 3px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--muted);
+  opacity: 0;
+}
+.tool:hover .tool-open,
+.tool-open:focus-visible {
+  opacity: 1;
+}
+.tool-open:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+button.diff-path {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+button.diff-path:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.file-body .code-wrap pre {
+  border: 0;
+  background: transparent;
+  padding: 0;
 }

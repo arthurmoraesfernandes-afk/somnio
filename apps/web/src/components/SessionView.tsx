@@ -1,11 +1,13 @@
 import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
+import { FileLinks } from "../fileLinks";
 import { Composer } from "./Composer";
+import { FileView } from "./FileView";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
@@ -20,6 +22,11 @@ export function SessionView({ id }: { id: string }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const cwd = summary?.cwd || undefined;
+  // Stable, so memoised transcript rows never re-render because of it.
+  const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), []);
   const [logs, setLogs] = useState<string[] | null>(null);
   const infoRef = useRef<HTMLButtonElement>(null);
   const logsRef = useRef<HTMLButtonElement>(null);
@@ -61,9 +68,31 @@ export function SessionView({ id }: { id: string }) {
         {isSub && summary.parentId && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.parentId!)} />}
         {!isSub && summary.nestedUnder && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.nestedUnder!)} />}
         <AgentMark agent={agent} id={summary.agentId} size={18} />
-        <h1 className="session-title" title={summary.title}>
-          {summary.title}
-        </h1>
+        {renaming ? (
+          <input
+            className="session-title rename"
+            autoFocus
+            defaultValue={summary.title}
+            onFocus={(e) => e.target.select()}
+            onBlur={(e) => {
+              setRenaming(false);
+              const t = e.target.value.trim();
+              if (t && t !== summary.title) void act(rpc.call("sessions.update", { id, title: t }));
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              if (e.key === "Escape") {
+                // Blur may still fire as the field goes: make it see no change.
+                (e.target as HTMLInputElement).value = summary.title;
+                setRenaming(false);
+              }
+            }}
+          />
+        ) : (
+          <h1 className="session-title" title={summary.title} onDoubleClick={() => setRenaming(true)}>
+            {summary.title}
+          </h1>
+        )}
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
         {summary.cwd && (
           <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
@@ -118,36 +147,43 @@ export function SessionView({ id }: { id: string }) {
       <Popover anchor={logsRef.current} open={logs !== null} onClose={() => setLogs(null)} placement="bottom" width={560}>
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
-      <Transcript sessionId={id} cwd={summary.cwd || undefined} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
-      {!isSub && (
-        <div className="composer-dock">
-          <Composer
-            draftKey={id}
-            cwd={summary.cwd || undefined}
-            driver={agent?.driver ?? "acp"}
-            agentId={summary.agentId}
-            agents={agents}
-            options={options}
-            trailing={<ContextMeter sessionId={id} />}
-            running={running}
-            values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
-            autoFocus
-            onSend={(text, images, clear) =>
-              sendMessage(id, text, images, clear).catch((e) => {
-                toast(e instanceof Error ? e.message : String(e));
-                // Still queued for its own backend: handing it back too would send it twice.
-                if (!(e instanceof ElsewhereError)) throw e;
-              })
-            }
-            onStop={() => act(rpc.call("sessions.interrupt", { id }))}
-            onModel={(model) => act(rpc.call("sessions.setModel", { id, model }))}
-            onMode={(mode) => act(rpc.call("sessions.setMode", { id, mode }))}
-            onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}
-            onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
-            loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
-          />
+      <FileLinks.Provider value={fileLinks}>
+        <div className={`session-body ${viewing ? "with-file" : ""}`}>
+          <div className="session-main">
+            <Transcript sessionId={id} cwd={summary.cwd || undefined} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            {!isSub && (
+              <div className="composer-dock">
+                <Composer
+                  draftKey={id}
+                  cwd={summary.cwd || undefined}
+                  driver={agent?.driver ?? "acp"}
+                  agentId={summary.agentId}
+                  agents={agents}
+                  options={options}
+                  trailing={<ContextMeter sessionId={id} />}
+                  running={running}
+                  values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
+                  autoFocus
+                  onSend={(text, images, clear) =>
+                    sendMessage(id, text, images, clear).catch((e) => {
+                      toast(e instanceof Error ? e.message : String(e));
+                      // Still queued for its own backend: handing it back too would send it twice.
+                      if (!(e instanceof ElsewhereError)) throw e;
+                    })
+                  }
+                  onStop={() => act(rpc.call("sessions.interrupt", { id }))}
+                  onModel={(model) => act(rpc.call("sessions.setModel", { id, model }))}
+                  onMode={(mode) => act(rpc.call("sessions.setMode", { id, mode }))}
+                  onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}
+                  onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
+                  loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
+                />
+              </div>
+            )}
+          </div>
+          {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
-      )}
+      </FileLinks.Provider>
     </div>
   );
 }

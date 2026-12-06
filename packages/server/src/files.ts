@@ -1,5 +1,9 @@
+import { spawn } from "node:child_process";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+
+import type { FileContent } from "@somnio/protocol";
 
 /** Folders that never hold files worth mentioning; walking them would dominate the bounded scan. */
 const SKIP = new Set([".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "target", ".gradle", ".idea", "coverage"]);
@@ -120,4 +124,67 @@ export async function searchFiles(root: string, query: string, limit = 12): Prom
   }
   ranked.sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1]));
   return ranked.slice(0, Math.max(1, Math.min(limit, 50))).map(([, p]) => p);
+}
+
+/** Bytes the viewer reads at most. */
+export const READ_LIMIT = 1024 * 1024;
+
+/** A path from a transcript (maybe relative, maybe with a :line suffix) as an absolute path. */
+export function resolveFile(p: string, cwd?: string): string {
+  let file = p.trim();
+  if (file.startsWith("~/") || file.startsWith("~\\")) file = path.join(os.homedir(), file.slice(2));
+  return path.resolve(cwd || os.homedir(), file);
+}
+
+/** Reads a regular file for display: at most READ_LIMIT bytes, binary content left out. */
+export async function readFile(p: string, cwd?: string): Promise<FileContent> {
+  let abs = resolveFile(p, cwd);
+  let st = await fsp.stat(abs).catch(() => null);
+  // "src/a.ts:12" names a line; the file is the part before it.
+  const line = /^(.*?)(:\d+){1,2}$/.exec(abs);
+  if (!st && line) {
+    abs = line[1]!;
+    st = await fsp.stat(abs).catch(() => null);
+  }
+  if (!st) throw new Error(`No such file: ${abs}`);
+  if (!st.isFile()) throw new Error(`Not a file: ${abs}`);
+  const fh = await fsp.open(abs, "r");
+  try {
+    const len = Math.min(st.size, READ_LIMIT);
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await fh.read(buf, 0, len, 0);
+    const bytes = buf.subarray(0, bytesRead);
+    const binary = bytes.subarray(0, 8000).includes(0);
+    return { path: abs, size: st.size, content: binary ? "" : bytes.toString("utf8"), truncated: st.size > bytesRead, binary };
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Opens a file with the system's default app, or shows it in the file manager. */
+export async function openFile(p: string, cwd: string | undefined, reveal: boolean): Promise<{ path: string }> {
+  let abs = resolveFile(p, cwd);
+  if (!(await fsp.stat(abs).catch(() => null))) {
+    const line = /^(.*?)(:\d+){1,2}$/.exec(abs);
+    if (line && (await fsp.stat(line[1]!).catch(() => null))) abs = line[1]!;
+    else throw new Error(`No such file: ${abs}`);
+  }
+  const [cmd, args] =
+    process.platform === "win32"
+      ? reveal
+        ? // Explorer reads "/select," and the path as separate words; one quoted word opens Documents.
+          ["explorer.exe", ["/select,", abs]]
+        : ["explorer.exe", [abs]]
+      : process.platform === "darwin"
+        ? ["open", reveal ? ["-R", abs] : [abs]]
+        : ["xdg-open", [reveal ? path.dirname(abs) : abs]];
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(cmd, args as string[], { detached: true, stdio: "ignore", windowsHide: false });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+  return { path: abs };
 }

@@ -45,6 +45,8 @@ export interface AgentProfile {
   modelsUrl?: string;
   /** Prefix that turns a catalog id into the id the CLI expects (for example "openrouter/"). */
   modelPrefix?: string;
+  /** Headers sent with the catalog request; `${VAR}` is filled from the agent's environment, and the catalog is skipped while a variable is unset. */
+  modelsHeaders?: Record<string, string>;
   /** Where this agent keeps its on-disk session history (overrides the default). */
   historyDir?: string;
   /** Which on-disk history format to read, when it differs from the driver default. */
@@ -448,6 +450,20 @@ export interface RpcMethods {
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
   "files.search": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+  /** A file's text for the in-app viewer; a relative path resolves against cwd. */
+  "files.read": { params: { path: string; cwd?: string }; result: FileContent };
+  /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
+  "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+}
+
+export interface FileContent {
+  /** Absolute path. */
+  path: string;
+  size: number;
+  /** Text, cut at the read limit when truncated is set; empty for a binary file. */
+  content: string;
+  truncated: boolean;
+  binary: boolean;
 }
 
 export type RpcMethod = keyof RpcMethods;
