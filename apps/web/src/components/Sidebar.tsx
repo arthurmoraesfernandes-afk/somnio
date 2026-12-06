@@ -49,12 +49,13 @@ const setView = (v: Parameters<typeof storeSetView>[0]) => {
 };
 
 /** Re-render every minute so relative times stay right. */
-function useMinuteTick(): void {
-  const [, setTick] = useState(0);
+function useMinuteTick(): number {
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 60_000);
     return () => clearInterval(t);
   }, []);
+  return tick;
 }
 
 export function Sidebar() {
@@ -90,7 +91,8 @@ export function Sidebar() {
     return id;
   });
   const q = list.query;
-  useMinuteTick();
+  // Rows age out of an "updated within" window while the list sits open.
+  const tick = useMinuteTick();
 
   // The server filters; typing waits for a pause before asking again.
   useEffect(() => {
@@ -112,7 +114,7 @@ export function Sidebar() {
       for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && !hidden(sessions[p]!) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
-  }, [sessions, list.ids, q, pendingDelete]);
+  }, [sessions, list.ids, q, pendingDelete, q.updatedWithin ? tick : 0]);
 
   const listView = useListView();
   const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
@@ -153,7 +155,7 @@ export function Sidebar() {
   const usedAgents = useMemo(() => agents.filter((a) => q.agents?.includes(a.id) || list.agents.includes(a.id)), [agents, list.agents, q.agents]);
   const originFilter = new Set(q.origins ?? []);
   const agentFilter = new Set(q.agents ?? []);
-  const filtered = !!q.all || !!q.archived || originFilter.size > 0 || agentFilter.size > 0 || listView.sort !== "recent" || listView.group !== "none";
+  const filtered = !!q.all || !!q.archived || !!q.updatedWithin || originFilter.size > 0 || agentFilter.size > 0 || listView.sort !== "recent" || listView.group !== "none";
 
   const toggle = <T,>(set: Set<T>, v: T, apply: (s: Set<T>) => void) => {
     const next = new Set(set);
@@ -265,6 +267,12 @@ export function Sidebar() {
               ))}
             </>
           )}
+          <div className="menu-head">Updated</div>
+          {WITHIN.map(([ms, label]) => (
+            <MenuItem key={label} on={(q.updatedWithin ?? 0) === ms} onClick={() => setListQuery({ updatedWithin: ms || undefined })}>
+              {label}
+            </MenuItem>
+          ))}
           <div className="menu-sep" />
           <MenuItem on={!!q.archived} icon={<Archive size={14} />} onClick={() => setListQuery({ archived: !q.archived || undefined })}>
             Archived
@@ -309,6 +317,16 @@ export function Sidebar() {
     </aside>
   );
 }
+
+const DAY = 86_400_000;
+const WITHIN: [number, string][] = [
+  [0, "Any time"],
+  [DAY, "24h"],
+  [3 * DAY, "3d"],
+  [7 * DAY, "7d"],
+  [14 * DAY, "14d"],
+  [30 * DAY, "30d"],
+];
 
 const SORTS: [ListSort, string][] = [
   ["recent", "Last activity"],

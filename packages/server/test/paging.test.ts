@@ -155,6 +155,19 @@ describe("session list paging", () => {
     expect(m.page({ query: "needle", all: true }).sessions.map((s) => s.id)).toEqual(["h:claude:s0", "h:claude:s0:agent-1"]);
   });
 
+  it("a search under the date filter finds a recent parent through an older subagent", async () => {
+    const m = manager(
+      history(1, () => "claude-desktop", (dir) => {
+        fs.mkdirSync(path.join(dir, "s0", "subagents"), { recursive: true });
+        const r = JSON.stringify({ type: "user", sessionId: "s0", uuid: "x", isSidechain: true, cwd: "C:\\proj", timestamp: "2020-01-01T00:00:00.000Z", message: { role: "user", content: "needle" } });
+        fs.writeFileSync(path.join(dir, "s0", "subagents", "agent-1.jsonl"), r + "\n");
+      }),
+    );
+    await m.refreshHistory();
+    const within = Date.now() - Date.parse(iso(0)) + 86_400_000;
+    expect(m.page({ query: "needle", all: true, subagents: false, updatedWithin: within }).sessions.map((s) => s.id)).toEqual(["h:claude:s0"]);
+  });
+
   it("a first scan publishes partial results, newest files first", async () => {
     const root = history(5, () => "claude-desktop");
     // File times are the reverse of message order, to show the scan goes by file time.
@@ -291,6 +304,17 @@ describe("session list paging", () => {
     const found = m.page({ query: "needle" }).sessions.map((s) => s.id);
     expect(found[0]).toBe("root");
     expect(found).toHaveLength(33);
+  });
+
+  it("filters by last update, keeping live sessions, orphaned subagents included", () => {
+    const now = 10 * 86_400_000;
+    const base = { agentId: "claude", title: "t", cwd: "/p", origin: "somnio", kind: "top", status: "idle", createdAt: 0 } as any;
+    const day = 86_400_000;
+    expect(sessionMatches({ ...base, id: "a", updatedAt: now - 2 * day }, { updatedWithin: 3 * day }, now)).toBe(true);
+    expect(sessionMatches({ ...base, id: "b", updatedAt: now - 4 * day }, { updatedWithin: 3 * day }, now)).toBe(false);
+    expect(sessionMatches({ ...base, id: "c", updatedAt: now - 40 * day, live: true }, { updatedWithin: day }, now)).toBe(true);
+    expect(sessionMatches({ ...base, id: "d", kind: "subagent", parentId: "a", updatedAt: 0 }, { updatedWithin: day }, now)).toBe(false);
+    expect(sessionMatches({ ...base, id: "e", updatedAt: 0 }, {}, now)).toBe(true);
   });
 
   it("matches the same way on client and server", () => {
