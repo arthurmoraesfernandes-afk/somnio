@@ -1,10 +1,10 @@
-import { CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, FolderOpen, GitFork, Info, PanelLeftOpen, Play, Power, ScrollText, Workflow } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { EMPTY_OPTIONS } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setView, toast, toggleSidebar, useStore } from "../store";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
 import { Transcript } from "./Transcript";
@@ -53,6 +53,7 @@ export function SessionView({ id }: { id: string }) {
       <header className="session-head">
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         {isSub && summary.parentId && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.parentId!)} />}
+        {!isSub && summary.nestedUnder && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.nestedUnder!)} />}
         <AgentMark agent={agent} id={summary.agentId} size={18} />
         <h1 className="session-title" title={summary.title}>
           {summary.title}
@@ -65,6 +66,7 @@ export function SessionView({ id }: { id: string }) {
           </span>
         )}
         <div className="grow" />
+        {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
         {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
         {!isSub && summary.nativeId && <IconButton icon={GitFork} label="Fork" onClick={async () => {
           const s = await act(rpc.call("sessions.fork", { id }));

@@ -28,7 +28,7 @@ import type { AgentProbe, AgentProfile, AppSettings, DriverKind, HistoryFormat, 
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { EnvEditor } from "./Composer";
-import { AgentMark, IconButton, Moon } from "./ui";
+import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
   const out: string[] = [];
@@ -98,7 +98,7 @@ function General({ settings }: { settings: AppSettings }) {
   return (
     <div className="panel">
       <div className="panel-hero">
-        <Moon size={30} />
+        <Logo size={30} />
       </div>
       <Field icon={Sun} label="Theme">
         <div className="seg">

@@ -9,6 +9,7 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 const notify = (method, params) => send({ method, params });
 const request = (method, params) => new Promise((r) => { const id = nextId++; waiting.set(id, r); send({ id, method, params }); });
 let turn = 0;
+let threadConfig = {};
 
 rl.on("line", async (line) => {
   const msg = JSON.parse(line);
@@ -21,9 +22,19 @@ rl.on("line", async (line) => {
     case "skills/list": return send({ id, result: { data: [] } });
     case "thread/start":
     case "thread/resume":
+      threadConfig = params.config ?? {};
       return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: null } });
     case "turn/start": {
       const tid = `turn-${++turn}`;
+      if (params.input?.some((i) => i.text === "mcp-tools")) {
+        // Lists the tools of the "somnio" MCP server from its thread config, through the stdio bridge.
+        send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
+        notify("turn/started", { threadId: params.threadId, turn: { id: tid } });
+        const names = await listMcpTools(threadConfig["mcp_servers.somnio"]);
+        notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "m1", delta: names });
+        notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
+        return;
+      }
       send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
       notify("turn/started", { threadId: params.threadId, turn: { id: tid } });
       notify("item/started", { threadId: params.threadId, turnId: tid, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/", status: "inProgress" } });
@@ -42,3 +53,17 @@ rl.on("line", async (line) => {
     default: if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
   }
 });
+
+async function listMcpTools(entry) {
+  if (!entry?.command) return "no somnio server";
+  const { spawn } = await import("node:child_process");
+  const child = spawn(entry.command, entry.args ?? [], { env: { ...process.env, ...entry.env }, stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout });
+  const answers = new Map();
+  lines.on("line", (l) => { const m = JSON.parse(l); answers.get(m.id)?.(m); });
+  const call = (id, method, params) => new Promise((r) => { answers.set(id, r); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+  await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-codex", version: "0" } });
+  const res = await call(2, "tools/list", {});
+  child.stdin.end();
+  return res.result ? res.result.tools.map((t) => t.name).join(",") : `error: ${res.error?.message}`;
+}

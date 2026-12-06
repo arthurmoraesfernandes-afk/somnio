@@ -1,22 +1,36 @@
 import { Cloud, Code2, Monitor, Puzzle, Terminal, CircleHelp, type LucideIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { originLabel, type AgentProfile, type SessionOrigin, type SessionStatus } from "@somnio/protocol";
 
 import { agentLogo, VENDORS } from "../vendors";
 
-export function Moon({ size = 18 }: { size?: number }) {
+export function Logo({ size = 18 }: { size?: number }) {
+  const id = `somnio${useId().replace(/[^\w-]/g, "")}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+    <svg width={size} height={size} viewBox="10 10.5 44 40" aria-hidden>
       <defs>
-        <linearGradient id="somnio-g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="var(--accent-2)" />
-          <stop offset="1" stopColor="var(--accent)" />
+        <linearGradient id={`${id}l`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#a99bff" />
+          <stop offset="1" stopColor="#5b3fe0" />
+        </linearGradient>
+        <linearGradient id={`${id}r`} x1="1" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#5fdcff" />
+          <stop offset="1" stopColor="#2a7ae6" />
+        </linearGradient>
+        <linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#4a2bbf" />
+          <stop offset="1" stopColor="#d93f9c" />
         </linearGradient>
       </defs>
-      <path d="M15 3.5a9 9 0 1 0 5.5 14.2A7.4 7.4 0 0 1 15 3.5z" fill="url(#somnio-g)" />
-      <circle cx="18.5" cy="6" r="1.1" fill="var(--accent-2)" />
+      <g strokeLinejoin="round">
+        <path d="M32 12L11.5 48 32 37z" fill={`url(#${id}l)`} />
+        <path d="M32 12L52.5 48 32 37z" fill={`url(#${id}r)`} />
+        <path d="M11.5 48h41L32 37z" fill={`url(#${id}b)`} />
+        <path d="M32 12v25M11.5 48L32 37l20.5 11" fill="none" stroke="#fff" strokeOpacity=".7" strokeWidth=".8" />
+        <path d="M32 12L11.5 48h41z" fill="none" stroke="#2a1a73" strokeOpacity=".35" strokeWidth=".7" />
+      </g>
     </svg>
   );
 }
@@ -32,7 +46,7 @@ const ORIGIN_ICON: Record<SessionOrigin, LucideIcon | null> = {
 };
 
 export function OriginIcon({ origin, size = 13, detail }: { origin: SessionOrigin; size?: number; detail?: string }) {
-  if (origin === "somnio") return <span className="origin-glyph" title={originLabel(origin)} aria-label={originLabel(origin)}><Moon size={size} /></span>;
+  if (origin === "somnio") return <span className="origin-glyph" title={originLabel(origin)} aria-label={originLabel(origin)}><Logo size={size} /></span>;
   const Icon = ORIGIN_ICON[origin] ?? CircleHelp;
   const label = detail ? `${originLabel(origin)} · ${detail}` : originLabel(origin);
   return (
@@ -43,7 +57,7 @@ export function OriginIcon({ origin, size = 13, detail }: { origin: SessionOrigi
 }
 
 /** A brand logo: colour logos as images, one-colour logos drawn in the current text colour. */
-export function Logo({ src, mono, size = 16, title }: { src: string; mono?: boolean; size?: number; title?: string }) {
+export function BrandLogo({ src, mono, size = 16, title }: { src: string; mono?: boolean; size?: number; title?: string }) {
   if (mono) return <span className="logo mono" role="img" aria-label={title} title={title} style={{ width: size, height: size, WebkitMaskImage: `url("${src}")`, maskImage: `url("${src}")` }} />;
   return <img className="logo" src={src} alt={title ?? ""} title={title} width={size} height={size} draggable={false} />;
 }
@@ -51,13 +65,13 @@ export function Logo({ src, mono, size = 16, title }: { src: string; mono?: bool
 export function VendorLogo({ vendor, size = 16 }: { vendor: string; size?: number }) {
   const v = VENDORS[vendor] ?? VENDORS.other!;
   if (!v.logo) return <span className="logo none" title={v.name} style={{ width: size, height: size }} />;
-  return <Logo src={v.logo} mono={v.mono} size={size} title={v.name} />;
+  return <BrandLogo src={v.logo} mono={v.mono} size={size} title={v.name} />;
 }
 
 export function AgentMark({ agent, size = 18, id }: { agent?: AgentProfile; size?: number; id?: string }) {
   const name = agent?.name ?? id ?? "?";
   const logo = agentLogo(agent, id);
-  if (logo) return <span className="agent-mark logo-mark" title={name} aria-label={name} style={{ width: size, height: size }}><Logo src={logo.src} mono={logo.mono} size={size} /></span>;
+  if (logo) return <span className="agent-mark logo-mark" title={name} aria-label={name} style={{ width: size, height: size }}><BrandLogo src={logo.src} mono={logo.mono} size={size} /></span>;
   const color = agent?.color ?? "var(--muted)";
   const glyph = agent?.glyph || autoGlyph(name);
   return (

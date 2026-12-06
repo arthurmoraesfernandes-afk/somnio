@@ -1,0 +1,163 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { TranscriptItem } from "@somnio/protocol";
+
+import { startServer, type RunningServer } from "../src/server.js";
+import { readDesktopIndex } from "../src/history/claude-desktop.js";
+import { SessionManager } from "../src/sessions.js";
+import { Store } from "../src/store.js";
+import { fixtures, tempStore, waitFor } from "./helpers.js";
+
+let server: RunningServer | undefined;
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+});
+
+async function setup() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nested-"));
+  const store = new Store(dataDir);
+  store.saveSettings({ scanHistory: false });
+  // Two different "vendors", both fakes: nesting and messaging cross agent boundaries.
+  store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+  store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+  store.saveAgent({ id: "gamma", name: "Gamma", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
+  store.flush();
+  server = await startServer({ dataDir, port: 0 });
+  return server.manager;
+}
+
+const lastAssistant = (items: TranscriptItem[]) => [...items].reverse().find((i) => i.type === "assistant") as Extract<TranscriptItem, { type: "assistant" }> | undefined;
+
+describe("nested sessions and messaging", () => {
+  it("lets an agent start a session of another agent under itself, over its MCP server", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await m.send(a.id, `mcp start_session {"agent":"beta","prompt":"hello child","title":"Child"}`);
+    const reply = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("session_id") && lastAssistant((await m.open(a.id)).items)!.text);
+    const childId = JSON.parse(reply).session_id as string;
+
+    const child = await waitFor(async () => {
+      const o = await m.open(childId);
+      return o.summary.status === "idle" && lastAssistant(o.items) ? o : undefined;
+    });
+    expect(child.summary).toMatchObject({ agentId: "beta", nestedUnder: a.id, kind: "top", title: "Child" });
+    // The transcript shows the request as a message from the parent; the vendor got it with context.
+    expect(child.items.find((i) => i.type === "user")).toMatchObject({ text: "hello child", from: { sessionId: a.id, agentId: "alpha" } });
+    expect(lastAssistant(child.items)!.text).toContain(`<somnio-session-context parent_session="${a.id}"`);
+    expect(lastAssistant(child.items)!.text).toContain("Task (from the session that started this one):\nhello child");
+
+    // Its finished turn is reported back: the parent wakes with one event turn.
+    const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
+    expect(event).toMatchObject({ from: { sessionId: childId, agentId: "beta", kind: "event" } });
+    expect((event as any).text).toContain(`The session "Child" (${childId}, Beta) you started finished a turn.`);
+    await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("<somnio-session-event>"));
+
+    // "parent" addresses the session that started it; detaching ends the nesting.
+    expect(await m.mcpHost.call(childId, "send_message", { session_id: "parent", message: "done" })).toBe(`Delivered to ${a.id}.`);
+    await expect(m.mcpHost.call(a.id, "send_message", { session_id: "parent", message: "x" })).rejects.toThrow(/not nested/);
+    await expect(m.mcpHost.call(childId, "detach_session", { session_id: a.id })).rejects.toThrow(/Only this session/);
+    await m.mcpHost.call(a.id, "detach_session", { session_id: childId });
+    expect((await m.open(childId)).summary.nestedUnder).toBeUndefined();
+  });
+
+  it("delivers send_message across agents, queues it while the target is busy, and reads sessions", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    const b = await m.create({ agentId: "beta", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(b.id)).summary.status === "idle");
+
+    await m.send(a.id, `mcp send_message {"session_id":"${b.id}","message":"ping from alpha"}`);
+    await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text === `Delivered to ${b.id}.`);
+    const got = await waitFor(async () => {
+      const o = await m.open(b.id);
+      return o.summary.status === "idle" && lastAssistant(o.items)?.text.includes("ping from alpha") ? o : undefined;
+    });
+    expect(got.items.find((i) => i.type === "user")).toMatchObject({ text: "ping from alpha", from: { sessionId: a.id, agentId: "alpha" } });
+    expect(lastAssistant(got.items)!.text).toContain(`<somnio-message from_session="${a.id}" from_agent="Alpha"`);
+
+    // Busy target: the message waits for the turn to end.
+    await m.send(b.id, "hang");
+    await waitFor(async () => (await m.open(b.id)).summary.status === "running");
+    expect(await m.message(a.id, b.id, "second")).toEqual({ delivered: "queued", to: b.id });
+    expect((await m.open(b.id)).items.filter((i) => i.type === "user" && i.text === "second")).toHaveLength(0);
+    await m.interrupt(b.id);
+    await waitFor(async () => {
+      const o = await m.open(b.id);
+      return o.summary.status === "idle" && lastAssistant(o.items)?.text.includes("second");
+    });
+
+    const read = await m.mcpHost.call(b.id, "read_session", { session_id: a.id, max_items: 4 });
+    expect(read).toContain(`"id": "${a.id}"`);
+    expect(read).toContain("[assistant]");
+    const list = JSON.parse(await m.mcpHost.call(a.id, "list_sessions", {}));
+    expect(list.you.id).toBe(a.id);
+    expect(list.sessions.map((s: any) => s.id).sort()).toEqual([a.id, b.id].sort());
+    await expect(m.mcpHost.call(a.id, "send_message", { session_id: a.id, message: "me" })).rejects.toThrow(/itself/);
+    await expect(m.mcpHost.call(a.id, "start_session", { agent: "nobody", prompt: "x" })).rejects.toThrow(/Unknown agent/);
+  });
+
+  it("gives Codex sessions the same tools through their thread config", async () => {
+    const m = await setup();
+    const c = await m.create({ agentId: "gamma", cwd: process.cwd(), prompt: "mcp-tools" });
+    await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text.includes("start_session"));
+    expect(lastAssistant((await m.open(c.id)).items)!.text.split(",")).toEqual(expect.arrayContaining(["send_message", "read_session", "list_sessions", "detach_session"]));
+  });
+
+  it("refuses MCP calls without a live session token", async () => {
+    await setup();
+    const res = await fetch(`${server!.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer nope" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    expect(res.status).toBe(401);
+    const page = await fetch(`${server!.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", origin: "https://example.com", authorization: "Bearer nope" }, body: "{}" });
+    expect(page.status).toBe(403);
+  });
+
+  it("starts a nested session from the app under any session, and unnests children of a deleted parent", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    const c = await m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: a.id, prompt: "from the user" });
+    expect(c.nestedUnder).toBe(a.id);
+    await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text === "You said: from the user");
+    await expect(m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: "s_missing" })).rejects.toThrow(/Unknown session/);
+    await m.delete(a.id);
+    expect((await m.open(c.id)).summary.nestedUnder).toBeUndefined();
+  });
+
+  it("nests Claude Desktop's own nested sessions from its session index", async () => {
+    const store = tempStore();
+    const desktop = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-desktop-"));
+    const org = path.join(desktop, "claude-code-sessions", "acct", "org");
+    fs.mkdirSync(org, { recursive: true });
+    fs.writeFileSync(path.join(org, "local_p.json"), JSON.stringify({ sessionId: "local_p", cliSessionId: "sess-1", title: "Parent" }));
+    fs.writeFileSync(path.join(org, "local_c.json"), JSON.stringify({ sessionId: "local_c", cliSessionId: "sess-2", spawnedFrom: { sessionId: "local_p", title: "x" } }));
+    fs.writeFileSync(path.join(org, "local_d.json"), JSON.stringify({ sessionId: "local_d", cliSessionId: "sess-3", spawnedFrom: { sessionId: "local_p" }, lineageDetached: true, title: "Renamed in Desktop" }));
+    // A broken index whose links loop is listed flat instead of vanishing.
+    fs.writeFileSync(path.join(org, "local_x.json"), JSON.stringify({ sessionId: "local_x", cliSessionId: "loop-a", spawnedFrom: { sessionId: "local_y" } }));
+    fs.writeFileSync(path.join(org, "local_y.json"), JSON.stringify({ sessionId: "local_y", cliSessionId: "loop-b", priorCliSessionIds: ["loop-c"], spawnedFrom: { sessionId: "local_x" } }));
+    store.saveSettings({ scanHistory: true, env: { SOMNIO_CLAUDE_DESKTOP_DIR: desktop } });
+    // Only this profile reads history: nothing on the machine running the tests is scanned.
+    for (const a of store.agents()) store.saveAgent({ ...a, enabled: false });
+    store.saveAgent({ ...store.agent("claude")!, enabled: true, historyDir: path.join(fixtures, "claude") });
+    const m = new SessionManager(store);
+    await m.refreshHistory();
+    const byId = Object.fromEntries(m.list().map((s) => [s.id, s]));
+    expect(byId["h:claude:sess-2"]).toMatchObject({ nestedUnder: "h:claude:sess-1", kind: "top" });
+    // Detached in Desktop: top-level again, and Desktop's own title wins for desktop sessions.
+    expect(byId["h:claude:sess-3"]).toMatchObject({ title: "Renamed in Desktop" });
+    expect(byId["h:claude:sess-3"]!.nestedUnder).toBeUndefined();
+    expect(byId["h:claude:sess-1"]!.nestedUnder).toBeUndefined();
+    // Both members of the loop are top-level; a link into the loop from outside it stays.
+    fs.writeFileSync(path.join(org, "local_z.json"), JSON.stringify({ sessionId: "local_z", cliSessionId: "loop-z", spawnedFrom: { sessionId: "local_x" } }));
+    const index = await readDesktopIndex(path.join(desktop, "claude-code-sessions"));
+    expect(index.links.has("loop-a")).toBe(false);
+    expect(index.links.has("loop-b")).toBe(false);
+    expect(index.links.get("loop-c")).toEqual({ parentCli: "loop-a" });
+    expect(index.links.get("loop-z")).toEqual({ parentCli: "loop-a" });
+    expect(index.links.get("sess-2")).toEqual({ parentCli: "sess-1" });
+    await m.shutdown();
+  });
+});
