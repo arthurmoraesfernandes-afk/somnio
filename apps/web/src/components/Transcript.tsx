@@ -749,7 +749,8 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       );
     }
     case "result":
-      if (!item.text && !item.isError) {
+      // A failed turn's reason is already its own notice; a bare error result adds only an empty line.
+      if (!item.text) {
         const bits = [item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "", item.costUsd ? formatUsd(item.costUsd) : ""].filter(Boolean);
         return bits.length ? (
           <div className="result" title={item.sessionCostUsd ? `Session ${formatUsd(item.sessionCostUsd)}` : undefined}>
