@@ -1,49 +1,18 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { cleanTitle, listDir, parseJson, type HistoryEntry, type HistoryReader } from "./common.js";
+import { columns, withDb, type Db } from "./sqlite.js";
 
 /** OpenCode keeps every session in one SQLite database (opencode.db, or a per-channel opencode-*.db). */
-type Db = { prepare(sql: string): { all(...args: unknown[]): any[]; get(...args: unknown[]): any }; close(): void };
 
 /** Sessions listed per database, newest first: real stores hold thousands. */
 const MAX_SESSIONS = 5000;
 /** The most recently updated sessions get an exact transcript revision (counts + latest part change). */
 const EXACT_REVS = 50;
-
-const exists = (p: string) => fsp.stat(p).then(() => true, () => false);
-
-/**
- * Opens the vendor's database read-only. While OpenCode runs, its WAL and shared-memory files exist
- * and the connection uses them. With OpenCode closed they are gone, and a plain read-only open would
- * create them: then the file is read as immutable instead. (OpenCode closing in the instant between
- * the check and the open can still leave empty sidecars behind; the database itself is never written.)
- */
-async function withDb<T>(file: string, fn: (db: Db) => T): Promise<T> {
-  // Loaded lazily: node:sqlite is only needed (and only present on newer runtimes) for this reader.
-  const { DatabaseSync } = (await import("node:sqlite")) as any;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const live = (await exists(`${file}-wal`)) && (await exists(`${file}-shm`));
-    const db: Db = live ? new DatabaseSync(file, { readOnly: true, timeout: 50 }) : new DatabaseSync(new URL(`${pathToFileURL(file).href}?immutable=1`), { readOnly: true });
-    let result: T;
-    try {
-      result = fn(db);
-    } finally {
-      db.close();
-    }
-    // OpenCode started while the closed file was read: read again through its WAL.
-    if (live || !(await exists(`${file}-wal`))) return result;
-  }
-  throw new Error("Database busy");
-}
-
-function columns(db: Db, table: string): Set<string> {
-  return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
-}
 
 const DEFAULT_TITLE = /^(New session|Child session) - \d{4}-\d\d-\d\dT/;
 
