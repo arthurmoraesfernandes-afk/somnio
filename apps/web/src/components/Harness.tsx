@@ -139,6 +139,13 @@ export function Harness() {
     await load(e);
   };
 
+  // Nothing open (first visit, another agent or scope): show the first file that exists.
+  useEffect(() => {
+    if (current) return;
+    const first = visible.find((e) => e.exists && !e.folder);
+    if (first) void open(first);
+  }, [visible, current]);
+
   const save = async () => {
     if (!current || !buf || buf.text === buf.saved) return;
     const path = current.path;
