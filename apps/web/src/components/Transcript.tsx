@@ -319,7 +319,7 @@ function Permission({ item, sessionId, cwd }: { item: Extract<TranscriptItem, { 
     return (
       <div className="perm resolved">
         <CircleCheck size={13} />
-        <span className="perm-title">{r.title}</span>
+        <span className="perm-title" title={r.title}>{relativeTo(r.title, cwd)}</span>
         <span className="perm-res">{item.resolution}</span>
       </div>
     );
