@@ -58,11 +58,12 @@ export function toolOutputText(content: unknown): string {
 
 /** A session title from its first prompt: the prompt's first non-blank line, so a pasted log under it stays out. */
 export function promptTitle(text: string, max = 80): string {
-  const line = text.replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  // The title lies near the top; a multi-megabyte paste isn't scanned past that.
+  const line = text.slice(0, 4000).replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
   return firstLine(line, max);
 }
 
 export function firstLine(text: string, max = 80): string {
-  const line = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const line = text.slice(0, 4000).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }

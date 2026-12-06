@@ -1014,7 +1014,7 @@ export class SessionManager extends EventEmitter {
     const s = record({
       id,
       agentId: profile.id,
-      title: params.title || (params.prompt ? promptTitle(params.prompt) : "New session"),
+      title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       task: params.task,
