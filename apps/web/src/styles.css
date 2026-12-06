@@ -6126,3 +6126,13 @@ kbd {
 html.pop-open * {
   -webkit-app-region: no-drag !important;
 }
+.lib-filters {
+  flex-wrap: wrap;
+}
+.lib-filters .lib-count {
+  margin-left: auto;
+}
+.lib-filters .seg button {
+  display: inline-grid;
+  place-items: center;
+}

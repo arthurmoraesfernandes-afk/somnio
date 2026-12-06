@@ -19,7 +19,8 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm run test && npm run build",
     "smoke:live": "node scripts/live-smoke.mjs",
-    "release": "node apps/desktop/scripts/release.mjs"
+    "release": "node apps/desktop/scripts/release.mjs",
+    "catalog": "tsx scripts/library-catalog.ts --out catalog-out --snapshot"
   },
   "engines": {
     "node": "^22.16.0 || ^24.0.0 || >=26.0.0"

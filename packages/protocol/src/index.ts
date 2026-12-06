@@ -1242,6 +1242,8 @@ export interface LibraryPlugin {
   path: string;
   enabled: boolean;
   marketplace?: string;
+  /** Where a plugin outside a marketplace came from: a folder, "import:<agent>" or "catalog:<id>". */
+  source?: string;
   /** What it brings, for display. */
   skills: string[];
   commands: string[];
@@ -1284,6 +1286,57 @@ export interface RegistryMcp {
   server: LibraryMcp;
   /** Variables to fill in before it works: env vars (stdio) or headers (remote). */
   inputs: { name: string; description?: string; required?: boolean; secret?: boolean; default?: string; kind: "env" | "header" }[];
+}
+
+/** Where a catalog entry comes from. */
+export type CatalogSource = "anthropic" | "openai" | "google" | "registry" | "github";
+
+/** How a catalog entry installs. */
+export type CatalogInstall =
+  /** A plugin from a marketplace (owner/repo); the marketplace is added first when missing. */
+  | { type: "plugin"; marketplace: string; plugin: string }
+  /** A whole marketplace, whose plugins then show in Plugins. */
+  | { type: "marketplace"; source: string }
+  | { type: "mcp"; server: LibraryMcp; inputs: RegistryMcp["inputs"] }
+  /** Every skill in a repository. */
+  | { type: "skills"; source: string }
+  /** A repository that is one plugin: Claude or Codex layout, or a Gemini CLI extension (converted). */
+  | { type: "repo"; source: string };
+
+/** A ready-to-install entry of the Library's catalog. */
+export interface CatalogItem {
+  /** Stable: "<source>:<where>". */
+  id: string;
+  kind: "plugin" | "marketplace" | "mcp" | "skills";
+  source: CatalogSource;
+  /** Published by the vendor that runs the source, or by the service's own company. */
+  official?: boolean;
+  name: string;
+  title?: string;
+  description?: string;
+  category?: string;
+  /** owner/repo on GitHub. */
+  repo?: string;
+  homepage?: string;
+  stars?: number;
+  /** Stars gained in the last 30 days. */
+  growth?: number;
+  growthEstimated?: boolean;
+  /** Hacker News points and comments on stories linking the repository. */
+  buzz?: number;
+  /** 0-100 from stars, growth and buzz. */
+  score?: number;
+  install: CatalogInstall;
+  /** Set by the server when it is in the library already. */
+  installed?: boolean;
+}
+
+export interface LibraryCatalog {
+  /** When the catalog was built. */
+  at: number;
+  items: CatalogItem[];
+  /** Set when the latest catalog could not be fetched and an older copy is shown. */
+  stale?: boolean;
 }
 
 export interface Library {
@@ -1433,6 +1486,10 @@ export interface RpcMethods {
   /** Copy a plugin folder from disk. */
   "library.addPlugin": { params: { source: string }; result: Library };
   "library.deletePlugin": { params: { id: string }; result: Library };
+  /** The catalog of ready-to-install plugins, MCP servers and skills (refresh: fetch the latest now). */
+  "library.catalog": { params: { refresh?: boolean }; result: LibraryCatalog };
+  /** Install a plugin, marketplace or skills entry of the catalog (MCP entries are saved through library.saveMcp). */
+  "library.installCatalog": { params: { id: string }; result: Library };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };
   "harness.write": { params: { path: string; content: string; cwd?: string; /** The revision the edit was based on ("absent" for a new file). */ rev: string }; result: { rev: string } };

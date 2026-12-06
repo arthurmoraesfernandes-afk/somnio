@@ -4,8 +4,9 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import type { AgentProfile, Library, LibraryCommand, LibraryMarketplace, LibraryMcp, LibraryPlugin, LibrarySkill, MarketplacePlugin, RegistryMcp, SlashCommand } from "@somnio/protocol";
+import type { AgentProfile, CatalogItem, Library, LibraryCommand, LibraryMarketplace, LibraryMcp, LibraryPlugin, LibrarySkill, MarketplacePlugin, RegistryMcp, SlashCommand } from "@somnio/protocol";
 
+import { convertGeminiExtension } from "./library-catalog.js";
 import type { McpHost, McpTool } from "./mcp.js";
 import { writeAtomic } from "./store.js";
 
@@ -22,6 +23,8 @@ import { writeAtomic } from "./store.js";
 export const REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0.1/servers";
 export const OFFICIAL_MARKETPLACE = "anthropics/claude-plugins-official";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** Marketplace listings: Claude Code's, then Codex's. */
+const MARKET_FILES = [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"];
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build"]);
 
 interface StoredSkill {
@@ -255,9 +258,18 @@ export function parseMcpMap(raw: any, source: string): Record<string, LibraryMcp
   return out;
 }
 
-/** What a Claude Code plugin folder holds. */
+/** A plugin's manifest: Claude Code's, else the portable Agent Plugins one, else Codex's. */
+export function pluginManifest(root: string): any {
+  for (const f of [[".claude-plugin", "plugin.json"], ["plugin.json"], [".codex-plugin", "plugin.json"]]) {
+    const m = readJson(path.join(root, ...f));
+    if (m && typeof m === "object" && !Array.isArray(m)) return m;
+  }
+  return undefined;
+}
+
+/** What a plugin folder (Claude Code or Codex layout) holds. */
 export function scanPlugin(root: string): PluginScan {
-  const manifest = readJson(path.join(root, ".claude-plugin", "plugin.json")) ?? {};
+  const manifest = pluginManifest(root) ?? {};
   const name = typeof manifest.name === "string" && manifest.name ? manifest.name : path.basename(root);
   const skills: PluginScan["skills"] = [];
   const seenSkill = new Set<string>();
@@ -292,7 +304,7 @@ export function scanPlugin(root: string): PluginScan {
   }
   let mcps: Record<string, LibraryMcp> = {};
   const mcpSources: unknown[] = [];
-  if (fs.existsSync(path.join(root, ".mcp.json"))) mcpSources.push(readJson(path.join(root, ".mcp.json")));
+  for (const f of [".mcp.json", "mcp.json"]) if (fs.existsSync(path.join(root, f))) mcpSources.push(readJson(path.join(root, f)));
   for (const m of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers]) {
     if (typeof m === "string") {
       const p = inside(root, m);
@@ -529,6 +541,7 @@ export class LibraryStore {
         path: this.pluginPath(p),
         enabled: p.enabled,
         marketplace: p.marketplace,
+        source: p.source,
         skills: sc.skills.map((s) => s.name),
         commands: sc.commands.map((c) => c.name),
         agents: sc.agents,
@@ -709,7 +722,7 @@ export class LibraryStore {
   private async readMarketplace(source: string): Promise<{ json: any; root?: string; cleanup?: () => Promise<void> }> {
     const local = path.resolve(source);
     if (isDir(local)) {
-      const json = readJson(path.join(local, ".claude-plugin", "marketplace.json"));
+      const json = MARKET_FILES.map((f) => readJson(path.join(local, f))).find(Boolean);
       if (!json) throw new Error("No .claude-plugin/marketplace.json in that folder");
       return { json, root: local };
     }
@@ -719,22 +732,27 @@ export class LibraryStore {
       return { json: await res.json() };
     }
     if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source)) {
-      const res = await this.fetch(`https://raw.githubusercontent.com/${source.replace(/\.git$/, "")}/HEAD/.claude-plugin/marketplace.json`).catch(() => undefined);
-      if (res?.ok) return { json: await res.json() };
+      for (const f of MARKET_FILES) {
+        const res = await this.fetch(`https://raw.githubusercontent.com/${source.replace(/\.git$/, "")}/HEAD/${f}`).catch(() => undefined);
+        if (res?.ok) return { json: await res.json() };
+      }
     }
     const url = gitUrl(source);
     if (!url) throw new Error("Not a marketplace");
-    const clone = await cloneInto(path.join(this.dir, "tmp"), url, { subdir: ".claude-plugin" });
-    const json = readJson(path.join(clone.root, ".claude-plugin", "marketplace.json"));
-    await fsp.rm(clone.root, { recursive: true, force: true });
-    if (!json) throw new Error("No .claude-plugin/marketplace.json in that repository");
-    return { json };
+    for (const f of MARKET_FILES) {
+      const clone = await cloneInto(path.join(this.dir, "tmp"), url, { subdir: path.posix.dirname(f) }).catch(() => undefined);
+      if (!clone) continue;
+      const json = readJson(path.join(clone.root, f));
+      await fsp.rm(clone.root, { recursive: true, force: true });
+      if (json) return { json };
+    }
+    throw new Error("No .claude-plugin/marketplace.json in that repository");
   }
 
   private listing(json: any): { name: string; description?: string; plugins: MarketplacePlugin[] } {
     const plugins: MarketplacePlugin[] = (Array.isArray(json?.plugins) ? json.plugins : [])
       .filter((p: any) => typeof p?.name === "string" && NAME.test(p.name))
-      .map((p: any) => ({ name: p.name, description: p.description, version: p.version, category: p.category, homepage: p.homepage }));
+      .map((p: any) => ({ name: p.name, description: p.description ?? p.interface?.shortDescription, version: p.version, category: p.category, homepage: p.homepage }));
     return { name: typeof json?.name === "string" ? json.name : "", description: json?.description ?? json?.metadata?.description, plugins };
   }
 
@@ -782,12 +800,14 @@ export class LibraryStore {
       if (!entry || !NAME.test(name)) throw new Error("Unknown plugin");
       const dest = path.join(this.dir, "plugins", m.name, name);
       const tmpParent = path.join(this.dir, "tmp");
-      const src = entry.source;
+      // Codex marketplaces name local plugins as { source: "local", path } relative to the marketplace root.
+      const codexLocal = entry.source?.source === "local" && typeof entry.source.path === "string";
+      const src = codexLocal ? entry.source.path : entry.source;
       let clone: { root: string; dir: string } | undefined;
       try {
         let from: string;
         if (typeof src === "string") {
-          const rel = path.posix.join(String(json?.metadata?.pluginRoot ?? "."), src);
+          const rel = codexLocal ? path.posix.normalize(src) : path.posix.join(String(json?.metadata?.pluginRoot ?? "."), src);
           if (root) {
             const p = inside(root, rel);
             if (!p || !isDir(p)) throw new Error(`${src} not found`);
@@ -808,9 +828,9 @@ export class LibraryStore {
         // A marketplace entry can describe the plugin itself (strict: false); write it down for Claude.
         const manifest = path.join(dest, ".claude-plugin", "plugin.json");
         if (!fs.existsSync(manifest)) {
-          const { source: _s, strict: _st, ...rest } = entry;
+          const { source: _s, strict: _st, policy: _p, ...rest } = entry;
           fs.mkdirSync(path.dirname(manifest), { recursive: true });
-          fs.writeFileSync(manifest, JSON.stringify(rest, null, 2));
+          fs.writeFileSync(manifest, JSON.stringify({ ...rest, ...claudeManifest(dest) }, null, 2));
         }
       } finally {
         if (clone) await fsp.rm(clone.root, { recursive: true, force: true });
@@ -819,6 +839,50 @@ export class LibraryStore {
       const id = `${name}@${m.name}`;
       if (!this.data.plugins.some((p) => p.id === id)) this.data.plugins.push({ id, enabled: true, marketplace: m.name });
       return this.save();
+    });
+  }
+
+  /** Install a plugin, marketplace or skills entry of the catalog. */
+  async installCatalog(item: CatalogItem): Promise<Library> {
+    const i = item.install;
+    const origin = `catalog:${item.id}`;
+    if (i.type === "skills") return this.addSkills(i.source, origin);
+    if (i.type === "repo") return this.installRepo(i.source, origin);
+    if (i.type === "mcp") throw new Error("MCP servers are saved with their settings");
+    const have = () => this.data.marketplaces.find((m) => m.source.toLowerCase() === (i.type === "plugin" ? i.marketplace : i.source).toLowerCase());
+    if (!have()) await this.addMarketplace(i.type === "plugin" ? i.marketplace : i.source);
+    if (i.type === "marketplace") return this.get();
+    return this.installPlugin(have()!.name, i.plugin);
+  }
+
+  /** Clone a repository that is one plugin (Claude Code or Codex layout, or a Gemini CLI extension) into the library. */
+  installRepo(source: string, origin?: string): Promise<Library> {
+    return this.op(async () => {
+      const url = gitUrl(String(source ?? ""));
+      if (!url) throw new Error("Not a repository");
+      const clone = await cloneInto(path.join(this.dir, "tmp"), url);
+      try {
+        const gemini = !pluginManifest(clone.dir) && fs.existsSync(path.join(clone.dir, "gemini-extension.json"));
+        if (gemini && !convertGeminiExtension(clone.dir)) throw new Error("Unreadable gemini-extension.json");
+        const sc = scanPlugin(clone.dir);
+        const name = cleanName(sc.name);
+        if (!NAME.test(name)) throw new Error("Invalid plugin name");
+        if (!sc.skills.length && !sc.commands.length && !sc.agents.length && !Object.keys(sc.mcps).length && !sc.hooks) throw new Error("Not a plugin");
+        const dest = path.join(this.dir, "plugins", "local", name);
+        await copyDir(clone.dir, dest, clone.root);
+        const manifest = path.join(dest, ".claude-plugin", "plugin.json");
+        if (!fs.existsSync(manifest)) {
+          fs.mkdirSync(path.dirname(manifest), { recursive: true });
+          fs.writeFileSync(manifest, JSON.stringify({ name, ...claudeManifest(dest) }, null, 2));
+        }
+        this.scans.delete(dest);
+        const have = this.data.plugins.find((p) => p.id === name);
+        if (have) have.source = origin ?? source;
+        else this.data.plugins.push({ id: name, enabled: true, source: origin ?? source });
+        return this.save();
+      } finally {
+        await fsp.rm(clone.root, { recursive: true, force: true });
+      }
     });
   }
 
@@ -850,6 +914,17 @@ export class LibraryStore {
       return this.save();
     });
   }
+}
+
+/** A Claude Code manifest for a plugin written in another layout (Codex or Agent Plugins). */
+function claudeManifest(root: string): Record<string, unknown> {
+  const m = pluginManifest(root);
+  if (!m) return {};
+  const out: Record<string, unknown> = {};
+  for (const k of ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]) if (m[k] != null && (k !== "author" || typeof m[k] === "object")) out[k] = m[k];
+  if (typeof m.repository !== "string") delete out.repository;
+  if (typeof m.skills === "string" || Array.isArray(m.skills)) out.skills = m.skills;
+  return out;
 }
 
 function normalizeMcp(s: LibraryMcp): LibraryMcp {
