@@ -153,6 +153,13 @@ export function clickedIn(frame: HTMLIFrameElement | null): boolean {
   }
   if (!frame || document.activeElement !== frame || activationUsed) return false;
   activationUsed = true;
+  // Freed once this activation expires, whatever the frames do, so the next real click works.
+  const watch = window.setInterval(() => {
+    if (!navigator.userActivation?.isActive) {
+      activationUsed = false;
+      window.clearInterval(watch);
+    }
+  }, 250);
   return true;
 }
 
