@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from "electron";
 
 import { startServer, type RunningServer } from "@somnio/server";
 
@@ -150,6 +150,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !server) return;
     e.preventDefault();
     quitting = true;
+    // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it before quitting.
+    session.defaultSession.flushStorageData();
     void server.close().finally(() => app.quit());
   });
 }

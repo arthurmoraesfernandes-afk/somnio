@@ -328,6 +328,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "server.info": () => ({ version: VERSION, platform: process.platform, home: os.homedir(), dataDir, pid: process.pid, instanceId: store.instanceId }),
     "agents.list": () => store.agents(),
     "agents.save": (p) => {
+      // New defaults for an agent replace the picks remembered from its last new session.
+      const before = store.agent(p.id);
+      const picks = store.settings().lastPicks;
+      if (before && picks?.[p.id] && (before.defaultModel !== p.defaultModel || before.defaultMode !== p.defaultMode || before.defaultEffort !== p.defaultEffort)) {
+        const { [p.id]: _dropped, ...rest } = picks;
+        broadcast("settings.changed", store.saveSettings({ lastPicks: rest }));
+      }
       const agents = store.saveAgent(p);
       availableMemo = null;
       broadcast("agents.changed", agents);
@@ -394,6 +401,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "settings.get": () => store.settings(),
     "settings.save": (p) => {
+      // Each agent's last picks merge in, so a save for one agent never drops another's.
+      if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };
       // Review settings are patched field by field (null removes a field), so two quick edits from the app don't undo each other.
       if (p.review && typeof p.review === "object") {
         const review: Record<string, unknown> = { ...store.settings().review };
@@ -711,9 +720,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   try {
     await listen(opts.port ?? 0);
   } catch (e: any) {
-    // A preferred port that is taken falls back to any free one.
     if (!opts.portFallback || e?.code !== "EADDRINUSE") throw e;
-    await listen(0);
+    // The port is the page's origin, and with it the page's saved state: give a previous run that is
+    // still shutting down (a restart, an update) a few seconds to free it before taking any free port.
+    let bound = false;
+    for (let i = 0; i < 10 && !bound; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      bound = await listen(opts.port ?? 0).then(
+        () => true,
+        (err: any) => {
+          if (err?.code !== "EADDRINUSE") throw err;
+          return false;
+        },
+      );
+    }
+    if (!bound) await listen(0);
   }
   const port = (httpServer.address() as { port: number }).port;
   const loopback = !opts.host || ["0.0.0.0", "::", "localhost"].includes(opts.host) ? "127.0.0.1" : opts.host;
