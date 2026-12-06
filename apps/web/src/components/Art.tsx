@@ -132,7 +132,8 @@ export function Art() {
       return null;
     };
     const tooMany = fits(count, 0);
-    if (tooMany) return toast(tooMany);
+    // A restore that doesn't fit is a lost restore: Generate waits until it's dismissed.
+    if (tooMany) return opts.failed?.(), toast(tooMany);
     reserved.current.count += count;
     setPending((n) => n + 1);
     let held = 0;
@@ -142,7 +143,7 @@ export function Art() {
       reserved.current.count -= count;
       count = 0;
       const over = fits(blobs.length, size);
-      if (over) return toast(over);
+      if (over) return opts.live && !opts.live() ? undefined : (opts.failed?.(), toast(over));
       // Sizes are known before anything is encoded.
       reserved.current.count += blobs.length;
       reserved.current.bytes += size;
