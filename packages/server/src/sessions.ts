@@ -52,6 +52,7 @@ import { qwenHistory } from "./history/qwen.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
+import type { Helpers } from "./helper-models.js";
 import { promptTitle } from "./toolinfo.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -233,6 +234,8 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
+  helpers?: Helpers;
 
   constructor(private readonly store: Store) {
     super();
@@ -718,8 +721,30 @@ export class SessionManager extends EventEmitter {
       s.items.push(item);
     } else s.items[i] = item;
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
-    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) this.patch(s, { title: promptTitle(item.text) || s.summary.title });
-    else this.persist(s);
+    if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
+      this.patch(s, { title: promptTitle(item.text) || s.summary.title });
+      if (item.text) this.autoName(s, item.text);
+    } else this.persist(s);
+  }
+
+  /**
+   * With helper models on, a Somnio session's first prompt gets a short generated title and a task
+   * tag, in the background. A title the user set meanwhile is kept.
+   */
+  private autoName(s: Session, prompt: string, retitle = true): void {
+    const h = this.helpers;
+    const cfg = this.store.settings().helpers;
+    if (!h || !cfg?.enabled || s.ephemeral || s.summary.origin !== "somnio" || s.summary.side || s.summary.kind !== "top" || !prompt.trim()) return;
+    const placeholder = s.summary.title;
+    const fail = (what: string) => (e: unknown) => console.warn(`[somnio] helper ${what} failed: ${errorText(e)}`);
+    if (retitle && cfg.titles !== false)
+      h.title(prompt).then((title) => {
+        if (title && this.current(s) && s.summary.title === placeholder) this.patch(s, { title }, false);
+      }, fail("title"));
+    if (cfg.topics !== false && !s.summary.topic)
+      h.topic(prompt).then((topic) => {
+        if (this.current(s) && !s.summary.topic) this.patch(s, { topic }, false);
+      }, fail("topic"));
   }
 
   private appendText(s: Session, itemId: string, kind: "assistant" | "thinking" | "tool-output", text: string, parentToolId?: string): void {
@@ -1053,6 +1078,7 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] could not save settings: ${errorText(e)}`);
     }
     this.emitEvent("session.summary", s.summary);
+    if (params.prompt) this.autoName(s, params.prompt, !params.title);
     this.ensureStarted(s).then(
       (ok) => {
         const draft = s.draft;
