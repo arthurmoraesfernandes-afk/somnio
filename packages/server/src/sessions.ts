@@ -2188,12 +2188,13 @@ export class SessionManager extends EventEmitter {
 
   /**
    * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): right away
-   * when it is idle, after its current turn otherwise; a closed session is resumed first.
+   * when it is idle, after its current turn otherwise; a closed session is resumed first. `wire`,
+   * when given, is what the agent reads in place of the transcript's text.
    */
-  async sendFrom(id: string, text: string, from: MessageSender): Promise<void> {
+  async sendFrom(id: string, text: string, from: MessageSender, wire = text): Promise<void> {
     const to = await this.load(id);
     if (to.summary.kind === "subagent") throw new Error("Subagent sessions don't take messages");
-    const msg: InboxMessage = { id: `u_m${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from };
+    const msg: InboxMessage = { id: `u_m${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire, from };
     (to.inbox ??= []).push(msg);
     if (!to.driver || !to.summary.live) {
       try {

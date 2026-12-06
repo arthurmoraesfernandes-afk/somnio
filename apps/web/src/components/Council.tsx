@@ -31,8 +31,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { COUNCIL_USES, type CouncilEntry, type CouncilLineup, type CouncilPass, type CouncilRun, type CouncilUse, type CouncilVerdict } from "@somnio/protocol";
+import { COUNCIL_USES, type AppSettings, type CouncilEntry, type CouncilLineup, type CouncilPass, type CouncilRun, type CouncilUse, type CouncilVerdict } from "@somnio/protocol";
 
+import { shownSummary } from "../council";
 import { rpc } from "../rpc";
 import { act, loadCouncil, openSession, useStore } from "../store";
 import { Markdown } from "./Transcript";
@@ -59,6 +60,8 @@ export const USE_LABEL: Record<CouncilUse, string> = {
   debug: "Root cause",
   custom: "Ask the council",
 };
+
+const NO_USES: NonNullable<NonNullable<AppSettings["council"]>["uses"]> = {};
 
 const PASS_ICON: Record<CouncilPass["kind"], LucideIcon> = { opinions: Users, review: Eye, synthesis: Crown };
 
@@ -131,7 +134,7 @@ function start(sessionId: string, use: CouncilUse, subject?: string, passes?: nu
 export function CouncilBranch({ id, paneOpen, onPane }: { id: string; paneOpen: boolean; onPane: () => void }) {
   const runs = useCouncilRuns(id);
   const lu = useLineup();
-  const disabled = useStore((s) => s.settings?.council?.uses ?? {});
+  const disabled = useStore((s) => s.settings?.council?.uses) ?? NO_USES;
   const busy = runs.filter((r) => r.status === "running").length;
   return (
     <div className="council-branch">
@@ -290,13 +293,13 @@ function RunCard({ run, open, onToggle }: { run: CouncilRun; open: boolean; onTo
           <IconButton icon={Trash2} label="Delete" size={13} onClick={(e) => (e.stopPropagation(), void act(rpc.call("council.delete", { id: run.id })))} />
         )}
       </div>
-      {!open && run.summary && <p className="sa-latest clamp">{run.summary.replace(/\n?VERDICT:[\s\S]*$/i, "")}</p>}
+      {!open && run.summary && <p className="sa-latest clamp">{shownSummary(run.summary, run.dissent)}</p>}
       {open && (
         <div className="cn-detail">
           {run.error && <p className="cn-error">{run.error}</p>}
           {run.summary && (
             <div className="cn-summary">
-              <Markdown text={run.summary} />
+              <Markdown text={shownSummary(run.summary, run.dissent)} />
             </div>
           )}
           {run.dissent && (

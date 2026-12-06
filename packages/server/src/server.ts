@@ -224,7 +224,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     settings: () => store.settings().council,
     summary: (id) => manager.summaryOf(id),
     items: async (id) => (await manager.open(id, 400)).items,
-    deliver: (from, to, text) => manager.sendFrom(to, `<somnio-council-outcome>\n${text}\n</somnio-council-outcome>\nThis is the outcome of Somnio's council of models, not a message from the user.`, { ...manager.senderOf(from), title: "Council", kind: "message" }),
+    deliver: (from, to, text) => manager.sendFrom(to, text, { ...manager.senderOf(from), title: "Council", kind: "message" }, `<somnio-council-outcome>\n${text}\n</somnio-council-outcome>\nThis is the outcome of Somnio's council of models, not a message from the user.`),
     turnEnd: async (id, signal) => {
       // The council's message may wait behind the turn running now: wait until the turn that took it ends.
       for (let i = 0; i < 6; i++) {
