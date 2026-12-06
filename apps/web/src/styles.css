@@ -2808,6 +2808,7 @@ button.diff-path:hover {
   .app.with-sidebar.with-browser .browser {
     display: none;
   }
+}
 .msg-img {
   cursor: zoom-in;
 }
