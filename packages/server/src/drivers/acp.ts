@@ -850,14 +850,16 @@ export const acpDriver: Driver = {
   },
 };
 
-/** Library servers as ACP MCP server entries: remote ones natively where the agent supports the transport, else through a stdio bridge. */
+/** Library servers as ACP MCP server entries: remote ones natively where the agent supports the transport, else HTTP ones through a stdio bridge. */
 export function libraryMcp(servers: ResolvedMcp[], caps: any): unknown[] {
   const pairs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
-  return servers.map((m) => {
-    if (m.transport === "stdio") return { name: m.name, command: m.command, args: m.args, env: pairs(m.env) };
-    if (caps?.mcpCapabilities?.[m.transport]) return { type: m.transport, name: m.name, url: m.url, headers: pairs(m.headers) };
+  return servers.flatMap((m): unknown[] => {
+    if (m.transport === "stdio") return [{ name: m.name, command: m.command, args: m.args, env: pairs(m.env) }];
+    if (caps?.mcpCapabilities?.[m.transport]) return [{ type: m.transport, name: m.name, url: m.url, headers: pairs(m.headers) }];
+    // The bridge speaks streamable HTTP only; a legacy SSE server needs the agent's own support.
+    if (m.transport !== "http") return [];
     const b = remoteBridge(m.url, m.headers);
-    return { name: m.name, command: b.command, args: b.args, env: pairs(b.env) };
+    return [{ name: m.name, command: b.command, args: b.args, env: pairs(b.env) }];
   });
 }
 

@@ -378,10 +378,13 @@ async function cloneInto(parent: string, url: string, opts: { ref?: string; sha?
   const root = path.join(parent, `.clone-${randomUUID().slice(0, 8)}`);
   const ref = opts.ref && !/^[0-9a-f]{40}$/i.test(opts.ref) ? opts.ref : undefined;
   const sub = opts.subdir?.replace(/^\.?\/+/, "").replace(/\/+$/, "");
-  await gitRun(parent, ["clone", "--depth", "1", "--filter=blob:none", ...(sub ? ["--sparse"] : []), ...(ref ? ["--branch", ref] : []), url, root]);
-  if (sub) await gitRun(root, ["sparse-checkout", "set", sub]);
+  if (!gitUrl(url)) throw new Error(`Not a repository URL: ${url}`);
+  if (sub?.startsWith("-") || ref?.startsWith("-")) throw new Error("Invalid plugin source");
+  // Marketplace data is untrusted: no ext:: transport, and the URL can never read as an option.
+  await gitRun(parent, ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--filter=blob:none", ...(sub ? ["--sparse"] : []), ...(ref ? ["--branch", ref] : []), "--", url, root]);
+  if (sub) await gitRun(root, ["sparse-checkout", "set", "--", sub]);
   const sha = opts.sha ?? (opts.ref && !ref ? opts.ref : undefined);
-  if (sha) {
+  if (sha && /^[0-9a-f]{7,40}$/i.test(sha)) {
     await gitRun(root, ["fetch", "--depth", "1", "origin", sha]).catch(() => undefined);
     await gitRun(root, ["checkout", "--quiet", sha]).catch(() => undefined);
   }
@@ -653,7 +656,7 @@ export class LibraryStore {
   /** Read a marketplace listing from owner/repo, a git URL, a URL to marketplace.json, or a local folder. */
   private async readMarketplace(source: string): Promise<{ json: any; root?: string; cleanup?: () => Promise<void> }> {
     const local = path.resolve(source);
-    if (path.isAbsolute(source) && isDir(local)) {
+    if (isDir(local)) {
       const json = readJson(path.join(local, ".claude-plugin", "marketplace.json"));
       if (!json) throw new Error("No .claude-plugin/marketplace.json in that folder");
       return { json, root: local };

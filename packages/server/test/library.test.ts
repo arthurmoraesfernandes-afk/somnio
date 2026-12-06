@@ -311,3 +311,24 @@ describe("library in sessions", () => {
     expect(m.librarySkills(s.id)?.map((x) => x.name).sort()).toEqual(["alpha-skill", "review"]);
   });
 });
+
+describe("library hardening", () => {
+  it("refuses marketplace plugin sources that aren't repository URLs", async () => {
+    const market = tmp("evil");
+    write(path.join(market, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "evil", plugins: [{ name: "p", source: { source: "url", url: "ext::sh -c touch% /tmp/pwned" } }, { name: "q", source: { source: "url", url: "--upload-pack=touch /tmp/x" } }] }));
+    const lib = new LibraryStore(tmp("evil-lib"));
+    await lib.addMarketplace(market);
+    await expect(lib.installPlugin("evil", "p")).rejects.toThrow(/Not a repository URL/);
+    await expect(lib.installPlugin("evil", "q")).rejects.toThrow(/Not a repository URL/);
+  });
+
+  it("leaves SSE servers out where only the bridge could carry them", async () => {
+    const { libraryMcp } = await import("../src/drivers/acp.js");
+    const servers = [
+      { name: "a", transport: "sse" as const, command: "", args: [], env: {}, url: "https://x/sse", headers: {} },
+      { name: "b", transport: "http" as const, command: "", args: [], env: {}, url: "https://x/mcp", headers: {} },
+    ];
+    expect((libraryMcp(servers, {}) as any[]).map((s) => s.name)).toEqual(["b"]);
+    expect((libraryMcp(servers, { mcpCapabilities: { sse: true, http: true } }) as any[]).map((s) => s.type)).toEqual(["sse", "http"]);
+  });
+});

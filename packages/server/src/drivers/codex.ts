@@ -3,7 +3,6 @@ import type { ChildProcess } from "node:child_process";
 import type { AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
-import { remoteBridge } from "../mcp.js";
 import { killTree, spawnAgent } from "../proc.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
@@ -364,10 +363,13 @@ class CodexSession implements DriverSession {
     if (this.sandbox) threadParams.sandbox = this.sandbox;
     // Somnio's session tools (nested sessions, messaging), added to the user's own MCP servers.
     const config: Record<string, unknown> = {};
-    // Library servers: stdio as they are, remote ones through codex's own streamable-HTTP client (SSE through a bridge).
+    // Library servers: stdio as they are, streamable HTTP through codex's own client. Codex has no legacy SSE transport.
     for (const m of ctx.library?.servers ?? []) {
-      const b = m.transport === "sse" ? remoteBridge(m.url, m.headers) : undefined;
-      config[`mcp_servers.${m.name}`] = m.transport === "stdio" ? { command: m.command, args: m.args, env: m.env } : b ? b : { url: m.url, http_headers: m.headers };
+      if (m.transport === "sse") {
+        ctx.log(`MCP server ${m.name} uses SSE, which Codex does not support; left out`);
+        continue;
+      }
+      config[`mcp_servers.${m.name}`] = m.transport === "stdio" ? { command: m.command, args: m.args, env: m.env } : { url: m.url, http_headers: m.headers };
     }
     if (ctx.mcp) config[`mcp_servers.${ctx.mcp.name}`] = { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env };
     if (Object.keys(config).length) threadParams.config = config;
