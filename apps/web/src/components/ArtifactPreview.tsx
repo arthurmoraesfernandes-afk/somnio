@@ -18,7 +18,8 @@ export const KIND_ICON: Record<ArtifactKind, LucideIcon> = {
   vega: ChartColumn,
 };
 
-const REF = /\bartifact: (art_[a-z0-9]{16})@(\d+)/;
+/** The marker is the result's last line. */
+const REF = /\nartifact: (art_[a-z0-9]{16})@(\d+)\s*$/;
 
 /**
  * The artifact a call of Somnio's artifact_publish published, whatever the vendor: each names the tool its own way
@@ -26,7 +27,7 @@ const REF = /\bartifact: (art_[a-z0-9]{16})@(\d+)/;
  */
 export function artifactRef(item: TranscriptItem): { id: string; version: number } | undefined {
   if (item.type !== "tool" || item.status !== "done" || !item.output || !item.output.includes("artifact: art_")) return undefined;
-  if (!/artifact_publish/.test(`${item.name} ${item.title}`) || !item.output.startsWith("Published ")) return undefined;
+  if (![item.name, item.title].some((n) => /(^|[\s_.·:])artifact_publish$/.test((n ?? "").trim())) || !item.output.startsWith("Published ")) return undefined;
   const m = REF.exec(item.output);
   return m ? { id: m[1]!, version: Number(m[2]) } : undefined;
 }
