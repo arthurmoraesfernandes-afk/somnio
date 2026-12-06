@@ -25,7 +25,8 @@ describe("context estimate", () => {
     const u = estimateContext(items, { model: "claude-opus-4-7" });
     const by = Object.fromEntries(u.categories.map((c) => [c.id, c.tokens]));
     expect(by).toMatchObject({ user: 100, images: 1600, assistant: 200, thinking: 10 });
-    expect(by.tools).toBeGreaterThan(100);
+    expect(by.tool_results).toBeGreaterThan(90);
+    expect(by.tool_calls).toBeGreaterThan(0);
     expect(u.max).toBe(200_000);
     expect(u.estimated).toBe(true);
     expect(by.free_space).toBe(200_000 - u.used);

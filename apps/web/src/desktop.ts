@@ -12,6 +12,7 @@ export interface DesktopBridge {
   applyShell?: (opts: { quickEntry?: string; closeToTray?: boolean; minimizeToTray?: boolean }) => Promise<{ quickEntry: boolean }>;
   openMain?: (view: "new" | { session: string }) => void;
   hideQuick?: () => void;
+  pickFolder?: (start?: string) => Promise<string | null>;
   onNavigate?: (cb: (view: "new" | { session: string }) => void) => () => void;
   onQuickShown?: (cb: () => void) => () => void;
   browser?: BrowserBridge;

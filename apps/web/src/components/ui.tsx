@@ -102,6 +102,17 @@ export function IconButton({ icon: Icon, label, onClick, active, disabled, size 
 }
 
 let openPopovers = 0;
+let dialogs = 0;
+
+/** Keeps open menus open while a system dialog they opened has the focus. */
+export async function whileDialog<T>(run: () => Promise<T>): Promise<T> {
+  dialogs++;
+  try {
+    return await run();
+  } finally {
+    dialogs--;
+  }
+}
 
 /** Anchored popover rendered in a portal; closes on outside click or Escape. */
 export function Popover({ anchor, open, onClose, children, placement = "top", width, maxHeight = 460 }: { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; placement?: "top" | "bottom"; width?: number; maxHeight?: number }) {
@@ -132,7 +143,7 @@ export function Popover({ anchor, open, onClose, children, placement = "top", wi
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     // A click into an iframe (an artifact) or the desktop browser pane (its own native view) never
     // reaches this window: it only blurs it. Like native menus, leaving the window closes the menu.
-    const onBlur = () => onClose();
+    const onBlur = () => dialogs === 0 && onClose();
     // Capture, so a handler that stops propagation can't keep the menu open. Window drag regions
     // send no events at all, so they stop dragging while a menu is open (styles: html.pop-open).
     window.addEventListener("mousedown", onDown, true);

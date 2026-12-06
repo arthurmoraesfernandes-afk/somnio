@@ -27,6 +27,7 @@ import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
 import { onPlan, PriceIndex } from "./prices.js";
+import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
@@ -43,7 +44,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.5";
+export const VERSION = "0.1.6";
 
 export interface ServerOptions {
   port?: number;
@@ -489,7 +490,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
-    "sessions.context": ({ id }) => manager.context(id),
+    "sessions.context": async ({ id }) => {
+      const usage = await manager.context(id);
+      if (!usage) return usage;
+      // Lifetime tokens beside the window's contents; priced at list rates when the catalog answers in time.
+      const totals = await manager.tokenTotals(id).catch(() => undefined);
+      if (!totals) return usage;
+      await prices.ready(1200);
+      return { ...usage, tokens: tokenLines({ ...totals, model: totals.model ?? usage.model }, (m) => prices.rates(m)) };
+    },
     "sessions.subagents": ({ id }) => manager.subagents(id),
     "reviews.kinds": () => reviews.kinds(),
     "reviews.recommend": ({ id }) => reviews.recommendFor(id),

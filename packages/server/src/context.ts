@@ -6,7 +6,7 @@ export function tokensOf(text: string | undefined): number {
 }
 
 /** A typical cost of one image in the window. */
-const IMAGE_TOKENS = 1600;
+export const IMAGE_TOKENS = 1600;
 
 /**
  * Best-known context window for a model id, for sessions whose agent never reported one.
@@ -50,12 +50,13 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
       break;
     }
   }
-  const sums = { user: 0, assistant: 0, thinking: 0, tools: 0, images: 0 };
+  const sums = { user: 0, peers: 0, assistant: 0, thinking: 0, calls: 0, results: 0, plans: 0, images: 0 };
   for (let i = start; i < items.length; i++) {
     const it = items[i]!;
     switch (it.type) {
       case "user":
-        sums.user += tokensOf(it.text);
+        if (it.from) sums.peers += tokensOf(it.text);
+        else sums.user += tokensOf(it.text);
         sums.images += (it.images?.length ?? 0) * IMAGE_TOKENS;
         break;
       case "assistant":
@@ -71,11 +72,12 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
         } catch {
           /* unserializable input counts as nothing */
         }
-        sums.tools += tokensOf(it.name) + tokensOf(input) + tokensOf(it.output);
+        sums.calls += tokensOf(it.name) + tokensOf(input);
+        sums.results += tokensOf(it.output);
         break;
       }
       case "plan":
-        sums.tools += tokensOf(it.entries.map((e) => e.content).join("\n"));
+        sums.plans += tokensOf(it.entries.map((e) => e.content).join("\n"));
         break;
       default:
         break;
@@ -83,10 +85,13 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
   }
   const rows: ContextCategory[] = [
     { id: "user", name: "Prompts", tokens: sums.user, kind: "used" },
+    { id: "peers", name: "Session messages", tokens: sums.peers, kind: "used" },
     { id: "images", name: "Images", tokens: sums.images, kind: "used" },
     { id: "assistant", name: "Replies", tokens: sums.assistant, kind: "used" },
-    { id: "thinking", name: "Reasoning", tokens: sums.thinking, kind: "used" },
-    { id: "tools", name: "Tools", tokens: sums.tools, kind: "used" },
+    { id: "thinking", name: "Thinking", tokens: sums.thinking, kind: "used" },
+    { id: "tool_calls", name: "Tool calls", tokens: sums.calls, kind: "used" },
+    { id: "tool_results", name: "Tool results", tokens: sums.results, kind: "used" },
+    { id: "plans", name: "Plans", tokens: sums.plans, kind: "used" },
   ];
   const counted = rows.reduce((n, r) => n + r.tokens, 0);
   const reported = summary.context?.used;
@@ -104,7 +109,7 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
         rows[i]!.tokens++;
         left--;
       }
-    } else if (reported > counted) rows.unshift({ id: "system", name: "System", tokens: reported - counted, kind: "used" });
+    } else if (reported > counted) rows.unshift({ id: "system", name: "System prompt and tools", tokens: reported - counted, kind: "used" });
   }
   const max = summary.context?.max ?? modelWindow(summary.model);
   const categories = rows.filter((r) => r.tokens > 0);

@@ -100,10 +100,11 @@ export function useSubagents(id: string, active: boolean): SubagentInfo[] {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, active, connected, sig]);
-  if (!infos || infos.id !== id) return sortSubs(fallback);
+  // Only subagents: nested sessions are sessions of their own, listed under their parent in the sidebar.
+  if (!infos || infos.id !== id) return sortSubs(fallback.filter((f) => f.kind === "subagent"));
   // Summaries the store has since updated keep their newer status.
   const byId = new Map(fallback.map((f) => [f.id, f]));
-  return sortSubs(infos.list.map((i) => {
+  return sortSubs(infos.list.filter((i) => i.kind === "subagent").map((i) => {
     const f = byId.get(i.id);
     return f && f.status !== i.status ? { ...i, status: f.status, lastAt: Math.max(i.lastAt, f.lastAt) } : i;
   }));

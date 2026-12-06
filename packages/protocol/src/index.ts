@@ -390,7 +390,7 @@ export interface SessionReview {
 export interface ReviewSettings {
   /** Default on. */
   enabled?: boolean;
-  /** "changes" (default): when a turn ends with new changes, or when the agent calls ready; "ready": only when the agent calls ready (or on demand). */
+  /** "ready" (default): only when the agent calls the ready tool (or on demand); "changes": also whenever a turn ends with new changes. */
   trigger?: "changes" | "ready";
   /** Default reviewer seat; absent picks another vendor than the author's ("opposite family"). */
   seat?: SeatChoice;
@@ -550,6 +550,22 @@ export interface ContextCategory {
   kind: "used" | "free" | "buffer";
 }
 
+/** One line of a session's token use; usd is an estimate at list prices (absent when unknown). */
+export interface TokenLine {
+  id: "input" | "output" | "thinking" | "cache_read" | "cache_write";
+  name: string;
+  tokens: number;
+  usd?: number;
+}
+
+/** Tokens a session used over its life, by kind. Output lines leave out thinking, which has its own line. estimated: counted from the transcript. */
+export interface TokenUsage {
+  model?: string;
+  lines: TokenLine[];
+  usd?: number;
+  estimated?: boolean;
+}
+
 /** What fills a session's context window. estimated: counted from the transcript, not reported by the agent. */
 export interface ContextUsage {
   used: number;
@@ -557,6 +573,8 @@ export interface ContextUsage {
   model?: string;
   estimated?: boolean;
   categories: ContextCategory[];
+  /** Tokens used over the session's life (not just what's in the window now). */
+  tokens?: TokenUsage;
 }
 
 export interface ChoiceOption {

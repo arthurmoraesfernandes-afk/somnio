@@ -43,7 +43,7 @@ async function initialize(peer: JsonRpcPeer): Promise<any> {
     {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, auth: { terminal: true }, _meta: { "terminal-auth": true } },
-      clientInfo: { name: "somnio", title: "Somnio", version: "0.1.5" },
+      clientInfo: { name: "somnio", title: "Somnio", version: "0.1.6" },
     },
     { timeoutMs: SETUP_TIMEOUT }
   );

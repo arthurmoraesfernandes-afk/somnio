@@ -1,4 +1,4 @@
-import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
+import { Archive, Blocks, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -214,6 +214,7 @@ export function Sidebar() {
         </div>
       )}
       <div className="sb-list-head">
+        <span className="sb-list-title">Sessions</span>
         <span ref={filtersBtn} className="anchor">
           <IconButton icon={ListFilter} label="Filter, sort and group" size={14} active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
         </span>
@@ -384,6 +385,10 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
   const unseen = useStore((st) => !!st.unseen[s.id]);
   const pad = 8 + depth * INDENT;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState(false);
+  const canFork = s.kind !== "subagent" && !!s.nativeId;
+  const canNest = s.kind !== "subagent" && !s.role;
 
   return (
     <>
@@ -391,6 +396,11 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
         style={{ paddingLeft: pad }}
         data-session-row={s.id}
+        ref={rowRef}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu(true);
+        }}
         onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
         onDoubleClick={() => setRenaming(true)}
         role="button"
@@ -446,6 +456,48 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)} />}
         </span>
       </div>
+      <Popover anchor={rowRef.current} open={menu} onClose={() => setMenu(false)} placement="bottom" width={220}>
+        <div className="menu" role="menu" onClick={() => setMenu(false)}>
+          {canFork && (
+            <button className="menu-item" role="menuitem" onClick={async () => {
+              const f = await act(rpc.call("sessions.fork", { id: s.id }));
+              if (f) void openSession(f.id);
+            }}>
+              <GitFork size={14} />
+              <span className="grow">Fork</span>
+            </button>
+          )}
+          {canNest && (
+            <button className="menu-item" role="menuitem" onClick={() => setView({ kind: "new", under: s.id })}>
+              <CornerDownRight size={14} />
+              <span className="grow">New nested session</span>
+            </button>
+          )}
+          <button className="menu-item" role="menuitem" onClick={() => openSplit(s.id)}>
+            <Columns2 size={14} />
+            <span className="grow">Open beside</span>
+          </button>
+          <div className="menu-sep" />
+          <button className="menu-item" role="menuitem" onClick={() => setRenaming(true)}>
+            <Pencil size={14} />
+            <span className="grow">Rename</span>
+          </button>
+          <button className="menu-item" role="menuitem" onClick={() => act(rpc.call("sessions.update", { id: s.id, pinned: !s.pinned }))}>
+            {s.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+            <span className="grow">{s.pinned ? "Unpin" : "Pin"}</span>
+          </button>
+          <button className="menu-item" role="menuitem" onClick={() => act(rpc.call("sessions.update", { id: s.id, archived: !s.archived }))}>
+            <Archive size={14} />
+            <span className="grow">{s.archived ? "Unarchive" : "Archive"}</span>
+          </button>
+          {s.origin === "somnio" && (
+            <button className="menu-item danger" role="menuitem" onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)}>
+              <Trash2 size={14} />
+              <span className="grow">Delete</span>
+            </button>
+          )}
+        </div>
+      </Popover>
       {expanded && children.length > 0 && (
         // Nested sessions sit beside a guide line under this row's caret.
         <div className="sb-sub" style={{ ["--rail" as string]: `${pad + 7}px` }}>
