@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -27,7 +28,10 @@ import {
   type SessionOrigin,
   type SessionPage,
   type SessionQuery,
+  type SessionReview,
+  type SessionStatus,
   type SessionSummary,
+  type SeatRole,
   type SubagentInfo,
   type SlashCommand,
   type TranscriptItem,
@@ -1123,7 +1127,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string } = {}): Promise<SessionSummary> {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1148,6 +1152,8 @@ export class SessionManager extends EventEmitter {
       env: params.env && Object.keys(params.env).length ? params.env : undefined,
       nestedUnder: host?.summary.id,
       wakeParent: host && internal.wakeParent ? true : undefined,
+      role: internal.role,
+      council: internal.council,
       live: false,
     });
     const hasPrompt = !!(params.prompt || params.images?.length);
@@ -1163,7 +1169,7 @@ export class SessionManager extends EventEmitter {
         throw e;
       }
     }
-    try {
+    if (!internal.role) try {
       const settings = this.store.settings();
       const recent = [params.cwd, ...settings.recentCwds.filter((c) => c !== params.cwd)].slice(0, 12);
       this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
@@ -2006,9 +2012,15 @@ export class SessionManager extends EventEmitter {
 
   /** The tools Somnio's MCP server offers every session. */
   readonly mcpHost: McpHost<string> = {
-    tools: () => SESSION_TOOLS,
-    call: (callerId, name, args) => this.callTool(callerId, name, args),
+    tools: () => [...SESSION_TOOLS, ...this.toolProviders.flatMap((p) => p.tools)],
+    call: (callerId, name, args) => {
+      const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
+      return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
+    },
   };
+
+  /** More tools for Somnio's MCP server (reviews' ready and review_kinds). */
+  readonly toolProviders: { tools: McpTool[]; call: (callerId: string, name: string, args: Record<string, unknown>) => Promise<string> }[] = [];
 
   private async callTool(callerId: string, name: string, a: Record<string, unknown>): Promise<string> {
     const str = (k: string) => (typeof a[k] === "string" && (a[k] as string).trim() ? (a[k] as string) : undefined);
@@ -2108,6 +2120,105 @@ export class SessionManager extends EventEmitter {
       default:
         throw new Error(`Unknown tool ${name}`);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Seats: reviewer and judge sessions Somnio starts itself
+  // -------------------------------------------------------------------------
+
+  /**
+   * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
+   * turn-end reports; the caller waits with waitTurn), else a standalone session.
+   */
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string }): Promise<SessionSummary> {
+    const parent = p.parentId ? this.get(p.parentId) : undefined;
+    const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
+    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council });
+  }
+
+  /**
+   * Resolve when the session's next turn ends: once it has worked (running or awaiting) and stops, or
+   * at once if it errors or closes. Register before sending the turn. `text` is its last reply.
+   */
+  waitTurn(id: string, timeoutMs = 30 * 60_000): Promise<{ status: SessionStatus; text: string; error?: string }> {
+    const s = this.get(id);
+    return new Promise((resolve, reject) => {
+      let ran = s.summary.status === "running" || s.summary.status === "awaiting";
+      const finish = (fn: () => void) => {
+        clearTimeout(timer);
+        this.off("event", onEvent);
+        fn();
+      };
+      const onEvent = (event: string, data: any) => {
+        if (event === "session.removed" && data?.id === id) return finish(() => reject(new Error("The session was deleted")));
+        if (event !== "session.summary" || data?.id !== id) return;
+        const st = (data as SessionSummary).status;
+        if (st === "running" || st === "awaiting") ran = true;
+        else if ((ran && st === "idle") || st === "error" || st === "closed") {
+          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : undefined }));
+        }
+      };
+      const timer = setTimeout(() => finish(() => reject(new Error("Timed out waiting for the session"))), timeoutMs);
+      timer.unref?.();
+      this.on("event", onEvent);
+    });
+  }
+
+  /** The session's last assistant reply in its latest turn ("" when it gave none). */
+  lastReply(id: string): string {
+    const s = this.sessions.get(id);
+    if (!s) return "";
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "user") break;
+      if (it.type === "assistant" && !it.parentToolId && it.text.trim()) return it.text.trim();
+    }
+    return "";
+  }
+
+  /** The text of the session's latest user prompts (the task), newest last, clipped. */
+  taskText(id: string, max = 4000): string {
+    const s = this.sessions.get(id);
+    if (!s) return "";
+    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => it.text.trim()).filter(Boolean);
+    const first = asks[0] ?? "";
+    const rest = asks.slice(1).slice(-3);
+    return clip([first, ...rest].join("\n\n---\n\n"), max);
+  }
+
+  /**
+   * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): right away
+   * when it is idle, after its current turn otherwise; a closed session is resumed first.
+   */
+  async sendFrom(id: string, text: string, from: MessageSender): Promise<void> {
+    const to = await this.load(id);
+    if (to.summary.kind === "subagent") throw new Error("Subagent sessions don't take messages");
+    const msg: InboxMessage = { id: `u_m${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from };
+    (to.inbox ??= []).push(msg);
+    if (!to.driver || !to.summary.live) {
+      try {
+        if (to.ephemeral) await this.resume(to.summary.id);
+        else if (!(await this.ensureStarted(to))) throw new Error("Session closed");
+      } catch (e) {
+        to.inbox = to.inbox?.filter((m) => m !== msg);
+        throw e;
+      }
+    }
+    this.drain(to);
+    if (msg.dropped) throw new Error(`${to.summary.id} was closed before the message went out`);
+  }
+
+  /** Change a session's review record (not its updatedAt). */
+  setReview(id: string, review: SessionReview | undefined): SessionSummary {
+    const s = this.get(id);
+    this.patch(s, { review }, false);
+    return s.summary;
+  }
+
+  /** Who a session is, for a message it sends. */
+  senderOf(id: string, kind: MessageSender["kind"] = "message"): MessageSender {
+    const s = this.get(id);
+    return { ...this.sender(s), kind };
   }
 
   logs(id: string): string[] {
