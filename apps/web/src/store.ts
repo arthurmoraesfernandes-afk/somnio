@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -54,6 +54,8 @@ export interface State {
   settings: AppSettings | null;
   /** Published artifacts, newest first; null until loaded. */
   artifacts: ArtifactMeta[] | null;
+  /** Council runs by id, as far as they were loaded or heard about. */
+  council: Record<string, CouncilRun>;
   sessions: Record<string, SessionSummary>;
   list: ListState;
   /** Subagent ids per session, for the sessions whose subagents were asked for (newest first). */
@@ -88,6 +90,7 @@ let state: State = {
   agents: [],
   settings: null,
   artifacts: null,
+  council: {},
   sessions: {},
   list: { query: { subagents: false }, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
   children: {},
@@ -438,6 +441,14 @@ rpc.on((event, data: any) => {
     case "agents.changed":
       set({ agents: data });
       break;
+    case "council.run":
+      set({ council: { ...state.council, [data.id]: data } });
+      break;
+    case "council.removed": {
+      const { [data.id]: _gone, ...rest } = state.council;
+      set({ council: rest });
+      break;
+    }
     case "artifacts.changed":
       set({ artifacts: data });
       break;
@@ -775,4 +786,10 @@ export function agentById(id: string): AgentProfile | undefined {
   else if (h === "library") state.view = { kind: "library" };
   else if (h === "art") state.view = { kind: "art" };
   else if (h) state.view = { kind: "session", id: h };
+}
+
+/** A session's council runs (all runs when no id). */
+export async function loadCouncil(sessionId?: string): Promise<void> {
+  const runs = await rpc.call("council.list", { sessionId });
+  set({ council: { ...state.council, ...Object.fromEntries(runs.map((r) => [r.id, r])) } });
 }
