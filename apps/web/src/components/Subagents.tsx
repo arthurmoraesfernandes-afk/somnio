@@ -1,7 +1,7 @@
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionStatus, SubagentInfo } from "@somnio/protocol";
+import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { loadChildren, openSession, useStore } from "../store";
@@ -35,12 +35,29 @@ export function workedMs(a: Pick<SubagentInfo, "status" | "startedAt" | "lastAt"
   return (isWorking(a.status) ? Math.max(now, a.lastAt) : a.lastAt) - a.startedAt;
 }
 
-/** The ids of a session's subagents and nested sessions (side chats aside), as the store knows them. */
+/** Hosts -> their nested sessions (side chats aside), built once per sessions map and shared by every caller. */
+const nestedIndex = new WeakMap<object, Map<string, string[]>>();
+function nestedOf(sessions: Record<string, SessionSummary>, id: string): string[] {
+  let idx = nestedIndex.get(sessions);
+  if (!idx) {
+    idx = new Map();
+    for (const v of Object.values(sessions)) {
+      if (!v.nestedUnder || v.side || v.parentId) continue;
+      const l = idx.get(v.nestedUnder);
+      if (l) l.push(v.id);
+      else idx.set(v.nestedUnder, [v.id]);
+    }
+    nestedIndex.set(sessions, idx);
+  }
+  return idx.get(id) ?? [];
+}
+
+/** The ids of a session's subagents and nested sessions, as the store knows them. */
 function useChildIds(id: string): string[] {
   const sig = useStore((s) => {
     const out: string[] = [];
     for (const c of s.children[id] ?? []) if (s.sessions[c]?.parentId === id) out.push(c);
-    for (const v of Object.values(s.sessions)) if (v.nestedUnder === id && !v.side && v.parentId !== id) out.push(v.id);
+    out.push(...nestedOf(s.sessions, id));
     return out.join("\n");
   });
   return useMemo(() => (sig ? sig.split("\n") : []), [sig]);

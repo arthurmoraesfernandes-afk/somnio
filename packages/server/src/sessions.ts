@@ -1328,8 +1328,11 @@ export class SessionManager extends EventEmitter {
     }
     this.upsertItem(s, item);
     this.patch(s, { status: "running" });
+    const sysGen = s.harnessGen;
     const wire = this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
+      // Not delivered: the next prompt carries the inline system prompt again.
+      if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       extra.onReject?.();
       this.fail(s, e, gen);
     });

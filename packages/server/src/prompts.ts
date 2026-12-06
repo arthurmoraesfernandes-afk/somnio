@@ -3,6 +3,13 @@ import path from "node:path";
 
 import { harnessFamily, type AgentProfile } from "@somnio/protocol";
 
+/** Written whole or not at all: a CLI starting meanwhile never reads half a file. */
+async function writeAtomic(file: string, data: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.tmp`;
+  await fsp.writeFile(tmp, data);
+  await fsp.rename(tmp, file);
+}
+
 /** A TOML basic string. */
 const tomlString = (s: string) => JSON.stringify(s);
 
@@ -20,7 +27,7 @@ export async function harnessLaunch(profile: AgentProfile, dataDir: string): Pro
   if (sys && h.systemPromptMode === "replace") {
     await fsp.mkdir(dir, { recursive: true });
     const file = path.join(dir, "system.md");
-    await fsp.writeFile(file, `${sys}\n`);
+    await writeAtomic(file, `${sys}\n`);
     out.env.GEMINI_SYSTEM_MD = file;
   }
   const rules: string[] = [];
@@ -31,7 +38,7 @@ export async function harnessLaunch(profile: AgentProfile, dataDir: string): Pro
   if (rules.length) {
     await fsp.mkdir(dir, { recursive: true });
     const file = path.join(dir, "policy.toml");
-    await fsp.writeFile(file, `# Written by Somnio from this agent's harness tools.\n\n${rules.join("\n")}`);
+    await writeAtomic(file, `# Written by Somnio from this agent's harness tools.\n\n${rules.join("\n")}`);
     out.args.push("--policy", file);
   }
   return out;

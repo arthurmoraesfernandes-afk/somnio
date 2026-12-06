@@ -152,7 +152,7 @@ export function Harness() {
     if (current || sel === PROMPTS) return;
     const first = visible.find((e) => e.exists && !e.folder);
     if (first) void open(first);
-  }, [visible, current]);
+  }, [visible, current, sel]);
 
   const save = async () => {
     if (!current || !buf || buf.text === buf.saved) return;

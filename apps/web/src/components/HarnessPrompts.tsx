@@ -59,7 +59,16 @@ function ToolList({ icon: Icon, label, value, onChange, disabled }: { icon: Luci
         disabled={disabled}
         aria-label={label}
         spellCheck={false}
-        onChange={(e) => (e.target.value.endsWith(",") ? (setDraft(e.target.value.slice(0, -1)), setTimeout(add)) : setDraft(e.target.value))}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (!v.includes(",")) return setDraft(v);
+          // A comma (typed or pasted) adds every complete name; the rest stays in the field.
+          const parts = v.split(",");
+          const rest = parts.pop() ?? "";
+          const names = parts.map((t) => t.trim()).filter(Boolean);
+          if (names.length) onChange([...new Set([...value, ...names])]);
+          setDraft(rest);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
