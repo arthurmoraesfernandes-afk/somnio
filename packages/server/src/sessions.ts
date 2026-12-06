@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  sameFolder,
   HARNESS_TAG,
   branchRoot,
   dueReminders,
@@ -1184,7 +1185,8 @@ export class SessionManager extends EventEmitter {
     }
     if (!internal.role) try {
       const settings = this.store.settings();
-      const recent = [params.cwd, ...settings.recentCwds.filter((c) => c !== params.cwd)].slice(0, 12);
+      // One entry per folder, however its separators or case were written.
+      const recent = [params.cwd, ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd))].slice(0, 12);
       this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
     } catch (e) {
       // Recents are a convenience: the session is already committed, so it goes ahead.
