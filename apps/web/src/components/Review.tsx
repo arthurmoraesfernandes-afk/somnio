@@ -5,6 +5,7 @@ import {
   CircleCheck,
   CopyCheck,
   FileDiff,
+  Gauge,
   Flag,
   Layers,
   Loader2,
@@ -263,6 +264,22 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={Undo2} label="Fallback reviewer">
         <SeatPicker value={r.fallback} onChange={(fallback) => save({ fallback: fallback ?? undefined })} autoIcon={ShieldOff} />
+      </Field>
+      <Field icon={Gauge} label="Reviewer effort">
+        <div className="seg text">
+          {(
+            [
+              ["", "CLI"],
+              ["low", "low"],
+              ["medium", "medium"],
+              ["high", "high"],
+            ] as const
+          ).map(([v, label]) => (
+            <button key={label} className={(r.effort ?? "medium") === v ? "on" : ""} onClick={() => save({ effort: v })}>
+              {label}
+            </button>
+          ))}
+        </div>
       </Field>
       <Field icon={Layers} label="Reviewers per change (top recommendations)">
         <div className="seg text">

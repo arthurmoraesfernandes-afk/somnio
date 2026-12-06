@@ -320,6 +320,22 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pair-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.pair-toggles .toggle + svg {
+  margin-left: 10px;
+}
+.picker-price {
+  flex: none;
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .plus {
   color: var(--accent);
   font-weight: 700;
@@ -1111,8 +1127,21 @@ select {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  /* Pages added above are compensated by hand (Transcript.tsx). */
-  overflow-anchor: none;
+  /* Rows sized late (content-visibility below) keep the view still; pages added above are also
+     compensated by hand (Transcript.tsx), which then finds nothing left to move. */
+  overflow-anchor: auto;
+}
+/* Long transcripts: rows out of view skip layout and paint, keeping their last measured height. */
+.transcript-inner > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+/* The newest rows always lay out, so opening at the bottom lands on real heights. Containment
+   also clips paint to the row: a hovered or focused row shows its floating actions below it. */
+.transcript-inner > :nth-last-child(-n + 40),
+.transcript-inner > :hover,
+.transcript-inner > :focus-within {
+  content-visibility: visible;
 }
 .transcript-inner {
   max-width: var(--transcript-width, 780px);
@@ -1601,6 +1630,10 @@ select {
   color: var(--muted);
   opacity: 0.7;
   padding: 2px 0 6px;
+}
+/* The answer's copy button floats over this line: start the time and cost after it. */
+.msg.assistant:has(> .msg-actions) + .result {
+  padding-left: 26px;
 }
 .working {
   display: flex;
@@ -6043,4 +6076,6 @@ kbd {
   overflow: auto;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
+.picker-row:has(.picker-price) .picker-id {
+  max-width: 30%;
 }

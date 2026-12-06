@@ -2,6 +2,9 @@ import {
   Boxes,
   Brain,
   Bell,
+  CircleDollarSign,
+  MessageSquare,
+  Palette,
   Mic,
   Newspaper,
   Smile,
@@ -312,6 +315,14 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={Bell} label="Notifications">
         <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
+      </Field>
+      <Field icon={CircleDollarSign} label="Prices in model pickers">
+        <div className="pair-toggles">
+          <MessageSquare size={14} strokeWidth={1.8} aria-hidden />
+          <Toggle on={!!settings.prices?.chat} onChange={(v) => save({ prices: { ...settings.prices, chat: v } })} label="Chat model prices" />
+          <Palette size={14} strokeWidth={1.8} aria-hidden />
+          <Toggle on={!!settings.prices?.media} onChange={(v) => save({ prices: { ...settings.prices, media: v } })} label="Media model prices" />
+        </div>
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />

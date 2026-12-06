@@ -2286,6 +2286,23 @@ export class SessionManager extends EventEmitter {
     return undefined;
   }
 
+  /** How many transcript items the session holds (a mark for outputSince). */
+  itemCount(id: string): number {
+    return this.sessions.get(id)?.items.length ?? 0;
+  }
+
+  /** Whether the agent called a tool that may change files after item number `mark`. */
+  toolSince(id: string, mark: number): boolean {
+    const s = this.sessions.get(id);
+    if (!s) return false;
+    for (let i = Math.min(mark, s.items.length); i < s.items.length; i++) {
+      const it = s.items[i]!;
+      // Reads, searches and fetches leave files alone.
+      if (it.type === "tool" && !["read", "search", "fetch", "think"].includes(it.kind ?? "")) return true;
+    }
+    return false;
+  }
+
   /** The session's last assistant reply in its latest turn ("" when it gave none). */
   lastReply(id: string): string {
     const s = this.sessions.get(id);
