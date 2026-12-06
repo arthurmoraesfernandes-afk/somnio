@@ -10,6 +10,7 @@ const notify = (method, params) => send({ method, params });
 const request = (method, params) => new Promise((r) => { const id = nextId++; waiting.set(id, r); send({ id, method, params }); });
 let turn = 0;
 let threadConfig = {};
+let instructions = {};
 
 rl.on("line", async (line) => {
   const msg = JSON.parse(line);
@@ -23,9 +24,18 @@ rl.on("line", async (line) => {
     case "thread/start":
     case "thread/resume":
       threadConfig = params.config ?? {};
+      instructions = { base: params.baseInstructions ?? null, developer: params.developerInstructions ?? null };
       return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: null } });
     case "turn/start": {
       const tid = `turn-${++turn}`;
+      if (params.input?.some((i) => i.text === "instructions")) {
+        // Echoes the system prompt parts the thread was started with.
+        send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
+        notify("turn/started", { threadId: params.threadId, turn: { id: tid } });
+        notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "i1", delta: JSON.stringify(instructions) });
+        notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
+        return;
+      }
       if (params.input?.some((i) => i.text === "mcp-tools")) {
         // Lists the tools of the "somnio" MCP server from its thread config, through the stdio bridge.
         send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });

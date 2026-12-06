@@ -26,20 +26,28 @@ import {
   PanelRight,
   RotateCcw,
   Sparkles,
+  Code2,
+  Eye,
+  ImageOff,
   type LucideIcon,
 } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
 import { AgentMark } from "./ui";
+import { ArtifactCard, artifactRef } from "./ArtifactPreview";
+import { VISUAL_LANGS, Visual } from "./Visual";
+
+/** The folder of the session a transcript belongs to, for relative image paths. */
+export const SessionCwd = createContext<string | undefined>(undefined);
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -99,27 +107,106 @@ function subscribePlugins(fn: () => void) {
   return () => void pluginListeners.delete(fn);
 }
 
+/** Set while a message streams: visual blocks show their code until it is whole. */
+const Streaming = createContext(false);
+
+const MD_COMPONENTS = {
+  a: ({ href, children }: React.ComponentProps<"a">) => (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
+  pre: MdPre,
+  code: InlineCode,
+  img: MdImage,
+};
+
+/** Local image paths (absolute, ~, file://, or relative with an image extension) and inline image data survive; other URLs get react-markdown's usual filter. */
+function urlTransform(url: string, key: string, node: { tagName?: string }): string {
+  // An <img> runs no script, so inline image data is safe to show.
+  if (node.tagName === "img" && (isLocalImage(url) || /^(data:image\/|blob:)/i.test(url))) return url;
+  return defaultUrlTransform(url);
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+function isLocalImage(src: string): boolean {
+  if (/^file:\/\//i.test(src)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^[a-z]:[\\/]/i.test(src)) return false;
+  return IMAGE_EXT.test(src.split(/[?#]/)[0]!);
+}
+
 export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const set = useSyncExternalStore(subscribePlugins, () => plugins);
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={streaming ? set.streaming : set.done}
-        components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ),
-          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-          code: InlineCode,
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      <Streaming.Provider value={streaming}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? set.streaming : set.done} components={MD_COMPONENTS} urlTransform={urlTransform}>
+          {text}
+        </ReactMarkdown>
+      </Streaming.Provider>
     </div>
   );
+}
+
+/** A fenced block: charts, diagrams, SVG and HTML are drawn (their code a click away); the rest is code. */
+function MdPre({ children, node }: React.ComponentProps<"pre"> & { node?: HastNode }) {
+  const streaming = useContext(Streaming);
+  const code = node?.children?.find((c) => c.type === "element" && c.tagName === "code");
+  const cls = code?.properties?.className;
+  const lang = Array.isArray(cls) ? (cls.find((c) => typeof c === "string" && c.startsWith("language-")) as string | undefined)?.slice(9).toLowerCase() : undefined;
+  const kind = lang ? VISUAL_LANGS[lang] : undefined;
+  if (!kind || streaming || !code) return <CodeBlock>{children}</CodeBlock>;
+  return <VisualBlock kind={kind} source={hastText(code).replace(/\n$/, "")}>{children}</VisualBlock>;
+}
+
+const hastText = (n: HastNode): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(hastText).join(""));
+
+function VisualBlock({ kind, source, children }: { kind: ArtifactKind; source: string; children: ReactNode }) {
+  const [code, setCode] = useState(false);
+  return (
+    <div className={`visual-block ${code ? "code" : ""}`}>
+      {code ? <CodeBlock>{children}</CodeBlock> : <Visual kind={kind} content={source} />}
+      <button className="visual-toggle" aria-label={code ? "Show visual" : "Show code"} title={code ? "Show visual" : "Show code"} onClick={() => setCode(!code)}>
+        {code ? <Eye size={13} /> : <Code2 size={13} />}
+      </button>
+    </div>
+  );
+}
+
+/** Markdown images: web and data URLs as they are, local paths read through the server. */
+function MdImage({ src, alt }: React.ComponentProps<"img">) {
+  const s = typeof src === "string" ? src : "";
+  const cwd = useContext(SessionCwd);
+  if (!isLocalImage(s) || /^(https?|data|blob):/i.test(s)) return <ZoomImage src={s} alt={alt} />;
+  // Keyed, so another path starts from a clean slate.
+  return <LocalImage key={`${cwd ?? ""}\0${s}`} src={s} cwd={cwd} alt={alt} />;
+}
+
+function LocalImage({ src, cwd, alt }: { src: string; cwd?: string; alt?: string }) {
+  const [data, setData] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    // file:// URLs are decoded once, on the server; a plain path may carry Markdown's %20 escapes.
+    let file = src;
+    if (!/^file:/i.test(src)) {
+      try {
+        file = decodeURI(src);
+      } catch {
+        // Malformed escapes: the path as written.
+      }
+    }
+    rpc.call("files.image", { path: file, cwd }).then(
+      (r) => live && setData(`data:${r.mimeType};base64,${r.data}`),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [src, cwd]);
+  if (failed) return <span className="img-missing" title={src}><ImageOff size={14} /></span>;
+  if (!data) return <span className="img-wait" />;
+  return <ZoomImage src={data} alt={alt} />;
 }
 
 /** Set inside fenced blocks, whose code is never a file link. */
@@ -169,7 +256,7 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
 }
 
 /** An attached image; a click shows it full size until the next click or Esc. */
-function ZoomImage({ src }: { src: string }) {
+function ZoomImage({ src, alt = "" }: { src: string; alt?: string }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -185,7 +272,7 @@ function ZoomImage({ src }: { src: string }) {
   }, [open]);
   return (
     <>
-      <img className="msg-img" src={src} alt="" onClick={() => setOpen(true)} />
+      <img className="msg-img" src={src} alt={alt} onClick={() => setOpen(true)} />
       {open &&
         createPortal(
           <div className="lightbox" role="dialog" onClick={() => setOpen(false)}>
@@ -260,6 +347,7 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
   const links = useFileLinks();
   const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
   const ref = useReveal(open);
+  const art = artifactRef(item);
   return (
     <div ref={ref} className={`tool ${item.status} ${open ? "open" : ""}`}>
       <button
@@ -294,6 +382,7 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
           {item.output && <pre className="tool-out">{item.output.length > 20000 ? item.output.slice(0, 20000) + "\n…" : item.output}</pre>}
         </div>
       )}
+      {art && <ArtifactCard id={art.id} version={art.version} />}
       {isAgent && item.status === "done" && item.output && <div className="agent-result" onClick={() => setOpen(!open)}>{open ? null : <span>{item.output.slice(0, 220)}</span>}</div>}
     </div>
   );
@@ -531,29 +620,32 @@ function UserBubble({ text }: { text: string }) {
 
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
-    case "user":
+    case "user": {
       if (item.from) return <PeerMessage item={item} />;
+      // Harness text Somnio added for the agent (read back from vendor history) stays out of view.
+      const text = stripHarness(item.text);
       return (
         <div className="msg user">
           {item.images?.map((img, i) => <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} />)}
-          <UserBubble text={item.text} />
-          {(item.text || !!item.images?.length) && (
+          <UserBubble text={text} />
+          {(text || !!item.images?.length) && (
             <div className="msg-actions">
               <IconButtonSmall
                 icon={Pencil}
                 label="Edit"
                 onClick={() => {
                   // Into the composer, to change and send again.
-                  setDraft(sessionId, { text: item.text, images: item.images ?? [] });
+                  setDraft(sessionId, { text, images: item.images ?? [] });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
               />
-              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, item.text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
-              {item.text && <CopyButton text={item.text} />}
+              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
+              {text && <CopyButton text={text} />}
             </div>
           )}
         </div>
       );
+    }
     case "assistant":
       return (
         <div className="msg assistant">
@@ -606,7 +698,8 @@ type Unit = { group: ToolItem[]; it?: undefined; i?: undefined } | { group?: und
 /** Finished tool calls in a row of at least this many fold into one line. */
 const GROUP_MIN = 3;
 
-const foldable = (it: TranscriptItem): it is ToolItem => it.type === "tool" && it.kind !== "agent" && (it.status === "done" || it.status === "error");
+// A published artifact keeps its card in view.
+const foldable = (it: TranscriptItem): it is ToolItem => it.type === "tool" && it.kind !== "agent" && (it.status === "done" || it.status === "error") && !artifactRef(it);
 
 /** Rows to render: superseded plans dropped, runs of finished tool calls folded together. */
 function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
@@ -776,12 +869,14 @@ export function Transcript({
       }}
     >
       <div className="transcript-inner" ref={inner}>
+        <SessionCwd.Provider value={cwd}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} tools={u.group} cwd={cwd} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
+        </SessionCwd.Provider>
         {running && (
           <div className="working">
             <span />
