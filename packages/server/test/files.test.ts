@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { listFiles, score, searchFiles, walk } from "../src/files.js";
+import { listFiles, readFile, READ_LIMIT, score, searchFiles, walk } from "../src/files.js";
 
 describe("file mentions", () => {
   it("ranks basename hits first, lists folders, and skips heavy folders", async () => {
@@ -56,6 +56,26 @@ describe("file mentions", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("reads files for the viewer: relative to cwd, line suffixes, size cap, binary", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-read-"));
+    try {
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src", "a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(root, "big.txt"), "x".repeat(READ_LIMIT + 10));
+      fs.writeFileSync(path.join(root, "bin.dat"), Buffer.from([1, 0, 2]));
+      expect(await readFile("src/a.ts", root)).toMatchObject({ path: path.join(root, "src", "a.ts"), content: "export const a = 1;\n", truncated: false, binary: false });
+      expect((await readFile("src/a.ts:12:3", root)).path).toBe(path.join(root, "src", "a.ts"));
+      const big = await readFile(path.join(root, "big.txt"));
+      expect(big.truncated).toBe(true);
+      expect(big.content.length).toBe(READ_LIMIT);
+      expect(await readFile("bin.dat", root)).toMatchObject({ binary: true, content: "" });
+      await expect(readFile("missing.ts", root)).rejects.toThrow(/No such file/);
+      await expect(readFile("src", root)).rejects.toThrow(/Not a file/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
