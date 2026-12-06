@@ -7,6 +7,7 @@ import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
+import { displayTitle } from "../tools";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -243,6 +244,7 @@ function containsSelected(n: Node, id: string | null): boolean {
 
 function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
   const agents = useStore((s) => s.agents);
+  const home = useStore((s) => s.home);
   const { s, children } = node;
   const [open, setOpen] = useState(false);
   // A search shows every row it returned, hosts found under an ancestor included.
@@ -298,7 +300,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             }}
           />
         ) : (
-          <span className={`sb-title ${active ? "busy" : ""}`}>{s.title || "…"}</span>
+          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}

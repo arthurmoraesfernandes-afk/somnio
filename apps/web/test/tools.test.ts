@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffRows, diffStat, inputDiffs, relativeTo } from "../src/tools";
+import { diffRows, diffStat, inputDiffs, relativeTo, displayTitle } from "../src/tools";
 
 describe("tool display helpers", () => {
   it("reads edits from tool inputs", () => {
@@ -23,5 +23,14 @@ describe("tool display helpers", () => {
     expect(relativeTo("Read /home/u/px/a.ts", "/home/u/p")).toBe("Read /home/u/px/a.ts");
     expect(relativeTo("Edit C:\\proj\\src\\a.ts", "C:\\proj\\")).toBe("Edit src\\a.ts");
     expect(relativeTo("ls /", "/")).toBe("ls /");
+  });
+});
+
+describe("displayTitle", () => {
+  it("shortens paths in a session title", () => {
+    expect(displayTitle("In /home/a/proj, add tests", "/home/a", "/home/a")).toBe("In proj, add tests");
+    expect(displayTitle("Look at /home/a/x/y.ts", "/srv/app", "/home/a")).toBe("Look at ~/x/y.ts");
+    expect(displayTitle("Fix C:\\Users\\v\\app\\a.ts", "C:\\Users\\v\\app", "C:\\Users\\v")).toBe("Fix a.ts");
+    expect(displayTitle("Plain title", undefined, "")).toBe("Plain title");
   });
 });

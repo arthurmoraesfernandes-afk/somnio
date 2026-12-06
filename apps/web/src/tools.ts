@@ -77,3 +77,11 @@ export function relativeTo(text: string, cwd: string | undefined): string {
   }
   return out;
 }
+
+/** A session title for display: paths under the session's folder become relative, other paths under home start with ~. */
+export function displayTitle(title: string, cwd: string | undefined, home: string | undefined): string {
+  let out = relativeTo(title, cwd);
+  const base = home?.replace(/[\\/]+$/, "");
+  if (base) for (const sep of ["/", "\\"]) out = out.split(base + sep).join("~" + sep);
+  return out;
+}

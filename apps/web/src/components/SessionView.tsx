@@ -6,6 +6,7 @@ import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 import { rpc } from "../rpc";
 import { act, ElsewhereError, loadChildren, loadOlder, openSession, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
+import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
 import { FileView } from "./FileView";
 import { OpenIn } from "./OpenIn";
@@ -21,6 +22,7 @@ export function SessionView({ id }: { id: string }) {
   const agents = useStore((s) => s.agents);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const folderFilter = useStore((s) => s.list.query.cwd);
+  const home = useStore((s) => s.home);
   const [infoOpen, setInfoOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export function SessionView({ id }: { id: string }) {
           />
         ) : (
           <h1 className="session-title" title={summary.title} onDoubleClick={() => setRenaming(true)}>
-            {summary.title}
+            {displayTitle(summary.title, summary.cwd, home)}
           </h1>
         )}
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
@@ -190,6 +192,7 @@ export function SessionView({ id }: { id: string }) {
 
 /** The session's subagents, beside the window controls. Hidden while it has none. */
 function SubagentsButton({ id }: { id: string }) {
+  const home = useStore((s) => s.home);
   const ids = useStore((s) => s.children[id]);
   const connected = useStore((s) => s.connected);
   const sessions = useStore((s) => s.sessions);
@@ -227,7 +230,7 @@ function SubagentsButton({ id }: { id: string }) {
                 <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
                 <StatusDot status={s.status} />
               </span>
-              <span className={`sub-title ${s.status === "running" ? "busy" : ""}`}>{s.title || "…"}</span>
+              <span className={`sub-title ${s.status === "running" ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
               <span className="sb-time">{relTime(s.updatedAt)}</span>
             </button>
           ))}
