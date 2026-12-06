@@ -26,10 +26,9 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 
 import type { TranscriptItem } from "@somnio/protocol";
@@ -77,15 +76,34 @@ function plainCode(options: { all: boolean }) {
 
 /** Fenced blocks are highlighted by their language tag (no detection), once the message stops streaming. */
 type Plugins = NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
-const HIGHLIGHT: Plugins = [[plainCode, { all: false }], [rehypeHighlight, { detect: false }]];
-const STREAMING: Plugins = [[plainCode, { all: true }], [rehypeHighlight, { detect: false }]];
+// highlight.js is a large share of the bundle, so it loads after the first paint; code shows plain until then.
+let plugins: { done: Plugins; streaming: Plugins } = { done: [[plainCode, { all: false }]], streaming: [[plainCode, { all: true }]] };
+let highlighter: Promise<void> | null = null;
+const pluginListeners = new Set<() => void>();
+function subscribePlugins(fn: () => void) {
+  pluginListeners.add(fn);
+  highlighter ??= import("rehype-highlight").then(
+    ({ default: rehypeHighlight }) => {
+      plugins = {
+        done: [[plainCode, { all: false }], [rehypeHighlight, { detect: false }]],
+        streaming: [[plainCode, { all: true }], [rehypeHighlight, { detect: false }]],
+      };
+      for (const l of pluginListeners) l();
+    },
+    () => {
+      highlighter = null; // A failed chunk load (an app update, say) retries on the next mount.
+    },
+  );
+  return () => void pluginListeners.delete(fn);
+}
 
 export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const set = useSyncExternalStore(subscribePlugins, () => plugins);
   return (
     <div className="md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={streaming ? STREAMING : HIGHLIGHT}
+        rehypePlugins={streaming ? set.streaming : set.done}
         components={{
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noreferrer">

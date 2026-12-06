@@ -1,17 +1,19 @@
 import { WifiOff } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 
 import { BrowserPane, browserWidth } from "./components/Browser";
-import { Harness } from "./components/Harness";
 import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
-import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { QuickEntry } from "./components/QuickEntry";
-import { Shortcuts } from "./components/Shortcuts";
-import { Tasks } from "./components/Tasks";
 import { browserCommand, desktop, useBrowser } from "./desktop";
 import { openSearch, openSession, setView, toast as showToast, toggleSidebar, useStore } from "./store";
+
+// Screens opened now and then load on first use, keeping them out of the startup bundle.
+const Harness = lazy(() => import("./components/Harness").then((m) => ({ default: m.Harness })));
+const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
+const Shortcuts = lazy(() => import("./components/Shortcuts").then((m) => ({ default: m.Shortcuts })));
+const Tasks = lazy(() => import("./components/Tasks").then((m) => ({ default: m.Tasks })));
 
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
 /** The quick-entry window loads the same page with ?quick=1. */
@@ -108,9 +110,11 @@ export function App() {
             <SessionView key={showSplit} id={showSplit} pane="split" />
           </div>
         )}
-        {view.kind === "settings" && <Settings />}
-        {view.kind === "harness" && <Harness />}
-        {view.kind === "tasks" && <Tasks />}
+        <Suspense fallback={null}>
+          {view.kind === "settings" && <Settings />}
+          {view.kind === "harness" && <Harness />}
+          {view.kind === "tasks" && <Tasks />}
+        </Suspense>
       </main>
       {browserOpen && (
         <BrowserPane
@@ -128,7 +132,11 @@ export function App() {
         </div>
       )}
       {toast && <div className="toast">{toast.text}</div>}
-      {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <Shortcuts onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
