@@ -513,7 +513,9 @@ class AcpSession implements DriverSession {
     } catch (e) {
       check();
       if (!isAuthError(e) || !authMethods.length) throw e;
-      const login = this.loginTried ? null : authMethods.map((m) => terminalLogin(ctx.profile, m)).find(Boolean);
+      // An agent-handled method (e.g. Grok's "grok.com") signs in out of sight and can wait for many
+      // minutes with nothing on screen: the CLI's own sign-in command shows its output instead.
+      const login = this.loginTried ? null : (authMethods.map((m) => terminalLogin(ctx.profile, m)).find(Boolean) ?? ctx.signInCommand?.() ?? null);
       if (login) {
         // The agent wants an interactive sign-in (often a device code). Run it, show its output, then reconnect.
         this.loginTried = true;

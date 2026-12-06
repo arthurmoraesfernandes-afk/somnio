@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import type { AgentProfile, AppSettings, SessionOptions, SessionSummary, TranscriptItem } from "@somnio/protocol";
+import { sameFolder, type AgentProfile, type AppSettings, type SessionOptions, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { BUILTIN_AGENTS, defaultSettings } from "./defaults.js";
 import { SomnioProfile } from "./profile.js";
@@ -86,7 +86,10 @@ export class Store {
       if (removed.has(b.id) || have) continue;
       agents.push({ ...b });
     }
-    return { version: 1, agents, settings: { ...defaultSettings(), ...(raw.settings ?? {}) }, removedBuiltins: [...removed], hiddenHistory: raw.hiddenHistory ?? [] };
+    const settings = { ...defaultSettings(), ...(raw.settings ?? {}) };
+    // Older builds kept one folder twice when written with different separators.
+    if (Array.isArray(settings.recentCwds)) settings.recentCwds = settings.recentCwds.filter((c, i, all) => typeof c === "string" && all.findIndex((d) => typeof d === "string" && sameFolder(c, d)) === i);
+    return { version: 1, agents, settings, removedBuiltins: [...removed], hiddenHistory: raw.hiddenHistory ?? [] };
   }
 
   private saveConfig(): void {

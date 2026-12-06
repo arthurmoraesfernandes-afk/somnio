@@ -1019,6 +1019,7 @@ export class SessionManager extends EventEmitter {
         mcp: issued?.endpoint,
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
+        signInCommand: () => signInCommand(this.store, profile),
         setOptions: (p: Partial<SessionOptions>) => {
           if (!mgr.owns(s, gen)) return;
           // A live catalog (e.g. every OpenRouter model) extends whatever the CLI itself lists.
@@ -2520,3 +2521,14 @@ const SESSION_TOOLS: McpTool[] = [
     },
   },
 ];
+
+/** The vendor CLI's sign-in command, when Somnio knows one for this profile. */
+function signInCommand(store: Store, profile: AgentProfile): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  try {
+    const login = store.profile.login(profile);
+    // The driver runs it in the session's own environment (same CLI home it reconnects with).
+    return login.args.length ? { command: login.command, args: login.args, env: {} } : undefined;
+  } catch {
+    return undefined;
+  }
+}
