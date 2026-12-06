@@ -1127,7 +1127,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string } = {}): Promise<SessionSummary> {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1154,6 +1154,7 @@ export class SessionManager extends EventEmitter {
       wakeParent: host && internal.wakeParent ? true : undefined,
       role: internal.role,
       council: internal.council,
+      swarm: internal.swarm,
       live: false,
     });
     const hasPrompt = !!(params.prompt || params.images?.length);
@@ -2130,10 +2131,10 @@ export class SessionManager extends EventEmitter {
    * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
    * turn-end reports; the caller waits with waitTurn), else a standalone session.
    */
-  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string }): Promise<SessionSummary> {
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string }): Promise<SessionSummary> {
     const parent = p.parentId ? this.get(p.parentId) : undefined;
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
-    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council });
+    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council, swarm: p.swarm });
   }
 
   /**

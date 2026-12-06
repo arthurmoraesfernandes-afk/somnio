@@ -174,5 +174,22 @@ describe("review helpers", () => {
     fs.writeFileSync(path.join(cwd, "b.txt"), "newer\n");
     expect((await readChange(cwd, base))!.fingerprint).not.toBe(ch.fingerprint);
     expect(await readChange(os.tmpdir())).toBeNull();
+    // An untracked symlink is listed, never followed.
+    const secret = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-secret-")), "s.txt");
+    fs.writeFileSync(secret, "TOPSECRET\n");
+    fs.symlinkSync(secret, path.join(cwd, "link.txt"));
+    const linked = (await readChange(cwd, base))!;
+    expect(linked.files).toContain("link.txt");
+    expect(linked.diff).not.toContain("TOPSECRET");
+  });
+
+  it("reviews the first commit of a new repository against the empty tree", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-review-empty-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    fs.writeFileSync(path.join(dir, "x.txt"), "x\n");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "first"], { cwd: dir });
+    const ch = (await readChange(dir, "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))!;
+    expect(ch.files).toEqual(["x.txt"]);
   });
 });

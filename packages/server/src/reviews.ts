@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice, SessionReview, SessionSummary, Verdict } from "@somnio/protocol";
 
 import { git } from "./git.js";
+import { buildEnv, resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
 import { BASE_BRIEF, recommend, reviewerKinds } from "./reviewers.js";
 import { countFindings, defaultSeat, follow, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
@@ -25,6 +26,8 @@ const DIFF_LIMIT = 80_000;
 const UNTRACKED_TEXT_LIMIT = 16_000;
 const MAX_UNTRACKED = 40;
 const REPORT_LIMIT = 8_000;
+/** Git's empty tree: the base of a repository that had no commit yet. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /** The change in `cwd` against `base` (HEAD when absent or unknown): tracked edits, commits since base, new files. null outside git. */
 export async function readChange(cwd: string, base?: string): Promise<Change | null> {
@@ -36,23 +39,30 @@ export async function readChange(cwd: string, base?: string): Promise<Change | n
   }
   let b: string | undefined;
   if (base && /^[0-9a-f]{7,64}$/i.test(base)) {
-    try {
-      await git(root, ["cat-file", "-e", `${base}^{commit}`]);
-      b = base;
-    } catch {}
+    // The empty tree is a tree, not a commit.
+    if (base === EMPTY_TREE) b = base;
+    else {
+      try {
+        await git(root, ["cat-file", "-e", `${base}^{commit}`]);
+        b = base;
+      } catch {}
+    }
   }
-  if (!b) b = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] }).catch(() => "")).trim() || undefined;
-  // No commit yet: everything is untracked or staged.
-  const against = b ?? "--cached";
-  const names = (await git(root, ["diff", "--name-only", "-z", against]).catch(() => "")).split("\0").filter(Boolean);
-  const full = b ? await git(root, ["diff", "--no-color", "-M", b], { maxBuffer: 64 * 1024 * 1024 }).catch(() => "") : await git(root, ["diff", "--no-color", "--cached"]).catch(() => "");
+  // No commit yet: the empty tree, so the first commit is part of the change.
+  if (!b) b = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] }).catch(() => "")).trim() || EMPTY_TREE;
+  const names = (await git(root, ["diff", "--name-only", "-z", b]).catch(() => "")).split("\0").filter(Boolean);
+  const full = await git(root, ["diff", "--no-color", "-M", b], { maxBuffer: 64 * 1024 * 1024 }).catch(() => "");
   const untracked = (await git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => "")).split("\0").filter(Boolean);
   const hash = createHash("sha1").update(`${b ?? ""}\0${full}`);
   let extra = "";
   for (const [i, f] of untracked.entries()) {
     const abs = path.join(root, f);
-    const st = fs.statSync(abs, { throwIfNoEntry: false });
-    if (!st?.isFile()) continue;
+    // lstat: a symlink is listed by name, never followed (it may point outside the repository).
+    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!st?.isFile()) {
+      if (st?.isSymbolicLink()) hash.update(`\0${f}\0link`);
+      continue;
+    }
     hash.update(`\0${f}\0${st.size}\0${st.mtimeMs}`);
     if (i < MAX_UNTRACKED && st.size <= UNTRACKED_TEXT_LIMIT) {
       const body = fs.readFileSync(abs);
@@ -124,7 +134,9 @@ export class Reviews {
     if (before === s.status || s.role || s.kind !== "top") return;
     const working = s.status === "running" || s.status === "awaiting";
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
-    if (s.status === "idle" && (before === "running" || before === "awaiting") && this.reviewed(s) && this.settings().trigger !== "ready") {
+    // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
+    const auto = this.settings().trigger !== "ready" || s.review?.state === "changes";
+    if (s.status === "idle" && (before === "running" || before === "awaiting") && this.reviewed(s) && auto && s.review?.state !== "stopped") {
       void this.request(s.id, { force: false }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
   }
@@ -134,7 +146,8 @@ export class Reviews {
     if (this.baseLookups.has(s.id)) return;
     this.baseLookups.add(s.id);
     try {
-      const head = (await git(s.cwd, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] }).catch(() => "")).trim();
+      const inRepo = await git(s.cwd, ["rev-parse", "--show-toplevel"]).then(() => true, () => false);
+      const head = inRepo ? (await git(s.cwd, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] }).catch(() => "")).trim() || EMPTY_TREE : "";
       const now = this.sessions.summaryOf(s.id);
       if (head && now && !now.review?.base) this.sessions.setReview(s.id, { ...now.review, base: head });
     } finally {
@@ -234,15 +247,20 @@ export class Reviews {
     const pick = kind.seat ?? s.review?.seat ?? r.seat;
     const agents = this.store.agents();
     if (pick?.agentId && agents.some((a) => a.id === pick.agentId && a.enabled)) return pick;
-    return defaultSeat(s.agentId, agents);
+    // Only agents whose CLI is installed here, so the default never names a missing one.
+    const env = buildEnv(this.store.settings().env);
+    const installed = agents.filter((a) => a.enabled && (a.id === s.agentId || !!resolveCommand(a.command, buildEnv(env, a.env))));
+    return defaultSeat(s.agentId, installed.length ? installed : agents);
   }
 
   private async run(id: string, ch: Change | null, act: Active, override?: string[]): Promise<void> {
     const s = this.need(id);
     const r = this.settings();
-    const prev = s.review ?? {};
+    const stored = s.review ?? {};
+    // An explicit run after the round limit starts over.
+    const prev: SessionReview = stored.state === "stopped" ? { ...stored, streak: 0, round: 0 } : stored;
     // A fresh change after a pass (or nothing yet) starts at round 1 with fresh seats; after findings it is a delta round.
-    const delta = prev.state === "changes" || prev.state === "stopped";
+    const delta = prev.state === "changes" || stored.state === "stopped";
     const round = delta ? (prev.round ?? 0) + 1 : 1;
     const kinds = this.chooseKinds(s, ch, override);
     const runs: ReviewRun[] = kinds.map((k) => {
@@ -298,6 +316,11 @@ export class Reviews {
     const fingerprint = ch?.fingerprint ?? prev.reviewed;
     if (!verdict) {
       publish({ state: "failed", runs, at: Date.now(), reviewed: prev.reviewed });
+      return;
+    }
+    // A pass needs every reviewer: one that could not run leaves the review failed.
+    if (verdict === "PASS" && runs.some((x) => x.state === "error")) {
+      publish({ state: "failed", verdict, runs, round, at: Date.now(), reviewed: prev.reviewed });
       return;
     }
     if (verdict === "PASS") {
@@ -370,7 +393,7 @@ export class Reviews {
         );
       }
       case "ready": {
-        if (!this.reviewed(s) && !kinds?.length) return "Reviews are off for this session: it is ready.";
+        if (!this.reviewed(s)) return "Reviews are off for this session: it is ready.";
         if (kinds?.length) {
           const known = new Set(this.kinds().map((k) => k.id));
           const bad = kinds.filter((k) => !known.has(k));

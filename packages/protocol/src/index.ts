@@ -223,12 +223,14 @@ export interface SessionSummary {
   role?: SeatRole;
   /** The council run a seat belongs to. */
   council?: string;
+  /** The swarm run a seat belongs to. */
+  swarm?: string;
   /** Review before ready: what this session's reviewers are and how the last review went. */
   review?: SessionReview;
 }
 
-/** Why Somnio started a seat session. */
-export type SeatRole = "reviewer" | "judge";
+/** Why Somnio started a seat session (reviews, the council, swarms). */
+export type SeatRole = "reviewer" | "judge" | "worker" | "synthesizer" | "planner";
 
 /** An agent, and optionally a model, effort and mode, to run a reviewer or judge seat with. */
 export interface SeatChoice {

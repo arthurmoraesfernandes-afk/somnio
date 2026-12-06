@@ -18,6 +18,8 @@ export interface SeatParams extends SeatChoice {
   role: SeatRole;
   /** The council run the seat belongs to (marks the seat's summary). */
   council?: string;
+  /** The swarm run the seat belongs to (marks the seat's summary). */
+  swarm?: string;
   /** How long one turn may take (default 30 minutes). */
   timeoutMs?: number;
   /** Aborting interrupts the seat's turn and rejects. */
