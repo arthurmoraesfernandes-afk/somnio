@@ -4229,6 +4229,141 @@ kbd {
   opacity: 0.7;
 }
 
+/* ---------------------------------------------------------------- art */
+
+.art {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.art-gallery {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 48px 24px 16px;
+  -webkit-app-region: drag;
+}
+.art-gallery * {
+  -webkit-app-region: no-drag;
+}
+.art-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.art-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+.art-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  min-height: 140px;
+}
+.art-images img,
+.art-card video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  object-fit: contain;
+  background: var(--hover);
+}
+.art-thumb {
+  display: block;
+  padding: 0;
+  cursor: zoom-in;
+}
+.art-images {
+  display: grid;
+  gap: 2px;
+}
+.art-pending,
+.art-failed {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--muted);
+}
+.art-pending {
+  background: linear-gradient(110deg, var(--hover) 30%, var(--active) 50%, var(--hover) 70%);
+  background-size: 300% 100%;
+  animation: shimmer 2.2s linear infinite;
+}
+.art-failed {
+  color: var(--err);
+}
+.art-failed span {
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+  color: var(--text-2);
+}
+.art-audio {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 16px 12px;
+  color: var(--accent);
+}
+.art-audio audio {
+  width: 100%;
+}
+.art-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border-top: 1px solid var(--line);
+  opacity: 0.55;
+  transition: opacity 0.12s;
+}
+.art-card:hover .art-bar,
+.art-card:focus-within .art-bar {
+  opacity: 1;
+}
+.art-dock {
+  padding: 8px 24px 18px;
+  display: flex;
+  justify-content: center;
+}
+.art-composer {
+  width: min(760px, 100%);
+}
+.art-kinds {
+  display: flex;
+  gap: 2px;
+  margin-right: 4px;
+}
+.chip.value.unset {
+  color: var(--muted);
+}
+.lightbox:focus {
+  outline: none;
+}
+
 /* Visuals in chat: charts, diagrams, SVG and HTML blocks */
 .visual-block {
   position: relative;
