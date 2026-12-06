@@ -6,7 +6,7 @@ import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOri
 import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
-import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -60,6 +60,7 @@ function useMinuteTick(): void {
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
   const list = useStore((s) => s.list);
+  const pendingDelete = useStore((s) => s.pendingDelete);
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
@@ -100,7 +101,7 @@ export function Sidebar() {
 
   const visible = useMemo(() => {
     // Subagents open from their session's own button: only one whose parent is unknown is listed.
-    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && !pendingDelete[s.id] && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
     // The server applies the search (a session can match through its subagents).
     const rest = { ...q, query: undefined, subagents: undefined };
     // As on the server: a branch goes with the origin of the session it hangs from.
@@ -111,7 +112,7 @@ export function Sidebar() {
       for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && !hidden(sessions[p]!) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
-  }, [sessions, list.ids, q]);
+  }, [sessions, list.ids, q, pendingDelete]);
 
   const listView = useListView();
   const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
@@ -406,7 +407,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         <span className="sb-actions" onClick={(e) => e.stopPropagation()}>
           <IconButton icon={s.pinned ? PinOff : Pin} label={s.pinned ? "Unpin" : "Pin"} size={13} onClick={() => act(rpc.call("sessions.update", { id: s.id, pinned: !s.pinned }))} />
           <IconButton icon={Archive} label={s.archived ? "Unarchive" : "Archive"} size={13} onClick={() => act(rpc.call("sessions.update", { id: s.id, archived: !s.archived }))} />
-          {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => act(rpc.call("sessions.delete", { id: s.id }))} />}
+          {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)} />}
         </span>
       </div>
       {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />)}

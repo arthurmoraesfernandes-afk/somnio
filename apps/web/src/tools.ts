@@ -129,3 +129,11 @@ export function mentionTokens(paths: string[], cwd: string | undefined): string 
     })
     .join(" ");
 }
+
+/** An estimated price: cents for amounts of a dollar or more, a tenth of a cent below that. */
+export function formatUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "$0";
+  if (usd >= 1) return `$${usd.toFixed(2)}`;
+  if (usd < 0.001) return "<$0.001";
+  return `$${usd.toFixed(3)}`;
+}

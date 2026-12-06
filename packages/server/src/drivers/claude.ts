@@ -64,7 +64,17 @@ export class ClaudeMapper {
   /** A prompt was sent and its result has not arrived: `init` (which the SDK emits on the first prompt) must not end the turn. */
   turnOpen = false;
 
-  constructor(private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">) {}
+  /**
+   * The SDK's total_cost_usd is a running total for the whole query (all turns), so a turn's own
+   * price is the change since the last result. A resumed session's first total also carries the
+   * turns before it, so that turn's own price is unknown.
+   */
+  private lastTotal: number | undefined;
+
+  constructor(
+    private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">,
+    private readonly resumed = false
+  ) {}
 
   private sinkFor(parentToolId: string | null | undefined): Sink {
     if (!parentToolId) return this.ctx;
@@ -274,13 +284,22 @@ export class ClaudeMapper {
     }
   }
 
+  private turnCost(total: unknown): { costUsd?: number; sessionCostUsd?: number } {
+    if (typeof total !== "number" || !Number.isFinite(total) || total < 0) return {};
+    const prev = this.lastTotal;
+    this.lastTotal = total;
+    // A lower total means the running total restarted (/clear).
+    if (prev === undefined) return this.resumed ? { sessionCostUsd: total } : { costUsd: total, sessionCostUsd: total };
+    return { costUsd: total >= prev ? total - prev : total, sessionCostUsd: total };
+  }
+
   private onResult(msg: any): void {
     this.ctx.upsert({
       type: "result",
       id: msg.uuid ?? `result-${Date.now()}`,
       text: msg.subtype === "success" ? undefined : msg.result ?? msg.subtype,
       isError: !!msg.is_error,
-      costUsd: msg.total_cost_usd,
+      ...this.turnCost(msg.total_cost_usd),
       durationMs: msg.duration_ms,
       turns: msg.num_turns,
       at: Date.now(),
@@ -307,7 +326,7 @@ class ClaudeSession implements DriverSession {
   private reminders = new Map<string, string>();
 
   constructor(private readonly ctx: DriverContext) {
-    this.mapper = new ClaudeMapper(ctx);
+    this.mapper = new ClaudeMapper(ctx, !!ctx.resumeNativeId);
   }
 
   async start(): Promise<void> {

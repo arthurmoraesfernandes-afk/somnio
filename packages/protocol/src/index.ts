@@ -353,7 +353,8 @@ export type TranscriptItem =
   | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
   | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
-  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; durationMs?: number; turns?: number; at?: number };
+  /** costUsd: this turn's estimated price; sessionCostUsd: the running total for the session so far. */
+  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number };
 
 /** The session a message came from. */
 export interface MessageSender {
@@ -429,7 +430,7 @@ export interface AppSettings {
   scanHistory: boolean;
   /** Unused: subagents open from their session's own button. Kept so older settings files still load. */
   showSubagents: boolean;
-  /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
+  /** Show every session in the sidebar, not only Somnio's own (desktop app, CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
   /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
   notifications?: boolean;
@@ -448,6 +449,16 @@ export interface AppSettings {
   dictation?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
   helpers?: HelperSettings;
+  /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
+  transcriptView?: "normal" | "thinking" | "verbose";
+  /** CSS font-family for the interface and transcript; empty keeps the system font. */
+  fontUi?: string;
+  /** CSS font-family for code, diffs and terminals; empty keeps the system monospace font. */
+  fontMono?: string;
+  /** Transcript text size in px (default 14). */
+  textSize?: number;
+  /** Transcript column width in px (default 780); 0 fills the window. */
+  transcriptWidth?: number;
 }
 
 export interface HelperSettings {

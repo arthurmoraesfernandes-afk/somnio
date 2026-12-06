@@ -69,6 +69,9 @@ export interface State {
   /** Bumped to open and focus the sidebar's search. */
   searchNonce: number;
   toast: { id: number; text: string } | null;
+  /** Sessions the user deleted that are still waiting out their undo window: hidden, not gone yet. */
+  /** undo is gone once the delete is underway; the row stays hidden until it settles. */
+  pendingDelete: Record<string, { title: string; undo?: () => void }>;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
@@ -96,6 +99,7 @@ let state: State = {
   sidebarOpen: sidebarPref() && !narrowWindow?.matches,
   searchNonce: 0,
   toast: null,
+  pendingDelete: {},
   home: "",
   unseen: {},
   backend: null,
@@ -129,6 +133,38 @@ export function toast(text: string): void {
   setTimeout(() => {
     if (state.toast?.id === id) set({ toast: null });
   }, 4000);
+}
+
+const UNDO_MS = 6000;
+
+/**
+ * Delete a session after an undo window: the row disappears now, the delete happens when the
+ * window ends. Closing Somnio inside the window keeps the session.
+ */
+export function deleteSession(id: string, title: string): void {
+  if (state.pendingDelete[id]) return;
+  const restore = () => {
+    const { [id]: _, ...rest } = state.pendingDelete;
+    set({ pendingDelete: rest });
+  };
+  const timer = setTimeout(() => {
+    // Past the window: no more undo, and the row stays hidden until the server answers.
+    if (state.pendingDelete[id]) set({ pendingDelete: { ...state.pendingDelete, [id]: { title } } });
+    void act(rpc.call("sessions.delete", { id })).finally(restore);
+  }, UNDO_MS);
+  // Each pending delete keeps its own undo until its own window ends; other toasts don't replace it.
+  set({
+    pendingDelete: {
+      ...state.pendingDelete,
+      [id]: {
+        title,
+        undo: () => {
+          clearTimeout(timer);
+          restore();
+        },
+      },
+    },
+  });
 }
 
 /** Run an RPC and surface failures as a toast. */

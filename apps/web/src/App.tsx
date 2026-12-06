@@ -1,4 +1,4 @@
-import { WifiOff } from "lucide-react";
+import { Trash2, Undo2, WifiOff } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 
 import { BrowserPane, browserWidth } from "./components/Browser";
@@ -45,6 +45,19 @@ export function App() {
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
+
+  const fontUi = useStore((s) => s.settings?.fontUi);
+  const fontMono = useStore((s) => s.settings?.fontMono);
+  const textSize = useStore((s) => s.settings?.textSize);
+  const transcriptWidth = useStore((s) => s.settings?.transcriptWidth);
+  useEffect(() => {
+    const root = document.documentElement.style;
+    const set = (name: string, v: string | undefined) => (v ? root.setProperty(name, v) : root.removeProperty(name));
+    set("--font", fontUi?.trim() || undefined);
+    set("--mono", fontMono?.trim() || undefined);
+    set("--transcript-size", textSize && textSize >= 10 && textSize <= 24 ? `${textSize}px` : undefined);
+    set("--transcript-width", transcriptWidth === 0 ? "none" : transcriptWidth && transcriptWidth >= 480 ? `${transcriptWidth}px` : undefined);
+  }, [fontUi, fontMono, textSize, transcriptWidth]);
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const quickEntry = useStore((s) => s.settings?.quickEntry);
@@ -99,7 +112,7 @@ export function App() {
     return (
       <>
         <QuickEntry />
-        {toast && <div className="toast">{toast.text}</div>}
+        <Toasts toast={toast} />
       </>
     );
 
@@ -139,12 +152,32 @@ export function App() {
         </div>
       )}
       <LoginDialog />
-      {toast && <div className="toast">{toast.text}</div>}
+      <Toasts toast={toast} />
       {shortcutsOpen && (
         <Suspense fallback={null}>
           <Shortcuts onClose={() => setShortcutsOpen(false)} />
         </Suspense>
       )}
+    </div>
+  );
+}
+
+function Toasts({ toast }: { toast: { text: string } | null }) {
+  const pending = useStore((s) => s.pendingDelete);
+  const rows = Object.entries(pending).filter(([, p]) => p.undo);
+  if (!toast && !rows.length) return null;
+  return (
+    <div className="toasts">
+      {rows.map(([id, p]) => (
+        <div key={id} className="toast undo">
+          <Trash2 size={14} />
+          <span className="toast-text">{p.title}</span>
+          <button type="button" className="toast-undo" title="Undo" aria-label="Undo" onClick={p.undo}>
+            <Undo2 size={15} />
+          </button>
+        </div>
+      ))}
+      {toast && <div className="toast">{toast.text}</div>}
     </div>
   );
 }

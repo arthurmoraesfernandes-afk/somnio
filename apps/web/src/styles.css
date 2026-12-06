@@ -948,7 +948,8 @@ select {
   overflow-anchor: none;
 }
 .transcript-inner {
-  max-width: 780px;
+  max-width: var(--transcript-width, 780px);
+  font-size: var(--transcript-size, 14px);
   margin: 0 auto;
   padding: 12px 28px 40px;
   display: flex;
@@ -956,7 +957,7 @@ select {
   gap: 6px;
 }
 .composer-dock {
-  max-width: 780px;
+  max-width: var(--transcript-width, 780px);
   width: 100%;
   margin: 0 auto;
   padding: 0 20px 18px;
@@ -1005,7 +1006,7 @@ select {
 }
 
 .md {
-  font-size: 15px;
+  font-size: calc(var(--transcript-size, 14px) + 1px);
   line-height: 1.68;
   word-break: break-word;
 }
@@ -4228,6 +4229,30 @@ kbd {
 .sb-group-count {
   opacity: 0.7;
 }
+.toast.undo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 6px;
+}
+.toast.undo .toast-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-decoration: line-through;
+  opacity: 0.8;
+}
+.toast-undo {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: inherit;
+}
+.toast-undo:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
 
 /* ---------------------------------------------------------------- art */
 
@@ -4609,4 +4634,21 @@ kbd {
   width: 24px;
   height: 24px;
   border-radius: 6px;
+}
+/* Toasts stack: undo rows for pending deletes above the latest message. */
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 200;
+  -webkit-app-region: no-drag;
+}
+.toasts .toast {
+  position: static;
+  transform: none;
 }
