@@ -145,7 +145,9 @@ const MAX_WIDGET = 900;
  */
 let used = new WeakSet<HTMLIFrameElement>();
 let watching = 0;
-if (typeof window !== "undefined") window.addEventListener("blur", () => (used = new WeakSet()));
+// Without userActivation (no expiry to watch), focus leaving the app frees the frames; with it, a frame
+// could blur the app itself to reset its limit, so only expiry does.
+if (typeof window !== "undefined" && !navigator.userActivation) window.addEventListener("blur", () => (used = new WeakSet()));
 export function clickedIn(frame: HTMLIFrameElement | null): boolean {
   if (navigator.userActivation && !navigator.userActivation.isActive) return false;
   if (!frame || document.activeElement !== frame || used.has(frame)) return false;
