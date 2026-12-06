@@ -1,5 +1,8 @@
 import {
+  Bot,
   Braces,
+  Eye,
+  KeyRound,
   Check,
   Cpu,
   FolderOpen,
@@ -21,13 +24,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import type { AgentProbe, AgentProfile, AppSettings, DriverKind, HistoryFormat, RegistryAgent } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
-import { EnvEditor } from "./Composer";
+import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
@@ -48,6 +51,25 @@ function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: strin
       <Icon size={15} strokeWidth={1.8} aria-label={label} />
       <div className="field-body">{children}</div>
     </label>
+  );
+}
+
+/** Free text with the values the CLI is known to take offered as suggestions. */
+function Suggest({ value, options, onChange, placeholder = "—" }: { value: string; options: ChoiceOption[]; onChange: (v: string) => void; placeholder?: string }) {
+  const id = useId();
+  return (
+    <>
+      <input className="mono" value={value} list={options.length ? id : undefined} onChange={(e) => onChange(e.target.value)} spellCheck={false} placeholder={placeholder} />
+      {options.length > 0 && (
+        <datalist id={id}>
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label !== o.id ? o.label : undefined}
+            </option>
+          ))}
+        </datalist>
+      )}
+    </>
   );
 }
 
@@ -89,6 +111,7 @@ export function Settings() {
 }
 
 function General({ settings }: { settings: AppSettings }) {
+  const agents = useStore((s) => s.agents);
   const save = (p: Partial<AppSettings>) => act(rpc.call("settings.save", p));
   const themes: [AppSettings["theme"], LucideIcon][] = [
     ["light", Sun],
@@ -112,8 +135,22 @@ function General({ settings }: { settings: AppSettings }) {
       <Field icon={FolderOpen} label="Default folder">
         <input defaultValue={settings.defaultCwd} onBlur={(e) => e.target.value !== settings.defaultCwd && save({ defaultCwd: e.target.value })} spellCheck={false} />
       </Field>
+      <Field icon={Bot} label="Default agent">
+        <div className="seg">
+          {agents
+            .filter((a) => a.enabled)
+            .map((a) => (
+              <button key={a.id} className={settings.defaultAgentId === a.id ? "on" : ""} onClick={() => save({ defaultAgentId: a.id })} title={a.name} aria-label={a.name}>
+                <AgentMark agent={a} size={16} />
+              </button>
+            ))}
+        </div>
+      </Field>
       <Field icon={History} label="Read CLI, desktop and IDE history">
         <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
+      </Field>
+      <Field icon={Eye} label="Show CLI, IDE, cloud and automated sessions">
+        <Toggle on={!!settings.showAll} onChange={(v) => save({ showAll: v })} label="All sessions" />
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
@@ -133,6 +170,18 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
     void rpc.call("agents.probe", { id: agent.id }).then(setProbe);
   };
   useEffect(runProbe, [agent.id, agent.command]);
+  // The models this CLI lists (plus its catalog), offered for the default model.
+  const [models, setModels] = useState<ChoiceOption[]>([]);
+  useEffect(() => {
+    let live = true;
+    void rpc.call("agents.models", { id: agent.id }).then(
+      (m) => live && setModels(m),
+      () => undefined
+    );
+    return () => {
+      live = false;
+    };
+  }, [agent.id, agent.command, agent.modelsUrl]);
 
   const save = async () => {
     const next = { ...draft, args: parseArgs(argsText) };
@@ -173,13 +222,13 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
         </div>
       </Field>
       <Field icon={Cpu} label="Default model">
-        <input className="mono" value={draft.defaultModel ?? ""} onChange={(e) => set({ defaultModel: e.target.value || undefined })} spellCheck={false} placeholder="—" />
+        <Suggest value={draft.defaultModel ?? ""} options={models} onChange={(v) => set({ defaultModel: v || undefined })} />
       </Field>
       <Field icon={Shield} label="Default permission mode">
-        <input className="mono" value={draft.defaultMode ?? ""} onChange={(e) => set({ defaultMode: e.target.value || undefined })} spellCheck={false} placeholder="—" />
+        <Suggest value={draft.defaultMode ?? ""} options={DRIVER_MODES[draft.driver] ?? []} onChange={(v) => set({ defaultMode: v || undefined })} />
       </Field>
       <Field icon={Gauge} label="Default effort">
-        <input className="mono" value={draft.defaultEffort ?? ""} onChange={(e) => set({ defaultEffort: e.target.value || undefined })} spellCheck={false} placeholder="—" />
+        <Suggest value={draft.defaultEffort ?? ""} options={DRIVER_EFFORTS[draft.driver] ?? []} onChange={(v) => set({ defaultEffort: v || undefined })} />
       </Field>
       <Field icon={ListPlus} label="Extra models (comma separated)">
         <input className="mono" value={(draft.extraModels ?? []).join(", ")} onChange={(e) => set({ extraModels: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} spellCheck={false} placeholder="+" />
@@ -189,6 +238,9 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           <input className="mono" value={draft.modelsUrl ?? ""} onChange={(e) => set({ modelsUrl: e.target.value.trim() || undefined })} spellCheck={false} placeholder="https://…/models" />
           <input className="mono cmd" value={draft.modelPrefix ?? ""} onChange={(e) => set({ modelPrefix: e.target.value || undefined })} spellCheck={false} placeholder="—" />
         </div>
+      </Field>
+      <Field icon={KeyRound} label="Catalog request headers (${VAR} reads the environment)">
+        <EnvEditor value={draft.modelsHeaders ?? {}} onChange={(h) => set({ modelsHeaders: h })} />
       </Field>
       <Field icon={History} label="History folder and format">
         <div className="cmdline">

@@ -2519,3 +2519,136 @@ input.session-title.rename {
   padding: 3px 8px;
   margin-left: -8px;
 }
+
+/* JSON settings form (harness) */
+.jf {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 18px 40px;
+  font-size: 13px;
+}
+.jf-line,
+.jf-item:not(.nested),
+.jf-addkey {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+.jf-fold {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 5px;
+}
+button.jf-fold:hover {
+  background: var(--hover);
+}
+.jf-fold svg {
+  transition: transform 0.12s;
+}
+.jf-fold.open svg {
+  transform: rotate(90deg);
+}
+.jf-key {
+  font: 12.5px var(--mono);
+  color: var(--text);
+  min-width: 120px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+.jf-row.nested > .jf-line > .jf-key {
+  cursor: pointer;
+  font-weight: 550;
+}
+.jf-count {
+  font: 11px var(--mono);
+  color: var(--muted);
+  flex: 1;
+}
+.jf-val {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  background: var(--bg-2);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.jf-val:focus {
+  border-color: var(--accent);
+  outline: 0;
+}
+.jf-children {
+  margin-left: 8px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.jf-item {
+  padding-left: 0;
+}
+.jf-item.nested {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 4px 30px 4px 8px;
+  margin: 4px 0;
+}
+.jf-item.nested > .jf-x {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.jf-x {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 6px;
+  opacity: 0;
+}
+.jf-line:hover > .jf-x,
+.jf-item:hover > .jf-x,
+.jf-x:focus-visible {
+  opacity: 1;
+}
+.jf-x:hover {
+  background: var(--hover);
+  color: var(--err);
+}
+.jf-add {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 6px;
+}
+.jf-add:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.jf-addkey {
+  color: var(--muted);
+  padding-left: 3px;
+}
+.jf-addkey input {
+  flex: 1;
+  max-width: 260px;
+  border: 0;
+  background: transparent;
+  outline: 0;
+  font-size: 12.5px;
+  padding: 4px 4px;
+}
+.jf-addkey:focus-within {
+  color: var(--accent);
+}
