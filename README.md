@@ -129,7 +129,9 @@ Every session carries an **origin** and a **kind**:
 ## Releases and updates
 
 Releases are published from a `v<version>` tag on a reviewed commit of `main`: the `release` workflow builds every
-OS's installers, checks them with `verify-package.mjs` and publishes them with their update manifests. They can also
+OS's installers, checks them with `verify-package.mjs` and publishes them with their update manifests. Merging a
+version bump (`apps/desktop/package.json`) into `main` is enough: the `tag` workflow tags that commit and starts the
+release. They can also
 be cut by hand instead (with the workflow disabled, since both publish to the same tag), one OS at a time, with a GitHub
 token (`GH_TOKEN`, or a signed-in `gh`):
 

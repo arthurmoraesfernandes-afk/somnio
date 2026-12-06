@@ -1,13 +1,17 @@
 name: release
-# Disabled in the repository settings to save Actions minutes; releases are cut by hand with
-# `npm run release` (see README). Re-enabled, a tag `v<version>` on a commit already in main builds
-# installers on every OS and publishes them, and a manual run builds test artifacts read-only.
+# A tag `v<version>` on a commit already in main builds installers on every OS and publishes them;
+# tag.yml makes that tag when a version bump lands on main. A manual run builds test artifacts.
 # Signing is optional: add the secrets to the "release" environment (restricted to `v*` tags) and
 # the tag builds sign (and on macOS notarize) with no other change.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release for this tag (run on a v* tag; tag.yml does this after a version bump lands)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,16 +22,17 @@ concurrency:
 
 jobs:
   test-build:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && !inputs.publish
     permissions:
       contents: read
     uses: ./.github/workflows/package.yml
     with:
       publish: false
 
-  # Only a pushed tag publishes; a manual run on a tag ref builds test artifacts like any branch.
+  # A pushed tag publishes, and so does a run on a tag asked to publish (tag.yml starts one, since a
+  # tag pushed with the workflow token starts no workflow). Any other manual run builds test artifacts.
   prepare:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-latest
     permissions:
       contents: write

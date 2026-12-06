@@ -1,0 +1,47 @@
+name: tag
+# Arthur's choice (2026-12-06): when a version bump lands on main, tag that commit v<version> and
+# start the release for the tag, so a release needs no tag pushed by hand. An existing tag is left alone.
+on:
+  push:
+    branches: [main]
+    paths: ["apps/desktop/package.json"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag the new version and start its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          tag="v${version}"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+            # A tag this workflow made on this commit whose release never started (a failed
+            # dispatch): start it on a rerun. Any other existing tag is left alone.
+            at=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            # Drafts count: a release already under way has one.
+            release=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+            if [ "$at" != "$GITHUB_SHA" ] || [ -n "$release" ]; then
+              echo "$tag already exists"
+              exit 0
+            fi
+          else
+            # An annotated tag, like the ones cut by hand.
+            obj=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="Somnio $version" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$obj" --silent
+          fi
+          gh workflow run release.yml --ref "$tag" -f publish=true
+          echo "tagged $tag at $GITHUB_SHA and started its release"
