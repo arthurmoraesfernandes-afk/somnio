@@ -15,7 +15,8 @@ import { FindBar } from "./FindBar";
 import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
-import { SubagentsButton, SubagentsPane } from "./Subagents";
+import { CouncilPane } from "./Council";
+import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
 
@@ -70,7 +71,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [subsOpen, setSubsOpen] = useState(false);
+  const [sidePane, setSidePane] = useState<SidePane | null>(null);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
     (v: boolean) => {
@@ -156,11 +157,12 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const subagents = (
     <SubagentsButton
       id={id}
-      paneOpen={subsOpen}
+      pane={sidePane}
       placement={isSub ? "bottom" : "top"}
-      onPane={() => {
-        setSubsOpen(!subsOpen);
-        if (!subsOpen) {
+      onPane={(p) => {
+        const next = sidePane === p ? null : p;
+        setSidePane(next);
+        if (next) {
           setViewingRaw(null);
           setChangesOpen(false);
         }
@@ -238,7 +240,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
               setChangesOpen(!changesOpen);
               if (!changesOpen) {
                 setViewingRaw(null);
-                setSubsOpen(false);
+                setSidePane(null);
               }
             }}
           />
@@ -294,7 +296,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
       <FileLinks.Provider value={fileLinks}>
-        <div className={`session-body ${viewing || changesOpen || subsOpen ? "with-file" : ""}`}>
+        <div className={`session-body ${viewing || changesOpen || sidePane ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
             {finding && (
               <FindBar
@@ -346,7 +348,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
-          {subsOpen && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSubsOpen(false)} />}
+          {sidePane === "subagents" && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "council" && !changesOpen && !viewing && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
