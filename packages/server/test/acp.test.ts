@@ -156,3 +156,25 @@ describe("ACP driver", () => {
     expect((await mgr.open(s.id)).items[0]).toMatchObject({ type: "notice", level: "error" });
   });
 });
+
+describe("ACP subagent updates", () => {
+  it("maps a nested update into the child session when the parent's sessionId is a getter", async () => {
+    const { AcpMapper } = await import("../src/drivers/acp.js");
+    const childItems: unknown[] = [];
+    const child = { sessionId: "child-1", upsert: (i: unknown) => childItems.push(i), appendText: (..._a: unknown[]) => childItems.push(_a), patchSummary: () => undefined, getItem: () => undefined };
+    const ctx = {
+      get sessionId() {
+        return "parent";
+      },
+      upsert: () => undefined,
+      appendText: () => undefined,
+      patchSummary: () => undefined,
+      getItem: () => undefined,
+      setOptions: () => undefined,
+      child: () => child,
+    };
+    const m = new AcpMapper(ctx as never);
+    m.onUpdate({ sessionUpdate: "subagent_update", subagentId: "s1", title: "Helper", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } } });
+    expect(childItems.length).toBeGreaterThan(0);
+  });
+});

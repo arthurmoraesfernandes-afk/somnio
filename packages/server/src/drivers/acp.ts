@@ -246,8 +246,8 @@ export class AcpMapper {
         if (update.update) {
           let inner = this.innerMappers.get(key);
           if (!inner) {
-            const childCtx = Object.assign(Object.create(this.ctx), {
-              sessionId: child.sessionId,
+            // The parent context's sessionId is a getter without a setter: give the child its own value first.
+            const childCtx = Object.assign(Object.create(this.ctx, { sessionId: { value: child.sessionId, enumerable: true } }), {
               upsert: child.upsert.bind(child),
               appendText: child.appendText.bind(child),
               patchSummary: child.patchSummary.bind(child),
