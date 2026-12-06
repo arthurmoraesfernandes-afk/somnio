@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, Menu, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron";
 
 import { startServer, type RunningServer } from "@somnio/server";
 
@@ -50,6 +50,7 @@ async function createWindow(): Promise<void> {
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.once("ready-to-show", () => win?.show());
+  win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: "deny" };
@@ -77,6 +78,20 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   if (process.platform === "win32") app.setAppUserModelId("dev.somnio.app");
+
+  let attention = 0;
+  ipcMain.on("somnio:attention", (_e, count: unknown) => {
+    const n = Math.max(0, Math.floor(Number(count) || 0));
+    if (n > attention && win && !win.isFocused()) win.flashFrame(true);
+    attention = n;
+    app.setBadgeCount(n);
+  });
+  ipcMain.on("somnio:focus", () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
 
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
