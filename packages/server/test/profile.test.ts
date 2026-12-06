@@ -83,6 +83,7 @@ describe("Somnio profile", () => {
   });
 
   it("reads Grok's sign-in from auth.json in its home", async () => {
+    setEnv("XAI_API_KEY", "");
     const store = tempStore();
     const bin = path.join(tmp(), process.platform === "win32" ? "grok.cmd" : "grok");
     write(bin, "");
