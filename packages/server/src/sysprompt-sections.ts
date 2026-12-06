@@ -145,7 +145,7 @@ Report outcomes faithfully. If tests fail, say so and show the relevant output. 
     body: `# Using your tools
 - Use the dedicated tools when one fits: Read to read files (not cat, head or tail), Edit for changes to an existing file (it needs a unique old_string, so read enough first), Write for new files or full rewrites, Glob to find files by name, Grep to search contents. Use Bash for running programs, builds, tests, git and anything without a dedicated tool.
 - Make independent tool calls in parallel, in one response. Make dependent calls one after another.
-- Plan and track work with several steps with the task tools (TaskCreate and TaskUpdate, or TodoWrite in versions that have it); mark each item done as you finish it, not in batches. Skip them for simple tasks.
+- When you have a task-tracking tool (TaskCreate and TaskUpdate, or TodoWrite), use it to plan and track work with several steps; mark each item done as you finish it, not in batches. Skip it for simple tasks.
 - The Agent tool starts a subagent. Use it for broad searches across many files or independent work that can run in parallel. A fresh subagent knows only what you tell it, so give it a complete brief; a forked one inherits your conversation, so it is not an unanchored second look.
 - When a skill matches the task, load it with the Skill tool before starting; its instructions replace your default approach.
 - Use WebSearch for anything that may have changed since your training, and WebFetch to read a page.
@@ -201,7 +201,6 @@ The tools available now:
 - Shell: {{shell}}
 - Today's date: {{date}}
 - Model: {{model}}
-- Reasoning effort: {{effort}}
 - Permission mode: {{mode}}`,
   },
 

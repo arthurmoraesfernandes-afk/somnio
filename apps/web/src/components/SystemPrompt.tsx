@@ -74,7 +74,9 @@ export function SystemPrompt() {
     void act(rpc.call("prompt.get")).then((l) => l && load(l, true));
   }, []);
   useEffect(() => {
-    keptDraft = views.length && key(draft) !== key(views) ? draft : null;
+    // Not before the saved list arrived: the first render's empty list would drop what was kept.
+    if (!views.length) return;
+    keptDraft = key(draft) !== key(views) ? draft : null;
   }, [draft, views]);
 
   const dirty = key(draft) !== key(views);
