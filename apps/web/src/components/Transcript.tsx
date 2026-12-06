@@ -51,8 +51,11 @@ import { VISUAL_LANGS, Visual } from "./Visual";
 
 /** The folder of the session a transcript belongs to, for relative image paths. */
 export const SessionCwd = createContext<string | undefined>(undefined);
-/** Whether the session shown is still running a turn: tools left running otherwise show as stopped. */
-const SessionRunning = createContext(true);
+/**
+ * The tools of the turn still running, or null when no turn runs. Tools left running anywhere else
+ * (an interrupted turn, a crash, an old transcript) show as stopped. Undefined: not known, so as reported.
+ */
+const LiveTools = createContext<Set<string> | null | undefined>(undefined);
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -315,10 +318,10 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function StatusIcon({ status }: { status: string }) {
-  // A tool still marked running in a session that has stopped (interrupted, crashed, or an old transcript) won't finish.
-  const running = useContext(SessionRunning);
-  if (!running && (status === "running" || status === "pending")) return <CircleSlash size={12} className="tool-stopped" />;
+function StatusIcon({ status, id }: { status: string; id?: string }) {
+  // A tool still marked running outside the running turn won't finish.
+  const live = useContext(LiveTools);
+  if ((status === "running" || status === "pending") && live !== undefined && (live === null || (id !== undefined && !live.has(id)))) return <CircleSlash size={12} className="tool-stopped" />;
   if (status === "running") return <Loader2 size={13} className="spin" />;
   if (status === "pending") return <Circle size={12} />;
   if (status === "error") return <X size={13} className="err" />;
@@ -360,7 +363,7 @@ function useReveal(open: boolean) {
 
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const spawn = useMemo(() => spawnOf(item), [item]);
-  if (spawn) return <SpawnCard item={item} spawn={spawn} statusIcon={<StatusIcon status={item.status} />} />;
+  if (spawn) return <SpawnCard item={item} spawn={spawn} statusIcon={<StatusIcon status={item.status} id={item.id} />} />;
   return <PlainToolRow item={item} cwd={cwd} />;
 }
 
@@ -398,7 +401,7 @@ function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "to
             {stat.del > 0 && <span className="del">−{stat.del}</span>}
           </span>
         )}
-        <StatusIcon status={item.status} />
+        <StatusIcon status={item.status} id={item.id} />
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
       {file && (
@@ -964,6 +967,7 @@ export function Transcript({
   else if (turnStart.current === null) turnStart.current = [...items].reverse().find((it) => it.type === "user")?.id ?? null;
   // Until a prompt is seen (a transcript still loading, say), the latest prompt is the best guess.
   const lastUser = items.reduce((acc, it, i) => (it.type === "user" ? i : acc), -1);
+  const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(lastUser, 0)).map((it) => it.id)) : null), [active, items, lastUser]);
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
   return (
     <div
@@ -979,14 +983,14 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
-        <SessionRunning.Provider value={!!active}>
+        <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
-        </SessionRunning.Provider>
+        </LiveTools.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">
