@@ -60,7 +60,7 @@ export function compareSessions(sort: ListSort) {
     Number(!!y.pinned) - Number(!!x.pinned) ||
     (sort === "created" ? y.createdAt - x.createdAt : sort === "name" ? x.title.localeCompare(y.title, undefined, { sensitivity: "base", numeric: true }) : 0) ||
     y.updatedAt - x.updatedAt ||
-    (x.id < y.id ? -1 : 1);
+    (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
 }
 
 export const STATUS_GROUPS = ["Needs you", "Working", "Idle", "Error", "Closed"] as const;

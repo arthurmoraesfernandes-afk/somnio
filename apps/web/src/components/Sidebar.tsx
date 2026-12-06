@@ -115,8 +115,7 @@ export function Sidebar() {
 
   const listView = useListView();
   const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
-  const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
-  const groups = useMemo(() => groupRows(tree, listView.group, agentName), [tree, listView.group, agents]);
+  const groups = useMemo(() => groupRows(tree, listView.group, (id) => agents.find((a) => a.id === id)?.name ?? id), [tree, listView.group, agents]);
   const filtersBtn = useRef<HTMLSpanElement>(null);
 
   // Alt+Up/Down steps through the rows in the order shown, nested rows that are open included.
