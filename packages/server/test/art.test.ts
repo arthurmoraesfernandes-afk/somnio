@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { ArtItem } from "@somnio/protocol";
 
-import { ArtManager, pcmToWav, type ArtDeps } from "../src/art.js";
+import { ArtManager, pcmToWav, privateHost, type ArtDeps } from "../src/art.js";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -225,6 +225,11 @@ describe("art", () => {
     const item = await settle(art, art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "a fox" }).id);
     expect(item).toMatchObject({ status: "done", files: [expect.stringMatching(/\.png$/)] });
     expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "$imagegen a fox"]);
+  });
+
+  it("treats local and private hosts as off limits for result files", () => {
+    for (const h of ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "[::1]", "[fd00::1]", "[::ffff:127.0.0.1]", "box.local"]) expect(privateHost(h)).toBe(true);
+    for (const h of ["openrouter.ai", "storage.googleapis.com", "8.8.8.8", "172.32.0.1"]) expect(privateHost(h)).toBe(false);
   });
 
   it("builds a valid WAV header", () => {

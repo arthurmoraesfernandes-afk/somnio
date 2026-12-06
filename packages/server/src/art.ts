@@ -219,7 +219,7 @@ export class ArtManager {
       Object.assign(item, { status: "done", files, finishedAt: Date.now() });
     } catch (e: any) {
       // A job the provider keeps running is picked up again after a restart.
-      if (this.closed && item.job) return;
+      if ((this.closed && item.job) || !this.items.includes(item)) return;
       Object.assign(item, { status: "failed", error: String(e?.message ?? e), finishedAt: Date.now() });
     }
     delete item.job;
@@ -262,7 +262,8 @@ export class ArtManager {
   }
 
   private async getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
-    const res = await this.fetch(url, { headers });
+    // API calls carry keys: a redirect is refused rather than followed with them.
+    const res = await this.fetch(url, { headers, redirect: "error" });
     if (!res.ok) throw await failure(res);
     return res.json();
   }
@@ -386,21 +387,21 @@ export class ArtManager {
    * A provider's result file. Only https URLs are fetched; credentials go only to the origin they
    * belong to, and a redirect is followed without them.
    */
-  private async download(url: string, headers: Record<string, string> = {}, origin?: string, hops = 0): Promise<{ data: Buffer; mime: string }> {
+  private async download(url: string, headers: Record<string, string> = {}, origin?: string, hops = 0, signal = AbortSignal.timeout(DOWNLOAD_LIMIT)): Promise<{ data: Buffer; mime: string }> {
     let u: URL;
     try {
       u = new URL(url);
     } catch {
       throw new Error("Bad media URL");
     }
-    if (u.protocol !== "https:") throw new Error("Bad media URL");
+    if (u.protocol !== "https:" || privateHost(u.hostname)) throw new Error("Bad media URL");
     const authed = !!origin && u.origin === origin;
-    const res = await this.fetch(u.href, { headers: authed ? headers : {}, redirect: "manual", signal: AbortSignal.timeout(DOWNLOAD_LIMIT) });
+    const res = await this.fetch(u.href, { headers: authed ? headers : {}, redirect: "manual", signal });
     const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (next) {
       await res.body?.cancel().catch(() => undefined);
       if (hops >= 5) throw new Error("Too many redirects");
-      return this.download(new URL(next, u).href, {}, undefined, hops + 1);
+      return this.download(new URL(next, u).href, {}, undefined, hops + 1, signal);
     }
     if (!res.ok) throw await failure(res);
     return media(Buffer.from(await res.arrayBuffer()), res.headers.get("content-type") ?? "");
@@ -603,6 +604,19 @@ export class ArtManager {
       await fsp.rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+}
+
+/** Loopback, private, link-local and unspecified addresses: a provider's result URL never points there. */
+export function privateHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
+  return false;
 }
 
 function keyBase(url: string | undefined, fallback: string): string {
