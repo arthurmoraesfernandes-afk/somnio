@@ -1838,7 +1838,8 @@ select {
   .settings {
     grid-template-columns: 64px 1fr;
   }
-  .snav span {
+  /* Labels go; agent logos (also spans) stay. */
+  .snav > span:not(.agent-mark) {
     display: none;
   }
 }
@@ -5841,4 +5842,22 @@ kbd {
 .kind-actions {
   display: flex;
   justify-content: flex-end;
+}
+/* Narrow window: the file list sits above the editor instead of beside it. */
+@media (max-width: 760px) {
+  .harness {
+    grid-template-columns: 48px 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .harness-rail {
+    grid-row: 1 / 3;
+  }
+  .harness-list {
+    max-height: 38vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .harness > :nth-child(3) {
+    min-height: 0;
+  }
 }
