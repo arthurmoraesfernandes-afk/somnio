@@ -1,7 +1,7 @@
 import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { rpc } from "../rpc";
@@ -266,7 +266,8 @@ export function NewSession({ under }: { under?: string } = {}) {
           onPick={(p) => {
             setCwd(p);
             setFolderOpen(false);
-            if (settings && settings.recentCwds[0] !== p) void rpc.call("settings.save", { recentCwds: [p, ...settings.recentCwds.filter((c) => c !== p)].slice(0, 12) }).catch(() => undefined);
+            const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
+            if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
           }}
         />
       </Popover>

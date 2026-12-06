@@ -569,7 +569,16 @@ export function loadMoreSessions(): void {
 export function setListQuery(patch: Partial<SessionQuery>): void {
   set({ list: { ...state.list, query: normalizeQuery({ ...state.list.query, ...patch }) } });
   void reloadList();
+  if (KEPT_FILTERS.some((k) => k in patch)) {
+    const q = state.list.query;
+    // Saved with the settings, so the filters come back after a restart (or a crash).
+    void rpc.call("settings.save", { listFilters: { origins: q.origins, agents: q.agents, updatedWithin: q.updatedWithin, cwd: q.cwd } }).catch(() => undefined);
+  }
 }
+
+const KEPT_FILTERS = ["origins", "agents", "updatedWithin", "cwd"] as const;
+
+let filtersLoaded = false;
 
 async function bootstrap(): Promise<void> {
   const [info, agents, settings] = await Promise.all([rpc.call("server.info"), rpc.call("agents.list"), rpc.call("settings.get")]);
@@ -582,8 +591,10 @@ async function bootstrap(): Promise<void> {
     settings,
     connected: true,
     // Subagents live under their session's own button, not in the list.
-    list: { ...state.list, query: normalizeQuery({ ...state.list.query, all: !!settings.showAll, subagents: false }) },
+    // The saved filters apply on the first load only; a reconnect keeps what's on screen.
+    list: { ...state.list, query: normalizeQuery({ ...(filtersLoaded ? {} : settings.listFilters), ...state.list.query, all: !!settings.showAll, subagents: false }) },
   });
+  filtersLoaded = true;
   await reloadList();
   const v = state.view;
   if (v.kind === "session") void openSession(v.id, true);

@@ -645,6 +645,8 @@ export interface AppSettings {
   env: Record<string, string>;
   defaultCwd: string;
   defaultAgentId: string;
+  /** The session list's filters (sources, agents, time range, folder), kept across restarts. */
+  listFilters?: Pick<SessionQuery, "origins" | "agents" | "updatedWithin" | "cwd">;
   /** The model, permission and effort last used for a new session of each agent, picked again next time. */
   lastPicks?: Record<string, { model?: string; mode?: string; effort?: string }>;
   theme: "system" | "light" | "dark";
