@@ -114,6 +114,12 @@ export function Art() {
   const agents = useStore((s) => s.agents);
   const [items, setItems] = useState<ArtItem[]>([]);
   const [models, setModels] = useState<ArtModel[] | null>(null);
+  const showPrices = useStore((s) => !!s.settings?.prices?.media);
+  const openModels = () => {
+    setMenu("model");
+    // Image prices still being looked up when the list first came fill in on the server: ask again.
+    if (showPrices) void rpc.call("art.models", {}).then(setModels, () => undefined);
+  };
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
   const [refs, setRefs] = useState<ImageAttachment[]>([]);
@@ -195,7 +201,7 @@ export function Art() {
 
   const kind = saved.kind;
   const ofKind = useMemo(() => (models ?? []).filter((m) => m.kind === kind), [models, kind]);
-  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
+  const rows: ModelRow[] = useMemo(() => ofKind.map((m) => ({ agentId: m.provider, model: { id: m.id, label: m.label, description: m.description, ...(m.price ? { price: m.price } : {}) }, vendor: artVendor(m.id, m.label, m.provider) })), [ofKind]);
   // Until one is picked, the first model in the picker's own (vendor) order.
   const first = useMemo(() => groupByVendor(rows)[0]?.rows[0], [rows]);
   const choice: Choice | undefined = saved.models[kind] ?? (first && { provider: first.agentId as ArtProvider, id: first.model.id });
@@ -347,6 +353,7 @@ export function Art() {
               value={choice?.id}
               showAgent={providers.size > 1}
               noDefault
+              prices={showPrices}
               onPick={(provider, id) => {
                 setSaved({ ...saved, models: { ...saved.models, [kind]: { provider: provider as ArtProvider, id } } });
                 setMenu(null);
@@ -375,7 +382,7 @@ export function Art() {
               ))}
             </div>
             <div className="grow" />
-            <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={choice ? `${choice.id}` : "Model"} onClick={() => setMenu("model")} disabled={!models}>
+            <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={choice ? `${choice.id}` : "Model"} onClick={openModels} disabled={!models}>
               {choice ? <VendorLogo vendor={artVendor(choice.id, model?.label ?? "", choice.provider)} size={14} /> : models ? <SlidersHorizontal size={14} /> : <Loader2 size={14} className="spin" />}
               {choice && <span>{model?.label ?? choice.id}</span>}
               {choice && providers.size > 1 && <AgentMark agent={agents.find((a) => a.id === choice.provider)} id={choice.provider} size={12} />}
