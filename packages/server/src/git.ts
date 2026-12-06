@@ -141,7 +141,9 @@ async function countUntracked(root: string, files: GitFile[]): Promise<void> {
     fresh.map(async (f) => {
       try {
         const p = path.join(root, f.path);
-        if ((await fs.promises.stat(p)).size > UNTRACKED_BYTES) return;
+        // lstat: a symlink (maybe to a device or pipe) stays uncounted, as git counts the link, not its target.
+        const st = await fs.promises.lstat(p);
+        if (!st.isFile() || st.size > UNTRACKED_BYTES) return;
         const buf = await fs.promises.readFile(p);
         if (buf.includes(0)) return;
         let n = 0;

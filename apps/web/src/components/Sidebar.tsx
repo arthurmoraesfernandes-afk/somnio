@@ -204,13 +204,20 @@ export function Sidebar() {
                 setQuery("");
                 setSearching(false);
                 leaveNarrowSidebar();
-              } else if (e.key === "Enter" || e.key === "ArrowDown") {
-                // Enter opens the top match; Down moves into the list.
-                const row = document.querySelector<HTMLElement>(".sb-list [data-session-row]");
-                if (!row) return;
+              } else if ((e.key === "Enter" || e.key === "ArrowDown") && !e.nativeEvent.isComposing) {
+                // Enter opens the top match; Down moves into the list. Both act on the rows for what is typed now,
+                // so a query still waiting for its pause (or its answer) is applied first.
                 e.preventDefault();
-                if (e.key === "Enter") openSession(row.dataset.sessionRow!);
-                else row.focus();
+                const key = e.key;
+                const stale = query !== (q.query ?? "") || list.loading;
+                void (stale ? setListQuery({ query: query || undefined }) : Promise.resolve()).then(() =>
+                  requestAnimationFrame(() => {
+                    const row = document.querySelector<HTMLElement>(".sb-list [data-session-row]");
+                    if (!row) return;
+                    if (key === "Enter") openSession(row.dataset.sessionRow!);
+                    else row.focus();
+                  }),
+                );
               }
             }}
           />
