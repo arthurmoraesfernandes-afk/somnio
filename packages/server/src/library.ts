@@ -461,6 +461,8 @@ export class LibraryStore {
   private scans = new Map<string, PluginScan>();
   private queue: Promise<unknown> = Promise.resolve();
   private listeners: ((lib: Library) => void)[] = [];
+  /** Tests install catalog entries from local repositories. */
+  allowLocalCatalog = false;
   /** Overridable in tests. */
   fetch: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }) as never;
 
@@ -846,6 +848,10 @@ export class LibraryStore {
   async installCatalog(item: CatalogItem): Promise<Library> {
     const i = item.install;
     const origin = `catalog:${item.id}`;
+    // Catalog entries only ever install from GitHub.
+    const github = (src: string) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(src) || /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\.git)?\/?$/.test(src);
+    const src = i.type === "plugin" ? i.marketplace : i.type === "mcp" ? "" : i.source;
+    if (i.type !== "mcp" && !github(src) && !this.allowLocalCatalog) throw new Error("Catalog entries install from GitHub only");
     if (i.type === "skills") return this.addSkills(i.source, origin);
     if (i.type === "repo") return this.installRepo(i.source, origin);
     if (i.type === "mcp") throw new Error("MCP servers are saved with their settings");
@@ -860,16 +866,23 @@ export class LibraryStore {
     return this.op(async () => {
       const url = gitUrl(String(source ?? ""));
       if (!url) throw new Error("Not a repository");
-      const clone = await cloneInto(path.join(this.dir, "tmp"), url);
+      const tmp = path.join(this.dir, "tmp");
+      const clone = await cloneInto(tmp, url);
+      // Work on a filtered copy: links are resolved (or dropped when they lead outside the checkout)
+      // before the Gemini conversion reads and writes any file.
+      const stage = path.join(tmp, `.stage-${randomUUID().slice(0, 8)}`);
       try {
-        const gemini = !pluginManifest(clone.dir) && fs.existsSync(path.join(clone.dir, "gemini-extension.json"));
-        if (gemini && !convertGeminiExtension(clone.dir)) throw new Error("Unreadable gemini-extension.json");
-        const sc = scanPlugin(clone.dir);
+        await copyDir(clone.dir, stage, clone.root);
+        const gemini = !pluginManifest(stage) && fs.existsSync(path.join(stage, "gemini-extension.json"));
+        if (gemini && !convertGeminiExtension(stage)) throw new Error("Unreadable gemini-extension.json");
+        const sc = scanPlugin(stage);
         const name = cleanName(sc.name);
         if (!NAME.test(name)) throw new Error("Invalid plugin name");
         if (!sc.skills.length && !sc.commands.length && !sc.agents.length && !Object.keys(sc.mcps).length && !sc.hooks) throw new Error("Not a plugin");
+        const clash = this.data.plugins.find((p) => p.id === name);
+        if (clash && clash.source !== (origin ?? source)) throw new Error(`A plugin named ${name} is already installed`);
         const dest = path.join(this.dir, "plugins", "local", name);
-        await copyDir(clone.dir, dest, clone.root);
+        await copyDir(stage, dest);
         const manifest = path.join(dest, ".claude-plugin", "plugin.json");
         if (!fs.existsSync(manifest)) {
           fs.mkdirSync(path.dirname(manifest), { recursive: true });
@@ -882,6 +895,7 @@ export class LibraryStore {
         return this.save();
       } finally {
         await fsp.rm(clone.root, { recursive: true, force: true });
+        await fsp.rm(stage, { recursive: true, force: true });
       }
     });
   }

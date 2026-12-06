@@ -117,7 +117,7 @@ describe("catalog cache", () => {
 describe("catalog installs", () => {
   it("installs a Gemini extension repository as a plugin", async () => {
     const url = gitRepo(geminiExtension(tmp("extrepo")));
-    const lib = new LibraryStore(tmp("lib"));
+    const lib = Object.assign(new LibraryStore(tmp("lib")), { allowLocalCatalog: true });
     const l = await lib.installCatalog({ id: "gemini:x/weather", name: "weather", kind: "plugin", source: "google", install: { type: "repo", source: url } });
     expect(l.plugins[0]).toMatchObject({ id: "weather", source: "catalog:gemini:x/weather", mcps: ["forecast", "remote"], commands: ["fc-today"], skills: ["weather-guide"] });
     expect(fs.readdirSync(path.join(lib.dir, "tmp"))).toEqual([]);
@@ -131,7 +131,7 @@ describe("catalog installs", () => {
     write(path.join(market, "plugins", "linear", ".codex-plugin", "plugin.json"), JSON.stringify({ name: "linear", version: "5.0.1", description: "Issues", skills: "./skills/", mcpServers: "./.mcp.json", apps: "./.app.json", author: { name: "L" } }));
     write(path.join(market, "plugins", "linear", ".mcp.json"), JSON.stringify({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", oauth_resource: "https://mcp.linear.app/mcp" } } }));
     write(path.join(market, "plugins", "linear", "skills", "triage", "SKILL.md"), "---\nname: triage\ndescription: Triage issues\n---\n\nDo it.");
-    const lib = new LibraryStore(tmp("lib2"));
+    const lib = Object.assign(new LibraryStore(tmp("lib2")), { allowLocalCatalog: true });
     const item: CatalogItem = { id: "openai:x/linear", name: "linear", kind: "plugin", source: "openai", official: true, install: { type: "plugin", marketplace: market, plugin: "linear" } };
     const l = await lib.installCatalog(item);
     expect(l.marketplaces.map((m) => m.name)).toContain("openai-curated");
@@ -145,11 +145,34 @@ describe("catalog installs", () => {
     expect(lib.get().marketplaces.filter((m) => m.name === "openai-curated")).toHaveLength(1);
   });
 
+  it("keeps a Gemini extension's links inside its checkout and refuses name clashes and local sources", async () => {
+    const dir = geminiExtension(tmp("evil"));
+    const outside = tmp("outside");
+    fs.writeFileSync(path.join(outside, "secret.txt"), "TOP SECRET");
+    fs.writeFileSync(path.join(outside, "target.json"), "keep");
+    fs.rmSync(path.join(dir, "WEATHER.md"));
+    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "WEATHER.md"));
+    fs.symlinkSync(path.join(outside, "target.json"), path.join(dir, ".mcp.json"));
+    const url = gitRepo(dir);
+    const lib = Object.assign(new LibraryStore(tmp("lib4")), { allowLocalCatalog: true });
+    const l = await lib.installCatalog({ id: "gemini:x/evil", name: "weather", kind: "plugin", source: "google", install: { type: "repo", source: url } });
+    expect(fs.readFileSync(path.join(outside, "target.json"), "utf8")).toBe("keep");
+    expect(l.plugins[0]!.skills).toEqual([]);
+    const all = fs.readdirSync(l.plugins[0]!.path, { recursive: true }).map(String);
+    for (const f of all) {
+      const p = path.join(l.plugins[0]!.path, f);
+      if (fs.statSync(p).isFile()) expect(fs.readFileSync(p, "utf8")).not.toContain("TOP SECRET");
+    }
+    await expect(lib.installCatalog({ id: "gemini:y/other", name: "weather", kind: "plugin", source: "google", install: { type: "repo", source: url } })).rejects.toThrow(/already installed/);
+    const strict = new LibraryStore(tmp("lib5"));
+    await expect(strict.installCatalog({ id: "github:a/b", name: "b", kind: "skills", source: "github", install: { type: "skills", source: url } })).rejects.toThrow(/GitHub only/);
+  });
+
   it("installs skills and refuses MCP entries", async () => {
     const repo = tmp("skillrepo");
     write(path.join(repo, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: PDFs\n---\n\nRead PDFs.");
     const url = gitRepo(repo);
-    const lib = new LibraryStore(tmp("lib3"));
+    const lib = Object.assign(new LibraryStore(tmp("lib3")), { allowLocalCatalog: true });
     const l = await lib.installCatalog({ id: "github:a/pdf", name: "pdf", kind: "skills", source: "github", install: { type: "skills", source: url } });
     expect(l.skills.map((s) => [s.name, s.source])).toEqual([["pdf", "catalog:github:a/pdf"]]);
     await expect(lib.installCatalog({ id: "registry:x", name: "x", kind: "mcp", source: "registry", install: { type: "mcp", server: { name: "x", enabled: true, transport: "http", url: "https://x" }, inputs: [] } })).rejects.toThrow();
