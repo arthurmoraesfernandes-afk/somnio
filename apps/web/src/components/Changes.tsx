@@ -136,7 +136,7 @@ export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: st
   return (
     <aside className="file-view changes">
       <header className="file-head">
-        <button ref={branchBtn} className="branch-btn" title={st ? `${st.root}${st.upstream ? `\n${st.upstream}` : ""}` : ""} aria-expanded={branchMenu} onClick={() => setBranchMenu(!branchMenu)}>
+        <button ref={branchBtn} className="branch-btn" aria-label="Branch" title={st ? `${st.root}${st.upstream ? `\n${st.upstream}` : ""}` : ""} aria-expanded={branchMenu} onClick={() => setBranchMenu(!branchMenu)}>
           <GitBranch size={14} />
           <span className="file-name">{st ? (st.branch ?? st.head?.slice(0, 8) ?? "") : ""}</span>
           <ChevronDown size={12} />

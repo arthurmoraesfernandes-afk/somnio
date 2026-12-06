@@ -1127,7 +1127,7 @@ export interface GitFile {
   index: string;
   worktree: string;
   conflict?: boolean;
-  /** Lines added and removed, staged and unstaged together (absent for untracked and binary files). */
+  /** Lines added and removed, staged and unstaged together (an untracked text file counts all its lines as added; absent for binary and large untracked files). */
   add?: number;
   del?: number;
 }

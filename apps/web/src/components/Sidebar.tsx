@@ -68,8 +68,11 @@ export function Sidebar() {
     if (searchNonce <= seenSearch) return;
     seenSearch = searchNonce;
     setSearching(true);
-    searchInput.current?.focus();
-    searchInput.current?.select();
+    // The field may only mount on this render: select what it holds once it is there, so typing replaces it.
+    requestAnimationFrame(() => {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    });
   }, [searchNonce]);
   const [refreshing, setRefreshing] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -196,7 +199,21 @@ export function Sidebar() {
       {searching && (
         <div className="sb-search">
           <Search size={14} />
-          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false), leaveNarrowSidebar())} />
+          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                setSearching(false);
+                leaveNarrowSidebar();
+              } else if (e.key === "Enter" || e.key === "ArrowDown") {
+                // Enter opens the top match; Down moves into the list.
+                const row = document.querySelector<HTMLElement>(".sb-list [data-session-row]");
+                if (!row) return;
+                e.preventDefault();
+                if (e.key === "Enter") openSession(row.dataset.sessionRow!);
+                else row.focus();
+              }
+            }}
+          />
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
         </div>
       )}

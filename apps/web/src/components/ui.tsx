@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 
 import { originLabel, type AgentProfile, type SessionOrigin, type SessionStatus } from "@somnio/protocol";
 
-import { agentLogo, VENDORS } from "../vendors";
+import { agentLogo, THEMED_LOGOS, VENDORS } from "../vendors";
 
 export function Logo({ size = 18 }: { size?: number }) {
   const id = `somnio${useId().replace(/[^\w-]/g, "")}`;
@@ -59,7 +59,7 @@ export function OriginIcon({ origin, size = 13, detail }: { origin: SessionOrigi
 /** A brand logo: colour logos as images, one-colour logos drawn in the current text colour. */
 export function BrandLogo({ src, mono, size = 16, title }: { src: string; mono?: boolean; size?: number; title?: string }) {
   if (mono) return <span className="logo mono" role="img" aria-label={title} title={title} style={{ width: size, height: size, WebkitMaskImage: `url("${src}")`, maskImage: `url("${src}")` }} />;
-  return <img className="logo" src={src} alt={title ?? ""} title={title} width={size} height={size} draggable={false} />;
+  return <img className={`logo${THEMED_LOGOS.has(src) ? " themed" : ""}`} src={src} alt={title ?? ""} title={title} width={size} height={size} draggable={false} />;
 }
 
 export function VendorLogo({ vendor, size = 16 }: { vendor: string; size?: number }) {
