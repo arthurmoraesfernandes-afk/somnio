@@ -1,4 +1,4 @@
-import type { CatalogItem, CatalogSource } from "@somnio/protocol";
+import type { CatalogItem, CatalogSource, Library } from "@somnio/protocol";
 
 export type Sort = "score" | "stars" | "growth";
 
@@ -35,3 +35,32 @@ export function filterCatalog(items: CatalogItem[], o: { query: string; source: 
   });
 }
 
+
+/** A project's own choice for an item, if it made one. */
+export function overrideOf(lib: Library, project: string, kind: "mcp" | "skill" | "plugin", name: string): boolean | undefined {
+  return lib.projects.find((p) => p.path === project)?.overrides[`${kind}:${name}`];
+}
+
+/** Where an installed item came from, in words. */
+export function sourceLabel(source?: string): string {
+  if (!source || source === "manual") return "added by you";
+  if (source.startsWith("registry:")) return "MCP registry";
+  if (source.startsWith("catalog:")) return "from Discover";
+  if (source.startsWith("plugin:")) return `from ${source.slice(7).split("@")[0]}`;
+  if (source.startsWith("import:")) return `imported from ${source.slice(7)}`;
+  return "from a folder";
+}
+
+/** README Markdown without its raw HTML (badges, centered logos, pictures), which the transcript renderer shows as text. */
+export function cleanReadme(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    // Only web images: a path would make the app read a local file.
+    .replace(/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/gi, "")
+    .replace(/<(img|source|br|hr)\b[^>]*\/?>/gi, "")
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, n: string, t: string) => `\n${"#".repeat(Number(n))} ${t.replace(/<[^>]+>/g, "").trim()}\n`)
+    .replace(/<\/?(p|div|picture|a|em|strong|b|i|u|sup|sub|details|summary|table|tr|td|th|tbody|thead|span|center|kbd|code|ul|ol|li|font|small|big|nobr)\b[^>]*>/gi, "")
+    .replace(/^[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}

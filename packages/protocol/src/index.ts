@@ -7,6 +7,10 @@
  *   server -> client  { event, data }   (unsolicited pushes)
  */
 
+export * from "./vendor-settings";
+import type { VendorSettingValue } from "./vendor-settings";
+
+
 // ---------------------------------------------------------------------------
 // Agents (a configured vendor CLI)
 // ---------------------------------------------------------------------------
@@ -183,6 +187,15 @@ export interface PromptCondition {
   os?: (typeof PROMPT_OS)[number][];
 }
 
+/** Where the system prompt editor lists a section: base prompt, the CLI's native tools, Somnio's tools, or misc. */
+export type PromptArea = "base" | "native" | "somnio" | "misc";
+export function promptArea(id: string): PromptArea {
+  if (id.startsWith("tools.")) return "native";
+  if (id === "somnio" || id.startsWith("somnio.")) return "somnio";
+  if (id.startsWith("misc.") || (id.startsWith("role.") && id !== "role.nested")) return "misc";
+  return "base";
+}
+
 /** Variables a section body can use as {{name}}. */
 export const PROMPT_VARS = ["agent", "family", "model", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
 
@@ -203,6 +216,40 @@ export interface PromptPreview {
   delivery: PromptDelivery | "native" | "own";
   /** How the text reaches this CLI: its own mechanism, or added to the first prompt. */
   via: "native" | "inline";
+}
+
+/** One exchange with the system prompt agent, oldest first, so a follow-up can refer back. */
+export interface PromptAgentTurn {
+  role: "user" | "agent";
+  text: string;
+}
+
+export interface PromptAgentRequest {
+  /** What the person wants changed, in their words. */
+  request: string;
+  /** The sections as edited now, unsaved edits included. */
+  sections: PromptSection[];
+  /** The scope on screen: new sections get this condition unless the request says otherwise. */
+  scope?: PromptCondition;
+  /** The scope in words ("every session", "Codex", "sub-sessions"). */
+  scopeLabel?: string;
+  /** The part of the editor on screen: base, native, somnio or misc. */
+  area?: string;
+  /** The section open in the editor, if any. */
+  focus?: string;
+  history?: PromptAgentTurn[];
+}
+
+/** A section the agent changed, added or removed; the editor applies these as unsaved edits. */
+export interface PromptAgentChange {
+  id: string;
+  section?: PromptSection;
+  remove?: true;
+}
+
+export interface PromptAgentResult {
+  reply: string;
+  changes: PromptAgentChange[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -587,6 +634,19 @@ export interface ChoiceOption {
   price?: string;
 }
 
+/** A vendor CLI's settings as Somnio reads them (see VENDOR_SETTINGS). */
+export interface VendorSettingsState {
+  vendor: string;
+  /** The settings file in the CLI's current home. */
+  file?: string;
+  /** Set when the file exists but can't be read; nothing is written then. */
+  fileError?: string;
+  /** Active values: keys from the settings file, variables from the agent's environment. */
+  values: Record<string, VendorSettingValue>;
+  /** Variables Somnio's own environment already sets (Settings > environment or the system). */
+  inherited: Record<string, string>;
+}
+
 /** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
 export interface AgentDefaults {
   model?: string;
@@ -776,6 +836,8 @@ export interface AppSettings {
   memory?: MemorySettings;
   /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
   transcriptView?: "normal" | "thinking" | "verbose";
+  /** Coding view (default on): diff counts, inline diffs, the changes pane and branch/worktree controls. Off hides them, on top of any transcript view. */
+  codingView?: boolean;
   /** CSS font-family for the interface and transcript; empty keeps the system font. */
   fontUi?: string;
   /** CSS font-family for code, diffs and terminals; empty keeps the system monospace font. */
@@ -1081,6 +1143,24 @@ export interface GitStatus {
   files: GitFile[];
 }
 
+/** One checkout of a repository: the main one or a worktree. */
+export interface GitWorktree {
+  path: string;
+  branch?: string;
+  head?: string;
+  detached?: boolean;
+  bare?: boolean;
+}
+
+export interface GitBranches {
+  root: string;
+  /** The branch checked out where the request came from (none when detached). */
+  current?: string;
+  /** Local branches, most recently committed first. */
+  branches: string[];
+  worktrees: GitWorktree[];
+}
+
 export interface GitCheck {
   name: string;
   state: "pass" | "fail" | "pending" | "skip";
@@ -1363,6 +1443,8 @@ export interface Library {
   commands: LibraryCommand[];
   plugins: LibraryPlugin[];
   marketplaces: LibraryMarketplace[];
+  /** Project folders with their own on/off choices, by "<kind>:<name>" (plugins by id); a session uses the deepest folder containing its cwd. */
+  projects: { path: string; overrides: Record<string, boolean> }[];
   /** Folder that holds the library's files. */
   dir: string;
 }
@@ -1441,11 +1523,16 @@ export interface RpcMethods {
   "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
   /** What a new session would run with if nothing is picked, so the UI can name it. */
   "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
+  "vendorSettings.get": { params: { id: string }; result: VendorSettingsState };
+  /** null removes a setting; other values must be one of its fixed values. */
+  "vendorSettings.set": { params: { id: string; values: Record<string, VendorSettingValue | null> }; result: VendorSettingsState };
   "settings.get": { params: void; result: AppSettings };
   "prompt.get": { params: void; result: PromptSectionView[] };
   /** The whole list as edited; built-ins left as shipped are not stored. */
   "prompt.save": { params: { sections: PromptSection[] }; result: PromptSectionView[] };
   "prompt.preview": { params: { agentId: string; model?: string; kind?: PromptKind; role?: SeatRole; cwd?: string; sections?: PromptSection[] }; result: PromptPreview };
+  /** Ask the system prompt agent for edits; nothing is saved until the editor saves. */
+  "prompt.agent": { params: PromptAgentRequest; result: PromptAgentResult };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
   /** One page of the session list: top-level rows newest first, each with its subagents. */
@@ -1504,6 +1591,12 @@ export interface RpcMethods {
   /** Copy a plugin folder from disk. */
   "library.addPlugin": { params: { source: string }; result: Library };
   "library.deletePlugin": { params: { id: string }; result: Library };
+  /** Turn an item on or off in one project folder (null follows the item's own switch again). */
+  "library.setProjectOverride": { params: { project: string; kind: "mcp" | "skill" | "plugin"; name: string; enabled: boolean | null }; result: Library };
+  /** Add a project folder to the library's list (keep) or forget it and its choices. */
+  /** A README for a detail page: a GitHub repository's (owner/repo), or the README.md / SKILL.md in a library folder. */
+  "library.readme": { params: { repo?: string; path?: string }; result: { text: string; from: string } | null };
+  "library.setProject": { params: { project: string; keep: boolean }; result: Library };
   /** The catalog of ready-to-install plugins, MCP servers and skills (refresh: fetch the latest now). */
   "library.catalog": { params: { refresh?: boolean }; result: LibraryCatalog };
   /** Install a plugin, marketplace or skills entry of the catalog (MCP entries are saved through library.saveMcp). */
@@ -1519,6 +1612,8 @@ export interface RpcMethods {
   /** null when the folder is not inside a git repository. */
   "git.status": { params: { cwd: string }; result: GitStatus | null };
   "git.diff": { params: { cwd: string; path: string; staged?: boolean }; result: { patch: string; truncated?: boolean } };
+  "git.branches": { params: { cwd: string }; result: GitBranches | null };
+  "git.switch": { params: { cwd: string; branch: string }; result: void };
   "git.stage": { params: { cwd: string; paths: string[]; staged: boolean }; result: void };
   "git.discard": { params: { cwd: string; paths: string[] }; result: void };
   /** all: stage everything first. */

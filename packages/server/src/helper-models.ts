@@ -23,7 +23,7 @@ import { resolveCommand } from "./proc.js";
 type Env = Record<string, string | undefined>;
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 /** Runs a local command with the prompt on stdin and returns stdout. */
-export type Run = (command: string, args: string[], input: string, env: Env) => Promise<string>;
+export type Run = (command: string, args: string[], input: string, env: Env, timeoutMs?: number) => Promise<string>;
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
 export const GEMINI_FAST = "gemini-flash-lite-latest";
@@ -45,7 +45,7 @@ async function postJson(fetcher: Fetch, url: string, headers: Record<string, str
 
 const defaultFetch: Fetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT) });
 
-const defaultRun: Run = (command, args, input, env) =>
+const defaultRun: Run = (command, args, input, env, timeoutMs = TIMEOUT * 2) =>
   new Promise((resolve, reject) => {
     const resolved = resolveCommand(command, env) ?? command;
     const child = spawn(resolved, args, {
@@ -57,7 +57,7 @@ const defaultRun: Run = (command, args, input, env) =>
     });
     let out = "";
     let err = "";
-    const timer = setTimeout(() => child.kill(), TIMEOUT * 2);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => (clearTimeout(timer), reject(e)));
@@ -91,6 +91,14 @@ export function llmRoutes(setting: string | undefined, env: Env): Route[] {
   const out: Route[] = [];
   if (env.OPENROUTER_API_KEY) out.push({ via: "openrouter", model: OPENROUTER_FAST.join(",") });
   if (geminiKey(env)) out.push({ via: "gemini", model: GEMINI_FAST });
+  if (resolveCommand("claude", env)) out.push({ via: "claude", model: CLAUDE_FAST });
+  if (resolveCommand("codex", env)) out.push({ via: "codex", model: CODEX_FAST });
+  return out;
+}
+
+/** The local small models, on the user's own plan: Claude Code's Haiku, then Codex's Luna. */
+export function localRoutes(env: Env): Route[] {
+  const out: Route[] = [];
   if (resolveCommand("claude", env)) out.push({ via: "claude", model: CLAUDE_FAST });
   if (resolveCommand("codex", env)) out.push({ via: "codex", model: CODEX_FAST });
   return out;
@@ -157,7 +165,29 @@ export class Helpers {
     throw last instanceof Error ? last : new Error(String(last));
   }
 
-  private async complete(r: Route, prompt: string, maxTokens: number, env: Env): Promise<string> {
+  /**
+   * A longer completion from a small model on the user's own plan, run locally: Claude Code's
+   * Haiku, then Codex's Luna. For app features the person starts themselves (the system prompt
+   * agent), so it does not need helper models turned on.
+   */
+  async local(prompt: string, timeoutMs = 180_000): Promise<string> {
+    const env = this.env();
+    const routes = localRoutes(env);
+    if (!routes.length) throw new Error("Install Claude Code or Codex to use this");
+    let last: unknown;
+    for (const r of routes) {
+      try {
+        const text = clean(await this.complete(r, prompt, 4000, env, timeoutMs));
+        if (text) return text;
+        last = new Error("No answer");
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
+  }
+
+  private async complete(r: Route, prompt: string, maxTokens: number, env: Env, timeoutMs?: number): Promise<string> {
     switch (r.via) {
       case "openrouter": {
         const models = r.model.split(",").map((m) => m.trim()).filter(Boolean);
@@ -180,9 +210,9 @@ export class Helpers {
       }
       case "claude":
         // The user's own Claude Code on their plan: no tools, no MCP servers, nothing saved to history.
-        return this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env);
+        return this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env, timeoutMs);
       case "codex":
-        return this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env);
+        return this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env, timeoutMs);
     }
   }
 

@@ -96,8 +96,18 @@ export function groupOf(s: SessionSummary, group: ListGroup, agentName: (id: str
 }
 
 /** Groups in display order: status groups in a fixed order, the rest by their newest row (the input order). */
-export function groupRows<T extends { s: SessionSummary }>(rows: T[], group: ListGroup, agentName: (id: string) => string): { key: string; rows: T[] }[] {
-  if (group === "none") return [{ key: "", rows }];
+/** Key of the section pinned sessions sit in, above every other group. */
+export const PINNED_GROUP = "\u0000pinned";
+
+export function groupRows<T extends { s: SessionSummary }>(all: T[], group: ListGroup, agentName: (id: string) => string): { key: string; rows: T[] }[] {
+  const pinned = all.filter((r) => r.s.pinned);
+  const rows = pinned.length ? all.filter((r) => !r.s.pinned) : all;
+  const head = pinned.length ? [{ key: PINNED_GROUP, rows: pinned }] : [];
+  return [...head, ...byGroup(rows, group, agentName)];
+}
+
+function byGroup<T extends { s: SessionSummary }>(rows: T[], group: ListGroup, agentName: (id: string) => string): { key: string; rows: T[] }[] {
+  if (group === "none") return rows.length ? [{ key: "", rows }] : [];
   const map = new Map<string, T[]>();
   for (const r of rows) {
     const k = groupOf(r.s, group, agentName);

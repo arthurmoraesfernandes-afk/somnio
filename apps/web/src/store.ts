@@ -807,3 +807,8 @@ export async function loadCouncil(sessionId?: string): Promise<void> {
   const runs = await rpc.call("council.list", { sessionId });
   set({ council: { ...state.council, ...Object.fromEntries(runs.map((r) => [r.id, r])) } });
 }
+
+/** Coding view: diffs, the changes pane and branch/worktree controls. On unless turned off in Settings. */
+export function useCodingView(): boolean {
+  return useStore((s) => s.settings?.codingView !== false);
+}

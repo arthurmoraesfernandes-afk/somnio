@@ -8,6 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import { vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, councilTools, sessionSeats } from "./council.js";
@@ -25,6 +26,7 @@ import { MemoryTools, PassiveMemory } from "./memory.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
+import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
 import { onPlan, PriceIndex } from "./prices.js";
 import { tokenLines } from "./tokens.js";
@@ -39,12 +41,13 @@ import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 import { Reviews } from "./reviews.js";
 import { Swarm } from "./swarm.js";
+import { readState as readVendorState, settingsFile as vendorSettingsFile, splitChanges as splitVendorChanges, writeFileValues as writeVendorFile } from "./vendor-settings.js";
 import { Home } from "./home.js";
 
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.7";
+export const VERSION = "0.1.11";
 
 export interface ServerOptions {
   port?: number;
@@ -394,6 +397,37 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return cachedDefaults(key, () => d.defaults!(agent, env, cwd, models));
     },
     "agents.registry": () => fetchRegistry(),
+    "vendorSettings.get": ({ id }) => {
+      const agent = store.agent(id);
+      if (!agent) throw new Error("Unknown agent");
+      return readVendorState(agent, store.profile.env(agent), buildEnv(store.settings().env));
+    },
+    "vendorSettings.set": ({ id, values }) => {
+      const agent = store.agent(id);
+      if (!agent) throw new Error("Unknown agent");
+      const spec = vendorSettingsFor(agent);
+      if (!spec) throw new Error("No settings for this agent");
+      const parts = splitVendorChanges(spec, values);
+      if (Object.keys(parts.file).length) {
+        const file = vendorSettingsFile(spec, agent, store.profile.env(agent));
+        if (!file) throw new Error("No settings file for this agent");
+        store.profile.prepare(agent);
+        writeVendorFile(spec, file, parts.file);
+      }
+      let next = agent;
+      if (Object.keys(parts.env).length) {
+        const env = { ...agent.env };
+        for (const [k, v] of Object.entries(parts.env)) {
+          if (v === null) delete env[k];
+          else env[k] = v;
+        }
+        next = { ...agent, env };
+        const agents = store.saveAgent(next);
+        availableMemo = null;
+        broadcast("agents.changed", agents);
+      }
+      return readVendorState(next, store.profile.env(next), buildEnv(store.settings().env));
+    },
     "library.get": () => library.get(),
     "library.saveMcp": ({ server, previous }) => library.saveMcp(server, previous),
     "library.deleteMcp": ({ name }) => library.deleteMcp(name),
@@ -407,6 +441,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
     "library.addPlugin": ({ source }) => library.addPlugin(source),
     "library.deletePlugin": ({ id }) => library.deletePlugin(id),
+    "library.setProjectOverride": ({ project, kind, name, enabled }) => library.setProjectOverride(project, kind, name, enabled),
+    "library.setProject": ({ project, keep }) => library.setProject(project, keep),
+    "library.readme": (p) => library.readme(p ?? {}),
     "library.catalog": async ({ refresh }) => {
       const c = await catalog.get(!!refresh);
       return { ...c, items: markInstalled(c.items, library.get()) };
@@ -441,6 +478,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "prompt.get": () => manager.prompts.list(),
     "prompt.save": ({ sections }) => manager.prompts.save(sections),
     "prompt.preview": (p) => manager.previewPrompt(p),
+    "prompt.agent": (p) => runPromptAgent(p, (prompt) => helpers.local(prompt)),
     "settings.save": (p) => {
       // Each agent's last picks merge in, so a save for one agent never drops another's.
       if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };
@@ -520,6 +558,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "git.status": ({ cwd }) => gitOps.status(cwd),
     "git.diff": ({ cwd, path: p, staged }) => gitOps.diff(cwd, p, !!staged),
+    "git.branches": ({ cwd }) => gitOps.branches(cwd),
+    "git.switch": ({ cwd, branch }) => gitOps.switchBranch(cwd, branch),
     "git.stage": ({ cwd, paths, staged }) => gitOps.stage(cwd, paths, !!staged),
     "git.discard": ({ cwd, paths }) => gitOps.discard(cwd, paths),
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),

@@ -5,7 +5,7 @@ import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOri
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
+import { compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
@@ -219,9 +219,9 @@ export function Sidebar() {
           return (
             <div key={g.key} className="sb-group">
               {g.key && (
-                <button type="button" className={`sb-group-head ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
+                <button type="button" className={`sb-group-head ${g.key === PINNED_GROUP ? "pinned" : ""} ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key === PINNED_GROUP ? "Pinned" : g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
                   <ChevronRight size={12} />
-                  <span className="sb-group-name">{listView.group === "folder" ? baseName(g.key) || g.key : g.key}</span>
+                  <span className="sb-group-name">{g.key === PINNED_GROUP ? "Pinned" : listView.group === "folder" ? baseName(g.key) || g.key : g.key}</span>
                   <span className="sb-group-count">{g.rows.length}</span>
                 </button>
               )}
@@ -396,7 +396,6 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
           setMenu(true);
         }}
         onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
-        onDoubleClick={() => setRenaming(true)}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => e.key === "Enter" && openSession(s.id)}

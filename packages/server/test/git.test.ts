@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { commit, createWorktree, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status } from "../src/git.js";
+import { branches, commit, createWorktree, switchBranch, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status } from "../src/git.js";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 
@@ -47,6 +47,22 @@ describe("git operations", () => {
   let dir: string;
   beforeEach(() => {
     dir = repo();
+  });
+
+  it("lists branches and worktrees, and switches the checkout", async () => {
+    run(dir, "branch", "feature");
+    const wtBase = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-wtb-"));
+    const wt = await createWorktree(dir, wtBase, "try");
+    const b = (await branches(dir))!;
+    expect(b.current).toBe("main");
+    expect(b.branches).toEqual(expect.arrayContaining(["main", "feature", wt.branch]));
+    expect(b.worktrees.map((w) => w.branch)).toEqual(["main", wt.branch]);
+    expect((await branches(wt.cwd))!.current).toBe(wt.branch);
+    await switchBranch(dir, "feature");
+    expect((await status(dir))!.branch).toBe("feature");
+    await expect(switchBranch(dir, "--orphan")).rejects.toThrow();
+    await expect(switchBranch(dir, "nope")).rejects.toThrow();
+    expect(await branches(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nogit-")))).toBeNull();
   });
 
   it("returns null outside a repository", async () => {

@@ -41,11 +41,12 @@ import remarkGfm from "remark-gfm";
 import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
+import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
 import { inputView, mcpTitle, parseJson, spawnOf } from "../toolView";
 import { AgentMark } from "./ui";
+import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
 import { VISUAL_LANGS, Visual } from "./Visual";
@@ -382,6 +383,33 @@ function ToolTitle({ title, cwd }: { title: string; cwd?: string }) {
   );
 }
 
+/** An edit's +added −removed: clicking it opens the changes in full. Inside a row's button, so a span. */
+function StatLink({ stat, onOpen }: { stat: { add: number; del: number }; onOpen: () => void }) {
+  if (!useCodingView()) return null;
+  return (
+    <span
+      className="tool-stat link"
+      role="button"
+      tabIndex={0}
+      title="Show changes"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpen();
+        }
+      }}
+    >
+      {stat.add > 0 && <span className="add">+{stat.add}</span>}
+      {stat.del > 0 && <span className="del">−{stat.del}</span>}
+    </span>
+  );
+}
+
 function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const [open, toggleOpen, ref] = useFold("verbose");
   const [raw, setRaw] = useState(false);
@@ -396,12 +424,7 @@ function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "to
       <button className="tool-head" onClick={toggleOpen}>
         <Icon size={14} strokeWidth={1.8} className="tool-icon" />
         <ToolTitle title={item.title} cwd={cwd} />
-        {stat && (
-          <span className="tool-stat">
-            {stat.add > 0 && <span className="add">+{stat.add}</span>}
-            {stat.del > 0 && <span className="del">−{stat.del}</span>}
-          </span>
-        )}
+        {stat && <StatLink stat={stat} onOpen={() => openDiff({ diffs, cwd, open: links?.open })} />}
         <StatusIcon status={item.status} id={item.id} />
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
@@ -443,13 +466,14 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 }
 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
+  const coding = useCodingView();
   const { command, rest } = inputView(item, diffs.length > 0);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
   // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
   const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
   return (
     <>
-      {diffs.map((d, i) => (
+      {coding && diffs.map((d, i) => (
         <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
@@ -853,7 +877,9 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
   for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
   const errors = items.filter(failed).length;
-  const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
+  const groupDiffs = tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : []));
+  const stat = diffStat(groupDiffs);
+  const links = useFileLinks();
   const titles = items.map((t) => (t.type === "tool" ? plainTitle(t.title, cwd) : t.type === "thinking" ? t.text.slice(0, 80).replace(/\s+/g, " ") : t.type === "notice" ? t.text.slice(0, 80) : t.type === "user" && t.from ? t.from.title || t.text.slice(0, 80) : t.type)).join("\n");
   // Inside an open group, consecutive calls of one kind fold into their own line.
   const body = useMemo(() => {
@@ -877,12 +903,7 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
           </span>
         ))}
         {nested && <span className="tool-title">{titles.split("\n").join(" · ")}</span>}
-        {(stat.add > 0 || stat.del > 0) && (
-          <span className="tool-stat">
-            {stat.add > 0 && <span className="add">+{stat.add}</span>}
-            {stat.del > 0 && <span className="del">−{stat.del}</span>}
-          </span>
-        )}
+        {(stat.add > 0 || stat.del > 0) && <StatLink stat={stat} onOpen={() => openDiff({ diffs: groupDiffs, cwd, open: links?.open })} />}
         {errors > 0 ? (
           <span className="tool-count err">
             <X size={13} />
