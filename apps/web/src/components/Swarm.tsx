@@ -8,6 +8,7 @@ import { act, openSession, useStore } from "../store";
 import { duration } from "./Subagents";
 import { Markdown } from "./Transcript";
 import { AgentMark, IconButton, relTime } from "./ui";
+import { AgentSelect, Choice, Field, ModelSelect, NumberChoice, TextButton } from "./SettingsKit";
 
 // ---------------------------------------------------------------------------
 // Runs, as the server reports them (one small store shared by the branch and the pane)
@@ -161,15 +162,12 @@ function StartForm({ sessionId, compact, onStarted }: { sessionId: string; compa
         }}
       />
       <div className="sw-start-row">
-        <div className="seg">
-          {recipes.map((r) => {
-            const Icon = recipeIcon(r);
-            return (
-              <button key={r.id} type="button" className={recipe === r.id ? "on" : ""} title={`${r.name} · ${r.description}`} aria-label={r.name} onClick={() => setRecipe(r.id)}>
-                <Icon size={14} />
-              </button>
-            );
-          })}
+        <div className="seg text wrap">
+          {recipes.map((r) => (
+            <button key={r.id} type="button" className={recipe === r.id ? "on" : ""} title={r.description} onClick={() => setRecipe(r.id)}>
+              {r.name}
+            </button>
+          ))}
         </div>
         <div className="grow" />
         <button className="send" type="button" aria-label="Start swarm" title="Start swarm" disabled={!task.trim() || busy} onClick={() => void start()}>
@@ -373,71 +371,22 @@ export function SwarmPane({ id, onClose }: { id: string; onClose: () => void }) 
 // Settings
 // ---------------------------------------------------------------------------
 
-const modelLists = new Map<string, Promise<ChoiceOption[]>>();
-function useModels(agentId: string): ChoiceOption[] {
-  const [list, setList] = useState<ChoiceOption[]>([]);
-  useEffect(() => {
-    if (!agentId) return;
-    let p = modelLists.get(agentId);
-    if (!p) {
-      p = rpc.call("agents.models", { id: agentId }).catch(() => [] as ChoiceOption[]);
-      modelLists.set(agentId, p);
-    }
-    let live = true;
-    void p.then((l) => live && setList(l));
-    return () => {
-      live = false;
-    };
-  }, [agentId]);
-  return list;
-}
-
-/** An agent and a model (free text, with the agent's models offered). */
-function SeatRow({ seat, agents, onChange, onRemove }: { seat: SeatChoice; agents: AgentProfile[]; onChange: (s: SeatChoice) => void; onRemove?: () => void }) {
-  const models = useModels(seat.agentId);
-  const listId = useId();
+/** An agent and its model, both picked from lists. */
+function SeatRow({ seat, onChange, onRemove }: { seat: SeatChoice; agents?: AgentProfile[]; onChange: (s: SeatChoice) => void; onRemove?: () => void }) {
   return (
     <div className="sw-seat-row">
-      <select value={seat.agentId} aria-label="Agent" onChange={(e) => onChange({ agentId: e.target.value })}>
-        {!agents.some((a) => a.id === seat.agentId) && <option value={seat.agentId}>{seat.agentId}</option>}
-        {agents.map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.name}
-          </option>
-        ))}
-      </select>
-      <AgentMark agent={agents.find((a) => a.id === seat.agentId)} id={seat.agentId} size={16} />
-      <input
-        key={`${seat.agentId}:${seat.model ?? ""}`}
-        className="mono"
-        defaultValue={seat.model ?? ""}
-        placeholder="—"
-        aria-label="Model"
-        list={listId}
-        spellCheck={false}
-        onBlur={(e) => e.target.value.trim() !== (seat.model ?? "") && onChange({ ...seat, model: e.target.value.trim() || undefined })}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-      />
-      <datalist id={listId}>
-        {models.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}
-          </option>
-        ))}
-      </datalist>
-      {onRemove && <IconButton icon={Trash2} label="Remove" size={13} onClick={onRemove} />}
+      <AgentSelect value={seat.agentId} onChange={(id) => id && onChange({ agentId: id })} />
+      <ModelSelect agentId={seat.agentId} value={seat.model} onChange={(model) => onChange({ ...seat, model })} />
+      {onRemove && (
+        <TextButton onClick={onRemove} danger>
+          Remove
+        </TextButton>
+      )}
     </div>
   );
 }
 
-function Row({ icon: Icon, label, children }: { icon: typeof Boxes; label: string; children: ReactNode }) {
-  return (
-    <div className="field" title={label}>
-      <Icon size={15} strokeWidth={1.8} aria-label={label} />
-      <div className="field-body">{children}</div>
-    </div>
-  );
-}
+const PATTERN_LABEL: Record<SwarmPattern, string> = { research: "Research", sweep: "Sweep", map: "Map" };
 
 const CONCURRENCY = [2, 4, 8, 16];
 const MAX_TASKS = [6, 12, 24, 48];
@@ -445,7 +394,6 @@ const PATTERNS: SwarmPattern[] = ["research", "sweep", "map"];
 
 function RecipeEditor({ r, onSave, onReset, onDelete }: { r: SwarmRecipe; onSave: (r: SwarmRecipe) => void; onReset?: () => void; onDelete?: () => void }) {
   const [open, setOpen] = useState(false);
-  const Icon = recipeIcon(r);
   const text = (k: "name" | "description" | "worker" | "synth", rows?: number) =>
     rows ? (
       <textarea key={`${k}:${r[k] ?? ""}`} defaultValue={r[k] ?? ""} rows={rows} aria-label={k} title={k} spellCheck={false} placeholder={k === "synth" ? "—" : k} onBlur={(e) => e.target.value !== (r[k] ?? "") && onSave({ ...r, [k]: e.target.value })} />
@@ -455,7 +403,6 @@ function RecipeEditor({ r, onSave, onReset, onDelete }: { r: SwarmRecipe; onSave
   return (
     <article className={`sa-card sw-recipe ${r.off ? "off" : ""}`}>
       <div className="sa-card-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => setOpen(!open)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setOpen(!open))}>
-        <Icon size={14} />
         <span className="sa-card-title" title={r.description}>
           {r.name}
         </span>
@@ -468,37 +415,27 @@ function RecipeEditor({ r, onSave, onReset, onDelete }: { r: SwarmRecipe; onSave
           {text("name")}
           {text("description")}
           <div className="sw-recipe-row">
-            <div className="seg">
-              {PATTERNS.map((p) => {
-                const PI = PATTERN_ICON[p];
-                return (
-                  <button key={p} type="button" className={r.pattern === p ? "on" : ""} title={p} aria-label={p} onClick={() => onSave({ ...r, pattern: p })}>
-                    <PI size={13} />
-                  </button>
-                );
-              })}
-            </div>
-            <button type="button" className={`chip ${r.plan ? "on" : ""}`} title="Planner" aria-label="Planner" aria-pressed={!!r.plan} onClick={() => onSave({ ...r, plan: !r.plan })}>
-              <Route size={13} />
-            </button>
-            <div className="seg text" title="Rounds">
-              {[1, 2, 3].map((n) => (
-                <button key={n} type="button" className={(r.rounds ?? 1) === n ? "on" : ""} aria-label={`${n}`} onClick={() => onSave({ ...r, rounds: n })}>
-                  <RotateCcw size={11} />
-                  {n}
-                </button>
-              ))}
-            </div>
+            <Choice value={r.pattern} options={PATTERNS.map((p) => ({ id: p, label: PATTERN_LABEL[p] }))} onChange={(p) => p && onSave({ ...r, pattern: p as SwarmPattern })} label="Pattern" />
+            <Choice value={r.plan ? "plan" : "fixed"} options={[{ id: "plan", label: "Planner splits the task" }, { id: "fixed", label: "Fixed items" }]} onChange={(v) => onSave({ ...r, plan: v === "plan" })} label="Planner" />
+            <Choice value={String(r.rounds ?? 1)} options={[1, 2, 3].map((n) => ({ id: String(n), label: `${n} round${n > 1 ? "s" : ""}` }))} onChange={(v) => onSave({ ...r, rounds: Number(v ?? 1) })} label="Rounds" />
             <div className="grow" />
-            {onReset && <IconButton icon={RotateCcw} label="Reset" size={13} onClick={onReset} />}
-            {onDelete && <IconButton icon={Trash2} label="Delete" size={13} onClick={onDelete} />}
+            {onReset && <TextButton onClick={onReset}>Reset</TextButton>}
+            {onDelete && (
+              <TextButton onClick={onDelete} danger>
+                Delete
+              </TextButton>
+            )}
           </div>
-          <label className="sw-label" title="{task} {item} {angle}">
-            <Wand2 size={12} />
+          <label className="sw-label">
+            <span className="sw-label-name" title="Placeholders: {task} {item} {angle}">
+              Worker prompt
+            </span>
             {text("worker", 6)}
           </label>
-          <label className="sw-label" title="{task} {answers} {count}">
-            <Sparkles size={12} />
+          <label className="sw-label">
+            <span className="sw-label-name" title="Placeholders: {task} {answers} {count}">
+              Synthesizer prompt
+            </span>
             {text("synth", 6)}
           </label>
         </div>
@@ -523,51 +460,36 @@ export function SwarmSettingsPanel({ settings }: { settings: AppSettings }) {
   };
   return (
     <div className="panel sw-settings">
-      <div className="panel-hero">
-        <Boxes size={28} strokeWidth={1.5} />
-      </div>
-      <Row icon={Boxes} label="Swarm">
+      <Field label="Swarm" hint="Runs many cheap workers in parallel on parts of one task, then merges their answers. Agents can call it as a tool.">
         <button type="button" role="switch" aria-checked={sw.enabled !== false} aria-label="Swarm" title="Swarm" className={`toggle ${sw.enabled !== false ? "on" : ""}`} onClick={() => void save({ enabled: sw.enabled === false })} />
-      </Row>
-      <Row icon={Layers} label="Workers">
+      </Field>
+      <Field label="Workers" hint="The agents and models workers run on. Several rows spread the work across them.">
         <div className="sw-seats">
           {workers.map((w, i) => (
             <SeatRow key={i} seat={w} agents={agents} onChange={(s) => void save({ workers: workers.map((x, j) => (j === i ? s : x)) })} onRemove={() => void save({ workers: workers.filter((_, j) => j !== i) })} />
           ))}
-          <IconButton icon={Plus} label="Add worker" size={14} onClick={() => void save({ workers: [...workers, { agentId: first }] })} />
+          <TextButton onClick={() => void save({ workers: [...workers, { agentId: first }] })}>+ Add worker</TextButton>
         </div>
-      </Row>
-      <Row icon={Sparkles} label="Synthesizer">
+      </Field>
+      <Field label="Synthesizer" hint="Merges the workers' answers into one. Left unset, the session's own agent does it.">
         <div className="sw-seats">
-          {sw.synth ? <SeatRow seat={sw.synth} agents={agents} onChange={(s) => void save({ synth: s })} onRemove={() => void save({ synth: undefined })} /> : <IconButton icon={Plus} label="Synthesizer" size={14} onClick={() => void save({ synth: { agentId: first } })} />}
+          {sw.synth ? <SeatRow seat={sw.synth} agents={agents} onChange={(s) => void save({ synth: s })} onRemove={() => void save({ synth: undefined })} /> : <TextButton onClick={() => void save({ synth: { agentId: first } })}>+ Choose synthesizer</TextButton>}
         </div>
-      </Row>
-      <Row icon={Route} label="Planner">
+      </Field>
+      <Field label="Planner" hint="Splits the task into items for the workers. Left unset, the session's own agent does it.">
         <div className="sw-seats">
-          {sw.planner ? <SeatRow seat={sw.planner} agents={agents} onChange={(s) => void save({ planner: s })} onRemove={() => void save({ planner: undefined })} /> : <IconButton icon={Plus} label="Planner" size={14} onClick={() => void save({ planner: { agentId: first } })} />}
+          {sw.planner ? <SeatRow seat={sw.planner} agents={agents} onChange={(s) => void save({ planner: s })} onRemove={() => void save({ planner: undefined })} /> : <TextButton onClick={() => void save({ planner: { agentId: first } })}>+ Choose planner</TextButton>}
         </div>
-      </Row>
-      <Row icon={Gauge} label="Workers at once">
-        <div className="seg text">
-          {CONCURRENCY.map((n) => (
-            <button key={n} type="button" className={(sw.concurrency ?? 4) === n ? "on" : ""} onClick={() => void save({ concurrency: n })}>
-              {n}
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row icon={ListChecks} label="Tasks per run">
-        <div className="seg text">
-          {MAX_TASKS.map((n) => (
-            <button key={n} type="button" className={(sw.maxTasks ?? 12) === n ? "on" : ""} onClick={() => void save({ maxTasks: n })}>
-              {n}
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row icon={Wand2} label="Instructions for every worker">
+      </Field>
+      <Field label="Workers at once" hint="How many workers run at the same time.">
+        <NumberChoice value={sw.concurrency ?? 4} values={CONCURRENCY} onChange={(n) => n && void save({ concurrency: n })} label="Workers at once" />
+      </Field>
+      <Field label="Tasks per run" hint="The most items one swarm run splits into.">
+        <NumberChoice value={sw.maxTasks ?? 12} values={MAX_TASKS} onChange={(n) => n && void save({ maxTasks: n })} label="Tasks per run" />
+      </Field>
+      <Field label="Instructions for every worker" hint="Extra instructions added to every worker's prompt.">
         <textarea key={sw.instructions ?? ""} defaultValue={sw.instructions ?? ""} rows={3} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value !== (sw.instructions ?? "") && void save({ instructions: e.target.value || undefined })} />
-      </Row>
+      </Field>
       <div className="sw-recipes">
         {recipes.map((r) => (
           <RecipeEditor
@@ -578,12 +500,11 @@ export function SwarmSettingsPanel({ settings }: { settings: AppSettings }) {
             onDelete={r.builtin ? undefined : () => void save({ recipes: (sw.recipes ?? []).filter((x) => x.id !== r.id) })}
           />
         ))}
-        <IconButton
-          icon={Plus}
-          label="Add recipe"
-          size={14}
+        <TextButton
           onClick={() => saveRecipe({ id: `custom-${Date.now().toString(36)}`, name: "Recipe", description: "", pattern: "map", plan: true, worker: "{task}\n\nYour item: {item}", synth: "{task}\n\n{answers}" })}
-        />
+        >
+          + Add recipe
+        </TextButton>
       </div>
     </div>
   );

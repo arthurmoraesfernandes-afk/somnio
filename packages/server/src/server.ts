@@ -45,7 +45,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.7";
+export const VERSION = "0.1.8";
 
 export interface ServerOptions {
   port?: number;
@@ -408,6 +408,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
     "library.addPlugin": ({ source }) => library.addPlugin(source),
     "library.deletePlugin": ({ id }) => library.deletePlugin(id),
+    "library.setProjectOverride": ({ project, kind, name, enabled }) => library.setProjectOverride(project, kind, name, enabled),
+    "library.setProject": ({ project, keep }) => library.setProject(project, keep),
+    "library.readme": (p) => library.readme(p ?? {}),
     "library.catalog": async ({ refresh }) => {
       const c = await catalog.get(!!refresh);
       return { ...c, items: markInstalled(c.items, library.get()) };

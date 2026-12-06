@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown, ChevronRight, CircleHelp, Download, Fingerprint, FolderOpen, LogIn, PackageX, Plug, Puzzle, Sparkles, X, type LucideIcon } from "lucide-react";
+import { Brain, Plug, Puzzle, Sparkles, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import type { AgentProfile, AppSettings, ImportKind, ImportOption, VendorHome } from "@somnio/protocol";
@@ -6,8 +6,9 @@ import type { AgentProfile, AppSettings, ImportKind, ImportOption, VendorHome } 
 import { loadHomes, startLogin, useProfile } from "../profile";
 import { rpc } from "../rpc";
 import { act, toast, useStore } from "../store";
-import { Field, Toggle } from "./Settings";
-import { AgentMark, IconButton } from "./ui";
+import { Toggle } from "./Settings";
+import { Field, TextButton } from "./SettingsKit";
+import { AgentMark } from "./ui";
 
 const KINDS: [ImportKind, LucideIcon, string][] = [
   ["memory", Brain, "Memory"],
@@ -41,7 +42,7 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
 
   return (
     <div className="panel">
-      <Field icon={Fingerprint} label="Somnio profile">
+      <Field label="Somnio profile" hint="Each CLI runs from its own home folder inside Somnio, so Somnio's settings, sign-ins and plugins don't touch your usual CLI setup. Off: CLIs use their usual homes.">
         <Toggle on={on} onChange={(v) => act(rpc.call("settings.save", { profile: v ? "somnio" : "shared" }))} label="Somnio profile" />
       </Field>
       <div className="homes">
@@ -53,17 +54,15 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
               <span className="mono home-path" title={h.rehomed ? `${h.home}\n${h.original}` : h.home}>
                 {h.home}
               </span>
-              <span className={`probe ${h.installed === false ? "bad" : h.signedIn === true ? "ok" : h.signedIn === false ? "bad" : ""}`} title={signedLabel(h)} aria-label={signedLabel(h)}>
-                {h.installed === false ? <PackageX size={14} /> : h.signedIn === true ? <Check size={14} /> : h.signedIn === false ? <X size={14} /> : <CircleHelp size={14} />}
-              </span>
-              {agent && h.installed !== false && <IconButton icon={LogIn} label={`Sign in to ${agent.name}`} onClick={() => void startLogin(agent)} />}
-              <IconButton icon={FolderOpen} label="Open folder" onClick={() => act(rpc.call("system.open", { path: h.home }))} />
+              <span className={`home-state ${h.installed === false ? "bad" : h.signedIn === true ? "ok" : h.signedIn === false ? "bad" : ""}`}>{signedLabel(h)}</span>
+              {agent && h.installed !== false && <TextButton onClick={() => void startLogin(agent)}>Sign in</TextButton>}
+              <TextButton onClick={() => act(rpc.call("system.open", { path: h.home }))}>Open folder</TextButton>
             </div>
           );
         })}
       </div>
       {on && (
-        <Field icon={Download} label="Import your settings">
+        <Field label="Import your settings" hint="Copies memory, skills, MCP servers and plugins from your usual CLI setup into Somnio. Sign-ins are never copied. Click a kind to import all of it, or open a vendor to pick items.">
           <div className="imports">
             {imports === null ? null : <Imports options={imports} homes={homes ?? []} agents={agents} onDone={refresh} />}
           </div>
@@ -91,16 +90,16 @@ function Imports({ options, homes, agents, onDone }: { options: ImportOption[]; 
         return (
           <div className="import-vendor" key={vendor}>
             <div className="import-row">
-              <IconButton icon={expanded ? ChevronDown : ChevronRight} label={expanded ? "Collapse" : "Expand"} size={14} onClick={() => setOpen({ ...open, [vendor]: !expanded })} />
-              <AgentMark agent={agent} id={home?.agentIds[0] ?? vendor} size={18} />
-              {KINDS.map(([kind, Icon, label]) => {
+              <button type="button" className="import-vendor-name" aria-expanded={expanded} onClick={() => setOpen({ ...open, [vendor]: !expanded })}>
+                {expanded ? "▾" : "▸"} {agent?.name ?? vendor}
+              </button>
+              {KINDS.map(([kind, , label]) => {
                 const o = mine.find((x) => x.kind === kind);
                 if (!o) return null;
-                const done = o.present.length === o.items.length;
+                const left = o.items.length - o.present.length;
                 return (
-                  <button key={kind} className={`chip import-chip ${done ? "on" : ""}`} title={`${label}\n${o.items.join("\n")}`} aria-label={label} onClick={() => void run(vendor, kind)}>
-                    <Icon size={13} />
-                    <span>{done ? <Check size={12} /> : `${o.items.length - o.present.length}`}</span>
+                  <button key={kind} className={`text-btn import-chip ${left ? "" : "on"}`} title={o.items.join("\n")} disabled={!left} onClick={() => void run(vendor, kind)}>
+                    {label} · {left ? `import ${left}` : "imported"}
                   </button>
                 );
               })}
@@ -109,13 +108,13 @@ function Imports({ options, homes, agents, onDone }: { options: ImportOption[]; 
               <div className="import-items">
                 {mine.flatMap((o) =>
                   o.items.map((item) => {
-                    const Icon = KINDS.find(([k]) => k === o.kind)![1];
+                    const label = KINDS.find(([k]) => k === o.kind)![2];
                     const done = o.present.includes(item);
                     return (
                       <button key={`${o.kind}:${item}`} className={`import-item ${done ? "on" : ""}`} disabled={done} title={item} onClick={() => void run(vendor, o.kind, [item])}>
-                        <Icon size={12} />
+                        <span className="import-kind">{label}</span>
                         <span className="mono">{item}</span>
-                        {done ? <Check size={12} /> : <Download size={12} />}
+                        <span className="import-act">{done ? "Imported" : "Import"}</span>
                       </button>
                     );
                   }),

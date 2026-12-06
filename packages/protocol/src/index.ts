@@ -1406,6 +1406,8 @@ export interface Library {
   commands: LibraryCommand[];
   plugins: LibraryPlugin[];
   marketplaces: LibraryMarketplace[];
+  /** Project folders with their own on/off choices, by "<kind>:<name>" (plugins by id); a session uses the deepest folder containing its cwd. */
+  projects: { path: string; overrides: Record<string, boolean> }[];
   /** Folder that holds the library's files. */
   dir: string;
 }
@@ -1549,6 +1551,12 @@ export interface RpcMethods {
   /** Copy a plugin folder from disk. */
   "library.addPlugin": { params: { source: string }; result: Library };
   "library.deletePlugin": { params: { id: string }; result: Library };
+  /** Turn an item on or off in one project folder (null follows the item's own switch again). */
+  "library.setProjectOverride": { params: { project: string; kind: "mcp" | "skill" | "plugin"; name: string; enabled: boolean | null }; result: Library };
+  /** Add a project folder to the library's list (keep) or forget it and its choices. */
+  /** A README for a detail page: a GitHub repository's (owner/repo), or the README.md / SKILL.md in a library folder. */
+  "library.readme": { params: { repo?: string; path?: string }; result: { text: string; from: string } | null };
+  "library.setProject": { params: { project: string; keep: boolean }; result: Library };
   /** The catalog of ready-to-install plugins, MCP servers and skills (refresh: fetch the latest now). */
   "library.catalog": { params: { refresh?: boolean }; result: LibraryCatalog };
   /** Install a plugin, marketplace or skills entry of the catalog (MCP entries are saved through library.saveMcp). */
