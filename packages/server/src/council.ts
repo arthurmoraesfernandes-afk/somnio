@@ -564,9 +564,19 @@ export class Council {
       // This round's findings, as each reviewer seat wrote them.
       const parts = await Promise.all(
         (r.runs ?? []).map(async (x) => {
-          const items = x.seatId ? await this.host.items(x.seatId).catch(() => []) : [];
-          const reply = [...items].reverse().find((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && !it.parentToolId && !!it.text.trim());
-          return `${x.kind} (${x.verdict ?? x.state}):\n${clip(reply?.text ?? x.error ?? "", 6000)}`;
+          if (x.state === "error" || !x.seatId) return `${x.kind} (${x.state}):\n${x.error ?? ""}`;
+          const items = await this.host.items(x.seatId).catch(() => []);
+          // The reply of the seat's latest turn only.
+          let reply = "";
+          for (let i = items.length - 1; i >= 0; i--) {
+            const it = items[i]!;
+            if (it.type === "user") break;
+            if (it.type === "assistant" && !it.parentToolId && it.text.trim()) {
+              reply = it.text;
+              break;
+            }
+          }
+          return `${x.kind} (${x.verdict ?? x.state}):\n${clip(reply, 6000)}`;
         }),
       );
       this.onTension({ sessionId: s.id, rounds: streak, findings: parts.join("\n\n") || undefined, force: true });
