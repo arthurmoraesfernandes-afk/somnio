@@ -2808,4 +2808,23 @@ button.diff-path:hover {
   .app.with-sidebar.with-browser .browser {
     display: none;
   }
+.msg-img {
+  cursor: zoom-in;
+}
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: rgb(0 0 0 / 0.72);
+  cursor: zoom-out;
+  -webkit-app-region: no-drag;
+}
+.lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.4);
 }

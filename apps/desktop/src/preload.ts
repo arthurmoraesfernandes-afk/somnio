@@ -21,4 +21,8 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
     setBounds: (rect: { x: number; y: number; width: number; height: number } | null): void => ipcRenderer.send("somnio:browser-bounds", rect),
     command: (cmd: unknown): Promise<void> => ipcRenderer.invoke("somnio:browser-command", cmd),
   },
+  /** Sessions waiting on the user: shown on the dock/taskbar; a rise flashes an unfocused window. */
+  setAttention: (count: number): void => ipcRenderer.send("somnio:attention", count),
+  /** Raise and focus the window (a clicked notification). */
+  focus: (): void => ipcRenderer.send("somnio:focus"),
 });

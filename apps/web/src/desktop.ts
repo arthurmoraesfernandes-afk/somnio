@@ -6,6 +6,8 @@ export interface DesktopBridge {
   updateReady?: () => Promise<string | null>;
   onUpdateReady?: (cb: (version: string | null) => void) => () => void;
   installUpdate?: () => Promise<void>;
+  setAttention?: (count: number) => void;
+  focus?: () => void;
   browser?: BrowserBridge;
 }
 
