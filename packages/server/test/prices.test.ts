@@ -83,6 +83,24 @@ describe("prices", () => {
     expect(await idx.image("x/y")).toBeUndefined();
   });
 
+  it("doesn't hold a picker on a slow catalog, nor retry a failed one at once", async () => {
+    let calls = 0;
+    const idx = new PriceIndex(() => {
+      calls++;
+      return new Promise<Response>(() => undefined);
+    });
+    const t = Date.now();
+    await idx.ready(50);
+    expect(Date.now() - t).toBeLessThan(1000);
+    const failing = new PriceIndex(async () => {
+      calls++;
+      throw new Error("offline");
+    });
+    await failing.ready();
+    await failing.ready();
+    expect(calls).toBe(2);
+  });
+
   it("reads image prices from the model's endpoints", async () => {
     const urls: string[] = [];
     const idx = new PriceIndex(async (u) => {
@@ -101,6 +119,8 @@ describe("prices", () => {
     expect(onPlan(claude, {})).toBe(true);
     expect(onPlan(claude, { ANTHROPIC_API_KEY: "k" })).toBe(false);
     expect(onPlan(codex, { CODEX_HOME: home })).toBe(true);
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: {} }));
+    expect(onPlan(codex, { CODEX_HOME: home, OPENAI_API_KEY: "shell" })).toBe(true);
     fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "k" }));
     expect(onPlan(codex, { CODEX_HOME: home })).toBe(false);
     expect(onPlan({ id: "copilot", driver: "acp", command: "C:\\bin\\copilot.cmd" }, {})).toBe(true);

@@ -126,18 +126,26 @@ export class PriceIndex {
   private byId = new Map<string, Entry>();
   private byKey = new Map<string, Entry | null>();
   private at = 0;
+  private failedAt = 0;
   private loading: Promise<void> | null = null;
   private imageCache = new Map<string, { at: number; price?: string }>();
 
   constructor(private fetchImpl: Fetch = (...a) => fetch(...a)) {}
 
-  /** Loads the catalog when stale; never throws (prices are a nicety). */
-  async ready(): Promise<void> {
+  /**
+   * Loads the catalog when stale; never throws (prices are a nicety). Waits at most `waitMs` so an
+   * unreachable catalog never holds a picker; a failure isn't retried for five minutes.
+   */
+  async ready(waitMs = 1500): Promise<void> {
     if (Date.now() - this.at < TTL && this.byId.size) return;
+    if (Date.now() - this.failedAt < 5 * 60_000) return;
     this.loading ??= (async () => {
       try {
         const res = await this.fetchImpl(`${OPENROUTER}/models?output_modalities=all`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT), redirect: "error" });
-        if (!res.ok) return;
+        if (!res.ok) {
+          this.failedAt = Date.now();
+          return;
+        }
         const body = (await res.json()) as { data?: unknown[] };
         const byId = new Map<string, Entry>();
         const byKey = new Map<string, Entry | null>();
@@ -159,9 +167,12 @@ export class PriceIndex {
         }
       } catch {
         // Offline or blocked: pickers show no prices.
+        this.failedAt = Date.now();
       }
     })().finally(() => (this.loading = null));
-    return this.loading;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.loading, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
+    clearTimeout(timer);
   }
 
   /** The catalog entry for a model id from any CLI or provider ("openrouter/x-ai/grok-4", "claude-opus-5-5", "google/..."). */
@@ -251,7 +262,11 @@ export function onPlan(agent: Pick<AgentProfile, "id" | "driver" | "command">, e
     .toLowerCase()
     .replace(/\.(exe|cmd|bat|ps1)$/, "");
   if (agent.driver === "claude") return !env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN && !env.ANTHROPIC_BASE_URL && !env.CLAUDE_CODE_USE_BEDROCK && !env.CLAUDE_CODE_USE_VERTEX;
-  if (agent.driver === "codex") return !env.OPENAI_API_KEY && codexAuthMode(env) !== "apikey";
+  if (agent.driver === "codex") {
+    // auth.json says how Codex signed in; a shell-wide OPENAI_API_KEY alone doesn't switch it off the plan.
+    const mode = codexAuthMode(env);
+    return mode ? mode !== "apikey" : !env.OPENAI_API_KEY;
+  }
   if (cli === "copilot" || cli === "cursor-agent" || cli === "kiro-cli") return true;
   if (cli === "grok") return !env.XAI_API_KEY && !env.GROK_API_KEY;
   if (cli === "kimi") return !env.KIMI_API_KEY && !env.MOONSHOT_API_KEY;
