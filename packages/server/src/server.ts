@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
-import { cachedModels, fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
@@ -163,9 +163,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
       const env = buildEnv(store.settings().env, agent.env);
       const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
+      const source = catalogSource(agent, env);
       const [live, catalog] = await Promise.all([
         d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
-        agent.modelsUrl ? fetchCatalog(agent.modelsUrl, agent.modelPrefix).catch(() => []) : [],
+        source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
     },
