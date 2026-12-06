@@ -1,7 +1,6 @@
 name: release
-# Disabled in the repository settings to save Actions minutes; releases are cut by hand with
-# `npm run release` (see README). Re-enabled, a tag `v<version>` on a commit already in main builds
-# installers on every OS and publishes them, and a manual run builds test artifacts read-only.
+# A tag `v<version>` on a commit already in main builds installers on every OS and publishes them;
+# tag.yml makes that tag when a version bump lands on main. A manual run builds test artifacts.
 # Signing is optional: add the secrets to the "release" environment (restricted to `v*` tags) and
 # the tag builds sign (and on macOS notarize) with no other change.
 on:

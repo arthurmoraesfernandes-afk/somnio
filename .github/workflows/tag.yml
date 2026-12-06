@@ -29,11 +29,17 @@ jobs:
           version=$(node -p "require('./apps/desktop/package.json').version")
           tag="v${version}"
           if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
-            echo "$tag already exists"
-            exit 0
+            # A tag this workflow made on this commit whose release never started (a failed
+            # dispatch): start it on a rerun. Any other existing tag is left alone.
+            at=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            if [ "$at" != "$GITHUB_SHA" ] || gh api "repos/$GH_REPO/releases/tags/$tag" --silent 2>/dev/null; then
+              echo "$tag already exists"
+              exit 0
+            fi
+          else
+            # An annotated tag, like the ones cut by hand.
+            obj=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="Somnio $version" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$obj" --silent
           fi
-          # An annotated tag, like the ones cut by hand.
-          obj=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="Somnio $version" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
-          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$obj" --silent
           gh workflow run release.yml --ref "$tag" -f publish=true
           echo "tagged $tag at $GITHUB_SHA and started its release"
