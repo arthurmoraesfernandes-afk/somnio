@@ -308,10 +308,11 @@ export function Composer(p: Props) {
   const toItems = (list: ChoiceOption[]): PickItem[] => list.map((x) => ({ id: x.id, label: x.label, hint: x.description }));
   const envCount = Object.keys(p.values.env ?? {}).length;
   const modelRows: ModelRow[] = useMemo(() => p.catalog ?? models.map((m) => ({ agentId: p.agentId, model: m, vendor: vendorOf(m, p.agentId) })), [p.catalog, models, p.agentId]);
+  // What the running session reports beats the CLI's defaults for a new session.
   const shown = {
-    model: p.values.model || p.defaults?.model || p.options.current?.model,
-    effort: p.values.effort || p.defaults?.effort || p.options.current?.effort,
-    mode: p.values.mode || p.defaults?.mode || p.options.current?.mode,
+    model: p.values.model || p.options.current?.model || p.defaults?.model,
+    effort: p.values.effort || p.options.current?.effort || p.defaults?.effort,
+    mode: p.values.mode || p.options.current?.mode || p.defaults?.mode,
   };
   const modelOption: ChoiceOption | undefined = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === shown.model)?.model ?? models.find((m) => m.id === shown.model)) || (shown.model ? { id: shown.model, label: prettyModel(shown.model) } : undefined);
   // An alias names the model it points at ("Default (recommended)" -> "Opus 5.5").

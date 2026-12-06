@@ -7,14 +7,14 @@ import { killTree, spawnAgent } from "../proc.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 
 /** Codex approval presets, mirroring the CLI's own /approvals choices. Free text "policy:sandbox" works too. */
 export const CODEX_MODES: ChoiceOption[] = [
   { id: "read-only", label: "Read only", description: "on-request approvals, read-only sandbox" },
   { id: "auto", label: "Auto", description: "on-request approvals, workspace-write sandbox" },
   { id: "untrusted", label: "Untrusted", description: "ask for anything not trusted, workspace-write" },
-  { id: "never-sandboxed", label: "Never ask (sandboxed)", description: "never ask, workspace-write sandbox" },
+  { id: "never-sandboxed", label: "Never ask", description: "never ask, workspace-write sandbox" },
   { id: "full-access", label: "Full access", description: "never ask, no sandbox" },
 ];
 

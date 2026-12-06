@@ -8,6 +8,7 @@ import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, ope
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
+import { useAgentDefaults } from "../agentDefaults";
 import { Changes, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
 import { FindBar } from "./FindBar";
@@ -58,6 +59,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const transcript = useStore((s) => s.transcripts[id]);
   const options = useStore((s) => s.options[id]) ?? EMPTY_OPTIONS;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary?.agentId));
+  // What the CLI runs with for anything the session didn't pick, so chips name it (as on the new-session page).
+  const defaults = useAgentDefaults(agent, summary?.cwd || undefined);
   const agents = useStore((s) => s.agents);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const folderFilter = useStore((s) => s.list.query.cwd);
@@ -315,6 +318,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   agentId={summary.agentId}
                   agents={agents}
                   options={options}
+                  defaults={defaults}
                   trailing={
                     <>
                       {subagents}
