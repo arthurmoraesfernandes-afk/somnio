@@ -38,7 +38,7 @@ export function SessionView({ id }: { id: string }) {
   }, [id, transcript]);
 
   const items = transcript?.items ?? [];
-  const prompts = useMemo(() => items.flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [items]);
+  const prompts = useMemo(() => (transcript?.items ?? []).flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [transcript?.items]);
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
 
   // Number keys answer a pending permission when focus is not in a text field, or is in an empty
