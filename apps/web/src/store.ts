@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -660,7 +660,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
-  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" ? `#${view.kind}` : "#");
+  if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" ? `#${view.kind}` : "#");
 }
 
 export function toggleSidebar(): void {
@@ -689,5 +689,6 @@ export function agentById(id: string): AgentProfile | undefined {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === "settings") state.view = { kind: "settings" };
   else if (h === "harness") state.view = { kind: "harness" };
+  else if (h === "tasks") state.view = { kind: "tasks" };
   else if (h) state.view = { kind: "session", id: h };
 }

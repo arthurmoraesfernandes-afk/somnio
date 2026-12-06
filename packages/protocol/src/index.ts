@@ -134,6 +134,8 @@ export interface SessionSummary {
   historyPath?: string;
   /** Context window use as the agent last reported it (tokens). */
   context?: { used: number; max?: number };
+  /** The scheduled task that started this session. */
+  task?: string;
   /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
   worktree?: { branch: string; repo: string; root: string };
 }
@@ -345,6 +347,30 @@ export interface GitStatus {
   files: GitFile[];
 }
 
+/** A prompt Somnio sends to a new session on a schedule. */
+export interface ScheduledTask {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  /** Cron expression (5 or 6 fields, or @hourly/@daily/@weekly), in the machine's local time. */
+  cron: string;
+  agentId: string;
+  cwd: string;
+  prompt: string;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  /** Each run gets its own git worktree. */
+  worktree?: boolean;
+  createdAt: number;
+  lastRun?: number;
+  /** Session the last run started. */
+  lastSessionId?: string;
+  lastError?: string;
+  /** Next time it fires (computed; absent while disabled or when the expression never fires). */
+  nextRun?: number;
+}
+
 /** A shell running in a pseudo-terminal on the server's machine. */
 export interface TerminalInfo {
   id: string;
@@ -391,6 +417,8 @@ export interface CreateSessionParams {
   nestedUnder?: string;
   /** Run it in a new git worktree (own branch) of the repository holding cwd. */
   worktree?: boolean;
+  /** The scheduled task starting it. */
+  task?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -494,6 +522,12 @@ export interface RpcMethods {
   "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
   "git.push": { params: { cwd: string }; result: void };
   "git.pull": { params: { cwd: string }; result: void };
+  "tasks.list": { params: void; result: ScheduledTask[] };
+  /** Create (no id) or update a task; rejects an invalid cron expression. */
+  "tasks.save": { params: Partial<ScheduledTask> & Pick<ScheduledTask, "cron" | "agentId" | "cwd" | "prompt">; result: ScheduledTask };
+  "tasks.delete": { params: { id: string }; result: void };
+  /** Run it now, outside its schedule. */
+  "tasks.run": { params: { id: string }; result: SessionSummary };
   "terminal.list": { params: { owner?: string }; result: TerminalInfo[] };
   /** owner: a session id (its folder and env apply); else cwd. */
   "terminal.create": { params: { owner?: string; cwd?: string; cols?: number; rows?: number }; result: TerminalInfo };
@@ -538,6 +572,7 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "tasks.changed": ScheduledTask[];
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
 }
