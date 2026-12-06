@@ -453,13 +453,29 @@ export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
   return !PRIMARY_ORIGINS.includes(s.origin);
 }
 
+/** Whether a top-level session's origin passes the list's origin rules (chips, and the default set). Live ones always do. */
+export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
+  if (q.origins?.length && !q.origins.includes(top.origin)) return false;
+  return !!q.all || !isSecondary(top) || !!top.live;
+}
+
+/** The top-level session a row's branch hangs from, or undefined when the chain is broken (a parent not known). */
+export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummary | undefined): SessionSummary | undefined {
+  let cur: SessionSummary | undefined = s;
+  for (let depth = 0; cur && depth < 32; depth++) {
+    if (cur.kind !== "subagent") return cur;
+    cur = cur.parentId ? get(cur.parentId) : undefined;
+  }
+  return undefined;
+}
+
 /** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
 export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
-  if (q.origins?.length && !q.origins.includes(s.origin)) return false;
+  // A subagent goes with its branch's top-level session (its own file may not say where it ran):
+  // origin rules apply to that root, through branchRoot and originAllowed.
+  if (s.kind !== "subagent" && !originAllowed(s, q)) return false;
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
   if (!!s.archived !== !!q.archived) return false;
-  // A subagent goes with its parent (its own file may not say where it ran); a hidden parent hides it.
-  if (!q.all && s.kind !== "subagent" && isSecondary(s) && !s.live) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();
   return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);

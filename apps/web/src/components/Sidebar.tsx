@@ -1,7 +1,7 @@
 import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { isSecondary, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { branchRoot, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -63,13 +63,10 @@ export function Sidebar() {
 
   const visible = useMemo(() => {
     const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s);
-    // As on the server: a branch under a session hidden by origin is hidden with it.
+    // As on the server: a branch goes with its top-level session's origin, and needs that root.
     const hidden = (s: SessionSummary): boolean => {
-      for (let p = s.parentId, d = 0; p && d < 32; p = sessions[p]?.parentId, d++) {
-        const a = sessions[p];
-        if (a && !q.all && isSecondary(a) && !a.live) return true;
-      }
-      return false;
+      const root = branchRoot(s, (id) => sessions[id]);
+      return !root || !originAllowed(root, q);
     };
     // Rows edited since loading (archived, say) drop out; ancestors of a match stay for the tree.
     const keep = new Set(rows.filter((s) => sessionMatches(s, q) && !hidden(s)).map((s) => s.id));
@@ -147,8 +144,8 @@ export function Sidebar() {
           >
             <RefreshCw size={14} />
           </button>
-          {usedOrigins.length > 1 && <span className="sep" />}
-          {usedOrigins.length > 1 &&
+          {(usedOrigins.length > 1 || originFilter.size > 0) && <span className="sep" />}
+          {(usedOrigins.length > 1 || originFilter.size > 0) &&
             usedOrigins.map((o) => (
               <button key={o} className={`chip-icon ${originFilter.has(o) ? "on" : ""}`} onClick={() => toggle(originFilter, o, (n) => setListQuery({ origins: [...n] }))}>
                 <OriginIcon origin={o} size={13} />

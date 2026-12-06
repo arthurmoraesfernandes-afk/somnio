@@ -117,7 +117,7 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     }
   }
   const automated = claudeAutomated([...head, ...tail]);
-  const fromProject = !automated && claudeFromProject(head);
+  const fromProject = !automated && claudeFromProject([...head, ...tail]);
   const base = path.basename(file, ".jsonl");
   const isSub = !!parentNative || sidechain;
   const nativeId = isSub ? base : sessionId ?? base;

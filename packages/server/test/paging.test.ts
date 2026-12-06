@@ -242,6 +242,22 @@ describe("session list paging", () => {
     expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab"]);
   });
 
+  it("judges a branch by its top-level session's origin and drops broken chains", () => {
+    const m = manager(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-br-")));
+    const row = (id: string, origin: string, parentId?: string, extra: object = {}) =>
+      ({ id, agentId: "claude", nativeId: id, title: id, cwd: "/p", origin, kind: parentId || id.startsWith("lost") ? "subagent" : "top", parentId, status: "idle", createdAt: 0, updatedAt: 100 - id.length, ...extra }) as any;
+    const all = [row("top", "desktop"), row("mid", "unknown", "top"), row("leaf", "unknown", "mid"), row("cli", "cli"), row("clisub", "unknown", "cli"), row("orphan", "unknown", "gone"), row("lost", "unknown")];
+    (m as any).list = () => all;
+    const ids = (q: object) => m.page(q).sessions.map((s) => s.id);
+    expect(ids({})).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ origins: ["desktop"] })).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ query: "leaf" })).toEqual(["top", "mid", "leaf"]);
+    expect(ids({ query: "clisub" })).toEqual([]);
+    expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
+    expect(ids({ all: true })).not.toContain("orphan");
+    expect(ids({ all: true })).not.toContain("lost");
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);

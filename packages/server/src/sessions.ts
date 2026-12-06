@@ -5,7 +5,8 @@ import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
-  isSecondary,
+  branchRoot,
+  originAllowed,
   sessionMatches,
   type AgentProfile,
   type CreateSessionParams,
@@ -265,16 +266,12 @@ export class SessionManager extends EventEmitter {
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
       if (!sessionMatches(s, query)) continue;
-      // A subagent whose parent isn't listed (not scanned yet, or gone) would show as a flat row.
-      if (s.parentId && !byId.has(s.parentId)) continue;
-      // A match keeps its ancestors, so the tree stays intact, unless one of them is hidden by origin.
-      const chain: string[] = [];
-      let hidden = false;
-      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) {
-        if (cur !== s && !q.all && isSecondary(cur) && !cur.live) hidden = true;
-        chain.push(cur.id);
-      }
-      if (!hidden) for (const id of chain) keep.add(id);
+      // The branch must reach a known top-level session (a subagent scanned before its parent, or
+      // left behind by one, would show as a flat row), and that root's origin must pass.
+      const root = branchRoot(s, (id) => byId.get(id));
+      if (!root || !originAllowed(root, query)) continue;
+      // A match keeps its ancestors, so the tree stays intact.
+      for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth < 32; cur = cur.parentId ? byId.get(cur.parentId) : undefined, depth++) keep.add(cur.id);
     }
     const children = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];
