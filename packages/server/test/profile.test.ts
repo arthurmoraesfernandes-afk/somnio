@@ -174,7 +174,7 @@ describe("Somnio profile", () => {
     await mgr.refreshHistory();
     expect(
       mgr
-        .page({ limit: 10 })
+        .page({ limit: 10, origins: ["desktop"] })
         .sessions.map((s) => s.nativeId)
         .sort(),
     ).toEqual(["new", "old"]);
