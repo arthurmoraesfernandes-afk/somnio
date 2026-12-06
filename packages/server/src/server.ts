@@ -407,6 +407,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "library.installPlugin": ({ marketplace, name }) => library.installPlugin(marketplace, name),
     "library.addPlugin": ({ source }) => library.addPlugin(source),
     "library.deletePlugin": ({ id }) => library.deletePlugin(id),
+    "library.setProjectOverride": ({ project, kind, name, enabled }) => library.setProjectOverride(project, kind, name, enabled),
+    "library.setProject": ({ project, keep }) => library.setProject(project, keep),
+    "library.readme": (p) => library.readme(p ?? {}),
     "library.catalog": async ({ refresh }) => {
       const c = await catalog.get(!!refresh);
       return { ...c, items: markInstalled(c.items, library.get()) };
