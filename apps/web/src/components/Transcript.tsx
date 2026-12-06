@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Circle,
   CornerDownLeft,
+  CornerDownRight,
   CircleDot,
   CircleCheck,
   Copy,
@@ -404,6 +405,11 @@ function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "to
         <StatusIcon status={item.status} id={item.id} />
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
+      {item.childSessionId && (
+        <button className="tool-open" aria-label="Open" title="Open" onClick={() => void openSession(item.childSessionId!)}>
+          <CornerDownRight size={13} />
+        </button>
+      )}
       {file && (
         <button className="tool-open" aria-label="Open file" title={file} onClick={() => links!.open(file)}>
           <PanelRight size={13} />
@@ -774,7 +780,8 @@ const GROUP_MIN = 2;
 function foldable(it: TranscriptItem, last: boolean): boolean {
   switch (it.type) {
     case "tool":
-      return (it.status === "done" || it.status === "error") && !artifactRef(it) && !spawnOf(it);
+      // A failed call keeps its own row, so its error stays in view.
+      return it.status === "done" && !artifactRef(it) && !spawnOf(it);
     case "thinking":
       return !last; // Still streaming its peek while it is the newest row.
     case "notice":
@@ -832,7 +839,8 @@ const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "err
 const SUBGROUP_MIN = 2;
 
 function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: TranscriptItem[]; cwd?: string; sessionId: string; nested?: boolean }) {
-  const [open, toggleOpen, ref] = useFold(nested ? "never" : "verbose");
+  // A group holding thinking opens with the "thinking" view, like thinking rows on their own.
+  const [open, toggleOpen, ref] = useFold(!nested && items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
   const counts = new Map<LucideIcon, number>();
   for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
   const tools = items.filter((t): t is ToolItem => t.type === "tool");

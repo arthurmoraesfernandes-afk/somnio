@@ -43,8 +43,11 @@ export function parseJson(text: string | undefined): unknown {
 }
 
 export function spawnOf(item: ToolItem): Spawn | null {
+  // Codex names each collaboration step (agent.spawnAgent, agent.sendInput, agent.wait, agent.closeAgent): only a spawn starts one.
+  if (/^agent\./.test(item.name) && !/spawn/i.test(item.name)) return null;
   const i = obj(item.input);
-  if (toolBaseName(item) === "start_session" || /start_session/.test(item.title)) {
+  // The title counts only as a whole tool name ("somnio · start_session"), never as prompt text.
+  if (toolBaseName(item) === "start_session" || /(^|·\s*|\/|__)start_session$/.test(item.title.trim())) {
     if (!str(i.agent) && !str(i.prompt)) return null;
     const out = obj(parseJson(item.output));
     return {
