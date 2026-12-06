@@ -67,6 +67,23 @@ describe("scheduler", () => {
     b.stop();
   });
 
+  it("does not fire a rescheduled task for the past", async () => {
+    const now = { t: new Date(2026, 11, 7, 8, 0).getTime() };
+    const { started, make } = setup(now);
+    const a = make();
+    const t = a.save({ cron: "0 9 * * *", agentId: "claude", cwd: "/x", prompt: "p" });
+    await a.run(t.id);
+    now.t = new Date(2026, 11, 9, 12, 0).getTime();
+    a.save({ ...t, cron: "0 7 * * *" });
+    a.stop();
+    const b = make();
+    b.begin();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(started).toHaveLength(1);
+    expect(b.list()[0]?.lastSessionId).toBe("s1");
+    b.stop();
+  });
+
   it("records a failed start", async () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-tasks-")), "tasks.json");
     const s = new Scheduler(file, async () => {
@@ -74,7 +91,7 @@ describe("scheduler", () => {
     }, () => undefined);
     const t = s.save({ cron: "@daily", agentId: "gone", cwd: "/x", prompt: "p" });
     await expect(s.run(t.id)).rejects.toThrow(/Unknown agent/);
-    expect(s.list()[0]?.lastError).toBe("Unknown agent");
+    expect(s.list()[0]).toMatchObject({ lastError: "Unknown agent", lastSessionId: undefined });
     s.stop();
   });
 });

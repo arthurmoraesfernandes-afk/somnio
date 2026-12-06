@@ -18,6 +18,9 @@ const PRESETS: [string, string, LucideIcon][] = [
   ["0 9 * * 1", "Mondays 9:00", CalendarDays],
 ];
 
+/** The fields the editor changes; run results arriving meanwhile don't make it dirty. */
+const editable = (t: Partial<ScheduledTask>) => [t.name ?? "", t.enabled !== false, t.cron, t.agentId, t.cwd, t.prompt, t.model ?? "", t.mode ?? "", t.effort ?? "", !!t.worktree];
+
 function when(ts: number | undefined): string {
   if (!ts) return "—";
   return new Date(ts).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -71,7 +74,7 @@ function TaskEditor({ task, blank, onSaved, onDeleted }: { task?: ScheduledTask;
   const agents = useStore((s) => s.agents);
   const [d, setD] = useState<Draft>(task ?? blank);
   const [preview, setPreview] = useState<number | undefined>(task?.nextRun);
-  const dirty = !task || JSON.stringify({ ...task, nextRun: undefined }) !== JSON.stringify({ ...d, nextRun: undefined });
+  const dirty = !task || JSON.stringify(editable(task)) !== JSON.stringify(editable(d));
   const set = (p: Partial<Draft>) => setD({ ...d, ...p });
 
   useEffect(() => setPreview(task?.nextRun), [task?.nextRun]);

@@ -56,7 +56,8 @@ export class Scheduler {
     const now = this.now();
     for (const t of this.tasks) {
       if (!t.enabled) continue;
-      const due = this.safeNext(t, t.lastRun ?? t.createdAt);
+      // Counted from the last run, or from when this schedule was set if that is later.
+      const due = this.safeNext(t, Math.max(t.lastRun ?? 0, t.createdAt ?? 0));
       if (due !== undefined && due <= now) void this.fire(t.id);
       else this.arm(t);
     }
@@ -83,7 +84,7 @@ export class Scheduler {
       worktree: p.worktree || undefined,
       // A rescheduled task counts from now, so a new expression does not fire for the past.
       createdAt: prev && prev.cron === cron ? prev.createdAt : this.now(),
-      lastRun: prev && prev.cron === cron ? prev.lastRun : undefined,
+      lastRun: prev?.lastRun,
       lastSessionId: prev?.lastSessionId,
       lastError: prev?.lastError,
     };
@@ -109,7 +110,7 @@ export class Scheduler {
       this.update(id, { lastRun: this.now(), lastSessionId: s.id, lastError: undefined });
       return s;
     } catch (e) {
-      this.update(id, { lastRun: this.now(), lastError: e instanceof Error ? e.message : String(e) });
+      this.update(id, { lastRun: this.now(), lastSessionId: undefined, lastError: e instanceof Error ? e.message : String(e) });
       throw e;
     } finally {
       this.running.delete(id);
