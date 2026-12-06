@@ -7,6 +7,10 @@
  *   server -> client  { event, data }   (unsolicited pushes)
  */
 
+export * from "./vendor-settings";
+import type { VendorSettingValue } from "./vendor-settings";
+
+
 // ---------------------------------------------------------------------------
 // Agents (a configured vendor CLI)
 // ---------------------------------------------------------------------------
@@ -628,6 +632,19 @@ export interface ChoiceOption {
   resolved?: string;
   /** Short list price ("$3/$15" per million tokens in/out, "free", or "plan" on a subscription). Only sent while Settings > prices for chat models is on. */
   price?: string;
+}
+
+/** A vendor CLI's settings as Somnio reads them (see VENDOR_SETTINGS). */
+export interface VendorSettingsState {
+  vendor: string;
+  /** The settings file in the CLI's current home. */
+  file?: string;
+  /** Set when the file exists but can't be read; nothing is written then. */
+  fileError?: string;
+  /** Active values: keys from the settings file, variables from the agent's environment. */
+  values: Record<string, VendorSettingValue>;
+  /** Variables Somnio's own environment already sets (Settings > environment or the system). */
+  inherited: Record<string, string>;
 }
 
 /** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
@@ -1486,6 +1503,9 @@ export interface RpcMethods {
   "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
   /** What a new session would run with if nothing is picked, so the UI can name it. */
   "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
+  "vendorSettings.get": { params: { id: string }; result: VendorSettingsState };
+  /** null removes a setting; other values must be one of its fixed values. */
+  "vendorSettings.set": { params: { id: string; values: Record<string, VendorSettingValue | null> }; result: VendorSettingsState };
   "settings.get": { params: void; result: AppSettings };
   "prompt.get": { params: void; result: PromptSectionView[] };
   /** The whole list as edited; built-ins left as shipped are not stored. */
