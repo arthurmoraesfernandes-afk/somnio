@@ -620,6 +620,8 @@ function seen(id: string): Record<string, true> {
 export async function openSession(id: string, force = false): Promise<void> {
   // The session moves out of the split pane when it becomes the main view.
   set({ view: { kind: "session", id }, split: state.split === id ? null : state.split, unseen: seen(id) });
+  // A reload (reconnect, refresh) must not hide a sidebar the user opened on a narrow window.
+  if (!force) leaveNarrowSidebar();
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
   return loadSession(id, force);
 }
@@ -760,6 +762,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
+  leaveNarrowSidebar();
   if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "library" || view.kind === "art" ? `#${view.kind}` : view.kind === "artifacts" ? `#artifacts${view.id ? `/${view.id}` : ""}` : "#");
 }
 

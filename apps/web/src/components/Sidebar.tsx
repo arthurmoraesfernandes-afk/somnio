@@ -39,14 +39,8 @@ function buildTree(list: SessionSummary[], order: ListSort): Node[] {
 
 let seenSearch = 0;
 
-const openSession = (id: string) => {
-  void storeOpenSession(id);
-  leaveNarrowSidebar();
-};
-const setView = (v: Parameters<typeof storeSetView>[0]) => {
-  storeSetView(v);
-  leaveNarrowSidebar();
-};
+const openSession = (id: string) => void storeOpenSession(id);
+const setView = storeSetView;
 
 /** Re-render every minute so relative times stay right. */
 function useMinuteTick(): number {
@@ -202,7 +196,7 @@ export function Sidebar() {
       {searching && (
         <div className="sb-search">
           <Search size={14} />
-          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false))} />
+          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false), leaveNarrowSidebar())} />
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
         </div>
       )}
