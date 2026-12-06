@@ -50,11 +50,8 @@ async function setup(review: Record<string, unknown> = {}) {
 }
 
 /** Send a prompt and make `edit` while that turn runs, as the agent would. */
-async function duringTurn(m: RunningServer["manager"], id: string, prompt: string, edit: () => void) {
-  await m.send(id, prompt);
-  await new Promise((r) => setTimeout(r, 150));
-  edit();
-}
+/** A turn in which the agent edits files itself (a tool call, then the writes). */
+const editTurn = (m: RunningServer["manager"], id: string, files: Record<string, string>) => m.send(id, `write:${JSON.stringify(files)}`);
 
 const users = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "user" }> => i.type === "user");
 
@@ -71,10 +68,7 @@ describe("review before ready", () => {
     await waitFor(async () => (await m.open(a.id)).items.some((i) => i.type === "assistant" && i.text.includes("just a question")) && (await m.open(a.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
     expect((await m.open(a.id)).summary.review?.state).toBeUndefined();
-    await duringTurn(m, a.id, "edit the file", () => {
-      fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\n");
-      fs.writeFileSync(path.join(cwd, "new.txt"), "fresh\n");
-    });
+    await editTurn(m, a.id, { "a.txt": "one\ntwo\n", "new.txt": "fresh\n" });
 
     // The author gets the findings as a message from the reviewer seat.
     const findings = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("## Correctness")), 15000).catch(async (e) => {
@@ -163,10 +157,10 @@ describe("reviewer seats that cannot run", () => {
     const cwd = repo();
     const a = await m.create({ agentId: "alpha", cwd });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
-    await duringTurn(m, a.id, "edit", () => fs.writeFileSync(path.join(cwd, "a.txt"), "two\n"));
+    await editTurn(m, a.id, { "a.txt": "two\n" });
     const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
     expect(done.review!.runs![0]).toMatchObject({ agentId: "beta", verdict: "PASS" });
-  });
+  }, 40000);
 });
 
 describe("review helpers", () => {
