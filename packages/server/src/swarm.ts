@@ -300,6 +300,11 @@ export class Swarm {
         } catch (e) {
           if (e instanceof SeatError) run.synth.seatId = e.sessionId;
           run.synth.state = "error";
+          // A failed follow-up digest keeps the earlier report.
+          if (round > 1 && run.result && !signal.aborted) {
+            run.error = `Follow-up synthesis failed: ${(e as Error).message}`;
+            break;
+          }
           throw e;
         }
         synthId = a.sessionId;
