@@ -54,7 +54,7 @@ export function Donut({ fraction, size = 18, stroke = 3, segments }: { fraction:
             offset += len;
             return el;
           })
-        : f > 0 && <circle className="donut-fill" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} fill="none" strokeLinecap="round" strokeDasharray={`${c * f} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />}
+        : f > 0 && <circle className="donut-fill" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} fill="none" strokeDasharray={`${c * f} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />}
     </svg>
   );
 }

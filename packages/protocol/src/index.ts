@@ -263,6 +263,8 @@ export interface PermissionRequest {
   toolName?: string;
   /** Human-readable detail: the command, the file path, the diff... */
   detail?: string;
+  /** Why the agent asks (a rule or a path outside the workspace, say), when it says. */
+  reason?: string;
   input?: unknown;
   options: PermissionOption[];
   /** Whether a free-text reply (for example a deny reason) is accepted. */

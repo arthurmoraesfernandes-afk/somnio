@@ -60,6 +60,19 @@ describe("Claude mapper", () => {
     expect(sessions.get("root")!.summary.status).toBe("idle");
   });
 
+  it("keeps a turn running when init arrives after the prompt", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.turnOpen = true;
+    ctx.patchSummary({ status: "running" });
+    m.handle({ type: "system", subtype: "init", session_id: "native-1", model: "claude-opus-5-5", permissionMode: "default" });
+    expect(sessions.get("root")!.summary).toMatchObject({ nativeId: "native-1", status: "running" });
+    m.handle({ type: "result", subtype: "success", uuid: "r1", is_error: false });
+    expect(sessions.get("root")!.summary.status).toBe("idle");
+    m.handle({ type: "system", subtype: "init", session_id: "native-1" });
+    expect(sessions.get("root")!.summary.status).toBe("idle");
+  });
+
   it("keeps one reply when the final message numbers its blocks differently from the stream", () => {
     const { ctx, sessions } = fakeCtx();
     const m = new ClaudeMapper(ctx as any);
