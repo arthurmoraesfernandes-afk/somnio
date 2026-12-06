@@ -130,6 +130,26 @@ export interface SessionSummary {
   archived?: boolean;
   /** Path of the on-disk transcript for history sessions. */
   historyPath?: string;
+  /** Context window use as the agent last reported it (tokens). */
+  context?: { used: number; max?: number };
+}
+
+/** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
+export interface ContextCategory {
+  /** Stable key where the vendor gives one (system_prompt, messages, tools...). */
+  id?: string;
+  name: string;
+  tokens: number;
+  kind: "used" | "free" | "buffer";
+}
+
+/** What fills a session's context window. estimated: counted from the transcript, not reported by the agent. */
+export interface ContextUsage {
+  used: number;
+  max?: number;
+  model?: string;
+  estimated?: boolean;
+  categories: ContextCategory[];
 }
 
 export interface ChoiceOption {
@@ -284,7 +304,7 @@ export interface AppSettings {
   recentCwds: string[];
   /** Read on-disk history of CLI/desktop/IDE sessions. */
   scanHistory: boolean;
-  /** Show subagent sessions in the sidebar. */
+  /** Unused: subagents open from their session's own button. Kept so older settings files still load. */
   showSubagents: boolean;
   /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
@@ -365,7 +385,8 @@ export interface RpcMethods {
   "agents.save": { params: AgentProfile; result: AgentProfile[] };
   "agents.delete": { params: { id: string }; result: AgentProfile[] };
   "agents.probe": { params: { id: string }; result: AgentProbe };
-  "agents.models": { params: { id: string }; result: ChoiceOption[] };
+  /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
+  "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
@@ -399,6 +420,8 @@ export interface RpcMethods {
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
+  /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
+  "sessions.context": { params: { id: string }; result: ContextUsage | null };
   "agents.registry": { params: void; result: RegistryAgent[] };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };
@@ -458,6 +481,8 @@ export interface SessionQuery {
   all?: boolean;
   /** Include subagent sessions. */
   subagents?: boolean;
+  /** Only the direct subagents of this session (other filters except query are ignored). */
+  parentId?: string;
 }
 
 /** The session a row is listed under: a subagent's parent, or the session a nested session was started from. */
@@ -484,19 +509,25 @@ export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
   return !!q.all || !isSecondary(top) || !!top.live;
 }
 
-/** The top-level session a row's branch hangs from, or undefined when the chain is broken (a parent not known). */
-export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummary | undefined): SessionSummary | undefined {
-  let cur: SessionSummary | undefined = s;
+/** The session a row's branch hangs from: its top-level session, or the head of a branch whose parent is unknown. */
+export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummary | undefined): SessionSummary {
+  let cur = s;
   // Up to 32 parent links, as page() and the sidebar walk.
-  for (let depth = 0; cur && depth <= 32; depth++) {
-    if (cur.kind !== "subagent") return cur;
-    cur = cur.parentId ? get(cur.parentId) : undefined;
+  for (let depth = 0; depth < 32 && cur.kind === "subagent" && cur.parentId; depth++) {
+    const up = get(cur.parentId);
+    if (!up) break;
+    cur = up;
   }
-  return undefined;
+  return cur;
 }
 
 /** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
 export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
+  if (q.parentId !== undefined) {
+    if (s.parentId !== q.parentId) return false;
+    const t = q.query?.trim().toLowerCase();
+    return !t || s.title.toLowerCase().includes(t);
+  }
   // A subagent goes with its branch's top-level session (its own file may not say where it ran):
   // origin rules apply to that root, through branchRoot and originAllowed.
   if (s.kind !== "subagent" && !originAllowed(s, q)) return false;

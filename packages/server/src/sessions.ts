@@ -10,6 +10,7 @@ import {
   originAllowed,
   sessionMatches,
   type AgentProfile,
+  type ContextUsage,
   type CreateSessionParams,
   type Draft,
   type ImageAttachment,
@@ -28,6 +29,7 @@ import {
 } from "@somnio/protocol";
 
 import { cachedCatalog, fetchCatalog, mergeModels } from "./catalog.js";
+import { estimateContext } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
@@ -206,7 +208,7 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
   return undefined;
 }
 
-/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: claude.ai project sessions). */
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out; 5: claude.ai project sessions). */
 const HISTORY_CACHE_VERSION = 4;
 
 export class SessionManager extends EventEmitter {
@@ -291,21 +293,36 @@ export class SessionManager extends EventEmitter {
     const byId = new Map(all.map((s) => [s.id, s]));
     const keep = new Set<string>();
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
-    for (const s of all) {
-      if (!sessionMatches(s, query)) continue;
-      // The branch must reach a known top-level session (a subagent scanned before its parent, or
-      // left behind by one, would show as a flat row), and that root's origin must pass.
-      const root = branchRoot(s, (id) => byId.get(id));
-      if (!root || !originAllowed(root, query)) continue;
-      // A match keeps its ancestors, so the tree stays intact, up to a host the origin rules hide (a
-      // nested session started from it then lists as a root of its own).
+    // Origin rules (the default set and the chips) apply to the session a branch hangs from.
+    const rootOk = (x: SessionSummary) => originAllowed(branchRoot(x, (id) => byId.get(id)), query);
+    // A kept row keeps its ancestors, so the tree stays intact, up to a host the origin rules hide (a
+    // nested session started from it then lists as a root of its own).
+    const keepWithAncestors = (s: SessionSummary) => {
       for (let cur: SessionSummary | undefined = s, depth = 0; cur && !keep.has(cur.id) && depth <= 32; cur = listedUnder(cur) ? byId.get(listedUnder(cur)!) : undefined, depth++) {
-        if (cur !== s) {
-          const r = branchRoot(cur, (id) => byId.get(id));
-          if (!r || !originAllowed(r, query)) break;
-        }
+        if (cur !== s && !rootOk(cur)) break;
         keep.add(cur.id);
       }
+    };
+    for (const s of all) {
+      if (!sessionMatches(s, query)) {
+        // Subagents are left out of the list, but one whose parent is unknown is listed on its own
+        // (nothing else would reach it), and a search finds the session whose subagent matches.
+        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined })) continue;
+        const top = branchRoot(s, (id) => byId.get(id));
+        if (!originAllowed(top, query)) continue;
+        if (top.kind === "subagent") {
+          // A branch head found through a descendant passes the list filters itself.
+          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
+        } else if (query.query && sessionMatches(top, { ...query, query: undefined })) keepWithAncestors(top);
+        continue;
+      }
+      // A parent's own subagents are listed flat, without the parent.
+      if (q.parentId !== undefined) {
+        keep.add(s.id);
+        continue;
+      }
+      if (!rootOk(s)) continue;
+      keepWithAncestors(s);
     }
     const children = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];
@@ -1527,6 +1544,48 @@ export class SessionManager extends EventEmitter {
     } finally {
       this.deleting.delete(id);
     }
+  }
+
+  /**
+   * A session a CLI created only to answer a model list: never listed. Hidden for the probing
+   * profile and the profiles that read the very same session store (OpenCode and OpenRouter share
+   * one database). Each probe is one walk of the history map, and probes are rare: one per profile,
+   * environment and folder, cached for hours once the CLI answers.
+   */
+  probeHider(agentId: string): (nativeId: string) => void {
+    // Resolved when the probe starts, from the settings the CLI runs with (not the memo, which an
+    // edit since the last ownership pass may have left pointing at another store).
+    const scope = () => {
+      const own = new Set(this.computeStores(agentId));
+      return this.store.agents().filter((a) => own.size && this.computeStores(a.id).some((p) => own.has(p))).map((a) => a.id);
+    };
+    const before = scope();
+    // Looked up again once the CLI answered too: a probe that created the store finds its sharers then.
+    return (nativeId) => this.hideProbe(new Set([agentId, ...before, ...scope()]), nativeId);
+  }
+
+  private hideProbe(ids: Set<string>, nativeId: string): void {
+    try {
+      this.store.hideHistory([...ids].map((id) => `n:${id}:${nativeId}`));
+    } catch {
+      /* best effort: at worst an empty session stays listed */
+    }
+    for (const h of this.history.values()) if (h.nativeId === nativeId && h.kind === "top" && ids.has(h.agentId)) this.emitEvent("session.removed", { id: h.id });
+  }
+
+  /** What fills a session's context: the live agent's own breakdown when it has one, else an estimate from the transcript. */
+  async context(id: string): Promise<ContextUsage | null> {
+    const s = await this.load(id);
+    const driver = s.summary.live ? s.driver : undefined;
+    if (driver?.contextUsage) {
+      let timer: NodeJS.Timeout | undefined;
+      const usage = await Promise.race([
+        driver.contextUsage().catch(() => undefined),
+        new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 10_000))),
+      ]).finally(() => clearTimeout(timer));
+      if (usage) return usage;
+    }
+    return estimateContext(s.items, s.summary);
   }
 
   // -------------------------------------------------------------------------

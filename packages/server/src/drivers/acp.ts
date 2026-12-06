@@ -226,6 +226,9 @@ export class AcpMapper {
       case "config_option_update":
         this.applyConfigOptions(update.configOptions);
         return;
+      case "usage_update":
+        if (typeof update.used === "number") sink.patchSummary({ context: { used: update.used, max: typeof update.size === "number" && update.size > 0 ? update.size : undefined } });
+        return;
       case "session_info_update":
         if (update.title) this.ctx.patchSummary({ title: update.title });
         return;
@@ -829,11 +832,12 @@ class AcpSession implements DriverSession {
 
 export const acpDriver: Driver = {
   create: (ctx) => new AcpSession(ctx),
-  async listModels(profile, env, cwd) {
+  async listModels(profile, env, cwd, onSession) {
     const { child, peer } = connect(profile, env, cwd);
     try {
       await initialize(peer);
       const res: any = await peer.request("session/new", { cwd, mcpServers: [] }, { timeoutMs: SETUP_TIMEOUT });
+      if (typeof res?.sessionId === "string" && res.sessionId) onSession?.(res.sessionId);
       const models = (res?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, label: m.name ?? m.modelId, description: m.description }));
       if (models.length) return models;
       const opt = (res?.configOptions ?? []).find((o: any) => String(o.category ?? o.id).toLowerCase() === "model");

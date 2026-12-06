@@ -1,6 +1,7 @@
 import type {
   AgentProfile,
   ChoiceOption,
+  ContextUsage,
   ImageAttachment,
   PermissionRequest,
   QuestionRequest,
@@ -74,13 +75,18 @@ export interface DriverSession {
   setMode(mode: string): Promise<Published>;
   setEffort(effort: string): Promise<Published>;
   setConfig(configId: string, value: string): Promise<Published>;
+  /** The agent's own breakdown of its context window, where it offers one. */
+  contextUsage?(): Promise<ContextUsage | undefined>;
   close(): Promise<void>;
 }
 
 export interface Driver {
   create(ctx: DriverContext): DriverSession;
-  /** Models the CLI offers without a live session (best effort). */
-  listModels?(profile: AgentProfile, env: Record<string, string>, cwd: string): Promise<ChoiceOption[]>;
+  /**
+   * Models the CLI offers without a live session (best effort). onSession hears the vendor id of any
+   * session the CLI had to create to answer, so it can be kept out of the history list.
+   */
+  listModels?(profile: AgentProfile, env: Record<string, string>, cwd: string, onSession?: (nativeId: string) => void): Promise<ChoiceOption[]>;
 }
 
 /** Async queue usable as an AsyncIterable input stream. */

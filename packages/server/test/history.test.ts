@@ -68,6 +68,20 @@ describe("gemini history", () => {
     expect(items.map((i) => i.type)).toEqual(["user", "assistant", "assistant"]);
     expect((items[0] as any).text).toContain("edited");
   });
+
+  it("leaves out a session that holds only Gemini's setup context (written by every ACP start)", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-gem-"));
+    const chats = path.join(root, "p", "chats");
+    fs.mkdirSync(chats, { recursive: true });
+    const head = (id: string) => JSON.stringify({ sessionId: id, startTime: "2026-12-05T23:32:15.533Z", lastUpdated: "2026-12-05T23:32:15.533Z", kind: "main" });
+    const seed = JSON.stringify({ id: "s", type: "user", content: [{ text: "<session_context>\nThis is the Gemini CLI." }] });
+    fs.writeFileSync(path.join(chats, "session-a.jsonl"), [head("empty"), seed].join("\n") + "\n");
+    fs.writeFileSync(path.join(chats, "session-b.jsonl"), [head("real"), seed, JSON.stringify({ id: "u", type: "user", content: [{ text: "hello" }] })].join("\n") + "\n");
+    const entries = await scanHistory(geminiHistory, root, "gemini");
+    expect(entries.map((e) => e.nativeId)).toEqual(["real"]);
+  });
 });
 
 describe("large histories", () => {

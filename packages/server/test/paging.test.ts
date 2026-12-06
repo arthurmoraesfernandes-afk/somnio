@@ -248,7 +248,7 @@ describe("session list paging", () => {
     expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab", "tailtab"]);
   });
 
-  it("judges a branch by its top-level session's origin and drops broken chains", () => {
+  it("judges a branch by the origin of the session it hangs from", () => {
     const m = manager(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-br-")));
     const row = (id: string, origin: string, parentId?: string, extra: object = {}) =>
       ({ id, agentId: "claude", nativeId: id, title: id, cwd: "/p", origin, kind: parentId || id.startsWith("lost") ? "subagent" : "top", parentId, status: "idle", createdAt: 0, updatedAt: 100 - id.length, ...extra }) as any;
@@ -260,8 +260,10 @@ describe("session list paging", () => {
     expect(ids({ query: "leaf" })).toEqual(["top", "mid", "leaf"]);
     expect(ids({ query: "clisub" })).toEqual([]);
     expect(ids({ all: true, query: "clisub" })).toEqual(["cli", "clisub"]);
-    expect(ids({ all: true })).not.toContain("orphan");
-    expect(ids({ all: true })).not.toContain("lost");
+    // A branch whose parent is unknown hangs from its own head, judged by that head's origin.
+    expect(ids({})).not.toContain("orphan");
+    expect(ids({ all: true })).toContain("orphan");
+    expect(ids({ all: true })).toContain("lost");
     // A nested session under a host the rules hide lists as its own root, without the host.
     const nested = [row("host", "sdk"), row("kid", "somnio", undefined, { nestedUnder: "host" }), row("kidsub", "unknown", "kid")];
     (m as any).list = () => nested;

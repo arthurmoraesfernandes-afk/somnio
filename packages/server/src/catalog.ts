@@ -70,3 +70,31 @@ export function mergeModels(...lists: (ChoiceOption[] | undefined)[]): ChoiceOpt
 export function clearCatalogCache(): void {
   cache.clear();
 }
+
+const modelCache = new Map<string, { at: number; models: ChoiceOption[] }>();
+const modelInflight = new Map<string, Promise<ChoiceOption[]>>();
+
+/**
+ * A CLI's own model list, kept for six hours (an empty answer for ten minutes), so a picker
+ * that asks every agent at once starts each CLI at most once. A failure counts as an empty answer.
+ */
+export function cachedModels(key: string, load: () => Promise<ChoiceOption[]>, now = Date.now): Promise<ChoiceOption[]> {
+  const hit = modelCache.get(key);
+  if (hit && now() - hit.at < (hit.models.length ? 6 * 3600_000 : 10 * 60_000)) return Promise.resolve(hit.models);
+  const running = modelInflight.get(key);
+  if (running) return running;
+  const p = Promise.resolve()
+    .then(load)
+    .catch(() => [] as ChoiceOption[])
+    .then((models) => {
+      modelCache.set(key, { at: now(), models });
+      return models;
+    })
+    .finally(() => modelInflight.delete(key));
+  modelInflight.set(key, p);
+  return p;
+}
+
+export function clearModelCache(): void {
+  modelCache.clear();
+}

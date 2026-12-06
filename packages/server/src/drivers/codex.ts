@@ -280,6 +280,13 @@ export class CodexMapper {
       case "warning":
         sink.upsert({ type: "notice", id: `warn-${Date.now()}`, level: "warning", text: p.message ?? JSON.stringify(p), at: Date.now() });
         return;
+      case "thread/tokenUsage/updated": {
+        // The last request's tokens are what the window holds now.
+        const u = p.tokenUsage;
+        const used = u?.last?.totalTokens;
+        if (typeof used === "number") sink.patchSummary({ context: { used, max: typeof u.modelContextWindow === "number" && u.modelContextWindow > 0 ? u.modelContextWindow : undefined } });
+        return;
+      }
       case "model/rerouted":
         if (p.toModel ?? p.model) sink.patchSummary({ model: p.toModel ?? p.model });
         return;

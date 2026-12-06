@@ -4,7 +4,6 @@ import {
   Cpu,
   FolderOpen,
   Gauge,
-  GitBranch,
   Globe,
   History,
   ListPlus,
@@ -115,9 +114,6 @@ function General({ settings }: { settings: AppSettings }) {
       </Field>
       <Field icon={History} label="Read CLI, desktop and IDE history">
         <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
-      </Field>
-      <Field icon={GitBranch} label="Show subagents">
-        <Toggle on={settings.showSubagents} onChange={(v) => save({ showSubagents: v })} label="Subagents" />
       </Field>
       <Field icon={Braces} label="Environment for every agent">
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />

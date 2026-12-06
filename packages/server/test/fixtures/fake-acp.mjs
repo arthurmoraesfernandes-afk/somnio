@@ -110,6 +110,7 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: allowed ? `wrote with ${model} env=${process.env.SOMNIO_TEST_VAR ?? ""}` : "denied" } }] });
         update(sid, { sessionUpdate: "plan", entries: [{ content: "write file", status: "completed", priority: "high" }] });
       }
+      update(sid, { sessionUpdate: "usage_update", used: 1234, size: 100000 });
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "session/cancel":

@@ -33,6 +33,9 @@ describe("Codex driver", () => {
     const items = (await mgr.open(s.id)).items;
     expect(items.find((i) => i.type === "tool")).toMatchObject({ status: "done", output: "decision=acceptForSession sandbox=dangerFullAccess approval=never" });
     expect(items.find((i) => i.type === "assistant")).toMatchObject({ text: "Hello gpt-other/high" });
+    // The window holds the last request's tokens; the meter's breakdown is fitted to that total.
+    expect((await mgr.open(s.id)).summary.context).toEqual({ used: 4321, max: 272000 });
+    expect(await mgr.context(s.id)).toMatchObject({ used: 4321, max: 272000, estimated: true });
     const children = mgr.list().filter((x) => x.parentId === s.id);
     expect(children).toHaveLength(1);
     expect(children[0]).toMatchObject({ kind: "subagent", nativeId: "sub-1" });

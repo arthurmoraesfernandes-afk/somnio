@@ -60,6 +60,54 @@ describe("Claude mapper", () => {
     expect(sessions.get("root")!.summary.status).toBe("idle");
   });
 
+  it("keeps one reply when the final message numbers its blocks differently from the stream", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    const ev = (event: any) => m.handle({ type: "stream_event", parent_tool_use_id: null, event });
+    ev({ type: "message_start", message: { id: "m1" } });
+    ev({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hmm" } });
+    ev({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Dreams " } });
+    ev({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "are theater." } });
+    // The finished message leaves the thinking block out, so its text sits at index 0.
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "text", text: "Dreams are theater." }] } });
+    const items = sessions.get("root")!.items;
+    expect(items.filter((i) => i.type === "assistant")).toEqual([{ type: "assistant", id: "m1:1", text: "Dreams are theater.", at: expect.any(Number) }]);
+    expect(items.filter((i) => i.type === "thinking")).toHaveLength(1);
+  });
+
+  it("matches final blocks to streamed items one to one, by kind", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    const ev = (event: any) => m.handle({ type: "stream_event", parent_tool_use_id: null, event });
+    ev({ type: "message_start", message: { id: "m2" } });
+    ev({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Same" } });
+    ev({ type: "content_block_delta", index: 1, delta: { type: "thinking_delta", thinking: "t" } });
+    ev({ type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "Sa" } });
+    // One message per block, a block whose stream was cut short, repeats, and a block never streamed.
+    const final = (text: string) => m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text }] } });
+    final("Same");
+    final("Same"); // sent again before the next block: lands where it was
+    final("Same too");
+    final("Extra");
+    final("Extra");
+    const texts = sessions.get("root")!.items.filter((i) => i.type === "assistant").map((i: any) => [i.id, i.text]);
+    expect(texts).toEqual([
+      ["m2:0", "Same"],
+      ["m2:2", "Same too"],
+      ["m2:final:0", "Extra"],
+    ]);
+    expect(sessions.get("root")!.items.find((i) => i.type === "thinking")).toMatchObject({ id: "m2:1", text: "t" });
+  });
+
+  it("keeps two identical blocks of one final message apart", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "m3" } } });
+    m.handle({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Same" } } });
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m3", content: [{ type: "text", text: "Same" }, { type: "text", text: "Same" }] } });
+    expect(sessions.get("root")!.items.filter((i) => i.type === "assistant").map((i) => i.id)).toEqual(["m3:0", "m3:final:0"]);
+  });
+
   it("turns CLI-style args into SDK flags", () => {
     expect(argsToFlagMap(["--add-dir", "/x", "--verbose", "--max-turns=3"])).toEqual({ "add-dir": "/x", verbose: null, "max-turns": "3" });
   });

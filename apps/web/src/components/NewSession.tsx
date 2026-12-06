@@ -1,14 +1,32 @@
 import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
+import { vendorOf, type ModelRow } from "../vendors";
 import { Composer, type ComposerValues } from "./Composer";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
+/** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
 const probeCache: Record<string, AgentProbe> = {};
+const probing = new Set<string>();
+/** Mounted pickers, told when any probe answers (one may finish after the picker that asked left). */
+const probeListeners = new Set<() => void>();
+const probeKey = (a: AgentProfile, env: Record<string, string> | undefined) => JSON.stringify([a, env ?? {}]);
+/**
+ * Models per agent profile and folder, asked once per page (the server keeps its own cache). Keyed by
+ * the whole profile, so an edited profile is asked again; an empty or failed answer is not kept.
+ */
+const modelCache: Record<string, { at: number; list: ChoiceOption[] }> = {};
+const MODEL_TTL = 10 * 60_000;
+const cachedList = (key: string) => {
+  const hit = modelCache[key];
+  return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
+};
+const asking = new Set<string>();
+const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined) => JSON.stringify([a, cwd, env ?? {}]);
 
 export function NewSession({ under }: { under?: string } = {}) {
   const host = useStore((s) => (under ? s.sessions[under] : undefined));
@@ -26,6 +44,10 @@ export function NewSession({ under }: { under?: string } = {}) {
   const [folderOpen, setFolderOpen] = useState(false);
   const folderRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  const [, setModelsRev] = useState(0);
+  const [modelsPending, setModelsPending] = useState(0);
+  /** A model picked from another agent's list, applied once that agent is selected. */
+  const pendingModel = useRef<string | undefined>(undefined);
 
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
@@ -34,26 +56,84 @@ export function NewSession({ under }: { under?: string } = {}) {
   }, [settings, home, cwd, host?.cwd]);
 
   useEffect(() => {
-    if (agent) setValues((v) => ({ ...v, model: agent.defaultModel || undefined, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
+    if (!agent) return;
+    const model = pendingModel.current ?? (agent.defaultModel || undefined);
+    pendingModel.current = undefined;
+    setValues((v) => ({ ...v, model, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
   }, [agent?.id]);
+
+  useEffect(() => {
+    const l = () => setProbes({ ...probeCache });
+    probeListeners.add(l);
+    l();
+    return () => void probeListeners.delete(l);
+  }, []);
 
   useEffect(() => {
     if (!connected) return;
     for (const a of agents) {
-      if (probeCache[a.id]) continue;
+      const sig = probeKey(a, settings?.env);
+      if (probeCache[sig] || probing.has(sig)) continue;
+      probing.add(sig);
       // A failed probe (e.g. a dropped connection) stays uncached, so the next render retries it.
-      rpc.call("agents.probe", { id: a.id }).then(
-        (p) => {
-          probeCache[a.id] = p;
-          setProbes({ ...probeCache });
-        },
-        () => undefined
-      );
+      rpc
+        .call("agents.probe", { id: a.id })
+        .then(
+          (p) => {
+            probeCache[sig] = p;
+            for (const l of probeListeners) l();
+          },
+          () => undefined
+        )
+        .finally(() => probing.delete(sig));
     }
-  }, [agents.map((a) => a.id).join(","), connected]);
+  }, [JSON.stringify(agents), connected, JSON.stringify(settings?.env ?? {})]);
 
-  const installed = (id: string) => probes[id]?.ok !== false;
+  // A probe counts only for the profile it answered for.
+  const probeOf = (a: AgentProfile) => probes[probeKey(a, settings?.env)];
+  const installed = (id: string) => {
+    const a = agents.find((x) => x.id === id);
+    return !a || probeOf(a)?.ok !== false;
+  };
+  const env = settings?.env;
+  // Expired lists are asked again when the picker list is rebuilt.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), MODEL_TTL);
+    return () => clearInterval(t);
+  }, []);
   const sorted = [...agents].sort((a, b) => Number(installed(b.id)) - Number(installed(a.id)));
+
+  // Every installed agent's models, for the picker: what this machine can run, grouped by maker.
+  useEffect(() => {
+    if (!connected || !cwd) return;
+    for (const a of agents) {
+      const key = modelKey(a, cwd, env);
+      if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
+      asking.add(key);
+      setModelsPending((n) => n + 1);
+      rpc
+        .call("agents.models", { id: a.id, cwd })
+        .then(
+          (list) => {
+            if (list.length) modelCache[key] = { at: Date.now(), list };
+          },
+          () => undefined
+        )
+        .finally(() => {
+          asking.delete(key);
+          setModelsRev((n) => n + 1);
+          setModelsPending((n) => n - 1);
+        });
+    }
+  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick]);
+
+  const catalog = useMemo(() => {
+    const rows: ModelRow[] = [];
+    const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
+    for (const a of order) for (const m of cachedList(modelKey(a, cwd, env)) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    return rows;
+  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
   return (
     <div className="new-session">
@@ -73,7 +153,7 @@ export function NewSession({ under }: { under?: string } = {}) {
               role="radio"
               aria-checked={a.id === agent?.id}
               className={`agent-pick ${a.id === agent?.id ? "on" : ""} ${installed(a.id) ? "" : "missing"}`}
-              title={`${a.name}${probes[a.id]?.version ? ` · ${probes[a.id]!.version}` : ""}${installed(a.id) ? "" : " · not found"}`}
+              title={`${a.name}${probeOf(a)?.version ? ` · ${probeOf(a)!.version}` : ""}${installed(a.id) ? "" : " · not found"}`}
               onClick={() => setAgentId(a.id)}
             >
               <AgentMark agent={a} size={30} />
@@ -85,6 +165,10 @@ export function NewSession({ under }: { under?: string } = {}) {
             draftKey={under ? `new:${under}` : "new"}
             cwd={cwd || undefined}
             driver={agent.driver}
+            agentId={agent.id}
+            agents={allAgents}
+            catalog={catalog}
+            catalogLoading={modelsPending > 0}
             options={EMPTY_OPTIONS}
             values={values}
             running={false}
@@ -116,11 +200,16 @@ export function NewSession({ under }: { under?: string } = {}) {
                 setBusy(false);
               }
             }}
-            onModel={(model) => setValues({ ...values, model: model || undefined })}
+            onModel={(model, from) => {
+              if (from && from !== agent.id) {
+                pendingModel.current = model || undefined;
+                setAgentId(from);
+              } else setValues({ ...values, model: model || undefined });
+            }}
             onMode={(mode) => setValues({ ...values, mode: mode || undefined })}
             onEffort={(effort) => setValues({ ...values, effort: effort || undefined })}
             onEnv={(env) => setValues({ ...values, env })}
-            loadModels={() => rpc.call("agents.models", { id: agent.id })}
+            loadModels={() => rpc.call("agents.models", { id: agent.id, cwd: cwd || undefined })}
           />
         )}
       </div>
