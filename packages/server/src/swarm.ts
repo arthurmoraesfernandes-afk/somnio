@@ -191,7 +191,9 @@ export class Swarm {
   private async workers(p: SwarmStartParams): Promise<SeatChoice[]> {
     const pool = (p.workers?.length ? p.workers : this.settings().workers)?.filter((w) => w?.agentId);
     if (pool?.length) return pool;
-    const d = defaultWorkers(this.available ? await this.available() : this.store.agents());
+    // Claude runs through the Agent SDK, which bundles its own executable when none is on PATH.
+    const ok = this.available ? new Set((await this.available()).map((a) => a.id)) : undefined;
+    const d = defaultWorkers(this.store.agents().filter((a) => !ok || ok.has(a.id) || a.driver === "claude"));
     if (!d.length) throw new Error("No agent is enabled for swarm workers");
     return d;
   }
@@ -273,6 +275,8 @@ export class Swarm {
         answers.push(...fresh);
         if (!fresh.some((t) => t.state === "done")) {
           const why = [...new Set(fresh.map((t) => t.error).filter(Boolean))].slice(0, 3).join("; ");
+          // A failed follow-up round keeps the report the earlier rounds made.
+          if (round > 1 && run.result) break;
           throw new Error(`No worker answered${why ? `: ${why}` : ""}`);
         }
         if (!recipe.synth) {

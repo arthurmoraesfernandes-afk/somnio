@@ -204,7 +204,7 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const deliberating = runs.filter((r) => r.status === "running").length;
   const swarmOn = useStore((s) => s.settings?.swarm?.enabled !== false);
   // Swarm seats nest under the session: only top-level Somnio sessions host them.
-  const canSwarm = useStore((s) => { const v = s.sessions[id]; return !!v && !v.role && v.kind !== "subagent" && v.origin === "somnio"; });
+  const canSwarm = useStore((s) => { const v = s.sessions[id]; return !!v && !v.role && v.kind !== "subagent" && (v.origin === "somnio" || v.live); });
   const swarms = useSwarmRuns(id);
   const swarming = swarms.filter(swarmLive).length;
   const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && canSwarm) || swarms.length > 0));

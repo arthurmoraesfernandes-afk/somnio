@@ -319,11 +319,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "agents.list": () => store.agents(),
     "agents.save": (p) => {
       const agents = store.saveAgent(p);
+      availableMemo = null;
       broadcast("agents.changed", agents);
       return agents;
     },
     "agents.delete": ({ id }) => {
       const agents = store.deleteAgent(id);
+      availableMemo = null;
       broadcast("agents.changed", agents);
       return agents;
     },
