@@ -299,7 +299,7 @@ export function Composer(p: Props) {
   };
 
   /** Files picked from the + menu: images attach; other files go in as @-mentions of their paths (desktop app). */
-  const addPicked = async (files: FileList) => {
+  const addPicked = async (files: FileList | File[]) => {
     const list = Array.from(files);
     await addFiles(list);
     const others = list.filter((f) => !f.type.startsWith("image/"));
@@ -389,16 +389,8 @@ export function Composer(p: Props) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        const files = Array.from(e.dataTransfer.files);
-        void addFiles(files);
-        // Other files go in as @-mentions of their paths, as the CLIs take them (desktop app only: a browser hides paths).
-        const paths = files.filter((f) => !f.type.startsWith("image/")).map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
-        if (paths.length) {
-          const cur = getState().drafts[p.draftKey]?.text ?? "";
-          const tokens = mentionTokens(paths, p.cwd);
-          setDraft(p.draftKey, { text: cur + (cur && !/\s$/.test(cur) ? " " : "") + tokens + " ", images: getState().drafts[p.draftKey]?.images ?? [] });
-          taRef.current?.focus();
-        }
+        // Images attach; other files go in as @-mentions of their paths (desktop app only: a browser hides paths).
+        void addPicked(e.dataTransfer.files);
       }}
     >
       {commands.length > 0 && (
