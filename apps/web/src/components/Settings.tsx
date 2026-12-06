@@ -82,10 +82,10 @@ export function joinArgs(a: string[]): string {
   return a.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
 }
 
-export function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
+export function Field({ label, children }: { icon?: LucideIcon; label: string; children: ReactNode }) {
   return (
     <label className="field" title={label}>
-      <Icon size={15} strokeWidth={1.8} aria-label={label} />
+      <span className="field-label">{label}</span>
       <div className="field-body">{children}</div>
     </label>
   );
@@ -126,22 +126,22 @@ export function Settings() {
       <div className="settings-nav">
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         <button className={`snav ${sel === "general" ? "on" : ""}`} onClick={() => setSel("general")} title="General">
-          <SlidersHorizontal size={16} />
+          <span>General</span>
         </button>
         <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
-          <Fingerprint size={16} />
+          <span>Profile</span>
         </button>
         <button className={`snav ${sel === "review" ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
-          <ShieldCheck size={16} />
+          <span>Review</span>
         </button>
         <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
-          <Boxes size={16} />
+          <span>Swarm</span>
         </button>
         <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
-          <Landmark size={16} />
+          <span>Council</span>
         </button>
         <button className={`snav ${sel === "memory" ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
-          <Brain size={16} />
+          <span>Memory</span>
         </button>
         <div className="snav-sep" />
         {agents.map((a) => (
@@ -152,6 +152,7 @@ export function Settings() {
         ))}
         <button className={`snav ${sel === "+" ? "on" : ""}`} onClick={() => setSel("+")} title="Add agent">
           <Plus size={16} />
+          <span>Add agent</span>
         </button>
       </div>
       <div className="settings-body">
@@ -224,10 +225,10 @@ function General({ settings }: { settings: AppSettings }) {
         <Logo size={30} />
       </div>
       <Field icon={Sun} label="Theme">
-        <div className="seg">
-          {themes.map(([t, Icon]) => (
+        <div className="seg text">
+          {themes.map(([t]) => (
             <button key={t} className={settings.theme === t ? "on" : ""} onClick={() => save({ theme: t })} title={t} aria-label={t}>
-              <Icon size={14} />
+              {t[0]!.toUpperCase() + t.slice(1)}
             </button>
           ))}
         </div>
@@ -345,13 +346,12 @@ function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Parti
         <input key={h.name ?? ""} defaultValue={h.name ?? ""} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value.trim() !== (h.name ?? "") && set({ name: e.target.value.trim() })} />
       </Field>
       <Field icon={Newspaper} label="Headlines">
-        <div className="seg multi">
+        <div className="seg multi text wrap">
           {NEWS_TOPICS.map((t) => {
-            const Icon = TOPIC_ICONS[t];
             const on = topics.includes(t);
             return (
               <button key={t} className={on ? "on" : ""} aria-pressed={on} title={t} aria-label={t} onClick={() => set({ news: on ? topics.filter((x) => x !== t) : NEWS_TOPICS.filter((x) => x === t || topics.includes(x)) })}>
-                <Icon size={14} />
+                {t[0]!.toUpperCase() + t.slice(1)}
               </button>
             );
           })}

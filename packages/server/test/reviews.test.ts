@@ -57,7 +57,7 @@ const users = (items: TranscriptItem[]) => items.filter((i): i is Extract<Transc
 
 describe("review before ready", () => {
   it("reviews a turn's changes on another agent, sends findings back, and re-reviews the fix with the same seat", async () => {
-    const { m, verdictFile } = await setup();
+    const { m, verdictFile } = await setup({ trigger: "changes" });
     const cwd = repo();
     fs.writeFileSync(verdictFile, "FAIL\n- a.txt:1 · critical · drops the second line · any edit · keep it");
     const a = await m.create({ agentId: "alpha", cwd });
@@ -147,7 +147,7 @@ describe("review before ready", () => {
 
 describe("reviewer seats that cannot run", () => {
   it("skips a missing CLI and hands over from a seat that fails to the next agent", async () => {
-    const { m, verdictFile } = await setup({ seat: { agentId: "broken" }, fallback: { agentId: "missing" } });
+    const { m, verdictFile } = await setup({ trigger: "changes", seat: { agentId: "broken" }, fallback: { agentId: "missing" } });
     // Only the fakes take part.
     const store = (m as any).store as Store;
     for (const a of store.agents()) if (!["alpha", "beta"].includes(a.id)) store.saveAgent({ ...a, enabled: false });
