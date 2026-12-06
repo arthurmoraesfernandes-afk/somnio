@@ -1,4 +1,4 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -6,7 +6,7 @@ import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { act, loadMoreSessions, openSession, setListQuery, setView, toggleSidebar, useStore } from "../store";
-import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, relTime } from "./ui";
+import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -140,6 +140,13 @@ export function Sidebar() {
           <Search size={14} />
           <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false))} />
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
+        </div>
+      )}
+      {q.cwd && (
+        <div className="sb-folder" title={q.cwd}>
+          <FolderOpen size={14} />
+          <span>{baseName(q.cwd)}</span>
+          <IconButton icon={X} label="Clear" size={13} onClick={() => setListQuery({ cwd: undefined })} />
         </div>
       )}
       <nav className="sb-list" aria-label="Sessions">
