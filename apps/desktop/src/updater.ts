@@ -58,6 +58,8 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
     // Some installers start the new build at once (the Linux AppImage): this one has to be closed first.
     await beforeInstall();
     autoUpdater.quitAndInstall(true, true);
+    // The app is already shut down: if the installer couldn't start, exit rather than stay open without a server.
+    setTimeout(() => app.quit(), 3000);
   });
   if (!app.isPackaged || process.env.SOMNIO_DISABLE_AUTO_UPDATE === "1") return;
   if (!(await canSelfUpdate())) return;
