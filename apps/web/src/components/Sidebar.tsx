@@ -1,4 +1,4 @@
-import { Archive, Bot, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, Bot, CalendarClock, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, SlidersHorizontal, SquarePen, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -232,6 +232,7 @@ export function Sidebar() {
       <div className="sb-bottom">
         <IconButton icon={Settings} label="Settings" active={view.kind === "settings"} onClick={() => setView({ kind: "settings" })} />
         <IconButton icon={Layers} label="Harness" active={view.kind === "harness"} onClick={() => setView({ kind: "harness" })} />
+        <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
         <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />

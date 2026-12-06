@@ -3157,3 +3157,68 @@ button.jf-fold:hover {
 .term-view .xterm-viewport {
   background: transparent !important;
 }
+
+/* Scheduled tasks (reuses the settings layout). */
+.task-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agent-pick {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  opacity: 0.55;
+}
+.agent-pick:hover {
+  background: var(--hover);
+  opacity: 1;
+}
+.agent-pick.on {
+  background: var(--active);
+  opacity: 1;
+}
+.task-cron {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.task-cron input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  padding: 0 11px;
+  outline: 0;
+}
+.task-cron input:focus,
+.task-prompt:focus {
+  border-color: var(--accent);
+}
+.task-next {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.task-prompt {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  padding: 8px 11px;
+  outline: 0;
+  font: inherit;
+  color: inherit;
+}
+.task-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 36px;
+}
