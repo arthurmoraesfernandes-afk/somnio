@@ -390,7 +390,7 @@ async function cloneInto(parent: string, url: string, opts: { ref?: string; sha?
   const sub = opts.subdir?.replace(/^\.?\/+/, "").replace(/\/+$/, "");
   if (!gitUrl(url)) throw new Error(`Not a repository URL: ${url}`);
   if (sub?.startsWith("-") || ref?.startsWith("-")) throw new Error("Invalid plugin source");
-  if (opts.sha && !/^[0-9a-f]{7,40}$/i.test(String(opts.sha))) throw new Error(`Invalid commit ${opts.sha}`);
+  if (opts.sha != null && !/^[0-9a-f]{7,40}$/i.test(String(opts.sha))) throw new Error(`Invalid commit ${opts.sha}`);
   // Marketplace data is untrusted: no ext:: transport, and the URL can never read as an option.
   await gitRun(parent, ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--filter=blob:none", ...(sub ? ["--sparse"] : []), ...(ref ? ["--branch", ref] : []), "--", url, root]);
   if (sub) await gitRun(root, ["sparse-checkout", "set", "--", sub]);

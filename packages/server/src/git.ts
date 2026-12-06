@@ -255,15 +255,20 @@ async function copyIncluded(repo: string, root: string): Promise<void> {
     const from = path.join(repo, rel);
     const to = path.join(root, rel);
     if (!fs.existsSync(from) || fs.existsSync(to)) continue;
-    // A tracked symlinked folder on the way could point either side outside its checkout.
-    if (!inside(fs.realpathSync(repo), fs.realpathSync(from))) continue;
-    let near = path.dirname(to);
-    while (!fs.existsSync(near)) near = path.dirname(near);
-    const realRoot = fs.realpathSync(root);
-    if (!inside(realRoot, fs.realpathSync(near))) continue;
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    if (!inside(realRoot, fs.realpathSync(path.dirname(to)))) continue;
-    fs.cpSync(from, to, { recursive: true });
+    // One include that can't be copied (a dangling link on the way, say) skips that entry, not the worktree.
+    try {
+      // A tracked symlinked folder on the way could point either side outside its checkout.
+      if (!inside(fs.realpathSync(repo), fs.realpathSync(from))) continue;
+      let near = path.dirname(to);
+      while (!fs.existsSync(near)) near = path.dirname(near);
+      const realRoot = fs.realpathSync(root);
+      if (!inside(realRoot, fs.realpathSync(near))) continue;
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      if (!inside(realRoot, fs.realpathSync(path.dirname(to)))) continue;
+      fs.cpSync(from, to, { recursive: true });
+    } catch {
+      continue;
+    }
   }
 }
 
