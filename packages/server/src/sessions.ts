@@ -209,7 +209,7 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
 }
 
 /** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out; 5: claude.ai project sessions). */
-const HISTORY_CACHE_VERSION = 4;
+const HISTORY_CACHE_VERSION = 5;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
