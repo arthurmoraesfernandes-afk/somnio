@@ -164,6 +164,15 @@ export interface ChoiceOption {
   id: string;
   label: string;
   description?: string;
+  /** The concrete model an alias points at right now (Claude's "default" -> claude-opus-5-5). */
+  resolved?: string;
+}
+
+/** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
+export interface AgentDefaults {
+  model?: string;
+  mode?: string;
+  effort?: string;
 }
 
 /** What the live process says it supports right now. Everything is advisory, never a gate. */
@@ -172,6 +181,8 @@ export interface SessionOptions {
   modes: ChoiceOption[];
   efforts: ChoiceOption[];
   commands: SlashCommand[];
+  /** Values in effect that the session summary doesn't carry (Claude's effort level). */
+  current?: AgentDefaults;
   /** Extra vendor-specific knobs (ACP config options, Codex sandbox...). */
   config: ConfigOption[];
 }
@@ -496,6 +507,8 @@ export interface RpcMethods {
   "agents.probe": { params: { id: string }; result: AgentProbe };
   /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
   "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
+  /** What a new session would run with if nothing is picked, so the UI can name it. */
+  "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };

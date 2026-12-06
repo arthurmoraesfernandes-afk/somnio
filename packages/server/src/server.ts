@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
-import { cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
@@ -189,6 +189,17 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
       ]);
       return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    },
+    "agents.defaults": async ({ id, cwd: folder }) => {
+      const agent = store.agent(id);
+      if (!agent) throw new Error("Unknown agent");
+      const d = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver] ?? (await import("./sessions.js")).DRIVERS[agent.driver];
+      if (!d?.defaults) return {};
+      const env = buildEnv(store.settings().env, agent.env);
+      const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
+      const key = JSON.stringify([agent, env, cwd]);
+      const models = d.listModels ? await cachedModels(key, () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [];
+      return cachedDefaults(key, () => d.defaults!(agent, env, cwd, models));
     },
     "agents.registry": () => fetchRegistry(),
     "harness.list": ({ cwd }) => harness(cwd),
