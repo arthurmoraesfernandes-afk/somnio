@@ -601,3 +601,19 @@ export function originLabel(origin: SessionOrigin): string {
       return "Unknown";
   }
 }
+
+/** A URL as typed: "example.com" means https, local hosts mean http; schemes pass through. */
+export function normalizeUrl(raw: string): string {
+  const s = raw.trim();
+  if (/^(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(s)) return "http://" + s;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[\w.-]+:\d+(\/|$)/.test(s)) return s;
+  return "https://" + s;
+}
+
+/** What the browser's address bar opens: a URL when it looks like one, else a web search. */
+export function addressToUrl(raw: string): string {
+  const s = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\S*$/i.test(s) && !/^[\w.-]+:\d+/.test(s)) return s;
+  if (!/\s/.test(s) && (/^(localhost|\[::1\])(:\d+)?(\/|$)/i.test(s) || /^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$|\?|#)/.test(s))) return normalizeUrl(s);
+  return "https://www.google.com/search?q=" + encodeURIComponent(s);
+}

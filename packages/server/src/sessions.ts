@@ -1765,7 +1765,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** The tools Somnio's MCP server offers every session. */
-  readonly mcpHost: McpHost = {
+  readonly mcpHost: McpHost<string> = {
     tools: () => SESSION_TOOLS,
     call: (callerId, name, args) => this.callTool(callerId, name, args),
   };
