@@ -7,7 +7,7 @@ import { SessionView } from "./components/SessionView";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { desktop } from "./desktop";
-import { setView, toggleSidebar, useStore } from "./store";
+import { openSearch, setView, toggleSidebar, useStore } from "./store";
 
 if (desktop) document.documentElement.dataset.platform = desktop.platform;
 
@@ -35,6 +35,9 @@ export function App() {
       if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setView({ kind: "new" });
+      } else if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openSearch();
       } else if (mod && e.key === "\\") {
         e.preventDefault();
         toggleSidebar();

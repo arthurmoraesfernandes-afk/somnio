@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+
+import { diffRows, diffStat, inputDiffs, relativeTo } from "../src/tools";
+
+describe("tool display helpers", () => {
+  it("reads edits from tool inputs", () => {
+    expect(inputDiffs({ file_path: "/a.ts", old_string: "x", new_string: "y" })).toEqual([{ path: "/a.ts", oldText: "x", newText: "y" }]);
+    expect(inputDiffs({ file_path: "/a.ts", edits: [{ old_string: "a", new_string: "b" }, { bad: 1 }] })).toEqual([{ path: "/a.ts", oldText: "a", newText: "b" }]);
+    expect(inputDiffs({ file_path: "/n.ts", content: "new\n" })).toEqual([{ path: "/n.ts", newText: "new\n" }]);
+    expect(inputDiffs({ command: "ls" })).toEqual([]);
+    expect(inputDiffs("text")).toEqual([]);
+  });
+
+  it("keeps shared lines as context and counts only changes", () => {
+    const d = { path: "f", oldText: "a\nb\nc\n", newText: "a\nB\nb2\nc\n" };
+    expect(diffRows(d).map((r) => r.kind + r.text)).toEqual(["ctxa", "delb", "addB", "addb2", "ctxc"]);
+    expect(diffStat([d])).toEqual({ add: 2, del: 1 });
+    expect(diffStat([{ path: "n", newText: "x\ny\n" }])).toEqual({ add: 2, del: 0 });
+  });
+
+  it("shows paths inside the session folder relative to it", () => {
+    expect(relativeTo("Read /home/u/p/src/a.ts", "/home/u/p")).toBe("Read src/a.ts");
+    expect(relativeTo("Read /home/u/px/a.ts", "/home/u/p")).toBe("Read /home/u/px/a.ts");
+    expect(relativeTo("Edit C:\\proj\\src\\a.ts", "C:\\proj\\")).toBe("Edit src\\a.ts");
+    expect(relativeTo("ls /", "/")).toBe("ls /");
+  });
+});

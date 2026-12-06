@@ -34,6 +34,8 @@ function buildTree(list: SessionSummary[]): Node[] {
   return roots;
 }
 
+let seenSearch = 0;
+
 /** Re-render every minute so relative times stay right. */
 function useMinuteTick(): void {
   const [, setTick] = useState(0);
@@ -51,6 +53,16 @@ export function Sidebar() {
   const update = useUpdateReady();
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
+  const searchNonce = useStore((s) => s.searchNonce);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Once per request: a sidebar shown again later does not reopen the search.
+    if (searchNonce <= seenSearch) return;
+    seenSearch = searchNonce;
+    setSearching(true);
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [searchNonce]);
   const [refreshing, setRefreshing] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   // A subagent being viewed keeps the session it belongs to highlighted.
@@ -126,7 +138,7 @@ export function Sidebar() {
       {searching && (
         <div className="sb-search">
           <Search size={14} />
-          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false))} />
+          <input ref={searchInput} autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="…" onKeyDown={(e) => e.key === "Escape" && (setQuery(""), setSearching(false))} />
           {query && <IconButton icon={X} label="Clear" size={13} onClick={() => setQuery("")} />}
         </div>
       )}

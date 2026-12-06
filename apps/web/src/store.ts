@@ -62,6 +62,8 @@ export interface State {
   drafts: Record<string, ComposerDraft>;
   view: View;
   sidebarOpen: boolean;
+  /** Bumped to open and focus the sidebar's search. */
+  searchNonce: number;
   toast: { id: number; text: string } | null;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
@@ -80,6 +82,7 @@ let state: State = {
   drafts: {},
   view: { kind: "new" },
   sidebarOpen: localStorage.getItem("somnio-sidebar") !== "0",
+  searchNonce: 0,
   toast: null,
   home: "",
   backend: null,
@@ -664,6 +667,12 @@ export function toggleSidebar(): void {
   const open = !state.sidebarOpen;
   localStorage.setItem("somnio-sidebar", open ? "1" : "0");
   set({ sidebarOpen: open });
+}
+
+/** Shows the sidebar if hidden and focuses its search. */
+export function openSearch(): void {
+  localStorage.setItem("somnio-sidebar", "1");
+  set({ sidebarOpen: true, searchNonce: state.searchNonce + 1 });
 }
 
 export function agentById(id: string): AgentProfile | undefined {

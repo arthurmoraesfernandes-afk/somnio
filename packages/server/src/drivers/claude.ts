@@ -55,6 +55,9 @@ export class ClaudeMapper {
    */
   private streamed = new Map<string, { assistant: string[]; thinking: string[]; claimed: Set<string>; extra: Map<string, string> }>();
 
+  /** A prompt was sent and its result has not arrived: `init` (which the SDK emits on the first prompt) must not end the turn. */
+  turnOpen = false;
+
   constructor(private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">) {}
 
   private sinkFor(parentToolId: string | null | undefined): Sink {
@@ -91,7 +94,7 @@ export class ClaudeMapper {
 
   private onSystem(msg: any): void {
     if (msg.subtype === "init") {
-      this.ctx.patchSummary({ nativeId: msg.session_id, model: msg.model, mode: msg.permissionMode, status: "idle" });
+      this.ctx.patchSummary({ nativeId: msg.session_id, model: msg.model, mode: msg.permissionMode, ...(this.turnOpen ? {} : { status: "idle" as const }) });
       const commands = Array.isArray(msg.slash_commands) ? msg.slash_commands.map((name: string) => ({ name })) : [];
       if (commands.length) this.ctx.setOptions({ commands });
     } else if (msg.subtype === "compact_boundary") {
@@ -239,6 +242,7 @@ export class ClaudeMapper {
       turns: msg.num_turns,
       at: Date.now(),
     });
+    this.turnOpen = false;
     this.ctx.patchSummary({ status: "idle" });
   }
 }
@@ -358,7 +362,8 @@ class ClaudeSession implements DriverSession {
           requestId: toolUseID ?? `perm-${Date.now()}`,
           title: opts?.title ?? (toolName === "ExitPlanMode" ? "Approve this plan?" : `Allow ${title}?`),
           toolName,
-          detail: opts?.decisionReason ? `${detail}\n\n${opts.decisionReason}` : detail,
+          detail,
+          reason: opts?.decisionReason || undefined,
           input,
           options,
           allowsMessage: true,
@@ -386,6 +391,7 @@ class ClaudeSession implements DriverSession {
     const content: any[] = [];
     for (const img of images ?? []) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
     content.push({ type: "text", text });
+    this.mapper.turnOpen = true;
     this.ctx.patchSummary({ status: "running" });
     this.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.ctx.resumeNativeId ?? "" });
   }

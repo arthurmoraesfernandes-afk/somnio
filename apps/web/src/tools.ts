@@ -1,0 +1,79 @@
+/** Display helpers for tool calls, shared by tool rows and permission cards. */
+
+export interface FileDiff {
+  path: string;
+  oldText?: string;
+  newText: string;
+}
+
+const str = (v: unknown): v is string => typeof v === "string";
+
+/**
+ * File edits read from a tool's input, for agents that send the edit only as arguments: one
+ * old/new pair (Claude Edit, Gemini replace), a list of pairs (MultiEdit) or whole new content
+ * (Write, write_file). Anything else yields nothing.
+ */
+export function inputDiffs(input: unknown): FileDiff[] {
+  if (!input || typeof input !== "object") return [];
+  const i = input as Record<string, unknown>;
+  const path = [i.file_path, i.path, i.filePath, i.absolute_path].find(str);
+  if (!path) return [];
+  if (str(i.old_string) && str(i.new_string)) return [{ path, oldText: i.old_string, newText: i.new_string }];
+  if (Array.isArray(i.edits)) {
+    const out = i.edits
+      .filter((e): e is Record<string, unknown> => !!e && typeof e === "object" && str((e as any).old_string) && str((e as any).new_string))
+      .map((e) => ({ path, oldText: e.old_string as string, newText: e.new_string as string }));
+    return out;
+  }
+  if (str(i.content)) return [{ path, newText: i.content }];
+  return [];
+}
+
+export interface DiffRow {
+  kind: "ctx" | "del" | "add";
+  text: string;
+}
+
+/** Lines both sides share at the start and end are context; the middle is removed, then added. */
+export function diffRows(d: FileDiff): DiffRow[] {
+  // A final newline ends the last line; it does not start an empty one.
+  const lines = (t: string) => t.replace(/\n$/, "").split("\n");
+  const oldLines = d.oldText === undefined ? [] : lines(d.oldText);
+  const newLines = d.newText === "" ? [] : lines(d.newText);
+  let head = 0;
+  while (head < oldLines.length && head < newLines.length && oldLines[head] === newLines[head]) head++;
+  let tail = 0;
+  while (tail < oldLines.length - head && tail < newLines.length - head && oldLines[oldLines.length - 1 - tail] === newLines[newLines.length - 1 - tail]) tail++;
+  return [
+    ...oldLines.slice(0, head).map((text) => ({ kind: "ctx" as const, text })),
+    ...oldLines.slice(head, oldLines.length - tail).map((text) => ({ kind: "del" as const, text })),
+    ...newLines.slice(head, newLines.length - tail).map((text) => ({ kind: "add" as const, text })),
+    ...newLines.slice(newLines.length - tail).map((text) => ({ kind: "ctx" as const, text })),
+  ];
+}
+
+/** Lines added and removed across diffs. */
+export function diffStat(diffs: FileDiff[]): { add: number; del: number } {
+  let add = 0;
+  let del = 0;
+  for (const d of diffs) {
+    for (const r of diffRows(d)) {
+      if (r.kind === "add") add++;
+      else if (r.kind === "del") del++;
+    }
+  }
+  return { add, del };
+}
+
+/** A path, or a line that names one, shown relative to the session's folder when it lies inside it. */
+export function relativeTo(text: string, cwd: string | undefined): string {
+  if (!cwd) return text;
+  const base = cwd.replace(/[\\/]+$/, "");
+  if (!base) return text;
+  let out = text;
+  for (const sep of ["/", "\\"]) {
+    const prefix = base + sep;
+    if (out.includes(prefix)) out = out.split(prefix).join("");
+  }
+  return out;
+}

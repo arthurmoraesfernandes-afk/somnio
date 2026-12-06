@@ -32,6 +32,7 @@ import type { TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, toast, useStore } from "../store";
+import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
 import { AgentMark } from "./ui";
 
 const KIND_ICON: Record<string, LucideIcon> = {
@@ -124,11 +125,13 @@ function StatusIcon({ status }: { status: string }) {
   return <Check size={13} className="ok" />;
 }
 
-function ToolRow({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) {
+function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const [open, setOpen] = useState(false);
   const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
   const isAgent = item.kind === "agent" && item.childSessionId;
   const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input ? String(item.input) : "";
+  const diffs = item.diff?.length ? item.diff : item.kind === "edit" ? inputDiffs(item.input) : [];
+  const stat = diffs.length ? diffStat(diffs) : null;
   return (
     <div className={`tool ${item.status} ${open ? "open" : ""}`}>
       <button
@@ -139,16 +142,22 @@ function ToolRow({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
         }}
       >
         <Icon size={14} strokeWidth={1.8} className="tool-icon" />
-        <span className="tool-title">{item.title}</span>
+        <span className="tool-title" title={item.title}>{relativeTo(item.title, cwd)}</span>
+        {stat && (
+          <span className="tool-stat">
+            {stat.add > 0 && <span className="add">+{stat.add}</span>}
+            {stat.del > 0 && <span className="del">−{stat.del}</span>}
+          </span>
+        )}
         <StatusIcon status={item.status} />
         {isAgent ? <ChevronRight size={13} className="tool-go" /> : <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />}
       </button>
       {open && (
         <div className="tool-body">
-          {item.diff?.map((d, i) => (
-            <Diff key={i} path={d.path} oldText={d.oldText} newText={d.newText} />
+          {diffs.map((d, i) => (
+            <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
           ))}
-          {input && !item.diff?.length && <pre className="tool-in">{input}</pre>}
+          {input && !diffs.length && <pre className="tool-in">{input}</pre>}
           {item.output && <pre className="tool-out">{item.output.length > 20000 ? item.output.slice(0, 20000) + "\n…" : item.output}</pre>}
         </div>
       )}
@@ -157,24 +166,22 @@ function ToolRow({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
   );
 }
 
+/** Rendered lines per diff; the rest are left out (the tool output still has them). */
+const MAX_DIFF_LINES = 400;
+
 function Diff({ path, oldText, newText }: { path: string; oldText?: string; newText: string }) {
-  const oldLines = (oldText ?? "").split("\n");
-  const newLines = newText.split("\n");
+  const rows = diffRows({ path, oldText, newText });
+  const shown = rows.length > MAX_DIFF_LINES ? rows.slice(0, MAX_DIFF_LINES) : rows;
   return (
     <div className="diff">
       <div className="diff-path">{path}</div>
       <pre>
-        {oldText !== undefined &&
-          oldLines.map((l, i) => (
-            <div key={`o${i}`} className="del">
-              - {l}
-            </div>
-          ))}
-        {newLines.map((l, i) => (
-          <div key={`n${i}`} className="add">
-            + {l}
+        {shown.map((r, i) => (
+          <div key={i} className={r.kind}>
+            {r.kind === "del" ? "-" : r.kind === "add" ? "+" : " "} {r.text}
           </div>
         ))}
+        {shown.length < rows.length && <div className="ctx">…</div>}
       </pre>
     </div>
   );
@@ -186,7 +193,11 @@ function Thinking({ text, live }: { text: string; live: boolean }) {
     <div className={`thinking ${open ? "open" : ""}`}>
       <button className="thinking-head" onClick={() => setOpen(!open)} aria-label="Thinking">
         <Sparkles size={13} className={live ? "pulse" : ""} />
-        {!open && <span className="thinking-peek">{text.replace(/\s+/g, " ").slice(-140)}</span>}
+        {!open && (
+          <span className="thinking-peek">
+            <bdi>{text.replace(/\s+/g, " ").slice(-140)}</bdi>
+          </span>
+        )}
         <ChevronRight size={12} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
       {open && <div className="thinking-body">{text}</div>}
@@ -194,7 +205,7 @@ function Thinking({ text, live }: { text: string; live: boolean }) {
   );
 }
 
-function Permission({ item, sessionId }: { item: Extract<TranscriptItem, { type: "permission" }>; sessionId: string }) {
+function Permission({ item, sessionId, cwd }: { item: Extract<TranscriptItem, { type: "permission" }>; sessionId: string; cwd?: string }) {
   const [msg, setMsg] = useState("");
   const r = item.request;
   if (item.resolution) {
@@ -207,13 +218,28 @@ function Permission({ item, sessionId }: { item: Extract<TranscriptItem, { type:
     );
   }
   const answer = (optionId: string) => act(rpc.call("sessions.respond", { id: sessionId, requestId: r.requestId, response: { kind: "permission", optionId, message: msg || undefined } }));
+  const diffs = inputDiffs(r.input);
+  const plan = !!r.detail && /^exit_?plan_?mode$/i.test(r.toolName ?? "");
   return (
     <div className="perm">
       <div className="perm-head">
         <CircleDot size={14} className="perm-icon" />
-        <span className="perm-title">{r.title}</span>
+        <span className="perm-title" title={r.title}>{relativeTo(r.title, cwd)}</span>
       </div>
-      {r.detail && <pre className="perm-detail">{r.detail}</pre>}
+      {diffs.length > 0 ? (
+        <div className="perm-diffs">
+          {diffs.map((d, i) => (
+            <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
+          ))}
+        </div>
+      ) : plan ? (
+        <div className="perm-plan">
+          <Markdown text={r.detail!} />
+        </div>
+      ) : (
+        r.detail && <pre className="perm-detail">{r.detail}</pre>
+      )}
+      {r.reason && <div className="perm-reason">{r.reason}</div>}
       <div className="perm-actions">
         {r.options.map((o, i) => (
           <button key={o.id} className={`btn ${o.kind.startsWith("allow") ? (i === 0 ? "primary" : "") : "ghost"}`} onClick={() => answer(o.id)}>
@@ -336,7 +362,7 @@ function Plan({ item }: { item: Extract<TranscriptItem, { type: "plan" }> }) {
   );
 }
 
-const Item = memo(function Item({ item, sessionId, live, streaming }: { item: TranscriptItem; sessionId: string; live: boolean; streaming: boolean }) {
+const Item = memo(function Item({ item, sessionId, cwd, live, streaming }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean }) {
   switch (item.type) {
     case "user":
       if (item.from) return <PeerMessage item={item} />;
@@ -355,11 +381,11 @@ const Item = memo(function Item({ item, sessionId, live, streaming }: { item: Tr
     case "thinking":
       return <Thinking text={item.text} live={live} />;
     case "tool":
-      return <ToolRow item={item} />;
+      return <ToolRow item={item} cwd={cwd} />;
     case "plan":
       return <Plan item={item} />;
     case "permission":
-      return <Permission item={item} sessionId={sessionId} />;
+      return <Permission item={item} sessionId={sessionId} cwd={cwd} />;
     case "question":
       return <QuestionCard item={item} sessionId={sessionId} />;
     case "signin":
@@ -391,6 +417,7 @@ const Item = memo(function Item({ item, sessionId, live, streaming }: { item: Tr
 /** `more`: older items exist on the server; `onOlder` fetches them when the reader nears the top. */
 export function Transcript({
   sessionId,
+  cwd,
   items,
   running,
   active = running,
@@ -399,6 +426,8 @@ export function Transcript({
   onOlder,
 }: {
   sessionId: string;
+  /** The session's folder: paths inside it are shown relative to it. */
+  cwd?: string;
   items: TranscriptItem[];
   running: boolean;
   active?: boolean;
@@ -466,7 +495,7 @@ export function Transcript({
       }}
     >
       <div className="transcript-inner" ref={inner}>
-        {items.map((it, i) => (it.type === "plan" && i !== lastPlan ? null : <Item key={it.id} item={it} sessionId={sessionId} live={running && i === items.length - 1} streaming={active && i > startIndex} />))}
+        {items.map((it, i) => (it.type === "plan" && i !== lastPlan ? null : <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={active && i > startIndex} />))}
         {running && (
           <div className="working">
             <span />

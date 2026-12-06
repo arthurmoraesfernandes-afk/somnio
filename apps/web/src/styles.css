@@ -401,8 +401,13 @@ select {
   background: var(--hover);
   color: var(--muted);
 }
+.sb-search > svg,
+.sb-search > .icon-btn {
+  flex: none;
+}
 .sb-search input {
   flex: 1;
+  min-width: 0;
   border: 0;
   outline: 0;
   background: transparent;
@@ -2178,7 +2183,8 @@ select {
   stroke: var(--line-2);
 }
 .donut-fill {
-  stroke: var(--accent);
+  /* Neutral until it fills up: an accent arc on its own reads as a loading spinner. */
+  stroke: var(--text-2);
   transition: stroke-dasharray 0.4s ease;
 }
 .donut.warn .donut-fill {
@@ -2342,4 +2348,39 @@ select {
 }
 .nest-chip {
   gap: 4px;
+}
+
+.tool-stat {
+  display: inline-flex;
+  gap: 5px;
+  flex: none;
+  font: 11.5px var(--mono);
+}
+.tool-stat .add {
+  color: var(--ok);
+}
+.tool-stat .del {
+  color: var(--err);
+}
+.perm-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+}
+.perm-plan {
+  max-height: 360px;
+  overflow: auto;
+  padding: 2px 4px;
+}
+.perm-reason {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.thinking-peek bdi {
+  unicode-bidi: isolate;
+}
+.diff .ctx {
+  color: var(--text-2);
 }
