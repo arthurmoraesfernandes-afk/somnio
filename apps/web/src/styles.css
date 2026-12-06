@@ -5063,3 +5063,12 @@ kbd {
 .tool-stopped {
   color: var(--text-3);
 }
+.menu-seg {
+  display: flex;
+  margin: 2px 8px 4px;
+}
+.menu-seg button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+}
