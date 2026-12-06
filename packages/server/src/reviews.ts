@@ -365,7 +365,7 @@ export class Reviews {
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
       if (now?.review?.runs) this.sessions.setReview(s.id, { ...now.review, runs: now.review.runs.map((x) => (x.kind === kind.id ? { ...x, seatId: created.id, agentId: c.agentId, model: c.model } : x)) });
-      const t = await this.sessions.waitTurn(created.id);
+      const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
       return { sessionId: created.id, text: t.text, error: t.error };
     };
     try {

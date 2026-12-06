@@ -64,7 +64,7 @@ async function settle(sessions: SessionManager, seatId: string, wait: Promise<{ 
 export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<SeatAnswer> {
   if (p.signal?.aborted) throw new Error("Stopped");
   const created = await sessions.startSeat(p);
-  const wait = sessions.waitTurn(created.id, p.timeoutMs);
+  const wait = sessions.waitTurn(created.id, p.timeoutMs, { sent: true });
   return settle(sessions, created.id, wait, p.signal);
 }
 

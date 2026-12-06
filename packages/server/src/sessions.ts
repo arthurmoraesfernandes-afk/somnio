@@ -2141,8 +2141,16 @@ export class SessionManager extends EventEmitter {
    * Resolve when the session's next turn ends: once it has worked (running or awaiting) and stops, or
    * at once if it errors or closes. Register before sending the turn. `text` is its last reply.
    */
-  waitTurn(id: string, timeoutMs = 30 * 60_000): Promise<{ status: SessionStatus; text: string; error?: string }> {
+  waitTurn(id: string, timeoutMs = 30 * 60_000, opts: { sent?: boolean } = {}): Promise<{ status: SessionStatus; text: string; error?: string }> {
     const s = this.get(id);
+    // sent: the turn was handed over already; if it has ended by now (a fast seat), answer at once.
+    if (opts.sent) {
+      const st = s.summary.status;
+      const answered = st === "idle" && s.items.some((it) => it.type === "user") && s.items[s.items.length - 1]?.type !== "user";
+      if (st === "error" || st === "closed" || answered) {
+        return Promise.resolve({ status: st, text: this.lastReply(id), error: st === "error" ? s.turnError || s.summary.error || "The session stopped with an error" : st === "closed" ? "The session was closed" : undefined });
+      }
+    }
     return new Promise((resolve, reject) => {
       let ran = s.summary.status === "running" || s.summary.status === "awaiting";
       const finish = (fn: () => void) => {
