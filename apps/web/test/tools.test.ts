@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffRows, diffStat, displayTitle, inputDiffs, parsePatch, relativeTo } from "../src/tools";
+import { diffRows, diffStat, displayTitle, inputDiffs, mentionTokens, parsePatch, relativeTo } from "../src/tools";
 
 describe("tool display helpers", () => {
   it("reads edits from tool inputs", () => {
@@ -57,5 +57,12 @@ describe("path prefixes", () => {
     expect(displayTitle("See /var/lib/app/data and /app/x", undefined, "/app")).toBe("See /var/lib/app/data and ~/x");
     expect(relativeTo("/srv/app/a.ts vs /srv/app2/b.ts vs x/srv/app/c", "/srv/app")).toBe("a.ts vs /srv/app2/b.ts vs x/srv/app/c");
     expect(relativeTo("Read `/srv/app/a.ts`", "/srv/app/")).toBe("Read `a.ts`");
+  });
+});
+
+describe("mentionTokens", () => {
+  it("turns dropped paths into @-mentions", () => {
+    expect(mentionTokens(["/srv/app/src/a.ts", "/tmp/my notes.md"], "/srv/app")).toBe('@src/a.ts @"/tmp/my notes.md"');
+    expect(mentionTokens(["C:\\Users\\v\\app\\b.ts"], "C:\\Users\\v\\app")).toBe("@b.ts");
   });
 });

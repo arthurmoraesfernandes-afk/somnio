@@ -4,7 +4,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import type { AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
 import { claimSubmit, getState, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
+import { desktop } from "../desktop";
 import { recall } from "../promptHistory";
+import { mentionTokens } from "../tools";
 import { rpc } from "../rpc";
 import { record, type Recording } from "../voice";
 import { prettyModel, vendorOf, type ModelRow } from "../vendors";
@@ -311,7 +313,16 @@ export function Composer(p: Props) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        void addFiles(e.dataTransfer.files);
+        const files = Array.from(e.dataTransfer.files);
+        void addFiles(files);
+        // Other files go in as @-mentions of their paths, as the CLIs take them (desktop app only: a browser hides paths).
+        const paths = files.filter((f) => !f.type.startsWith("image/")).map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
+        if (paths.length) {
+          const cur = getState().drafts[p.draftKey]?.text ?? "";
+          const tokens = mentionTokens(paths, p.cwd);
+          setDraft(p.draftKey, { text: cur + (cur && !/\s$/.test(cur) ? " " : "") + tokens + " ", images: getState().drafts[p.draftKey]?.images ?? [] });
+          taRef.current?.focus();
+        }
       }}
     >
       {commands.length > 0 && (

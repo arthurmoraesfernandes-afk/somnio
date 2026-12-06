@@ -119,3 +119,13 @@ export function parsePatch(patch: string): PatchRow[] {
   }
   return rows;
 }
+
+/** Composer tokens for dropped files: paths inside the session folder become relative, spaces get quotes. */
+export function mentionTokens(paths: string[], cwd: string | undefined): string {
+  return paths
+    .map((abs) => {
+      const rel = relativeTo(abs, cwd).replace(/\\/g, "/");
+      return `@${/\s/.test(rel) ? `"${rel}"` : rel}`;
+    })
+    .join(" ");
+}
