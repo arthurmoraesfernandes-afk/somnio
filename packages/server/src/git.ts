@@ -130,7 +130,7 @@ export async function status(cwd: string): Promise<GitStatus | null> {
   return { root: path.normalize(root), ...parsed };
 }
 
-async function rootOf(cwd: string): Promise<string> {
+export async function rootOf(cwd: string): Promise<string> {
   return (await git(folder(cwd), ["rev-parse", "--show-toplevel"])).trim();
 }
 

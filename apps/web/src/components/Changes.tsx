@@ -1,7 +1,27 @@
-import { ArrowDown, ArrowUp, Check, ChevronRight, Circle, CircleCheck, FileText, GitBranch, RotateCw, Undo2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  Circle,
+  CircleCheck,
+  CircleMinus,
+  CircleX,
+  FileText,
+  GitBranch,
+  GitMerge,
+  GitPullRequest as PrOpenIcon,
+  GitPullRequestClosed,
+  GitPullRequestCreate,
+  GitPullRequestDraft,
+  LoaderCircle,
+  RotateCw,
+  Undo2,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { GitFile, GitStatus } from "@somnio/protocol";
+import type { GitCheck, GitFile, GitPullRequest, GitStatus } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, useStore } from "../store";
@@ -39,6 +59,35 @@ export function useGitStatus(cwd: string | undefined, rev: number, poll = false)
   return [st, load];
 }
 
+/** The branch's pull request through gh: undefined while unknown, null when gh can't tell. Re-read every 30 s while visible. */
+function usePr(cwd: string, key: string): [{ pr: GitPullRequest | null } | null | undefined, () => void] {
+  const [res, setRes] = useState<{ pr: GitPullRequest | null } | null | undefined>(undefined);
+  const connected = useStore((s) => s.connected);
+  const seq = useRef(0);
+  const load = useCallback(() => {
+    if (!connected) return;
+    const n = ++seq.current;
+    rpc.call("git.pr", { cwd }).then(
+      (r) => n === seq.current && setRes(r),
+      () => n === seq.current && setRes(null),
+    );
+  }, [cwd, connected]);
+  useEffect(() => {
+    load();
+    const t = setInterval(() => document.visibilityState === "visible" && load(), 30_000);
+    return () => clearInterval(t);
+  }, [load, key]);
+  return [res, load];
+}
+
+function CheckIcon({ state, size = 13 }: { state: GitCheck["state"] | "none"; size?: number }) {
+  if (state === "pass") return <CircleCheck size={size} className="ck-pass" />;
+  if (state === "fail") return <CircleX size={size} className="ck-fail" />;
+  if (state === "pending") return <LoaderCircle size={size} className="ck-pending spin" />;
+  if (state === "skip") return <CircleMinus size={size} className="ck-skip" />;
+  return null;
+}
+
 const staged = (f: GitFile) => f.index !== "." && f.index !== "?";
 const unstaged = (f: GitFile) => f.worktree !== ".";
 const letter = (f: GitFile) => (f.conflict ? "!" : f.index === "?" ? "U" : unstaged(f) ? f.worktree : f.index);
@@ -50,6 +99,10 @@ export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: n
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [pr, reloadPr] = usePr(cwd, `${st?.branch}:${st?.head}:${st?.ahead}`);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const p = pr?.pr;
+  const PrIcon = !p ? PrOpenIcon : p.state === "merged" ? GitMerge : p.state === "closed" ? GitPullRequestClosed : p.draft ? GitPullRequestDraft : PrOpenIcon;
 
   const run = async (what: string, p: Promise<unknown>) => {
     setBusy(what);
@@ -76,12 +129,54 @@ export function Changes({ cwd, rev, onOpenFile, onClose }: { cwd: string; rev: n
         </span>
         {!!st?.behind && <span className="git-ab" title="Behind">↓{st.behind}</span>}
         {!!st?.ahead && <span className="git-ab" title="Ahead">↑{st.ahead}</span>}
+        {p && (
+          <a className={`pr-chip pr-${p.state}${p.draft ? " pr-draft" : ""}`} href={p.url} target="_blank" rel="noreferrer" title={p.title}>
+            <PrIcon size={13} />#{p.number}
+          </a>
+        )}
+        {p && p.summary !== "none" && (
+          <button className="pr-checks-btn" aria-label="Checks" title="Checks" aria-expanded={checksOpen} onClick={() => setChecksOpen((v) => !v)}>
+            <CheckIcon state={p.summary} />
+          </button>
+        )}
         <div className="grow" />
+        {pr && !p && st?.branch && !st.detached && (
+          <IconButton
+            icon={GitPullRequestCreate}
+            label="Create pull request"
+            size={14}
+            disabled={!!busy}
+            onClick={async () => {
+              setBusy("pr");
+              const r = await act(rpc.call("git.createPr", { cwd }));
+              setBusy(null);
+              reload();
+              reloadPr();
+              if (r?.url) window.open(r.url, "_blank", "noreferrer");
+            }}
+          />
+        )}
         {st?.upstream && <IconButton icon={ArrowDown} label="Pull" size={14} disabled={!!busy} onClick={() => void run("pull", rpc.call("git.pull", { cwd }))} />}
         {st && (st.ahead > 0 || !st.upstream) && !st.detached && <IconButton icon={ArrowUp} label="Push" size={14} disabled={!!busy} onClick={() => void run("push", rpc.call("git.push", { cwd }))} />}
         <IconButton icon={RotateCw} label="Refresh" size={14} className={busy ? "spin" : ""} onClick={reload} />
         <IconButton icon={X} label="Close" size={14} onClick={onClose} />
       </header>
+      {checksOpen && p && (
+        <ul className="pr-checks">
+          {p.checks.map((c, i) => (
+            <li key={`${c.name}:${i}`}>
+              <CheckIcon state={c.state} />
+              {c.url ? (
+                <a href={c.url} target="_blank" rel="noreferrer">
+                  {c.name}
+                </a>
+              ) : (
+                <span>{c.name}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="file-body changes-body">
         {files.map((f) => {
           const isOpen = open === f.path;

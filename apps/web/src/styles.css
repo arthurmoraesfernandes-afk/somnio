@@ -3364,3 +3364,79 @@ kbd {
   text-align: center;
   color: var(--text);
 }
+
+/* Pull request + checks in the Changes pane */
+.pr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 999px;
+  font: 11.5px var(--mono);
+  text-decoration: none;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+.pr-chip.pr-draft,
+.pr-chip.pr-closed {
+  color: var(--muted);
+  background: var(--hover);
+}
+.pr-chip.pr-merged {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.pr-chip:hover {
+  filter: brightness(0.92);
+}
+.pr-checks-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+.pr-checks-btn:hover {
+  background: var(--hover);
+}
+.ck-pass {
+  color: var(--ok);
+}
+.ck-fail {
+  color: var(--err);
+}
+.ck-pending {
+  color: var(--warn);
+}
+.ck-skip {
+  color: var(--muted);
+}
+.pr-checks {
+  list-style: none;
+  margin: 0;
+  padding: 4px 12px 8px;
+  border-bottom: 1px solid var(--line);
+  max-height: 180px;
+  overflow: auto;
+}
+.pr-checks li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.pr-checks a {
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-checks a:hover {
+  text-decoration: underline;
+}
