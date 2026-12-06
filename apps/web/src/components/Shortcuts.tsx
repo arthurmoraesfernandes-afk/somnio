@@ -24,6 +24,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
     [`${mod}+K`, "Search sessions"],
     [`${mod}+F`, "Find in transcript"],
     ["Alt+↑ / ↓", "Previous / next session"],
+    [`${mod}+Click`, "Open beside"],
     [`${mod}+\\`, "Sidebar"],
     [`${mod}+,`, "Settings"],
     ["Ctrl+`", "Terminal"],

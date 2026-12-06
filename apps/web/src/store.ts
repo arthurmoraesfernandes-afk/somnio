@@ -61,6 +61,8 @@ export interface State {
   /** Composer input per session ("new" for the new-session composer). Survives navigation. */
   drafts: Record<string, ComposerDraft>;
   view: View;
+  /** A second session shown beside the main view (split view, side chats). */
+  split: string | null;
   sidebarOpen: boolean;
   /** Bumped to open and focus the sidebar's search. */
   searchNonce: number;
@@ -81,6 +83,7 @@ let state: State = {
   options: {},
   drafts: {},
   view: { kind: "new" },
+  split: null,
   sidebarOpen: localStorage.getItem("somnio-sidebar") !== "0",
   searchNonce: 0,
   toast: null,
@@ -417,7 +420,7 @@ function dropSessions(removed: string[]): void {
   const children: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(state.children)) if (!gone.has(k)) children[k] = v.filter((c) => !gone.has(c));
   const v = state.view;
-  set({ sessions, transcripts, children, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v });
+  set({ sessions, transcripts, children, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v, split: state.split && gone.has(state.split) ? null : state.split });
 }
 
 /**
@@ -520,6 +523,7 @@ async function bootstrap(): Promise<void> {
   await reloadList();
   const v = state.view;
   if (v.kind === "session") void openSession(v.id, true);
+  if (state.split) void loadSession(state.split, true);
   void replayOutbox(backend);
 }
 
@@ -532,8 +536,22 @@ rpc.onStatus((connected) => {
 });
 
 export async function openSession(id: string, force = false): Promise<void> {
-  set({ view: { kind: "session", id } });
+  // The session moves out of the split pane when it becomes the main view.
+  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split });
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
+  return loadSession(id, force);
+}
+
+/** Show a session beside the main view (null closes the split). The main view's session can't also be the split. */
+export function openSplit(id: string | null): void {
+  const v = state.view;
+  if (id && v.kind === "session" && v.id === id) return;
+  set({ split: id });
+  if (id) void loadSession(id);
+}
+
+/** Load a session's transcript without changing the view. */
+export async function loadSession(id: string, force = false): Promise<void> {
   const have = state.transcripts[id];
   if (have && !have.failed && !force) return; // loaded, or a load is already in flight
   set({ transcripts: { ...state.transcripts, [id]: have && !have.failed ? have : { items: [], index: new Map(), loading: true } } });

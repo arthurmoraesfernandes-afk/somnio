@@ -3440,3 +3440,41 @@ kbd {
 .pr-checks a:hover {
   text-decoration: underline;
 }
+
+/* Split view: a second session beside the main one (Ctrl/Cmd+click a session, side chats) */
+.main.split {
+  display: flex;
+}
+.main.split > .session,
+.split-pane {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.split-pane {
+  border-left: 1px solid var(--line);
+}
+/* Half-width headers: the title keeps room; folder and export/open-in/logs step aside. */
+.main.split .session-title {
+  min-width: 60px;
+  flex: 0 1 auto;
+}
+.main.split .session-head .cwd,
+.main.split .session-head [aria-label="Open in"],
+.main.split .session-head [aria-label="Export"],
+.main.split .session-head [aria-label="Logs"] {
+  display: none;
+}
+:root[data-platform="win32"] .main.split > .session .session-head,
+:root[data-platform="linux"] .main.split > .session .session-head {
+  padding-right: 12px;
+}
+:root[data-platform="win32"] .split-pane .session-head,
+:root[data-platform="linux"] .split-pane .session-head,
+:root[data-platform="darwin"] .split-pane .session-head {
+  padding-left: 18px;
+}
+@media (max-width: 900px) {
+  .split-pane {
+    display: none;
+  }
+}

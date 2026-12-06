@@ -5,7 +5,7 @@ import { branchRoot, listedUnder, originAllowed, PRIMARY_ORIGINS, sessionMatches
 
 import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -262,7 +262,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
         style={{ paddingLeft: 8 + depth * 14 }}
         data-session-row={s.id}
-        onClick={() => openSession(s.id)}
+        onClick={(e) => (e.ctrlKey || e.metaKey ? openSplit(s.id) : openSession(s.id))}
         onDoubleClick={() => setRenaming(true)}
         role="button"
         tabIndex={0}
