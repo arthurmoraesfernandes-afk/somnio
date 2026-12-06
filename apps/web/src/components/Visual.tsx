@@ -138,6 +138,24 @@ function VegaChart({ spec, mode }: { spec: string; mode: "vega" | "vega-lite" })
 
 const MAX_WIDGET = 900;
 
+/**
+ * Whether a frame's request follows a real interaction inside it: the app holds a fresh user activation, the
+ * frame has focus (so the click or key press was there, not in the composer or another card), and that
+ * activation hasn't been used yet. Focus moving into a frame (it blurs this window) or the activation expiring
+ * makes a new one usable.
+ */
+let activationUsed = false;
+if (typeof window !== "undefined") window.addEventListener("blur", () => (activationUsed = false));
+export function clickedIn(frame: HTMLIFrameElement | null): boolean {
+  if (navigator.userActivation && !navigator.userActivation.isActive) {
+    activationUsed = false; // Expired: the next real interaction may be used.
+    return false;
+  }
+  if (!frame || document.activeElement !== frame || activationUsed) return false;
+  activationUsed = true;
+  return true;
+}
+
 /** FNV-1a, for a stable key per widget source. */
 function hash(s: string): string {
   let h = 0x811c9dc5;
@@ -195,10 +213,12 @@ function WidgetFrame({ html, partial, height }: { html: string; partial?: boolea
       if (m.ready) setReady(true);
       const v = Number(m.height);
       if (m.height !== undefined && Number.isFinite(v) && !height) setH(Math.max(24, Math.min(MAX_WIDGET, v)));
-      // The frame's code is untrusted: prompts and links count only right after a real click or key press (which activates this page too).
-      const clicked = !navigator.userActivation || navigator.userActivation.isActive;
-      if (clicked && typeof m.prompt === "string" && m.prompt.trim()) live.current.onPrompt?.(m.prompt);
-      if (clicked && typeof m.link === "string" && /^(https?|mailto):/i.test(m.link)) window.open(m.link, "_blank", "noopener,noreferrer");
+      // The frame's code is untrusted: one prompt or link per real click or key press inside this frame.
+      if ((typeof m.prompt === "string" && m.prompt.trim()) || typeof m.link === "string") {
+        if (!clickedIn(ref.current)) return;
+        if (typeof m.prompt === "string") live.current.onPrompt?.(m.prompt);
+        else if (/^(https?|mailto):/i.test(m.link as string)) window.open(m.link as string, "_blank", "noopener,noreferrer");
+      }
       if (typeof m.state === "string" && live.current.key && m.state.length <= 16384) saveState(live.current.key, m.state);
     };
     window.addEventListener("message", onMsg);

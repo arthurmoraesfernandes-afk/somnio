@@ -6,7 +6,7 @@ import type { ArtifactContent, ArtifactKind, TranscriptItem } from "@somnio/prot
 import { rpc } from "../rpc";
 import { sendMessage, setView, toast, useStore } from "../store";
 import { Markdown } from "./Transcript";
-import { PAGE_SANDBOX, Visual } from "./Visual";
+import { PAGE_SANDBOX, Visual, clickedIn } from "./Visual";
 
 export const KIND_ICON: Record<ArtifactKind, LucideIcon> = {
   html: Globe,
@@ -100,9 +100,8 @@ function ArtifactFrame({ id, version, height }: { id: string; version: number; h
       const err = typeof m.error === "string" && m.error.trim() ? m.error.slice(0, 4000) : null;
       if (err) setError((prev) => prev ?? err);
       const session = owner.current?.sessionId;
-      // The page's code is untrusted: a prompt counts only right after a real click or key press in it.
-      const clicked = !navigator.userActivation || navigator.userActivation.isActive;
-      if (clicked && typeof m.prompt === "string" && m.prompt.trim() && session) void sendMessage(session, m.prompt.slice(0, 8000)).catch((err) => toast(err instanceof Error ? err.message : String(err)));
+      // The page's code is untrusted: one prompt per real click or key press inside it.
+      if (typeof m.prompt === "string" && m.prompt.trim() && session && clickedIn(ref.current)) void sendMessage(session, m.prompt.slice(0, 8000)).catch((err) => toast(err instanceof Error ? err.message : String(err)));
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
