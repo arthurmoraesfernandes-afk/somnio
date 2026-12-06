@@ -837,7 +837,8 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
       if (!nested && prev && it.type === "tool" && prev[0]!.type === "tool" && iconOf(prev[0]!) === iconOf(it)) prev.push(it);
       else out.push({ run: [it] });
     }
-    return out;
+    // A group of one kind only would open onto one folded line: show its calls instead.
+    return out.length === 1 ? items.map((it) => ({ run: [it] })) : out;
   }, [open, items, nested]);
   return (
     <div ref={ref} className={`tool-group ${nested ? "nested" : ""} ${open ? "open" : ""}`}>

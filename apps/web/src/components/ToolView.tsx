@@ -133,7 +133,7 @@ export function SpawnCard({ item, spawn, statusIcon }: { item: ToolItem; spawn: 
           {spawn.prompt}
         </div>
       )}
-      {open && item.output && spawn.kind === "subagent" && <Readable value={item.output} className="spawn-out" />}
+      {open && item.output && (spawn.kind === "subagent" || item.status === "error" || !spawn.childId) && <Readable value={item.output} className="spawn-out" />}
     </div>
   );
 }
