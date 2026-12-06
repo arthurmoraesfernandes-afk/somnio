@@ -38,6 +38,7 @@ export function SessionView({ id }: { id: string }) {
   }, [id, transcript]);
 
   const items = transcript?.items ?? [];
+  const prompts = useMemo(() => (transcript?.items ?? []).flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [transcript?.items]);
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
 
   // Number keys answer a pending permission when focus is not in a text field, or is in an empty
@@ -179,6 +180,7 @@ export function SessionView({ id }: { id: string }) {
                   onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}
                   onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
                   loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
+                  history={prompts}
                 />
               </div>
             )}
