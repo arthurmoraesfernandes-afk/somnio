@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -54,6 +54,8 @@ export interface State {
   settings: AppSettings | null;
   /** Published artifacts, newest first; null until loaded. */
   artifacts: ArtifactMeta[] | null;
+  /** Council runs by id, as far as they were loaded or heard about. */
+  council: Record<string, CouncilRun>;
   sessions: Record<string, SessionSummary>;
   list: ListState;
   /** Subagent ids per session, for the sessions whose subagents were asked for (newest first). */
@@ -69,6 +71,9 @@ export interface State {
   /** Bumped to open and focus the sidebar's search. */
   searchNonce: number;
   toast: { id: number; text: string } | null;
+  /** Sessions the user deleted that are still waiting out their undo window: hidden, not gone yet. */
+  /** undo is gone once the delete is underway; the row stays hidden until it settles. */
+  pendingDelete: Record<string, { title: string; undo?: () => void }>;
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
@@ -85,6 +90,7 @@ let state: State = {
   agents: [],
   settings: null,
   artifacts: null,
+  council: {},
   sessions: {},
   list: { query: { subagents: false }, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
   children: {},
@@ -96,6 +102,7 @@ let state: State = {
   sidebarOpen: sidebarPref() && !narrowWindow?.matches,
   searchNonce: 0,
   toast: null,
+  pendingDelete: {},
   home: "",
   unseen: {},
   backend: null,
@@ -129,6 +136,38 @@ export function toast(text: string): void {
   setTimeout(() => {
     if (state.toast?.id === id) set({ toast: null });
   }, 4000);
+}
+
+const UNDO_MS = 6000;
+
+/**
+ * Delete a session after an undo window: the row disappears now, the delete happens when the
+ * window ends. Closing Somnio inside the window keeps the session.
+ */
+export function deleteSession(id: string, title: string): void {
+  if (state.pendingDelete[id]) return;
+  const restore = () => {
+    const { [id]: _, ...rest } = state.pendingDelete;
+    set({ pendingDelete: rest });
+  };
+  const timer = setTimeout(() => {
+    // Past the window: no more undo, and the row stays hidden until the server answers.
+    if (state.pendingDelete[id]) set({ pendingDelete: { ...state.pendingDelete, [id]: { title } } });
+    void act(rpc.call("sessions.delete", { id })).finally(restore);
+  }, UNDO_MS);
+  // Each pending delete keeps its own undo until its own window ends; other toasts don't replace it.
+  set({
+    pendingDelete: {
+      ...state.pendingDelete,
+      [id]: {
+        title,
+        undo: () => {
+          clearTimeout(timer);
+          restore();
+        },
+      },
+    },
+  });
 }
 
 /** Run an RPC and surface failures as a toast. */
@@ -402,6 +441,14 @@ rpc.on((event, data: any) => {
     case "agents.changed":
       set({ agents: data });
       break;
+    case "council.run":
+      set({ council: { ...state.council, [data.id]: data } });
+      break;
+    case "council.removed": {
+      const { [data.id]: _gone, ...rest } = state.council;
+      set({ council: rest });
+      break;
+    }
     case "artifacts.changed":
       set({ artifacts: data });
       break;
@@ -522,7 +569,16 @@ export function loadMoreSessions(): void {
 export function setListQuery(patch: Partial<SessionQuery>): void {
   set({ list: { ...state.list, query: normalizeQuery({ ...state.list.query, ...patch }) } });
   void reloadList();
+  if (KEPT_FILTERS.some((k) => k in patch)) {
+    const q = state.list.query;
+    // Saved with the settings, so the filters come back after a restart (or a crash).
+    void rpc.call("settings.save", { listFilters: { origins: q.origins, agents: q.agents, updatedWithin: q.updatedWithin, cwd: q.cwd } }).catch(() => undefined);
+  }
 }
+
+const KEPT_FILTERS = ["origins", "agents", "updatedWithin", "cwd"] as const;
+
+let filtersLoaded = false;
 
 async function bootstrap(): Promise<void> {
   const [info, agents, settings] = await Promise.all([rpc.call("server.info"), rpc.call("agents.list"), rpc.call("settings.get")]);
@@ -535,8 +591,10 @@ async function bootstrap(): Promise<void> {
     settings,
     connected: true,
     // Subagents live under their session's own button, not in the list.
-    list: { ...state.list, query: normalizeQuery({ ...state.list.query, all: !!settings.showAll, subagents: false }) },
+    // The saved filters apply on the first load only; a reconnect keeps what's on screen.
+    list: { ...state.list, query: normalizeQuery({ ...(filtersLoaded ? {} : settings.listFilters), ...state.list.query, all: !!settings.showAll, subagents: false }) },
   });
+  filtersLoaded = true;
   await reloadList();
   const v = state.view;
   if (v.kind === "session") void openSession(v.id, true);
@@ -739,4 +797,10 @@ export function agentById(id: string): AgentProfile | undefined {
   else if (h === "library") state.view = { kind: "library" };
   else if (h === "art") state.view = { kind: "art" };
   else if (h) state.view = { kind: "session", id: h };
+}
+
+/** A session's council runs (all runs when no id). */
+export async function loadCouncil(sessionId?: string): Promise<void> {
+  const runs = await rpc.call("council.list", { sessionId });
+  set({ council: { ...state.council, ...Object.fromEntries(runs.map((r) => [r.id, r])) } });
 }

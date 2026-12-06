@@ -7,14 +7,14 @@ import { killTree, spawnAgent } from "../proc.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 
 /** Codex approval presets, mirroring the CLI's own /approvals choices. Free text "policy:sandbox" works too. */
 export const CODEX_MODES: ChoiceOption[] = [
   { id: "read-only", label: "Read only", description: "on-request approvals, read-only sandbox" },
   { id: "auto", label: "Auto", description: "on-request approvals, workspace-write sandbox" },
   { id: "untrusted", label: "Untrusted", description: "ask for anything not trusted, workspace-write" },
-  { id: "never-sandboxed", label: "Never ask (sandboxed)", description: "never ask, workspace-write sandbox" },
+  { id: "never-sandboxed", label: "Never ask", description: "never ask, workspace-write sandbox" },
   { id: "full-access", label: "Full access", description: "never ask, no sandbox" },
 ];
 
@@ -99,6 +99,9 @@ export class CodexMapper {
   mainThreadId: string | null = null;
   private childSinks = new Map<string, Sink>();
   currentTurnId: string | null = null;
+  /** Messages Somnio sent and already echoed, whose Codex userMessage items are skipped. */
+  pendingEchoes = 0;
+  private echoed = new Set<string>();
 
   constructor(private readonly ctx: DriverContext) {}
 
@@ -237,9 +240,19 @@ export class CodexMapper {
       case "item/completed": {
         const t = this.itemToTranscript(p.item);
         if (!t) return;
-        if (t.type === "user" && method === "item/started") {
+        if (t.type === "user") {
           // Somnio already echoed the user's message under the client id.
-          if (p.item.clientId && sink.getItem(p.item.clientId)) return;
+          if (method === "item/started" && p.item.clientId && sink.getItem(p.item.clientId)) return;
+          // Codex doesn't carry Somnio's id, so a message Somnio sent comes back once more under Codex's id.
+          if (this.echoed.has(t.id)) {
+            if (method === "item/completed") this.echoed.delete(t.id);
+            return;
+          }
+          if (sink === this.ctx && this.pendingEchoes > 0) {
+            this.pendingEchoes--;
+            if (method === "item/started") this.echoed.add(t.id);
+            return;
+          }
         }
         if ((t.type === "assistant" || t.type === "thinking") && method === "item/started" && !t.text) return;
         const prev = sink.getItem(t.id);
@@ -319,6 +332,8 @@ class CodexSession implements DriverSession {
   private effort?: string;
   private approval?: string;
   private sandbox?: string;
+  /** Set once the user picks a sandbox mid-session; until then turns inherit the thread's full policy (writable roots, network). */
+  private sandboxPicked = false;
   private extraConfig: Record<string, unknown> = {};
   private closed = false;
 
@@ -390,7 +405,8 @@ class CodexSession implements DriverSession {
     this.threadId = res.thread.id;
     this.mapper.mainThreadId = res.thread.id;
     this.model = res.model ?? this.model;
-    this.effort = res.reasoningEffort ?? this.effort;
+    // Effort goes with each turn: one picked for the session wins over the config's default that the thread reports.
+    this.effort = ctx.effort || (res.reasoningEffort ?? this.effort);
     const approval = typeof res.approvalPolicy === "string" ? res.approvalPolicy : this.approval;
     const sandbox = res.sandbox?.type ? sandboxModeOf(res.sandbox.type) : this.sandbox;
     this.approval = approval;
@@ -538,15 +554,22 @@ class CodexSession implements DriverSession {
     if (this.model) params.model = this.model;
     if (this.effort) params.effort = this.effort;
     if (this.approval) params.approvalPolicy = this.approval;
-    if (this.sandbox) params.sandboxPolicy = sandboxPolicy(this.sandbox);
+    if (this.sandbox && this.sandboxPicked) params.sandboxPolicy = sandboxPolicy(this.sandbox);
     if (Object.keys(this.extraConfig).length) Object.assign(params, this.extraConfig);
     this.ctx.patchSummary({ status: "running" });
-    if (this.mapper.currentTurnId) {
-      await this.peer.request("turn/steer", { threadId: this.threadId, input, expectedTurnId: this.mapper.currentTurnId }).catch(() => this.peer!.request("turn/start", params));
-      return;
+    this.mapper.pendingEchoes++;
+    try {
+      if (this.mapper.currentTurnId) {
+        await this.peer.request("turn/steer", { threadId: this.threadId, input, expectedTurnId: this.mapper.currentTurnId }).catch(() => this.peer!.request("turn/start", params));
+        return;
+      }
+      const res: any = await this.peer.request("turn/start", params);
+      this.mapper.currentTurnId = res?.turn?.id ?? this.mapper.currentTurnId;
+    } catch (e) {
+      // Codex never took the message, so no item of it will come back.
+      this.mapper.pendingEchoes = Math.max(0, this.mapper.pendingEchoes - 1);
+      throw e;
     }
-    const res: any = await this.peer.request("turn/start", params);
-    this.mapper.currentTurnId = res?.turn?.id ?? this.mapper.currentTurnId;
   }
 
   async interrupt(): Promise<void> {
@@ -563,6 +586,7 @@ class CodexSession implements DriverSession {
     const pol = codexModeToPolicy(mode);
     this.approval = pol.approval ?? this.approval;
     this.sandbox = pol.sandbox ?? this.sandbox;
+    if (pol.sandbox) this.sandboxPicked = true;
     this.ctx.patchSummary({ mode });
     this.publishConfig();
   }
@@ -574,7 +598,10 @@ class CodexSession implements DriverSession {
 
   async setConfig(configId: string, value: string): Promise<void> {
     if (configId === "approval") this.approval = value;
-    else if (configId === "sandbox") this.sandbox = value;
+    else if (configId === "sandbox") {
+      this.sandbox = value;
+      this.sandboxPicked = true;
+    }
     else {
       let parsed: unknown = value;
       try {

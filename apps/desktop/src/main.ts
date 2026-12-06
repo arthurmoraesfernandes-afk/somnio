@@ -3,12 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from "electron";
 
 import { startServer, type RunningServer } from "@somnio/server";
 
 import { DesktopBrowser } from "./browser.js";
-import { DEFAULT_QUICK_ENTRY, DesktopShell } from "./shell.js";
+import { DEFAULT_QUICK_ENTRY, DesktopShell, type ShellOptions } from "./shell.js";
 import { initUpdater } from "./updater.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -68,19 +68,30 @@ async function createWindow(): Promise<void> {
   });
   win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openOutside(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith(server!.url)) {
       e.preventDefault();
-      void shell.openExternal(url);
+      openOutside(url);
     }
   });
   nativeTheme.on("updated", () => {
     if (process.platform !== "darwin") win?.setTitleBarOverlay({ color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#ecebe7" : "#1f1d1a", height: 40 });
   });
   await win.loadURL(`${server.url}/?token=${token}`);
+}
+
+/** Pages, artifacts and transcripts are agent-written: only web and mail links leave the app, never other protocol handlers. */
+function openOutside(url: string): void {
+  let scheme: string;
+  try {
+    scheme = new URL(url).protocol;
+  } catch {
+    return;
+  }
+  if (scheme === "http:" || scheme === "https:" || scheme === "mailto:") void shell.openExternal(url);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -97,7 +108,7 @@ if (!app.requestSingleInstanceLock()) {
     attention = n;
     app.setBadgeCount(n);
   });
-  ipcMain.handle("somnio:shell", (_e, opts: unknown) => deskShell.apply((opts ?? {}) as { quickEntry?: string; closeToTray?: boolean }));
+  ipcMain.handle("somnio:shell", (_e, opts: unknown) => deskShell.apply((opts ?? {}) as ShellOptions));
   ipcMain.on("somnio:open-main", (_e, view: unknown) => {
     deskShell.hideQuick();
     const v = view && typeof view === "object" && typeof (view as { session?: unknown }).session === "string" ? { session: (view as { session: string }).session } : view === "new" ? "new" : undefined;
@@ -121,7 +132,7 @@ if (!app.requestSingleInstanceLock()) {
     void initUpdater();
     deskShell.init();
     const st = server.store.settings();
-    deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true });
+    deskShell.apply({ quickEntry: st.quickEntry ?? DEFAULT_QUICK_ENTRY, closeToTray: st.closeToTray ?? true, minimizeToTray: st.minimizeToTray ?? true });
     await createWindow();
     app.on("activate", () => {
       if (!win || win.isDestroyed()) void createWindow();
@@ -139,6 +150,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !server) return;
     e.preventDefault();
     quitting = true;
+    // The page's localStorage (list view, panes, sidebar, Art picks) is written lazily: flush it before quitting.
+    session.defaultSession.flushStorageData();
     void server.close().finally(() => app.quit());
   });
 }

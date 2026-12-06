@@ -25,6 +25,9 @@ describe("open in", () => {
   it("opens a terminal in the folder", () => {
     expect(openCommand(file, "terminal", "darwin")).toEqual({ command: "open", args: ["-a", "Terminal", dir] });
     expect(openCommand(dir, "terminal", "linux").cwd).toBe(dir);
+    // Without Windows Terminal the folder is the working directory, never part of cmd's command line.
+    const win = openCommand(dir, "terminal", "win32");
+    if (win.command === "cmd.exe") expect(win).toEqual({ command: "cmd.exe", args: ["/c", "start", "cmd.exe"], cwd: dir });
   });
 
   it("runs editors and typed commands with the path", () => {

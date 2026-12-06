@@ -13,6 +13,8 @@ const HEIGHT_KEY = "somnio-terminal-height";
 export function TerminalPanel({ owner, onHide }: { owner: string; onHide: () => void }) {
   const connected = useStore((s) => s.connected);
   const [terms, setTerms] = useState<TerminalInfo[] | null>(null);
+  const termsRef = useRef(terms);
+  termsRef.current = terms;
   const [active, setActive] = useState<string | null>(null);
   const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT_KEY)) || 260);
   const creating = useRef(false);
@@ -46,12 +48,14 @@ export function TerminalPanel({ owner, onHide }: { owner: string; onHide: () => 
     () =>
       rpc.on((event, data: any) => {
         if (event !== "terminal.exit") return;
-        setTerms((l) => {
-          const next = (l ?? []).filter((t) => t.id !== data.id);
-          setActive((a) => (a === data.id ? (next[next.length - 1]?.id ?? null) : a));
-          if (!next.length) onHide();
-          return next;
-        });
+        // Exits are broadcast for every terminal (sign-in ones, other sessions'): only ours count.
+        const l = termsRef.current;
+        if (!l?.some((t) => t.id === data.id)) return;
+        const next = l.filter((t) => t.id !== data.id);
+        termsRef.current = next;
+        setTerms(next);
+        setActive((a) => (a === data.id ? (next[next.length - 1]?.id ?? null) : a));
+        if (!next.length) onHide();
       }),
     [onHide],
   );
@@ -99,6 +103,8 @@ function cssVar(name: string): string {
 export function TerminalView({ id }: { id: string }) {
   const host = useRef<HTMLDivElement>(null);
   const theme = useStore((s) => s.settings?.theme);
+  // A new code font rebuilds the terminal (as a theme change does); the server replays its scrollback.
+  const fontMono = useStore((s) => s.settings?.fontMono);
 
   useEffect(() => {
     let disposed = false;
@@ -155,7 +161,7 @@ export function TerminalView({ id }: { id: string }) {
       disposed = true;
       cleanup();
     };
-  }, [id, theme]);
+  }, [id, theme, fontMono]);
 
   return <div className="term-view" ref={host} />;
 }

@@ -1,20 +1,25 @@
-import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
+import { Globe, CornerDownRight, CornerLeftUp, Download, Ellipsis, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
+import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
+import { useAgentDefaults } from "../agentDefaults";
 import { Changes, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
 import { FindBar } from "./FindBar";
 import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
-import { SubagentsButton, SubagentsPane } from "./Subagents";
+import { CouncilPane } from "./Council";
+import { ReviewButton, reviewable } from "./Review";
+import { SwarmPane } from "./Swarm";
+import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
 
@@ -57,15 +62,20 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const transcript = useStore((s) => s.transcripts[id]);
   const options = useStore((s) => s.options[id]) ?? EMPTY_OPTIONS;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary?.agentId));
+  // What the CLI runs with for anything the session didn't pick, so chips name it (as on the new-session page).
+  const defaults = useAgentDefaults(agent, summary?.cwd || undefined);
   const agents = useStore((s) => s.agents);
+  const browserOpen = useBrowser().open;
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const folderFilter = useStore((s) => s.list.query.cwd);
   const home = useStore((s) => s.home);
   const [infoOpen, setInfoOpen] = useState(false);
+  // The header's actions sit behind one icon until it is opened.
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [subsOpen, setSubsOpen] = useState(false);
+  const [sidePane, setSidePane] = useState<SidePane | null>(null);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
     (v: boolean) => {
@@ -148,6 +158,21 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   if (!summary) return <div className="empty" />;
   const running = ["running", "starting", "awaiting"].includes(summary.status);
   const isSub = summary.kind === "subagent";
+  const subagents = (
+    <SubagentsButton
+      id={id}
+      pane={sidePane}
+      placement={isSub ? "bottom" : "top"}
+      onPane={(p) => {
+        const next = sidePane === p ? null : p;
+        setSidePane(next);
+        if (next) {
+          setViewingRaw(null);
+          setChangesOpen(false);
+        }
+      }}
+    />
+  );
   const canResume = !summary.live && !isSub && !!summary.nativeId;
 
   return (
@@ -190,6 +215,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           </button>
         )}
         <div className="grow" />
+        {actionsOpen && (
+        <div className="head-actions">
         {!isSub && summary.status !== "history" && <IconButton icon={CornerDownRight} label="New nested session" onClick={() => setView({ kind: "new", under: id })} />}
         {canResume && <IconButton icon={Play} label="Resume" onClick={() => act(rpc.call("sessions.resume", { id }))} />}
         {!isSub && !summary.side && summary.nativeId && (
@@ -217,7 +244,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
               setChangesOpen(!changesOpen);
               if (!changesOpen) {
                 setViewingRaw(null);
-                setSubsOpen(false);
+                setSidePane(null);
               }
             }}
           />
@@ -238,17 +265,16 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
-        <SubagentsButton
-          id={id}
-          paneOpen={subsOpen}
-          onPane={() => {
-            setSubsOpen(!subsOpen);
-            if (!subsOpen) {
-              setViewingRaw(null);
-              setChangesOpen(false);
-            }
-          }}
-        />
+        </div>
+        )}
+        {isSub && subagents}
+        {reviewable(summary) && <ReviewButton summary={summary} />}
+        {desktop?.browser && !secondary && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
+        <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
+          setActionsOpen(!actionsOpen);
+          setInfoOpen(false);
+          setLogs(null);
+        }} />
         {secondary && <IconButton icon={X} label="Close pane" onClick={() => closeSplit(id)} />}
       </header>
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
@@ -276,7 +302,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
       <FileLinks.Provider value={fileLinks}>
-        <div className={`session-body ${viewing || changesOpen || subsOpen ? "with-file" : ""}`}>
+        <div className={`session-body ${viewing || changesOpen || sidePane ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
             {finding && (
               <FindBar
@@ -298,7 +324,9 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   agentId={summary.agentId}
                   agents={agents}
                   options={options}
-                  trailing={<ContextMeter sessionId={id} />}
+                  defaults={defaults}
+                  trailing={subagents}
+                  meter={<ContextMeter sessionId={id} />}
                   running={running}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
                   autoFocus={!secondary || !!summary.side}
@@ -322,7 +350,9 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
-          {subsOpen && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSubsOpen(false)} />}
+          {sidePane === "subagents" && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "council" && !changesOpen && !viewing && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "swarm" && !changesOpen && !viewing && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>

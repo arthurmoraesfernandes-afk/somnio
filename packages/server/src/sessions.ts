@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
   EMPTY_OPTIONS,
+  sameFolder,
   HARNESS_TAG,
   branchRoot,
   dueReminders,
@@ -27,7 +29,10 @@ import {
   type SessionOrigin,
   type SessionPage,
   type SessionQuery,
+  type SessionReview,
+  type SessionStatus,
   type SessionSummary,
+  type SeatRole,
   type SubagentInfo,
   type SlashCommand,
   type TranscriptItem,
@@ -61,6 +66,7 @@ import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
 import type { Helpers } from "./helper-models.js";
+import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -121,6 +127,8 @@ interface Session {
   startGen?: number;
   /** The driver generation that last got the harness system prompt inline. */
   harnessGen?: number;
+  /** The driver generation that last got Passive Memory's notes. */
+  memoryGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -255,6 +263,10 @@ export class SessionManager extends EventEmitter {
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
   helpers?: Helpers;
+  /** Passive Memory: captures finished turns and adds notes to each agent process's first prompt. */
+  memory?: PassiveMemory;
+  /** An agent's models (the server sets it), for the list_models tool. */
+  modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
 
   constructor(private readonly store: Store) {
     super();
@@ -269,7 +281,9 @@ export class SessionManager extends EventEmitter {
       const scrubbed = items.some((it, i) => it !== raw[i]);
       // An unsent first prompt survives a restart, as a draft handed back to the composer.
       const draft = s.draft ? { ...s.draft, returned: true } : undefined;
-      this.sessions.set(summary.id, record(summary, items, { options: s.options ?? { ...EMPTY_OPTIONS }, forkOf: s.forkOf, draft }));
+      // Records saved before `unloaded` existed: an empty vendor-history record was promoted unopened.
+      const unloaded = s.unloaded || (!items.length && !draft && summary.origin !== "somnio");
+      this.sessions.set(summary.id, record(summary, items, { options: s.options ?? { ...EMPTY_OPTIONS }, forkOf: s.forkOf, draft, loaded: !unloaded }));
       // Rewrite files that still hold sign-in output from before it was kept off disk.
       if (scrubbed) this.persist(this.sessions.get(summary.id)!);
     }
@@ -333,13 +347,14 @@ export class SessionManager extends EventEmitter {
     for (const s of all) {
       if (!sessionMatches(s, query)) {
         // Subagents are left out of the list, but one whose parent is unknown is listed on its own
-        // (nothing else would reach it), and a search finds the session whose subagent matches.
-        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined })) continue;
+        // (nothing else would reach it), and a search finds the session whose subagent matches. The
+        // date filter is judged on the session found, so an older subagent can still find a recent parent.
+        if (q.subagents !== false || s.kind !== "subagent" || q.parentId !== undefined || !sessionMatches(s, { ...query, subagents: undefined, updatedWithin: undefined })) continue;
         const top = branchRoot(s, (id) => byId.get(id));
         if (!originAllowed(top, query)) continue;
         if (top.kind === "subagent") {
           // A branch head found through a descendant passes the list filters itself.
-          if (top === s || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
+          if ((top === s && sessionMatches(s, { ...query, subagents: undefined })) || (query.query && sessionMatches(top, { ...query, query: undefined, subagents: undefined }))) keepWithAncestors(top);
         } else if (query.query && sessionMatches(top, { ...query, query: undefined })) keepWithAncestors(top);
         continue;
       }
@@ -740,6 +755,7 @@ export class SessionManager extends EventEmitter {
       options: s.options,
       forkOf: s.summary.nativeId ? undefined : s.forkOf,
       draft: s.draft ? { id: s.draft.id, text: s.draft.text, images: s.draft.images } : undefined,
+      unloaded: s.loaded ? undefined : true,
     }));
   }
 
@@ -761,6 +777,13 @@ export class SessionManager extends EventEmitter {
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle") this.noteTurnEnd(s, s.summary.status);
     if (s.summary.status === "idle" && before.status !== "idle") {
+      if (this.memory && !s.ephemeral && (before.status === "running" || before.status === "awaiting")) {
+        try {
+          this.memory.turnEnded(s.summary, s.items);
+        } catch (e) {
+          console.warn(`[somnio] memory capture failed: ${errorText(e)}`);
+        }
+      }
       // A nested session an agent started finished a turn: report it to that session.
       if (s.summary.nestedUnder && s.summary.wakeParent && (before.status === "running" || before.status === "awaiting")) this.noteTurnEnd(s);
       // A turn ended: hand over the next message another session sent meanwhile, or the waiting reports.
@@ -1117,7 +1140,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string } = {}): Promise<SessionSummary> {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1142,6 +1165,9 @@ export class SessionManager extends EventEmitter {
       env: params.env && Object.keys(params.env).length ? params.env : undefined,
       nestedUnder: host?.summary.id,
       wakeParent: host && internal.wakeParent ? true : undefined,
+      role: internal.role,
+      council: internal.council,
+      swarm: internal.swarm,
       live: false,
     });
     const hasPrompt = !!(params.prompt || params.images?.length);
@@ -1157,9 +1183,10 @@ export class SessionManager extends EventEmitter {
         throw e;
       }
     }
-    try {
+    if (!internal.role) try {
       const settings = this.store.settings();
-      const recent = [params.cwd, ...settings.recentCwds.filter((c) => c !== params.cwd)].slice(0, 12);
+      // One entry per folder, however its separators or case were written.
+      const recent = [params.cwd, ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd))].slice(0, 12);
       this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
     } catch (e) {
       // Recents are a convenience: the session is already committed, so it goes ahead.
@@ -1245,8 +1272,17 @@ export class SessionManager extends EventEmitter {
   }
 
   private async readRecord(id: string, attempt = 0): Promise<Session> {
-    const h = this.history.get(id);
-    const before = this.sessions.get(id);
+    let h = this.history.get(id);
+    let before = this.sessions.get(id);
+    // A pinned history session not opened yet: right after a restart the first scan may not have reached it.
+    // The first scan publishes as it goes, so look again every half second rather than wait for all of it.
+    if (!h && before && !before.ephemeral && !before.loaded) {
+      while (!h && this.historyScan) {
+        await Promise.race([this.historyScan.catch(() => undefined), new Promise((r) => setTimeout(r, 500))]);
+        h = this.history.get(id);
+      }
+      before = this.sessions.get(id);
+    }
     // An entry a managed record now owns (an alias of it) is not opened on its own.
     if (!h || this.hiddenEntry(h) || (!(before && !before.ephemeral) && this.claimed(h))) {
       if (before && !before.ephemeral) return before;
@@ -1355,7 +1391,7 @@ export class SessionManager extends EventEmitter {
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const copy = items.map((it) => ({ ...it })) as TranscriptItem[];
     const s = record(
-      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
+      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
       copy
     );
     this.sessions.set(id, s);
@@ -1369,11 +1405,21 @@ export class SessionManager extends EventEmitter {
    * the driver separately. Call after the user item is recorded.
    */
   private harnessWire(s: Session, wire: string): { text: string; context?: string } {
+    const parts: string[] = [];
+    // Passive Memory's notes ride with the first prompt each agent process receives.
+    if (this.memory && s.memoryGen !== s.gen && s.summary.kind !== "subagent") {
+      s.memoryGen = s.gen;
+      try {
+        const notes = this.memory.inject(s.summary.cwd, wire);
+        if (notes) parts.push(notes);
+      } catch (e) {
+        console.warn(`[somnio] memory injection failed: ${errorText(e)}`);
+      }
+    }
     const profile = this.store.agent(s.summary.agentId);
     const h = profile?.harness;
-    if (!profile || !h) return { text: wire };
+    if (!profile || !h) return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire };
     const sup = harnessSupport(profile);
-    const parts: string[] = [];
     const sys = h.systemPrompt?.trim();
     const inlineSys = h.systemPromptMode === "replace" ? sup.replace === "none" : sup.append === "inline";
     if (sys && inlineSys && s.harnessGen !== s.gen) {
@@ -1426,10 +1472,12 @@ export class SessionManager extends EventEmitter {
     this.upsertItem(s, item);
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
+    const memGen = s.memoryGen;
     const wire = this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
-      // Not delivered: the next prompt carries the inline system prompt again.
+      // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
+      if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       extra.onReject?.();
       this.fail(s, e, gen);
     });
@@ -1692,8 +1740,13 @@ export class SessionManager extends EventEmitter {
           }
         }
         await stopping;
-        // A worktree Somnio made goes too, unless it holds uncommitted work.
-        for (const x of gone) if (x.summary.worktree) void removeWorktree(x.summary.worktree).catch(() => undefined);
+        // A worktree Somnio made goes too, unless it holds uncommitted work or a fork or side chat still works in it.
+        const inUse = (root: string) =>
+          [...this.sessions.values()].some((x) => {
+            const rel = path.relative(root, x.summary.cwd ?? "");
+            return x.summary.worktree?.root === root || (x.summary.cwd && !rel.startsWith("..") && !path.isAbsolute(rel));
+          });
+        for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
       }
       this.emitEvent("session.removed", { id });
@@ -1761,7 +1814,7 @@ export class SessionManager extends EventEmitter {
     const host = this.sessions.get(id) ?? (await this.load(id));
     const hostId = host.summary.id;
     const kids = this.catalog()
-      .filter((c) => c.parentId === hostId || (c.nestedUnder === hostId && !c.side))
+      .filter((c) => c.parentId === hostId || (c.nestedUnder === hostId && !c.side && !c.role))
       .sort((a, b) => a.createdAt - b.createdAt)
       .slice(-SUBAGENT_CAP);
     // What each subagent's tool call returned: its report, for subagents whose own last reply never streamed.
@@ -1821,7 +1874,7 @@ export class SessionManager extends EventEmitter {
     return { sessionId: s.summary.id, agentId: s.summary.agentId, title: s.summary.title };
   }
 
-  private agentName(agentId: string): string {
+  agentName(agentId: string): string {
     return this.store.agent(agentId)?.name ?? agentId;
   }
 
@@ -1986,9 +2039,15 @@ export class SessionManager extends EventEmitter {
 
   /** The tools Somnio's MCP server offers every session. */
   readonly mcpHost: McpHost<string> = {
-    tools: () => SESSION_TOOLS,
-    call: (callerId, name, args) => this.callTool(callerId, name, args),
+    tools: () => [...SESSION_TOOLS, ...this.toolProviders.flatMap((p) => p.tools)],
+    call: (callerId, name, args) => {
+      const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
+      return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
+    },
   };
+
+  /** More tools for Somnio's MCP server (reviews' ready and review_kinds). */
+  readonly toolProviders: { tools: McpTool[]; call: (callerId: string, name: string, args: Record<string, unknown>) => Promise<string> }[] = [];
 
   private async callTool(callerId: string, name: string, a: Record<string, unknown>): Promise<string> {
     const str = (k: string) => (typeof a[k] === "string" && (a[k] as string).trim() ? (a[k] as string) : undefined);
@@ -2000,11 +2059,29 @@ export class SessionManager extends EventEmitter {
           null,
           1,
         );
+      case "list_models": {
+        const agent = str("agent");
+        if (!agent) throw new Error("agent is required");
+        const profile = this.findAgent(agent);
+        if (!this.modelsFor) throw new Error("Model lists are not available here");
+        const models = await this.modelsFor(profile.id, this.sessions.get(callerId)?.summary.cwd || undefined);
+        const q = str("query")?.toLowerCase();
+        const shown = (q ? models.filter((m) => m.id.toLowerCase().includes(q) || m.label?.toLowerCase().includes(q)) : models).slice(0, 200);
+        return JSON.stringify(
+          {
+            agent: profile.id,
+            models: shown.map((m) => (m.label && m.label !== m.id ? { id: m.id, name: m.label } : { id: m.id })),
+            note: "Pass an id as start_session's model. Any id the agent's CLI accepts works, listed or not.",
+          },
+          null,
+          1,
+        );
+      }
       case "list_sessions": {
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
-        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived);
+        let list = [...this.sessions.values()].filter((x) => !x.ephemeral && !x.removed && x.summary.kind === "top" && !x.summary.archived && !x.summary.role);
         if (scope === "nested") list = list.filter((x) => x.summary.nestedUnder === callerId);
         else if (scope === "live") list = list.filter((x) => x.summary.live);
         list.sort((x, y) => y.summary.updatedAt - x.summary.updatedAt);
@@ -2070,6 +2147,149 @@ export class SessionManager extends EventEmitter {
       default:
         throw new Error(`Unknown tool ${name}`);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Seats: reviewer and judge sessions Somnio starts itself
+  // -------------------------------------------------------------------------
+
+  /**
+   * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
+   * turn-end reports; the caller waits with waitTurn), else a standalone session.
+   */
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string }): Promise<SessionSummary> {
+    const parent = p.parentId ? this.get(p.parentId) : undefined;
+    const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
+    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council, swarm: p.swarm });
+  }
+
+  /**
+   * Resolve when the session's next turn ends: once it has worked (running or awaiting) and stops, or
+   * at once if it errors or closes. Register before sending the turn. `text` is its last reply.
+   */
+  waitTurn(id: string, timeoutMs = 30 * 60_000, opts: { sent?: boolean } = {}): Promise<{ status: SessionStatus; text: string; error?: string }> {
+    const s = this.get(id);
+    // sent: the turn was handed over already; if it has ended by now (a fast seat), answer at once.
+    if (opts.sent) {
+      const st = s.summary.status;
+      const answered = st === "idle" && s.items.some((it) => it.type === "user") && s.items[s.items.length - 1]?.type !== "user";
+      if (st === "error" || st === "closed" || answered) {
+        return Promise.resolve({ status: st, text: this.lastReply(id), error: st === "error" ? s.turnError || s.summary.error || "The session stopped with an error" : st === "closed" ? "The session was closed" : this.turnFailure(s) });
+      }
+    }
+    return new Promise((resolve, reject) => {
+      let ran = s.summary.status === "running" || s.summary.status === "awaiting";
+      const finish = (fn: () => void) => {
+        clearTimeout(timer);
+        this.off("event", onEvent);
+        fn();
+      };
+      const onEvent = (event: string, data: any) => {
+        if (event === "session.removed" && data?.id === id) return finish(() => reject(new Error("The session was deleted")));
+        if (event !== "session.summary" || data?.id !== id) return;
+        const st = (data as SessionSummary).status;
+        if (st === "running" || st === "awaiting") ran = true;
+        else if ((ran && st === "idle") || st === "error" || st === "closed") {
+          finish(() => resolve({ status: st, text: this.lastReply(id), error: st === "error" ? (s.turnError || s.summary.error || "The session stopped with an error") : st === "closed" ? "The session was closed" : this.turnFailure(s) }));
+        }
+      };
+      const timer = setTimeout(() => finish(() => reject(new Error("Timed out waiting for the session"))), timeoutMs);
+      timer.unref?.();
+      this.on("event", onEvent);
+    });
+  }
+
+  /** Why the latest turn failed though the session went back to idle (a refused send, a vendor error result). */
+  private turnFailure(s: Session): string | undefined {
+    if (s.turnError) return s.turnError;
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "user") break;
+      if (it.type === "result" && it.isError) return it.text || "The turn failed";
+      if (it.type === "notice" && it.level === "error") return it.text;
+    }
+    return undefined;
+  }
+
+  /** How many transcript items the session holds (a mark for outputSince). */
+  itemCount(id: string): number {
+    return this.sessions.get(id)?.items.length ?? 0;
+  }
+
+  /** Whether the agent called a tool that may change files after item number `mark`. */
+  toolSince(id: string, mark: number): boolean {
+    const s = this.sessions.get(id);
+    if (!s) return false;
+    for (let i = Math.min(mark, s.items.length); i < s.items.length; i++) {
+      const it = s.items[i]!;
+      // Reads, searches and fetches leave files alone.
+      if (it.type === "tool" && !["read", "search", "fetch", "think"].includes(it.kind ?? "")) return true;
+    }
+    return false;
+  }
+
+  /** The session's last assistant reply in its latest turn ("" when it gave none). */
+  lastReply(id: string): string {
+    const s = this.sessions.get(id);
+    if (!s) return "";
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "user") break;
+      if (it.type === "assistant" && !it.parentToolId && it.text.trim()) return it.text.trim();
+    }
+    return "";
+  }
+
+  /** The text of the session's latest user prompts (the task), newest last, clipped. */
+  taskText(id: string, max = 4000): string {
+    const s = this.sessions.get(id);
+    if (!s) return "";
+    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => it.text.trim()).filter(Boolean);
+    const first = asks[0] ?? "";
+    const rest = asks.slice(1).slice(-3);
+    return clip([first, ...rest].join("\n\n---\n\n"), max);
+  }
+
+  /** Whether seats can nest under this session (a top-level session Somnio holds, not a history row or a subagent). */
+  canHost(id: string): boolean {
+    const s = this.sessions.get(id);
+    return !!s && !s.ephemeral && !s.removed && s.summary.kind !== "subagent";
+  }
+
+  /**
+   * Hand a session a turn from Somnio itself (a seat's next round, a review's findings): `text` is what
+   * the transcript shows, `wire` what the agent gets (default the same). Right away
+   * when it is idle, after its current turn otherwise; a closed session is resumed first.
+   */
+  async sendFrom(id: string, text: string, from: MessageSender, wire = text): Promise<void> {
+    const to = await this.load(id);
+    if (to.summary.kind === "subagent") throw new Error("Subagent sessions don't take messages");
+    const msg: InboxMessage = { id: `u_m${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire, from };
+    (to.inbox ??= []).push(msg);
+    if (!to.driver || !to.summary.live) {
+      try {
+        if (to.ephemeral) await this.resume(to.summary.id);
+        else if (!(await this.ensureStarted(to))) throw new Error("Session closed");
+      } catch (e) {
+        to.inbox = to.inbox?.filter((m) => m !== msg);
+        throw e;
+      }
+    }
+    this.drain(to);
+    if (msg.dropped) throw new Error(`${to.summary.id} was closed before the message went out`);
+  }
+
+  /** Change a session's review record (not its updatedAt). */
+  setReview(id: string, review: SessionReview | undefined): SessionSummary {
+    const s = this.get(id);
+    this.patch(s, { review }, false);
+    return s.summary;
+  }
+
+  /** Who a session is, for a message it sends. */
+  senderOf(id: string, kind: MessageSender["kind"] = "message"): MessageSender {
+    const s = this.get(id);
+    return { ...this.sender(s), kind };
   }
 
   logs(id: string): string[] {
@@ -2141,8 +2361,20 @@ function renderItem(it: TranscriptItem): string {
 const SESSION_TOOLS: McpTool[] = [
   {
     name: "list_agents",
-    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Use an id with start_session.",
+    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Use an id with start_session; list_models shows an agent's models.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_models",
+    description: "List the models an agent (any vendor) can run, for start_session's model. Every session can start any agent with any of its models.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Agent id or name from list_agents." },
+        query: { type: "string", description: "Only models whose id or name contains this text." },
+      },
+      required: ["agent"],
+    },
   },
   {
     name: "list_sessions",
@@ -2158,7 +2390,7 @@ const SESSION_TOOLS: McpTool[] = [
   {
     name: "start_session",
     description:
-      "Start a new session of any agent (any vendor, e.g. codex under claude) nested under this session, with a first prompt. It runs on its own and takes further messages; when its turns end you get a report (wake_when_done), and it can message you. Returns its session_id. After starting it, end your turn instead of waiting.",
+      "Start a new session of any agent and model (any vendor, e.g. codex with a GPT model under claude, or claude opus under gemini) nested under this session, with a first prompt. It runs on its own and takes further messages; when its turns end you get a report (wake_when_done), and it can message you. Returns its session_id. After starting it, end your turn instead of waiting.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2168,7 +2400,7 @@ const SESSION_TOOLS: McpTool[] = [
         wake_when_done: { type: "boolean", description: "Report its finished turns back to you (default true)." },
         worktree: { type: "boolean", description: "Run it in a new git worktree on its own branch, so parallel sessions don't edit the same checkout (default false)." },
         cwd: { type: "string", description: "Working folder (default: yours; relative paths resolve against yours)." },
-        model: { type: "string", description: "Model id (default: the agent's own default)." },
+        model: { type: "string", description: "Model id, any the agent accepts (see list_models; default: the agent's own default)." },
         mode: { type: "string", description: "Permission/approval mode (default: the CLI's own configuration)." },
         effort: { type: "string", description: "Reasoning effort, where the agent supports it." },
         title: { type: "string", description: "Title shown in Somnio." },

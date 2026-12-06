@@ -219,6 +219,230 @@ export interface SessionSummary {
   worktree?: { branch: string; repo: string; root: string };
   /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
   topic?: string;
+  /** Set on a session Somnio started as a reviewer or judge seat for another session's work (or for the council). */
+  role?: SeatRole;
+  /** The council run a seat belongs to. */
+  council?: string;
+  /** The swarm run a seat belongs to. */
+  swarm?: string;
+  /** Review before ready: what this session's reviewers are and how the last review went. */
+  review?: SessionReview;
+}
+
+/** Why Somnio started a seat session (reviews, the council, swarms). */
+export type SeatRole = "reviewer" | "judge" | "worker" | "synthesizer" | "planner";
+
+/** An agent, and optionally a model, effort and mode, to run a reviewer or judge seat with. */
+export interface SeatChoice {
+  agentId: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+/** A verdict line as a reviewer or judge returns it. */
+export type Verdict = "PASS" | "PASS-WITH-FIXES" | "FAIL" | "NEEDS_IMPROVEMENT";
+
+/** One kind of reviewer: the lens it reads a change through. Built-in kinds can be edited; custom kinds added. */
+export interface ReviewerKind {
+  id: string;
+  name: string;
+  /** One line on what this reviewer looks for. */
+  description: string;
+  /** The lens: what to sweep and what to leave to other reviewers. */
+  prompt: string;
+  /** Path globs and words in the task that make this kind a good fit (for the ranked recommendation). */
+  paths?: string[];
+  words?: string[];
+  /** Guard-class kinds (security): two reviewers on different lenses when "guard" is on. */
+  guard?: boolean;
+  builtin?: boolean;
+  /** Hidden from pickers and never recommended. */
+  off?: boolean;
+  /** Seat for this kind only, else the default reviewer. */
+  seat?: SeatChoice;
+}
+
+/** A reviewer kind ranked for one change: higher score fits better. */
+export interface ReviewerPick {
+  kind: string;
+  score: number;
+  /** What matched (paths or words). */
+  why: string[];
+}
+
+/** One reviewer's run on a session's change. */
+export interface ReviewRun {
+  kind: string;
+  /** The reviewer seat session. */
+  seatId?: string;
+  agentId: string;
+  model?: string;
+  state: "running" | "done" | "error";
+  verdict?: Verdict;
+  /** Counts by severity, from the reviewer's findings. */
+  critical?: number;
+  important?: number;
+  minor?: number;
+  error?: string;
+}
+
+/** A session's reviewers (as assigned) and the state of its latest review. */
+export interface SessionReview {
+  /** Reviewer kinds assigned to this session; empty or absent picks the top recommendation. */
+  kinds?: string[];
+  /** Reviewer seat for this session, else the default. */
+  seat?: SeatChoice;
+  /** Reviews are off for this session. */
+  off?: boolean;
+  /** Reviews are on for this session even where the defaults would skip it (nested sessions). */
+  on?: boolean;
+  /** Commit the change was measured from (HEAD when the session first worked). */
+  base?: string;
+  /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
+  reviewed?: string;
+  /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
+  state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
+  /** Overall verdict of the latest round (the worst of its reviewers). */
+  verdict?: Verdict;
+  /** Review round on this change, from 1; resets once a review passes. */
+  round?: number;
+  /** Rounds in a row that did not pass. */
+  streak?: number;
+  runs?: ReviewRun[];
+  at?: number;
+}
+
+/** Review before ready, as the app's settings choose it. */
+export interface ReviewSettings {
+  /** Default on. */
+  enabled?: boolean;
+  /** "changes" (default): when a turn ends with new changes, or when the agent calls ready; "ready": only when the agent calls ready (or on demand). */
+  trigger?: "changes" | "ready";
+  /** Default reviewer seat; absent picks another vendor than the author's ("opposite family"). */
+  seat?: SeatChoice;
+  /** Seat used when the default reviewer cannot start. */
+  fallback?: SeatChoice;
+  /** Kinds used when a session has none assigned; absent or empty takes the top recommendation. */
+  kinds?: string[];
+  /** How many recommended kinds run when none are assigned (default 1, max 3). */
+  count?: number;
+  /** Guard-class changes (security kinds) take a second reviewer on another lens. Default on. */
+  guard?: boolean;
+  /** Send findings back to the author to fix (default on). */
+  autoFix?: boolean;
+  /** Fix rounds before the review stops and the tension is handed on (default 3). */
+  maxRounds?: number;
+  /** Review sessions an agent started under another session too (default off: their parent reviews them). */
+  nested?: boolean;
+  /** Reasoning effort for reviewer seats on CLIs that take one, when the seat names none: "medium" by default, "" for the CLI's own setting. */
+  effort?: string;
+  /** Extra instructions every reviewer gets. */
+  instructions?: string;
+  /** Edited built-in kinds and custom kinds, by id. */
+  kindsCatalog?: ReviewerKind[];
+}
+
+/**
+ * Swarm: many cheap workers run in parallel on the same question (research, each on another model)
+ * or on shards of a list (sweeps, mechanical maps); a bigger model digests their answers. A planner
+ * seat may split the task first, and the synthesizer may ask for another round (loops).
+ */
+export type SwarmPattern = "research" | "sweep" | "map";
+
+/** A swarm recipe: how a task is split, what each worker is told and how answers are digested. */
+export interface SwarmRecipe {
+  id: string;
+  name: string;
+  description: string;
+  pattern: SwarmPattern;
+  /** Brief every worker gets ({task}, {item}, {angle} are filled in). */
+  worker: string;
+  /** Brief the synthesizer gets ({task}, {answers}); none = answers are returned as they are. */
+  synth?: string;
+  /** A planner seat splits the task into items (sweep/map) or angles (research) when none are given. */
+  plan?: boolean;
+  /** Research angles, one per worker, when not planned. */
+  angles?: string[];
+  /** Rounds at most: the synthesizer can ask for more work (NEXT: lines) until this. Default 1. */
+  rounds?: number;
+  builtin?: boolean;
+  off?: boolean;
+}
+
+export interface SwarmSettings {
+  /** Default on. */
+  enabled?: boolean;
+  /** Worker pool: cheap models, used in turn (research spreads one question across all of them). */
+  workers?: SeatChoice[];
+  /** The bigger model that digests answers. */
+  synth?: SeatChoice;
+  /** The seat that splits tasks (default: the synthesizer). */
+  planner?: SeatChoice;
+  /** Workers running at once (default 4, max 16). */
+  concurrency?: number;
+  /** Worker tasks per run at most (default 12, max 64). */
+  maxTasks?: number;
+  /** Extra instructions every worker gets. */
+  instructions?: string;
+  /** Edited built-in recipes and custom recipes, by id. */
+  recipes?: SwarmRecipe[];
+}
+
+/** One worker task in a swarm run. */
+export interface SwarmTask {
+  id: string;
+  round: number;
+  /** The item (sweep/map) or angle (research) it works on. */
+  item?: string;
+  agentId: string;
+  model?: string;
+  seatId?: string;
+  state: "queued" | "running" | "done" | "error" | "stopped";
+  /** Its seat waits on a permission prompt or a question: open it to answer. */
+  awaiting?: boolean;
+  /** Its answer (clipped). */
+  text?: string;
+  error?: string;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export interface SwarmRun {
+  id: string;
+  /** The session that started it (it gets the result as a turn when done), if any. */
+  sessionId?: string;
+  recipe: string;
+  pattern: SwarmPattern;
+  task: string;
+  cwd: string;
+  state: "planning" | "running" | "synthesizing" | "done" | "error" | "stopped";
+  round: number;
+  rounds: number;
+  tasks: SwarmTask[];
+  planner?: { seatId?: string; agentId: string; model?: string; state: "running" | "done" | "error" };
+  synth?: { seatId?: string; agentId: string; model?: string; state: "running" | "done" | "error" };
+  /** The digest (or the joined answers when the recipe has no synthesizer). */
+  result?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What starts a swarm run (from the app or the swarm tool). */
+export interface SwarmStartParams {
+  task: string;
+  recipe?: string;
+  sessionId?: string;
+  cwd?: string;
+  /** Explicit items (sweep/map) or angles (research): skips the planner. */
+  items?: string[];
+  /** Override the worker pool / synthesizer for this run. */
+  workers?: SeatChoice[];
+  synth?: SeatChoice;
+  rounds?: number;
+  /** Hand the result to the session as a turn when done (default true when a session started it). */
+  wake?: boolean;
 }
 
 /** A subagent (or a nested session started from a session) as its parent's side pane shows it. */
@@ -353,7 +577,8 @@ export type TranscriptItem =
   | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
   | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
-  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; durationMs?: number; turns?: number; at?: number };
+  /** costUsd: this turn's estimated price; sessionCostUsd: the running total for the session so far. */
+  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number };
 
 /** The session a message came from. */
 export interface MessageSender {
@@ -422,6 +647,10 @@ export interface AppSettings {
   env: Record<string, string>;
   defaultCwd: string;
   defaultAgentId: string;
+  /** The session list's filters (sources, agents, time range, folder), kept across restarts. */
+  listFilters?: Pick<SessionQuery, "origins" | "agents" | "updatedWithin" | "cwd">;
+  /** The model, permission and effort last used for a new session of each agent, picked again next time. */
+  lastPicks?: Record<string, { model?: string; mode?: string; effort?: string }>;
   theme: "system" | "light" | "dark";
   /** Recently used working directories. */
   recentCwds: string[];
@@ -429,7 +658,7 @@ export interface AppSettings {
   scanHistory: boolean;
   /** Unused: subagents open from their session's own button. Kept so older settings files still load. */
   showSubagents: boolean;
-  /** Show every session in the sidebar, not only desktop-app and Somnio ones (CLI, IDE, cloud, automated runs). */
+  /** Show every session in the sidebar, not only Somnio's own (desktop app, CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
   /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
   notifications?: boolean;
@@ -439,6 +668,8 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /** Desktop: minimizing the window hides it to the tray (Windows and Linux). Default on. */
+  minimizeToTray?: boolean;
   /**
    * "somnio" (default): every CLI runs from its own home inside Somnio's data folder, so Somnio
    * keeps a profile apart from the user's terminal setup. "shared": CLIs use their usual homes.
@@ -448,7 +679,188 @@ export interface AppSettings {
   dictation?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
   helpers?: HelperSettings;
+  /** Passive Memory: Somnio distills what sessions learn and hands it to later sessions in the same folder. Off by default. */
+  memory?: MemorySettings;
+  /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
+  transcriptView?: "normal" | "thinking" | "verbose";
+  /** CSS font-family for the interface and transcript; empty keeps the system font. */
+  fontUi?: string;
+  /** CSS font-family for code, diffs and terminals; empty keeps the system monospace font. */
+  fontMono?: string;
+  /** Transcript text size in px (default 14). */
+  textSize?: number;
+  /** Transcript column width in px (default 780); 0 fills the window. */
+  transcriptWidth?: number;
+  /** Review before ready: reviewers, their seats and rounds. */
+  review?: ReviewSettings;
+  /** Swarm: cheap models in parallel, a bigger one digests. */
+  swarm?: SwarmSettings;
+  /** A council of the strongest models that judges plans, adjudicates review deadlocks and reviews releases. Off by default. */
+  council?: CouncilSettings;
+  /** The New page: greeting name and news headlines. */
+  home?: HomeSettings;
 }
+
+// ---------------------------------------------------------------------------
+// Home (the New page)
+// ---------------------------------------------------------------------------
+
+/** News topics the New page can show, from Google News' keyless RSS feeds. */
+export type NewsTopic = "top" | "world" | "nation" | "business" | "technology" | "science" | "health" | "sports" | "entertainment";
+export const NEWS_TOPICS: readonly NewsTopic[] = ["top", "world", "nation", "business", "technology", "science", "health", "sports", "entertainment"];
+export const DEFAULT_NEWS_TOPICS: readonly NewsTopic[] = ["top", "technology"];
+
+export interface HomeSettings {
+  /** Name the greeting uses; empty falls back to the Claude account's name, if any. */
+  name?: string;
+  /** Topics shown; [] shows no news. Default DEFAULT_NEWS_TOPICS. */
+  news?: NewsTopic[];
+  /** Google News edition as "COUNTRY:lang" (e.g. "US:en", "BR:pt-419"); default "US:en". */
+  edition?: string;
+}
+
+export interface NewsItem {
+  title: string;
+  source?: string;
+  url: string;
+  topic: NewsTopic;
+  /** ms since epoch. */
+  at?: number;
+}
+
+export interface HomeInfo {
+  /** Greeting name: the setting, else the Claude account's first name. */
+  name?: string;
+  news: NewsItem[];
+  /** When the news was fetched (ms), 0 when none yet. */
+  fetchedAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// Council
+// ---------------------------------------------------------------------------
+
+/**
+ * What a council is asked to do. plan: judge a plan before work starts. hillclimb: score the work,
+ * send the top fixes back, repeat until the score plateaus. ui: improve an interface. tension:
+ * adjudicate when reviews keep failing. release: go / no-go before a release. decision: an
+ * architecture or design fork. debug: root cause of a failure. custom: the prompt given.
+ */
+export type CouncilUse = "plan" | "hillclimb" | "ui" | "tension" | "release" | "decision" | "debug" | "custom";
+export const COUNCIL_USES: readonly CouncilUse[] = ["plan", "hillclimb", "ui", "tension", "release", "decision", "debug", "custom"];
+
+/** One member (or the chair) of a council: an agent profile and, optionally, its model, effort and mode. */
+export type CouncilSeat = SeatChoice;
+
+export interface CouncilUseSettings {
+  /** The use can run at all (from the panel or automatically). Default on. */
+  enabled?: boolean;
+  /** Run without being asked when its trigger fires (plan: a plan waits for approval; tension: reviews deadlock). */
+  auto?: boolean;
+  /** 1: independent opinions; 2: plus anonymous peer review; 3: plus the chair's synthesis. Default: the council's. */
+  passes?: number;
+  /** Replaces the built-in brief for this use. */
+  prompt?: string;
+  /** Members for this use; empty uses the council's. */
+  members?: CouncilSeat[];
+  chair?: CouncilSeat;
+  /** Send the outcome to the session as a message. Default on. */
+  deliver?: boolean;
+  /** hillclimb: most rounds (default 3). */
+  rounds?: number;
+  /** hillclimb: stop once the score reaches this (0-10, default 8.5). */
+  target?: number;
+}
+
+export interface CouncilSettings {
+  enabled?: boolean;
+  /** Members; empty picks the strongest available model of each vendor by the Artificial Analysis ranking. */
+  members?: CouncilSeat[];
+  /** Writes the synthesis; default the strongest member. */
+  chair?: CouncilSeat;
+  /** Default passes (1-3, default 3). */
+  passes?: number;
+  /** Peer review sees answers as "Response A, B, C", not by model. Default on. */
+  anonymize?: boolean;
+  /** Consecutive failing reviews that call a tension council (default 3). */
+  tensionAfter?: number;
+  uses?: Partial<Record<CouncilUse, CouncilUseSettings>>;
+}
+
+/** council: three or more vendors deliberate; judges: one or two judges score against a rubric. */
+export type CouncilMode = "council" | "judges";
+export type CouncilVerdict = "PASS" | "NEEDS_IMPROVEMENT" | "FAIL";
+
+export interface CouncilEntry {
+  seat: CouncilSeat;
+  /** "Response A"... in anonymous peer review. */
+  label: string;
+  sessionId?: string;
+  status: "running" | "done" | "error" | "stopped";
+  text?: string;
+  verdict?: CouncilVerdict;
+  /** 0-10. */
+  score?: number;
+  error?: string;
+}
+
+export interface CouncilPass {
+  /** opinions (pass 1), review (pass 2, anonymous peer review or a second look), synthesis (pass 3, the chair). */
+  kind: "opinions" | "review" | "synthesis";
+  entries: CouncilEntry[];
+}
+
+export interface CouncilRound {
+  passes: CouncilPass[];
+  verdict?: CouncilVerdict;
+  score?: number;
+  summary?: string;
+}
+
+export interface CouncilRun {
+  id: string;
+  use: CouncilUse;
+  mode: CouncilMode;
+  /** The session it judges, if any. */
+  sessionId?: string;
+  cwd: string;
+  /** What the council was shown (shortened). */
+  subject: string;
+  trigger: "manual" | "auto";
+  status: "running" | "done" | "error" | "stopped";
+  createdAt: number;
+  updatedAt: number;
+  /** Hill climbing runs several rounds; every other use runs one. */
+  rounds: CouncilRound[];
+  verdict?: CouncilVerdict;
+  score?: number;
+  /** The outcome: the chair's synthesis, or the combined verdicts. */
+  summary?: string;
+  /** The strongest disagreement, kept word for word. */
+  dissent?: string;
+  error?: string;
+}
+
+/** Who would sit on a council right now. */
+export interface CouncilLineup {
+  mode: CouncilMode;
+  members: (CouncilSeat & { label: string; score?: number })[];
+  chair?: CouncilSeat & { label: string };
+  /** Vendors available on this machine. */
+  vendors: string[];
+}
+
+export interface CouncilStartParams {
+  use: CouncilUse;
+  sessionId?: string;
+  cwd?: string;
+  /** What to judge; empty takes it from the session (its plan, last answer, review findings). */
+  subject?: string;
+  passes?: number;
+  members?: CouncilSeat[];
+  chair?: CouncilSeat;
+}
+
 
 export interface HelperSettings {
   enabled?: boolean;
@@ -460,6 +872,81 @@ export interface HelperSettings {
   titles?: boolean;
   /** Tag new sessions with the kind of work they ask for. Default on while helpers are on. */
   topics?: boolean;
+}
+
+export interface MemorySettings {
+  enabled?: boolean;
+  /** Model that distills finished turns into memories: "auto" (default), "openrouter:<id>", "claude:<model>", "codex:<model>", "gemini:<model>". */
+  distill?: string;
+  /** Model that consolidates a folder's memories into durable facts: "auto" (default) or a route like distill. */
+  consolidate?: string;
+  /** Add relevant memories to the first prompt a session's agent receives. Default on. */
+  inject?: boolean;
+  /** Most tokens of memories one injection adds (default 700). */
+  injectTokens?: number;
+  /** Most dollars a week paid (OpenRouter, Gemini) models may spend on memory; past it "auto" uses local models. Default 1. */
+  weeklyBudgetUsd?: number;
+  /** Consolidate a folder once this many new memories wait (default 15). */
+  consolidateEvery?: number;
+  /** Folders (and their subfolders) whose sessions are never captured. */
+  exclude?: string[];
+}
+
+export type MemoryKind = "decision" | "fact" | "preference" | "procedure" | "incident" | "context";
+
+export interface MemoryRecord {
+  id: string;
+  /** Folder the memory belongs to (the session's working directory). */
+  project: string;
+  /** "observation": distilled from one stretch of a session; "fact": consolidated from observations. */
+  level: "observation" | "fact";
+  kind: MemoryKind;
+  title: string;
+  claim: string;
+  why?: string;
+  howToApply?: string;
+  facts?: string[];
+  files?: string[];
+  /** 0..1 */
+  confidence: number;
+  status: "active" | "superseded" | "retracted";
+  createdAt: number;
+  updatedAt: number;
+  /** Session and agent an observation came from. */
+  sessionId?: string;
+  agentId?: string;
+  /** Observation ids a fact was built from. */
+  sources?: string[];
+  supersededBy?: string;
+  /** When consolidation last took this observation in. */
+  consolidatedAt?: number;
+  /** Engine that wrote it ("openrouter:z-ai/glm-5.3-flash", "import:memctl", "agent"). */
+  engine?: string;
+  reason?: string;
+}
+
+export interface MemoryStatus {
+  enabled: boolean;
+  /** Routes distillation and consolidation would use now, in the order tried. */
+  distill: string[];
+  consolidate: string[];
+  observations: number;
+  facts: number;
+  /** Sessions with turns waiting to be distilled. */
+  pending: number;
+  /** Paid model spend over the last 7 days, USD. */
+  weekCostUsd: number;
+  /** Model calls over the last 7 days. */
+  weekCalls: number;
+  /** Average distillation latency over the last 7 days, ms. */
+  avgDistillMs?: number;
+  busy: boolean;
+  lastError?: { at: number; text: string };
+}
+
+export interface MemoryHit {
+  record: MemoryRecord;
+  score: number;
 }
 
 /** What the helper models would use on this machine right now. */
@@ -882,6 +1369,16 @@ export interface RpcMethods {
   "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
   "helpers.status": { params: void; result: HelperStatus };
+  /** The New page's greeting name and headlines (fetched at most about twice a day). */
+  "home.get": { params: void; result: HomeInfo };
+  "memory.status": { params: void; result: MemoryStatus };
+  /** Search memories; empty query lists the newest. cwd narrows to a folder (and its parents and children). */
+  "memory.search": { params: { query?: string; cwd?: string; limit?: number; includeRetired?: boolean }; result: MemoryHit[] };
+  "memory.forget": { params: { id: string; reason?: string }; result: void };
+  /** Consolidate now: one folder, or every folder with waiting memories. */
+  "memory.consolidate": { params: { cwd?: string }; result: { folders: number; added: number; updated: number; retired: number } };
+  /** Import notes from a memctl store (default ~/.memctl). */
+  "memory.import": { params: { path?: string }; result: { imported: number; skipped: number } };
   /** One short completion from the helper fast LLM: `task` is the instruction, `input` the text it applies to. */
   "helpers.ask": { params: { task: string; input: string; maxTokens?: number }; result: { text: string; engine: string } };
   /** Pick one option (id -> description) for `input` with the helper classifier. */
@@ -931,6 +1428,29 @@ export interface RpcMethods {
   "artifacts.list": { params: { sessionId?: string } | undefined; result: ArtifactMeta[] };
   "artifacts.get": { params: { id: string; version?: number }; result: ArtifactContent };
   "artifacts.delete": { params: { id: string }; result: void };
+  /** Who would sit on a council for a use right now. */
+  "council.lineup": { params: { use?: CouncilUse }; result: CouncilLineup };
+  /** Runs, newest first; sessionId narrows to one session's. */
+  "council.list": { params: { sessionId?: string }; result: CouncilRun[] };
+  "council.start": { params: CouncilStartParams; result: CouncilRun };
+  "council.stop": { params: { id: string }; result: void };
+  "council.delete": { params: { id: string }; result: void };
+  /** Every reviewer kind: built-ins (with edits) and custom kinds. */
+  "reviews.kinds": { params: void; result: ReviewerKind[] };
+  /** Reviewer kinds ranked for a session's current change. */
+  "reviews.recommend": { params: { id: string }; result: ReviewerPick[] };
+  /** Assign reviewers to a session, or turn its reviews off or on. */
+  "reviews.assign": { params: { id: string; kinds?: string[]; seat?: SeatChoice | null; off?: boolean; on?: boolean }; result: SessionSummary };
+  /** Review the session's change now, even when it was reviewed already. */
+  "reviews.run": { params: { id: string }; result: SessionSummary };
+  /** Stop a running review. */
+  "reviews.stop": { params: { id: string }; result: SessionSummary };
+  /** Every swarm recipe: built-ins (with edits) and custom ones. */
+  "swarm.recipes": { params: void; result: SwarmRecipe[] };
+  /** Swarm runs, newest first (a session's runs when sessionId is given). */
+  "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
+  "swarm.start": { params: SwarmStartParams; result: SwarmRun };
+  "swarm.stop": { params: { id: string }; result: SwarmRun };
 }
 
 /** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
@@ -971,6 +1491,8 @@ export interface VendorHome {
   /** The CLI's usual home, which history keeps reading. */
   original: string;
   rehomed: boolean;
+  /** false when the CLI's command isn't found; absent when it is. */
+  installed?: boolean;
   /** true / false when the CLI can tell; absent when unknown. */
   signedIn?: boolean;
   /** Settings copied from the usual home on first run. */
@@ -1024,6 +1546,13 @@ export interface ServerEvents {
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;
   "art.removed": { id: string };
+  "council.run": CouncilRun;
+  "council.removed": { id: string };
+  "memory.changed": MemoryStatus;
+  /** A session's reviews did not pass `rounds` times in a row: the tension goes to the council. */
+  "review.tension": { sessionId: string; rounds: number; findings: string };
+  /** A swarm run changed. */
+  "swarm.run": SwarmRun;
 }
 
 export type ServerEvent = keyof ServerEvents;
@@ -1059,6 +1588,8 @@ export interface SessionQuery {
   parentId?: string;
   /** Only sessions that ran in this folder. */
   cwd?: string;
+  /** Only sessions updated in the last this-many milliseconds (live ones always show). */
+  updatedWithin?: number;
 }
 
 /** Whether two folder paths name the same folder: trailing separators aside, and case aside for Windows paths. */
@@ -1108,18 +1639,21 @@ export function branchRoot(s: SessionSummary, get: (id: string) => SessionSummar
 }
 
 /** Whether one session passes the list filters on its own (ancestors of a match are kept separately). */
-export function sessionMatches(s: SessionSummary, q: SessionQuery): boolean {
+export function sessionMatches(s: SessionSummary, q: SessionQuery, now = Date.now()): boolean {
   if (q.parentId !== undefined) {
     if (s.parentId !== q.parentId) return false;
     const t = q.query?.trim().toLowerCase();
     return !t || s.title.toLowerCase().includes(t);
   }
+  // Reviewer and judge seats are reached from the session (or council) they serve, not the list.
+  if (s.role) return false;
   // A subagent goes with its branch's top-level session (its own file may not say where it ran):
   // origin rules apply to that root, through branchRoot and originAllowed.
   if (s.kind !== "subagent" && !originAllowed(s, q)) return false;
   if (q.agents?.length && !q.agents.includes(s.agentId)) return false;
   if (q.cwd && s.kind !== "subagent" && (!s.cwd || !sameFolder(s.cwd, q.cwd))) return false;
   if (!!s.archived !== !!q.archived) return false;
+  if (q.updatedWithin && !s.live && s.updatedAt < now - q.updatedWithin) return false;
   if (q.subagents === false && s.kind === "subagent") return false;
   const text = q.query?.trim().toLowerCase();
   return !text || s.title.toLowerCase().includes(text) || s.cwd.toLowerCase().includes(text);

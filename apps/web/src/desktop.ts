@@ -9,7 +9,7 @@ export interface DesktopBridge {
   installUpdate?: () => Promise<void>;
   setAttention?: (count: number) => void;
   focus?: () => void;
-  applyShell?: (opts: { quickEntry?: string; closeToTray?: boolean }) => Promise<{ quickEntry: boolean }>;
+  applyShell?: (opts: { quickEntry?: string; closeToTray?: boolean; minimizeToTray?: boolean }) => Promise<{ quickEntry: boolean }>;
   openMain?: (view: "new" | { session: string }) => void;
   hideQuick?: () => void;
   onNavigate?: (cb: (view: "new" | { session: string }) => void) => () => void;

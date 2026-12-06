@@ -1,7 +1,13 @@
 import {
+  Boxes,
+  Brain,
   Bell,
   Mic,
+  Newspaper,
+  Smile,
+  Earth,
   Keyboard,
+  Minimize2,
   PanelBottomClose,
   Bot,
   Braces,
@@ -9,6 +15,7 @@ import {
   Fingerprint,
   LogIn,
   KeyRound,
+  Landmark,
   Check,
   Cpu,
   FolderOpen,
@@ -23,10 +30,16 @@ import {
   Power,
   RotateCw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Split,
   Tag,
   Type,
+  ScrollText,
+  CaseSensitive,
+  Code,
+  ALargeSmall,
+  MoveHorizontal,
   Zap,
   SlidersHorizontal,
   Sun,
@@ -35,8 +48,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { SwarmSettingsPanel } from "./Swarm";
+import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
+import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
@@ -44,7 +60,10 @@ import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
+import { CouncilSettingsPanel } from "./CouncilSettings";
+import { MemoryPanel } from "./Memory";
 import { ProfilePanel } from "./ProfileSettings";
+import { ReviewSettingsPanel } from "./Review";
 import { AgentMark, IconButton, Logo } from "./ui";
 
 export function parseArgs(s: string): string[] {
@@ -108,6 +127,18 @@ export function Settings() {
         <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
           <Fingerprint size={16} />
         </button>
+        <button className={`snav ${sel === "review" ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
+          <ShieldCheck size={16} />
+        </button>
+        <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
+          <Boxes size={16} />
+        </button>
+        <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
+          <Landmark size={16} />
+        </button>
+        <button className={`snav ${sel === "memory" ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
+          <Brain size={16} />
+        </button>
         <div className="snav-sep" />
         {agents.map((a) => (
           <button key={a.id} className={`snav ${sel === a.id ? "on" : ""} ${a.enabled ? "" : "off"}`} onClick={() => setSel(a.id)} title={a.name}>
@@ -122,12 +153,58 @@ export function Settings() {
       <div className="settings-body">
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
+        {sel === "review" && settings && <ReviewSettingsPanel settings={settings} />}
+        {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
+        {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
+        {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
       </div>
     </div>
   );
 }
+
+const TRANSCRIPT_VIEWS: [NonNullable<AppSettings["transcriptView"]>, string][] = [
+  ["normal", "Normal"],
+  ["thinking", "Thinking"],
+  ["verbose", "Verbose"],
+];
+const UI_FONTS: ChoiceOption[] = ["Inter", "Segoe UI", "SF Pro Text", "Roboto", "IBM Plex Sans", "Georgia", "Charter"].map((f) => ({ id: f, label: f }));
+const MONO_FONTS: ChoiceOption[] = ["Cascadia Code", "JetBrains Mono", "Fira Code", "SF Mono", "Consolas", "IBM Plex Mono", "Menlo"].map((f) => ({ id: f, label: f }));
+const TEXT_SIZES = [13, 14, 15, 16, 18];
+
+/** A font family, free text with common fonts offered; saved on Enter or leaving the field, Escape puts it back. */
+function FontInput({ value, options, onCommit, mono }: { value: string; options: ChoiceOption[]; onCommit: (v: string) => void; mono?: boolean }) {
+  const id = useId();
+  const commit = (v: string) => v.trim() !== value && onCommit(v.trim());
+  return (
+    <>
+      <input
+        defaultValue={value}
+        list={id}
+        spellCheck={false}
+        placeholder="—"
+        style={{ fontFamily: value || (mono ? "var(--mono)" : undefined) }}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit(e.currentTarget.value);
+          if (e.key === "Escape") e.currentTarget.value = value;
+        }}
+      />
+      <datalist id={id}>
+        {options.map((o) => (
+          <option key={o.id} value={o.id} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+const WIDTHS: [number, string][] = [
+  [680, "Narrow"],
+  [780, "Normal"],
+  [960, "Wide"],
+  [0, "Full"],
+];
 
 function General({ settings }: { settings: AppSettings }) {
   const agents = useStore((s) => s.agents);
@@ -147,6 +224,39 @@ function General({ settings }: { settings: AppSettings }) {
           {themes.map(([t, Icon]) => (
             <button key={t} className={settings.theme === t ? "on" : ""} onClick={() => save({ theme: t })} title={t} aria-label={t}>
               <Icon size={14} />
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={ScrollText} label="Transcript view">
+        <div className="seg text">
+          {TRANSCRIPT_VIEWS.map(([v, label]) => (
+            <button key={v} className={(settings.transcriptView ?? "normal") === v ? "on" : ""} onClick={() => save({ transcriptView: v })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={CaseSensitive} label="Font">
+        <FontInput key={settings.fontUi ?? ""} value={settings.fontUi ?? ""} options={UI_FONTS} onCommit={(v) => save({ fontUi: v })} />
+      </Field>
+      <Field icon={Code} label="Code font">
+        <FontInput key={settings.fontMono ?? ""} value={settings.fontMono ?? ""} options={MONO_FONTS} onCommit={(v) => save({ fontMono: v })} mono />
+      </Field>
+      <Field icon={ALargeSmall} label="Text size">
+        <div className="seg text">
+          {TEXT_SIZES.map((n) => (
+            <button key={n} className={(settings.textSize ?? 14) === n ? "on" : ""} onClick={() => save({ textSize: n })}>
+              {n}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field icon={MoveHorizontal} label="Transcript width">
+        <div className="seg text">
+          {WIDTHS.map(([w, label]) => (
+            <button key={w} className={(settings.transcriptWidth ?? 780) === w ? "on" : ""} onClick={() => save({ transcriptWidth: w })}>
+              {label}
             </button>
           ))}
         </div>
@@ -184,8 +294,14 @@ function General({ settings }: { settings: AppSettings }) {
           <Field icon={PanelBottomClose} label="Keep running in the tray when closed">
             <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
           </Field>
+          {!navigator.platform.startsWith("Mac") && (
+            <Field icon={Minimize2} label="Hide in the tray when minimized">
+              <Toggle on={settings.minimizeToTray !== false} onChange={(v) => save({ minimizeToTray: v })} label="Minimize to tray" />
+            </Field>
+          )}
         </>
       )}
+      <HomeFields settings={settings} save={save} />
       <Helpers settings={settings} save={save} />
       <Field icon={Mic} label="Dictation engine: auto, openai, groq, gemini, openrouter, whisper or a command">
         <input className="mono" defaultValue={settings.dictation ?? "auto"} onBlur={(e) => e.target.value.trim() !== (settings.dictation ?? "auto") && save({ dictation: e.target.value.trim() || "auto" })} spellCheck={false} />
@@ -197,6 +313,55 @@ function General({ settings }: { settings: AppSettings }) {
         <EnvEditor value={settings.env} onChange={(env) => save({ env })} />
       </Field>
     </div>
+  );
+}
+
+const EDITIONS: ChoiceOption[] = ["US:en", "GB:en", "IN:en", "AU:en", "CA:en", "BR:pt-419", "PT:pt-150", "ES:es", "MX:es-419", "FR:fr", "DE:de", "IT:it", "JP:ja"].map((id) => ({ id, label: id }));
+
+/** The New page: greeting name, which headline topics show (none hides them), and the news edition. */
+function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
+  const editionsId = useId();
+  const h = settings.home ?? {};
+  const topics = h.news ?? DEFAULT_NEWS_TOPICS;
+  const set = (p: Partial<NonNullable<AppSettings["home"]>>) => save({ home: { ...h, ...p } });
+  return (
+    <>
+      <Field icon={Smile} label="Name">
+        <input key={h.name ?? ""} defaultValue={h.name ?? ""} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value.trim() !== (h.name ?? "") && set({ name: e.target.value.trim() })} />
+      </Field>
+      <Field icon={Newspaper} label="Headlines">
+        <div className="seg multi">
+          {NEWS_TOPICS.map((t) => {
+            const Icon = TOPIC_ICONS[t];
+            const on = topics.includes(t);
+            return (
+              <button key={t} className={on ? "on" : ""} aria-pressed={on} title={t} aria-label={t} onClick={() => set({ news: on ? topics.filter((x) => x !== t) : NEWS_TOPICS.filter((x) => x === t || topics.includes(x)) })}>
+                <Icon size={14} />
+              </button>
+            );
+          })}
+        </div>
+      </Field>
+      {topics.length > 0 && (
+        <Field icon={Earth} label="News edition">
+          <input
+            key={h.edition ?? ""}
+            className="mono"
+            defaultValue={h.edition ?? ""}
+            list={editionsId}
+            placeholder="US:en"
+            spellCheck={false}
+            onBlur={(e) => e.target.value.trim() !== (h.edition ?? "") && set({ edition: e.target.value.trim() })}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          />
+          <datalist id={editionsId}>
+            {EDITIONS.map((o) => (
+              <option key={o.id} value={o.id} />
+            ))}
+          </datalist>
+        </Field>
+      )}
+    </>
   );
 }
 
@@ -344,7 +509,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
         <Suggest value={draft.defaultEffort ?? ""} options={DRIVER_EFFORTS[draft.driver] ?? []} onChange={(v) => set({ defaultEffort: v || undefined })} />
       </Field>
       <Field icon={ListPlus} label="Extra models (comma separated)">
-        <input className="mono" value={(draft.extraModels ?? []).join(", ")} onChange={(e) => set({ extraModels: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} spellCheck={false} placeholder="+" />
+        <ListInput value={draft.extraModels ?? []} onChange={(v) => set({ extraModels: v })} />
       </Field>
       <Field icon={Globe} label="Live model catalog URL and id prefix">
         <div className="cmdline">
@@ -439,5 +604,29 @@ function AddAgent({ onAdded, existing }: { onAdded: (id: string) => void; existi
         ))}
       </div>
     </div>
+  );
+}
+
+const splitList = (raw: string): string[] => raw.split(",").map((x) => x.trim()).filter(Boolean);
+
+/** A comma-separated list that keeps what is typed (a trailing comma, spaces) while it is edited. */
+function ListInput({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const joined = value.join(", ");
+  const [raw, setRaw] = useState(joined);
+  useEffect(() => {
+    // Another agent or a reload changed the list: show it.
+    setRaw((r) => (splitList(r).join(", ") === joined ? r : joined));
+  }, [joined]);
+  return (
+    <input
+      className="mono"
+      value={raw}
+      onChange={(e) => {
+        setRaw(e.target.value);
+        onChange(splitList(e.target.value));
+      }}
+      spellCheck={false}
+      placeholder="+"
+    />
   );
 }

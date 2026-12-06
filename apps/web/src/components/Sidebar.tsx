@@ -1,12 +1,12 @@
-import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
-import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
+import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
-import { act, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
+import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 
@@ -49,21 +49,22 @@ const setView = (v: Parameters<typeof storeSetView>[0]) => {
 };
 
 /** Re-render every minute so relative times stay right. */
-function useMinuteTick(): void {
-  const [, setTick] = useState(0);
+function useMinuteTick(): number {
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 60_000);
     return () => clearInterval(t);
   }, []);
+  return tick;
 }
 
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
   const list = useStore((s) => s.list);
+  const pendingDelete = useStore((s) => s.pendingDelete);
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
-  const browserOpen = useBrowser().open;
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const searchNonce = useStore((s) => s.searchNonce);
@@ -89,7 +90,8 @@ export function Sidebar() {
     return id;
   });
   const q = list.query;
-  useMinuteTick();
+  // Rows age out of an "updated within" window while the list sits open.
+  const tick = useMinuteTick();
 
   // The server filters; typing waits for a pause before asking again.
   useEffect(() => {
@@ -100,7 +102,7 @@ export function Sidebar() {
 
   const visible = useMemo(() => {
     // Subagents open from their session's own button: only one whose parent is unknown is listed.
-    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
+    const rows = [...list.ids].map((id) => sessions[id]).filter((s): s is SessionSummary => !!s && !pendingDelete[s.id] && (s.kind !== "subagent" || !s.parentId || !sessions[s.parentId]));
     // The server applies the search (a session can match through its subagents).
     const rest = { ...q, query: undefined, subagents: undefined };
     // As on the server: a branch goes with the origin of the session it hangs from.
@@ -111,7 +113,7 @@ export function Sidebar() {
       for (let p = sessions[id] && listedUnder(sessions[id]!), d = 0; p && list.ids.has(p) && !keep.has(p) && !hidden(sessions[p]!) && d < 32; p = sessions[p] && listedUnder(sessions[p]!), d++) keep.add(p);
     }
     return rows.filter((s) => keep.has(s.id));
-  }, [sessions, list.ids, q]);
+  }, [sessions, list.ids, q, pendingDelete, q.updatedWithin ? tick : 0]);
 
   const listView = useListView();
   const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
@@ -152,7 +154,7 @@ export function Sidebar() {
   const usedAgents = useMemo(() => agents.filter((a) => q.agents?.includes(a.id) || list.agents.includes(a.id)), [agents, list.agents, q.agents]);
   const originFilter = new Set(q.origins ?? []);
   const agentFilter = new Set(q.agents ?? []);
-  const filtered = !!q.all || !!q.archived || originFilter.size > 0 || agentFilter.size > 0 || listView.sort !== "recent" || listView.group !== "none";
+  const filtered = !!q.all || !!q.archived || !!q.updatedWithin || originFilter.size > 0 || agentFilter.size > 0 || listView.sort !== "recent" || listView.group !== "none";
 
   const toggle = <T,>(set: Set<T>, v: T, apply: (s: Set<T>) => void) => {
     const next = new Set(set);
@@ -169,7 +171,6 @@ export function Sidebar() {
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
-        {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
       <nav className="sb-nav" aria-label="Somnio">
@@ -212,6 +213,11 @@ export function Sidebar() {
           <IconButton icon={X} label="Clear" size={13} onClick={() => setListQuery({ cwd: undefined })} />
         </div>
       )}
+      <div className="sb-list-head">
+        <span ref={filtersBtn} className="anchor">
+          <IconButton icon={ListFilter} label="Filter, sort and group" size={14} active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
+        </span>
+      </div>
       <nav className="sb-list" aria-label="Sessions">
         {groups.map((g) => {
           const folded = !!g.key && listView.folded.includes(`${listView.group}:${g.key}`) && !g.rows.some((n) => n.s.id === selectedId || containsSelected(n, selectedId));
@@ -230,7 +236,7 @@ export function Sidebar() {
         })}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
-      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} width={240}>
+      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} placement="bottom" width={240} maxHeight={720}>
         <div className="menu sb-menu">
           <div className="menu-head">Show</div>
           <MenuItem on={!q.all && originFilter.size === 0} onClick={() => (setListQuery({ origins: undefined }), q.all && act(rpc.call("settings.save", { showAll: false })))}>
@@ -264,16 +270,14 @@ export function Sidebar() {
               ))}
             </>
           )}
+          <div className="menu-head">Updated</div>
+          <SegRadio label="Updated" options={WITHIN} value={q.updatedWithin ?? 0} onPick={(ms) => setListQuery({ updatedWithin: ms || undefined })} />
           <div className="menu-sep" />
           <MenuItem on={!!q.archived} icon={<Archive size={14} />} onClick={() => setListQuery({ archived: !q.archived || undefined })}>
             Archived
           </MenuItem>
           <div className="menu-head">Sort</div>
-          {SORTS.map(([id, label]) => (
-            <MenuItem key={id} on={listView.sort === id} onClick={() => setListView({ sort: id })}>
-              {label}
-            </MenuItem>
-          ))}
+          <SegRadio label="Sort" options={SORTS} value={listView.sort} onPick={(id) => setListView({ sort: id })} />
           <div className="menu-head">Group</div>
           {GROUPS.map(([id, label]) => (
             <MenuItem key={id} on={listView.group === id} onClick={() => setListView({ group: id })}>
@@ -301,16 +305,23 @@ export function Sidebar() {
         <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
-        <span ref={filtersBtn} className="anchor">
-          <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
-        </span>
       </div>
     </aside>
   );
 }
 
+const DAY = 86_400_000;
+const WITHIN: [number, string][] = [
+  [0, "All"],
+  [DAY, "24h"],
+  [3 * DAY, "3d"],
+  [7 * DAY, "7d"],
+  [14 * DAY, "14d"],
+  [30 * DAY, "30d"],
+];
+
 const SORTS: [ListSort, string][] = [
-  ["recent", "Last activity"],
+  ["recent", "Recent"],
   ["created", "Created"],
   ["name", "Name"],
 ];
@@ -321,6 +332,28 @@ const GROUPS: [ListGroup, string][] = [
   ["agent", "Agent"],
   ["source", "Source"],
 ];
+
+/** A one-line radio group: one tab stop, arrow keys move the choice. */
+function SegRadio<T extends string | number>({ label, options, value, onPick }: { label: string; options: [T, string][]; value: T; onPick: (v: T) => void }) {
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = Math.max(0, options.findIndex(([v]) => v === value));
+    const next = (i + step + options.length) % options.length;
+    onPick(options[next]![0]);
+    (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div className="seg menu-seg" role="radiogroup" aria-label={label} onKeyDown={onKey}>
+      {options.map(([v, text]) => (
+        <button key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} className={v === value ? "on" : ""} onClick={() => onPick(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function MenuItem({ on, icon, onClick, children }: { on?: boolean; icon?: ReactNode; onClick: () => void; children: ReactNode }) {
   return (
@@ -406,7 +439,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         <span className="sb-actions" onClick={(e) => e.stopPropagation()}>
           <IconButton icon={s.pinned ? PinOff : Pin} label={s.pinned ? "Unpin" : "Pin"} size={13} onClick={() => act(rpc.call("sessions.update", { id: s.id, pinned: !s.pinned }))} />
           <IconButton icon={Archive} label={s.archived ? "Unarchive" : "Archive"} size={13} onClick={() => act(rpc.call("sessions.update", { id: s.id, archived: !s.archived }))} />
-          {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => act(rpc.call("sessions.delete", { id: s.id }))} />}
+          {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)} />}
         </span>
       </div>
       {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />)}

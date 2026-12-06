@@ -1,7 +1,7 @@
 import { ArrowUp, ChevronLeft, CornerDownRight, Folder, FolderOpen, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
+import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type DirEntry } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { rpc } from "../rpc";
@@ -9,6 +9,7 @@ import { openSession, setView, toast, toggleSidebar, useStore } from "../store";
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
 import { Composer, type ComposerValues } from "./Composer";
+import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
 
@@ -58,16 +59,27 @@ export function NewSession({ under }: { under?: string } = {}) {
 
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
 
+  /** Picks are saved as they're made, so the next new session (after a restart too) starts from them. */
+  const remember = (id: string, p: { model?: string; mode?: string; effort?: string }) =>
+    void rpc.call("settings.save", { defaultAgentId: id, lastPicks: { [id]: p } }).catch(() => undefined);
+  const pick = (patch: Partial<ComposerValues>) => {
+    const next = { ...values, ...patch };
+    setValues(next);
+    if (agent) remember(agent.id, { model: next.model, mode: next.mode, effort: next.effort });
+  };
+
   useEffect(() => {
     if (!cwd && settings) setCwd(host?.cwd || folderFilter || settings.recentCwds[0] || settings.defaultCwd || home);
   }, [settings, home, cwd, host?.cwd, folderFilter]);
 
   useEffect(() => {
     if (!agent) return;
-    const model = pendingModel.current ?? (agent.defaultModel || undefined);
+    // What was picked for this agent's last new session comes back, else the agent's defaults.
+    const last = settings?.lastPicks?.[agent.id];
+    const model = pendingModel.current ?? (last ? last.model : agent.defaultModel || undefined);
     pendingModel.current = undefined;
-    setValues((v) => ({ ...v, model, mode: agent.defaultMode || undefined, effort: agent.defaultEffort || undefined }));
-  }, [agent?.id]);
+    setValues((v) => ({ ...v, model, mode: last ? last.mode : agent.defaultMode || undefined, effort: last ? last.effort : agent.defaultEffort || undefined }));
+  }, [agent?.id, agent?.defaultModel, agent?.defaultMode, agent?.defaultEffort, !!settings]);
 
   useEffect(() => {
     const l = () => setProbes({ ...probeCache });
@@ -142,6 +154,7 @@ export function NewSession({ under }: { under?: string } = {}) {
     return rows;
   }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick]);
 
+  const homeInfo = useHomeInfo();
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
 
   return (
@@ -151,10 +164,25 @@ export function NewSession({ under }: { under?: string } = {}) {
           <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
         </div>
       )}
-      <div className="new-center">
-        <div className="hero">
-          <Logo size={44} />
+      <div className="new-stage">
+        <div className="new-hero">
+          <Logo size={56} />
+          <Greeting name={homeInfo?.name} />
+          {!host && (
+            <RecentFolders
+              recent={settings?.recentCwds ?? []}
+              current={cwd}
+              home={home}
+              onPick={(p) => {
+                setCwd(p);
+                document.querySelector<HTMLTextAreaElement>(".new-dock .composer textarea")?.focus();
+              }}
+            />
+          )}
         </div>
+        {homeInfo && homeInfo.news.length > 0 && <Headlines items={homeInfo.news} />}
+      </div>
+      <div className="composer-dock new-dock">
         {agent && (
           <Composer
             draftKey={under ? `new:${under}` : "new"}
@@ -183,22 +211,8 @@ export function NewSession({ under }: { under?: string } = {}) {
                 <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
+                  {repo && worktree && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
                 </button>
-                {repo && (
-                  <button
-                    className={`chip ${worktree ? "on" : ""}`}
-                    role="switch"
-                    aria-checked={worktree}
-                    aria-label="Worktree"
-                    title={worktree ? `Worktree from ${repo.branch ?? "HEAD"}` : "Worktree"}
-                    onClick={() => {
-                      localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
-                      setWorktree(!worktree);
-                    }}
-                  >
-                    <GitBranchPlus size={14} />
-                  </button>
-                )}
               </>
             }
             onSend={async (text, images) => {
@@ -217,16 +231,34 @@ export function NewSession({ under }: { under?: string } = {}) {
               if (from && from !== agent.id) {
                 pendingModel.current = model || undefined;
                 setAgentId(from);
-              } else setValues({ ...values, model: model || undefined });
+                remember(from, { ...settings?.lastPicks?.[from], model: model || undefined });
+              } else pick({ model: model || undefined });
             }}
-            onMode={(mode) => setValues({ ...values, mode: mode || undefined })}
-            onEffort={(effort) => setValues({ ...values, effort: effort || undefined })}
+            onMode={(mode) => pick({ mode: mode || undefined })}
+            onEffort={(effort) => pick({ effort: effort || undefined })}
             onEnv={(env) => setValues({ ...values, env })}
             loadModels={() => rpc.call("agents.models", { id: agent.id, cwd: cwd || undefined })}
           />
         )}
       </div>
       <Popover anchor={folderRef.current} open={folderOpen} onClose={() => setFolderOpen(false)} width={380}>
+        {repo && (
+          <button
+            className={`menu-item wt-toggle ${worktree ? "on" : ""}`}
+            role="switch"
+            aria-checked={worktree}
+            title={`Worktree from ${repo.branch ?? "HEAD"}`}
+            onClick={() => {
+              localStorage.setItem("somnio-worktree", worktree ? "0" : "1");
+              setWorktree(!worktree);
+            }}
+          >
+            <GitBranchPlus size={14} />
+            <span className="grow">Worktree</span>
+            <span className="wt-branch">{repo.branch ?? "HEAD"}</span>
+            <span className={`toggle ${worktree ? "on" : ""}`} aria-hidden />
+          </button>
+        )}
         <FolderPicker
           start={cwd}
           recent={settings?.recentCwds ?? []}
@@ -234,6 +266,8 @@ export function NewSession({ under }: { under?: string } = {}) {
           onPick={(p) => {
             setCwd(p);
             setFolderOpen(false);
+            const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
+            if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
           }}
         />
       </Popover>

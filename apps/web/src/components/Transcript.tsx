@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Circle,
   CornerDownLeft,
+  CornerDownRight,
   CircleDot,
   CircleCheck,
   Copy,
@@ -16,6 +17,7 @@ import {
   KeyRound,
   ListTodo,
   Loader2,
+  CircleSlash,
   Pencil,
   Search,
   SquareTerminal,
@@ -31,7 +33,7 @@ import {
   ImageOff,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -41,13 +43,20 @@ import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/pr
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
-import { diffRows, diffStat, inputDiffs, relativeTo } from "../tools";
+import { diffRows, diffStat, formatUsd, inputDiffs, relativeTo } from "../tools";
+import { inputView, mcpTitle, parseJson, spawnOf } from "../toolView";
 import { AgentMark } from "./ui";
+import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
 import { VISUAL_LANGS, Visual } from "./Visual";
 
 /** The folder of the session a transcript belongs to, for relative image paths. */
 export const SessionCwd = createContext<string | undefined>(undefined);
+/**
+ * The tools of the turn still running, or null when no turn runs. Tools left running anywhere else
+ * (an interrupted turn, a crash, an old transcript) show as stopped. Undefined: not known, so as reported.
+ */
+const LiveTools = createContext<Set<string> | null | undefined>(undefined);
 
 const KIND_ICON: Record<string, LucideIcon> = {
   read: FileText,
@@ -310,7 +319,10 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function StatusIcon({ status }: { status: string }) {
+function StatusIcon({ status, id }: { status: string; id?: string }) {
+  // A tool still marked running outside the running turn won't finish.
+  const live = useContext(LiveTools);
+  if ((status === "running" || status === "pending") && live !== undefined && (live === null || (id !== undefined && !live.has(id)))) return <CircleSlash size={12} className="tool-stopped" />;
   if (status === "running") return <Loader2 size={13} className="spin" />;
   if (status === "pending") return <Circle size={12} />;
   if (status === "error") return <X size={13} className="err" />;
@@ -318,6 +330,19 @@ function StatusIcon({ status }: { status: string }) {
 }
 
 /** Something just expanded below the fold: scroll it up into view, keeping its head on screen. */
+/**
+ * A fold that starts the way the transcript view setting says and stays the user's once toggled.
+ * Only a fold the user opened scrolls itself into view.
+ */
+function useFold(level: "thinking" | "verbose" | "never"): [boolean, () => void, RefObject<HTMLDivElement | null>] {
+  const view = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const byDefault = level !== "never" && (view === "verbose" || (level === "thinking" && view === "thinking"));
+  const [user, setUser] = useState<boolean | null>(null);
+  const open = user ?? byDefault;
+  const ref = useReveal(user === true);
+  return [open, () => setUser(!open), ref];
+}
+
 function useReveal(open: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -338,36 +363,53 @@ function useReveal(open: boolean) {
 }
 
 function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
-  const [open, setOpen] = useState(false);
+  const spawn = useMemo(() => spawnOf(item), [item]);
+  if (spawn) return <SpawnCard item={item} spawn={spawn} statusIcon={<StatusIcon status={item.status} id={item.id} />} />;
+  return <PlainToolRow item={item} cwd={cwd} />;
+}
+
+/** A tool title as one line of text: an MCP call reads as its phrase ("List agents"). */
+const plainTitle = (title: string, cwd?: string) => mcpTitle(title)?.tool ?? relativeTo(title, cwd);
+
+function ToolTitle({ title, cwd }: { title: string; cwd?: string }) {
+  const mcp = mcpTitle(title);
+  if (!mcp) return <span className="tool-title" title={title}>{relativeTo(title, cwd)}</span>;
+  return (
+    <span className="tool-title" title={title}>
+      <span className="tool-server">{mcp.server}</span>
+      {mcp.tool}
+    </span>
+  );
+}
+
+function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
+  const [open, toggleOpen, ref] = useFold("verbose");
+  const [raw, setRaw] = useState(false);
   const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
-  const isAgent = item.kind === "agent" && item.childSessionId;
-  const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input ? String(item.input) : "";
   const diffs = item.diff?.length ? item.diff : item.kind === "edit" ? inputDiffs(item.input) : [];
   const stat = diffs.length ? diffStat(diffs) : null;
   const links = useFileLinks();
   const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
-  const ref = useReveal(open);
   const art = artifactRef(item);
   return (
     <div ref={ref} className={`tool ${item.status} ${open ? "open" : ""}`}>
-      <button
-        className="tool-head"
-        onClick={() => {
-          if (isAgent) void openSession(item.childSessionId!);
-          else setOpen(!open);
-        }}
-      >
+      <button className="tool-head" onClick={toggleOpen}>
         <Icon size={14} strokeWidth={1.8} className="tool-icon" />
-        <span className="tool-title" title={item.title}>{relativeTo(item.title, cwd)}</span>
+        <ToolTitle title={item.title} cwd={cwd} />
         {stat && (
           <span className="tool-stat">
             {stat.add > 0 && <span className="add">+{stat.add}</span>}
             {stat.del > 0 && <span className="del">−{stat.del}</span>}
           </span>
         )}
-        <StatusIcon status={item.status} />
-        {isAgent ? <ChevronRight size={13} className="tool-go" /> : <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />}
+        <StatusIcon status={item.status} id={item.id} />
+        <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
+      {item.childSessionId && (
+        <button className="tool-open" aria-label="Open" title="Open" onClick={() => void openSession(item.childSessionId!)}>
+          <CornerDownRight size={13} />
+        </button>
+      )}
       {file && (
         <button className="tool-open" aria-label="Open file" title={file} onClick={() => links!.open(file)}>
           <PanelRight size={13} />
@@ -375,16 +417,45 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
       )}
       {open && (
         <div className="tool-body">
-          {diffs.map((d, i) => (
-            <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
-          ))}
-          {input && !diffs.length && <pre className="tool-in">{input}</pre>}
-          {item.output && <pre className="tool-out">{item.output.length > 20000 ? item.output.slice(0, 20000) + "\n…" : item.output}</pre>}
+          {(item.input != null || item.output) && (
+            <button className={`icon-btn tool-raw ${raw ? "active" : ""}`} aria-label={raw ? "Readable" : "Raw"} title={raw ? "Readable" : "Raw"} onClick={() => setRaw(!raw)}>
+              {raw ? <Eye size={13} /> : <Code2 size={13} />}
+            </button>
+          )}
+          {raw ? <RawTool item={item} /> : <ReadableTool item={item} diffs={diffs} cwd={cwd} />}
         </div>
       )}
       {art && <ArtifactCard id={art.id} version={art.version} />}
-      {isAgent && item.status === "done" && item.output && <div className="agent-result" onClick={() => setOpen(!open)}>{open ? null : <span>{item.output.slice(0, 220)}</span>}</div>}
     </div>
+  );
+}
+
+const clipOutput = (t: string) => (t.length > 20000 ? t.slice(0, 20000) + "\n…" : t);
+
+function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) {
+  const input = item.input && typeof item.input === "object" ? JSON.stringify(item.input, null, 2) : item.input != null ? String(item.input) : "";
+  return (
+    <>
+      {input && <pre className="tool-in">{input}</pre>}
+      {item.output && <pre className="tool-out">{clipOutput(item.output)}</pre>}
+    </>
+  );
+}
+
+function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
+  const { command, rest } = inputView(item, diffs.length > 0);
+  const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
+  // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
+  const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
+  return (
+    <>
+      {diffs.map((d, i) => (
+        <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
+      ))}
+      {command !== undefined && <pre className="tool-cmd">{command}</pre>}
+      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+    </>
   );
 }
 
@@ -425,11 +496,10 @@ function Diff({ path, oldText, newText }: { path: string; oldText?: string; newT
 }
 
 function Thinking({ text, live }: { text: string; live: boolean }) {
-  const [open, setOpen] = useState(false);
-  const ref = useReveal(open);
+  const [open, toggleOpen, ref] = useFold("thinking");
   return (
     <div ref={ref} className={`thinking ${open ? "open" : ""}`}>
-      <button className="thinking-head" onClick={() => setOpen(!open)} aria-label="Thinking">
+      <button className="thinking-head" onClick={toggleOpen} aria-label="Thinking" aria-expanded={open}>
         <Sparkles size={13} className={live ? "pulse" : ""} />
         {!open && (
           <span className="thinking-peek">
@@ -679,9 +749,14 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       );
     }
     case "result":
-      if (!item.text && !item.isError) {
-        const bits = [item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "", item.costUsd ? `$${item.costUsd.toFixed(3)}` : ""].filter(Boolean);
-        return bits.length ? <div className="result">{bits.join(" · ")}</div> : null;
+      // A failed turn's reason is already its own notice; a bare error result adds only an empty line.
+      if (!item.text) {
+        const bits = [item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "", item.costUsd ? formatUsd(item.costUsd) : ""].filter(Boolean);
+        return bits.length ? (
+          <div className="result" title={item.sessionCostUsd ? `Session ${formatUsd(item.sessionCostUsd)}` : undefined}>
+            {bits.join(" · ")}
+          </div>
+        ) : null;
       }
       return (
         <div className={`notice ${item.isError ? "error" : "info"}`}>
@@ -693,18 +768,40 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
 });
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
-type Unit = { group: ToolItem[]; it?: undefined; i?: undefined } | { group?: undefined; it: TranscriptItem; i: number };
+type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined } | { group?: undefined; it: TranscriptItem; i: number };
 
-/** Finished tool calls in a row of at least this many fold into one line. */
-const GROUP_MIN = 3;
+/** Rows between messages fold into one line once there are at least this many in a row. */
+const GROUP_MIN = 2;
 
-// A published artifact keeps its card in view.
-const foldable = (it: TranscriptItem): it is ToolItem => it.type === "tool" && it.kind !== "agent" && (it.status === "done" || it.status === "error") && !artifactRef(it);
+/**
+ * Rows that fold between messages: finished tool calls, thinking, notices and answered requests.
+ * Messages, waiting requests, running tools, the latest plan, turn results, errors, spawn cards
+ * and published artifacts stay in view.
+ */
+function foldable(it: TranscriptItem, last: boolean): boolean {
+  switch (it.type) {
+    case "tool":
+      // A failed call keeps its own row, so its error stays in view.
+      return it.status === "done" && !artifactRef(it) && !spawnOf(it);
+    case "thinking":
+      return !last; // Still streaming its peek while it is the newest row.
+    case "notice":
+      return it.level !== "error";
+    case "permission":
+      return !!it.resolution;
+    case "question":
+      return !!it.answers;
+    case "signin":
+      return it.state !== "active";
+    default:
+      return false;
+  }
+}
 
-/** Rows to render: superseded plans dropped, runs of finished tool calls folded together. */
+/** Rows to render: superseded plans dropped, runs of rows between messages folded together. */
 function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
   const out: Unit[] = [];
-  let run: { it: ToolItem; i: number }[] = [];
+  let run: { it: TranscriptItem; i: number }[] = [];
   const flush = () => {
     if (run.length >= GROUP_MIN) out.push({ group: run.map((r) => r.it) });
     else out.push(...run);
@@ -712,7 +809,8 @@ function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
   };
   items.forEach((it, i) => {
     if (it.type === "plan" && i !== lastPlan) return;
-    if (foldable(it)) return void run.push({ it, i });
+    // A superseded plan is gone, so it doesn't split a run; the latest one does.
+    if (foldable(it, i === items.length - 1)) return void run.push({ it, i });
     flush();
     out.push({ it, i });
   });
@@ -732,27 +830,46 @@ function endsTurn(items: TranscriptItem[], i: number): boolean {
 }
 
 /** Groups are rebuilt on every streamed delta; skip the render when their rows are the same objects. */
-const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.tools.length === b.tools.length && a.tools.every((t, i) => t === b.tools[i]));
+const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.nested === b.nested && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
 
-function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
-  const [open, setOpen] = useState(false);
+const ROW_ICON: Partial<Record<TranscriptItem["type"], LucideIcon>> = { thinking: Sparkles, notice: Info, permission: CircleCheck, question: CircleCheck, signin: KeyRound };
+const iconOf = (it: TranscriptItem): LucideIcon => (it.type === "tool" ? (KIND_ICON[it.kind ?? "other"] ?? Wrench) : (ROW_ICON[it.type] ?? Wrench));
+const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "error") || (it.type === "signin" && it.state !== "done") || (it.type === "notice" && it.level === "warning");
+
+/** A run of tool calls of one kind, inside an open group, folds again when it is this long. */
+const SUBGROUP_MIN = 2;
+
+function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: TranscriptItem[]; cwd?: string; sessionId: string; nested?: boolean }) {
+  // A group holding thinking opens with the "thinking" view, like thinking rows on their own.
+  const [open, toggleOpen, ref] = useFold(!nested && items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
   const counts = new Map<LucideIcon, number>();
-  for (const t of tools) {
-    const Icon = KIND_ICON[t.kind ?? "other"] ?? Wrench;
-    counts.set(Icon, (counts.get(Icon) ?? 0) + 1);
-  }
-  const errors = tools.filter((t) => t.status === "error").length;
+  for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
+  const tools = items.filter((t): t is ToolItem => t.type === "tool");
+  const errors = items.filter(failed).length;
   const stat = diffStat(tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : [])));
-  const ref = useReveal(open);
+  const titles = items.map((t) => (t.type === "tool" ? plainTitle(t.title, cwd) : t.type === "thinking" ? t.text.slice(0, 80).replace(/\s+/g, " ") : t.type === "notice" ? t.text.slice(0, 80) : t.type)).join("\n");
+  // Inside an open group, consecutive calls of one kind fold into their own line.
+  const body = useMemo(() => {
+    if (!open) return [];
+    const out: { run: TranscriptItem[] }[] = [];
+    for (const it of items) {
+      const prev = out[out.length - 1]?.run;
+      if (!nested && prev && it.type === "tool" && prev[0]!.type === "tool" && iconOf(prev[0]!) === iconOf(it)) prev.push(it);
+      else out.push({ run: [it] });
+    }
+    // A group of one kind only would open onto one folded line: show its calls instead.
+    return out.length === 1 ? items.map((it) => ({ run: [it] })) : out;
+  }, [open, items, nested]);
   return (
-    <div ref={ref} className={`tool-group ${open ? "open" : ""}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${tools.length}`} title={tools.map((t) => relativeTo(t.title, cwd)).join("\n")}>
+    <div ref={ref} className={`tool-group ${nested ? "nested" : ""} ${open ? "open" : ""}`}>
+      <button className="tool-head" onClick={() => toggleOpen()} aria-expanded={open} aria-label={`${items.length}`} title={titles}>
         {[...counts].map(([Icon, n], k) => (
           <span key={k} className="tool-count">
             <Icon size={14} strokeWidth={1.8} className="tool-icon" />
             {n > 1 && <span>{n}</span>}
           </span>
         ))}
+        {nested && <span className="tool-title">{titles.split("\n").join(" · ")}</span>}
         {(stat.add > 0 || stat.del > 0) && (
           <span className="tool-stat">
             {stat.add > 0 && <span className="add">+{stat.add}</span>}
@@ -771,9 +888,13 @@ function ToolGroupView({ tools, cwd }: { tools: ToolItem[]; cwd?: string }) {
       </button>
       {open && (
         <div className="tool-group-body">
-          {tools.map((t) => (
-            <ToolRow key={t.id} item={t} cwd={cwd} />
-          ))}
+          {body.map(({ run }) =>
+            run.length >= SUBGROUP_MIN ? (
+              <ToolGroup key={run[0]!.id} items={run} cwd={cwd} sessionId={sessionId} nested />
+            ) : (
+              <Item key={run[0]!.id} item={run[0]!} sessionId={sessionId} cwd={cwd} live={false} streaming={false} />
+            ),
+          )}
         </div>
       )}
     </div>
@@ -856,6 +977,8 @@ export function Transcript({
   // Until a prompt is seen (a transcript still loading, say), the latest prompt is the best guess.
   const lastUser = items.reduce((acc, it, i) => (it.type === "user" ? i : acc), -1);
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
+  // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
+  const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   return (
     <div
       className="transcript"
@@ -870,12 +993,14 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
+        <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
-          if (u.group) return <ToolGroup key={u.group[0]!.id} tools={u.group} cwd={cwd} />;
+          if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
+        </LiveTools.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">
@@ -948,9 +1073,18 @@ function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }>
         <CornerDownLeft size={13} />
         <AgentMark agent={agent} id={from.agentId} size={15} />
       </button>
-      <div className={`bubble ${open ? "" : "clamped"}`} onClick={() => setOpen(true)}>
-        {item.text}
-      </div>
+      {from.kind === "event" ? (
+        // A report starts folded; a click opens it and folds it again.
+        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            setOpen(!open);
+          }}>
+          {item.text}
+        </div>
+      ) : (
+        <div className="bubble">{item.text}</div>
+      )}
     </div>
   );
 }

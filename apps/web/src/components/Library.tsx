@@ -134,7 +134,6 @@ function McpTab({ lib, onChange }: { lib: LibraryData; onChange: (l: LibraryData
   return (
     <div className="panel lib-panel">
       <div className="lib-bar">
-        <Search size={15} className="muted" />
         <input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void search()} spellCheck={false} aria-label="Search the MCP registry" />
         <BusyButton icon={Search} label="Search the MCP registry" busy={busy === "search"} onClick={() => void search()} />
         <IconButton icon={Plus} label="Add server" onClick={() => setEditing({ server: { name: "", enabled: true, transport: "stdio", command: "", args: [], env: {} } })} />

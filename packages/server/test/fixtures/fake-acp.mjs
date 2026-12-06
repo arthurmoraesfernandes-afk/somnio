@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import { createInterface } from "node:readline";
 
+let sessionCwd = process.cwd();
+
 // Terminal sign-in: with FAKE_ACP_LOGIN_FILE set, the agent needs a login until that file exists,
 // and `--login` runs a device-code style sign-in that creates it.
 const loginFile = process.env.FAKE_ACP_LOGIN_FILE;
@@ -49,6 +51,7 @@ rl.on("line", async (line) => {
       if (needsLogin()) return send({ id, error: { code: -32000, message: "Authentication required" } });
       const sessionId = params.sessionId ?? "fake-session-1";
       mcpServers = params.mcpServers ?? [];
+      if (params.cwd) sessionCwd = params.cwd;
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
       return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
@@ -70,6 +73,15 @@ rl.on("line", async (line) => {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
+      }
+      if (text.startsWith("write:")) {
+        // Edits files like a real agent: a tool call first, then the write. "write:" + JSON {path: content}.
+        const files = JSON.parse(text.slice(6));
+        update(sid, { sessionUpdate: "tool_call", toolCallId: "tw", title: "Write files", kind: "edit", status: "in_progress" });
+        for (const [f, body] of Object.entries(files)) fs.writeFileSync(`${sessionCwd}/${f}`, body);
+        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "tw", status: "completed" });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
+        return send({ id, result: { stopReason: "end_turn" } });
       }
       if (text === "hang") {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
@@ -100,6 +112,37 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(out) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.includes("<somnio-council")) {
+        // A council seat: FAKE_COUNCIL is "<VERDICT> <score>"; pass 3 (the chair) adds a dissent.
+        const [verdict = "PASS", score = "8"] = (process.env.FAKE_COUNCIL || "").split(" ").filter(Boolean);
+        const pass = /pass="(\d)"/.exec(text)?.[1] ?? "1";
+        const body = pass === "3" ? `Chair synthesis.\nDISSENT:\n"${process.env.FAKE_COUNCIL_DISSENT || "none"}"` : `Member answer, pass ${pass}.`;
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${body}\nVERDICT: ${verdict}\nSCORE: ${score}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.includes("<somnio-review ")) {
+        // A reviewer seat: answers with the verdict in FAKE_ACP_VERDICT_FILE (read on every turn), else PASS.
+        const { readFileSync } = await import("node:fs");
+        let verdict = "PASS";
+        try { verdict = readFileSync(process.env.FAKE_ACP_VERDICT_FILE, "utf8"); } catch {}
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${verdict}\nround=${/round="(\d+)"/.exec(text)?.[1]} delta=${text.includes('delta="true"')}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.startsWith("Split this task into at most")) {
+        // A swarm planner: the list in FAKE_ACP_PLAN (comma-separated), else two shards.
+        const items = (process.env.FAKE_ACP_PLAN ?? "shard one,shard two").split(",");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: items.map((i) => `- ${i}`).join("\n") } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.includes('<answer n="')) {
+        // A swarm synthesizer: counts the answers; asks one follow-up round with FAKE_ACP_SWARM_NEXT.
+        const n = (text.match(/<answer n="/g) ?? []).length;
+        const follow = text.startsWith("The follow-up round");
+        const next = process.env.FAKE_ACP_SWARM_NEXT && !follow ? `\nNEXT: ${process.env.FAKE_ACP_SWARM_NEXT}` : "";
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${follow ? "Revised" : "Digest"} of ${n} answers${next}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (process.env.FAKE_ACP_SWARM_SLOW && text.includes("one worker of a Somnio swarm")) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SWARM_SLOW)));
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });

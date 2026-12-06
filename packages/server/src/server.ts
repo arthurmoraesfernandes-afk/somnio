@@ -7,9 +7,10 @@ import path from "node:path";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProbe, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
+import { Council, councilTools, sessionSeats } from "./council.js";
 import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
@@ -19,6 +20,8 @@ import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { cleanName, LibraryStore, SkillTools } from "./library.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
+import { MemoryTools, PassiveMemory } from "./memory.js";
+import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { Helpers } from "./helper-models.js";
@@ -31,11 +34,14 @@ import { TerminalManager } from "./terminals.js";
 import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
+import { Reviews } from "./reviews.js";
+import { Swarm } from "./swarm.js";
+import { Home } from "./home.js";
 
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 export interface ServerOptions {
   port?: number;
@@ -56,6 +62,7 @@ export interface RunningServer {
   port: number;
   manager: SessionManager;
   store: Store;
+  swarm: Swarm;
   close(): Promise<void>;
 }
 
@@ -139,8 +146,31 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
   const manager = new SessionManager(store);
+  /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
+  async function agentModels(id: string, folder: unknown) {
+    const agent = store.agent(id);
+    if (!agent) throw new Error("Unknown agent");
+    const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
+    const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
+    const env = store.profile.env(agent);
+    const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
+    const source = catalogSource(agent, env);
+    const [live, catalog] = await Promise.all([
+      d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
+      source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
+    ]);
+    return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+  }
+  manager.modelsFor = (id, cwd) => agentModels(id, cwd);
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
   manager.helpers = helpers;
+  const reviews = new Reviews(manager, store);
+  const swarm = new Swarm(manager, store);
+  const home = new Home(dataDir, {
+    settings: () => store.settings().home,
+    // Somnio's own Claude home first, then the CLI's usual one.
+    claudeHomes: () => [store.profile.homeOf("claude"), process.env.CLAUDE_CONFIG_DIR || os.homedir()],
+  });
   const helpersOn = (): true => {
     if (!helpers.enabled()) throw new Error("Helper models are off");
     return true;
@@ -159,6 +189,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
+  const memory = new PassiveMemory(dataDir, {
+    settings: () => store.settings().memory,
+    env: () => buildEnv(store.settings().env),
+    onChange: (status) => broadcast("memory.changed", status),
+  });
+  manager.memory = memory;
+  mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     codex: () => {
@@ -186,6 +223,56 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       console.warn(`[somnio] couldn't set up Somnio's home for ${agent.id}: ${(e as Error).message}`);
     }
   }
+  /** Agents that can sit on a council: enabled, on PATH, and not known to be signed out (re-read every 2 minutes). */
+  let availableMemo: { at: number; list: Promise<AgentProfile[]> } | null = null;
+  const available = (): Promise<AgentProfile[]> => {
+    if (availableMemo && Date.now() - availableMemo.at < 120_000) return availableMemo.list;
+    const list = (async () => {
+      const agents = store.agents().filter((a) => a.enabled && resolveCommand(a.command, store.profile.env(a)));
+      const homes = await store.profile.homes(agents).catch(() => []);
+      const out = new Set(homes.flatMap((h) => (h.signedIn === false ? h.agentIds : [])));
+      return agents.filter((a) => !out.has(a.id));
+    })();
+    availableMemo = { at: Date.now(), list };
+    return list;
+  };
+  swarm.available = available;
+  const council = new Council(dataDir, {
+    agents: () => store.agents(),
+    available,
+    settings: () => store.settings().council,
+    summary: (id) => manager.summaryOf(id),
+    items: async (id) => (await manager.open(id, 400)).items,
+    deliver: (from, to, text) => manager.sendFrom(to, text, { ...manager.senderOf(from), title: "Council", kind: "message" }, `<somnio-council-outcome>\n${text}\n</somnio-council-outcome>\nThis is the outcome of Somnio's council of models, not a message from the user.`),
+    turnEnd: async (id, signal) => {
+      // The council's message may wait behind the turn running now: wait until the turn that took it ends.
+      for (let i = 0; i < 6; i++) {
+        const wait = manager.waitTurn(id, 3 * 3600_000);
+        const stop = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+        wait.catch(() => undefined);
+        await Promise.race([wait, stop]);
+        const items = (await manager.open(id, 60)).items;
+        const lastUser = [...items].reverse().find((it) => it.type === "user");
+        if (lastUser?.type === "user" && lastUser.from?.title === "Council") return;
+      }
+    },
+    revisePlan: (sessionId, requestId, feedback) => {
+      try {
+        manager.respond(sessionId, requestId, { kind: "permission", optionId: "deny", message: feedback });
+      } catch {
+        // Answered meanwhile: the user's answer stands.
+      }
+    },
+    emit: (event, run) => broadcast(event, run),
+    emitRemoved: (id) => broadcast("council.removed", { id }),
+  }, sessionSeats(manager));
+  manager.toolProviders.push(councilTools(council, (id) => manager.summaryOf(id)));
+  manager.on("event", (event: ServerEvent, data: any) => {
+    if (event === "session.item") council.onItem(data.sessionId, data.item);
+    else if (event === "session.summary" && data?.review?.streak) council.onReview(data);
+    // Raised by the reviewers when a session's reviews keep failing.
+    else if (event === "review.tension") council.onTension(data);
+  });
   library.onChange((lib) => broadcast("library.changed", lib));
   artifacts.onChange((list) => broadcast("artifacts.changed", list));
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
@@ -247,30 +334,31 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "server.info": () => ({ version: VERSION, platform: process.platform, home: os.homedir(), dataDir, pid: process.pid, instanceId: store.instanceId }),
     "agents.list": () => store.agents(),
     "agents.save": (p) => {
+      // New defaults for an agent replace the picks remembered from its last new session.
+      const before = store.agent(p.id);
+      const picks = store.settings().lastPicks;
+      if (before && picks?.[p.id] && (before.defaultModel !== p.defaultModel || before.defaultMode !== p.defaultMode || before.defaultEffort !== p.defaultEffort)) {
+        const { [p.id]: _dropped, ...rest } = picks;
+        broadcast("settings.changed", store.saveSettings({ lastPicks: rest }));
+      }
       const agents = store.saveAgent(p);
+      availableMemo = null;
       broadcast("agents.changed", agents);
       return agents;
     },
     "agents.delete": ({ id }) => {
       const agents = store.deleteAgent(id);
+      availableMemo = null;
       broadcast("agents.changed", agents);
       return agents;
     },
     "agents.probe": ({ id }) => probe(id),
-    "agents.models": async ({ id, cwd: folder }) => {
-      const agent = store.agent(id);
-      if (!agent) throw new Error("Unknown agent");
-      const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
-      const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
-      const env = store.profile.env(agent);
-      const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
-      const source = catalogSource(agent, env);
-      const [live, catalog] = await Promise.all([
-        d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
-        source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
-      ]);
-      return mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
-    },
+    "council.lineup": (p) => council.lineup(p?.use),
+    "council.list": (p) => council.list(p?.sessionId),
+    "council.start": (p) => council.start(p),
+    "council.stop": ({ id }) => council.stop(id),
+    "council.delete": ({ id }) => council.delete(id),
+    "agents.models": ({ id, cwd: folder }) => agentModels(id, folder),
     "agents.defaults": async ({ id, cwd: folder }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
@@ -319,11 +407,23 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "settings.get": () => store.settings(),
     "settings.save": (p) => {
+      // Each agent's last picks merge in, so a save for one agent never drops another's.
+      if (p.lastPicks && typeof p.lastPicks === "object") p = { ...p, lastPicks: { ...store.settings().lastPicks, ...p.lastPicks } };
+      // Review settings are patched field by field (null removes a field), so two quick edits from the app don't undo each other.
+      if (p.review && typeof p.review === "object") {
+        const review: Record<string, unknown> = { ...store.settings().review };
+        for (const [k, v] of Object.entries(p.review)) {
+          if (v === null) delete review[k];
+          else if (v !== undefined) review[k] = v;
+        }
+        p = { ...p, review };
+      }
       const s = store.saveSettings(p);
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();
       if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
       if ("profile" in p) broadcast("profile.changed", {});
+      if ("memory" in p || "env" in p) memory.refresh();
       return s;
     },
     "sessions.list": () => manager.list(),
@@ -357,6 +457,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
     "sessions.subagents": ({ id }) => manager.subagents(id),
+    "reviews.kinds": () => reviews.kinds(),
+    "reviews.recommend": ({ id }) => reviews.recommendFor(id),
+    "reviews.assign": ({ id, kinds, seat, off, on }) => reviews.assign(id, { kinds: Array.isArray(kinds) ? kinds : undefined, seat, off: typeof off === "boolean" ? off : undefined, on: typeof on === "boolean" ? on : undefined }),
+    "reviews.run": async ({ id }) => {
+      const r = await reviews.request(id, { force: true });
+      if (!r.started && r.why) throw new Error(r.why);
+      return manager.summaryOf(id)!;
+    },
+    "reviews.stop": ({ id }) => reviews.stop(id),
+    "swarm.recipes": () => swarm.recipes(),
+    "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
+    "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
+    "swarm.stop": ({ id }) => swarm.stop(id),
     "sessions.export": async ({ id }) => {
       const { summary, items } = await manager.open(id);
       const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;
@@ -372,8 +485,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.pr": ({ cwd }) => prOps.prStatus(cwd),
     "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
     "helpers.status": () => helpers.status(),
+    "home.get": () => home.get(),
     "helpers.ask": ({ task, input, maxTokens }) => helpersOn() && helpers.ask(String(task ?? ""), String(input ?? ""), Math.min(Math.max(Number(maxTokens) || 200, 1), 4000)),
     "helpers.classify": ({ question, input, options }) => helpersOn() && helpers.classify(String(question ?? ""), String(input ?? ""), options ?? {}),
+    "memory.status": () => memory.status(),
+    "memory.search": ({ query, cwd, limit, includeRetired }) => memory.search(String(query ?? ""), { cwd: typeof cwd === "string" && cwd ? cwd : undefined, limit: Number(limit) || 30, includeRetired: includeRetired === true }),
+    "memory.forget": ({ id, reason }) => memory.forget(String(id ?? ""), typeof reason === "string" ? reason : undefined),
+    "memory.consolidate": ({ cwd }) => memory.consolidate(typeof cwd === "string" && cwd ? cwd : undefined),
+    "memory.import": ({ path: p }) => importMemctl(memory, typeof p === "string" && p.trim() ? p.trim() : defaultMemctlPath()),
     "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
@@ -504,7 +623,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       res.end("Somnio server is running. Build the web UI (npm run build) to serve it here.");
       return;
     }
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    let rel: string;
+    try {
+      rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
+      return;
+    }
     let file = path.join(webDir, rel);
     if (!file.startsWith(webDir) || !rel || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(webDir, "index.html");
     res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": file.endsWith("index.html") ? "no-cache" : "max-age=31536000" });
@@ -602,9 +727,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   try {
     await listen(opts.port ?? 0);
   } catch (e: any) {
-    // A preferred port that is taken falls back to any free one.
     if (!opts.portFallback || e?.code !== "EADDRINUSE") throw e;
-    await listen(0);
+    // The port is the page's origin, and with it the page's saved state: give a previous run that is
+    // still shutting down (a restart, an update) a few seconds to free it before taking any free port.
+    let bound = false;
+    for (let i = 0; i < 10 && !bound; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      bound = await listen(opts.port ?? 0).then(
+        () => true,
+        (err: any) => {
+          if (err?.code !== "EADDRINUSE") throw err;
+          return false;
+        },
+      );
+    }
+    if (!bound) await listen(0);
   }
   const port = (httpServer.address() as { port: number }).port;
   const loopback = !opts.host || ["0.0.0.0", "::", "localhost"].includes(opts.host) ? "127.0.0.1" : opts.host;
@@ -620,11 +757,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     port,
     manager,
     store,
+    swarm,
     async close() {
       clearInterval(rescan);
       scheduler.stop();
+      council.shutdown();
       art.close();
       terminals.shutdown();
+      swarm.shutdown();
+      memory.stop();
       await manager.shutdown();
       for (const ws of clients) ws.close();
       wss.close();

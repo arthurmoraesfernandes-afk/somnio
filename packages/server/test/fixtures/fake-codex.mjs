@@ -25,7 +25,7 @@ rl.on("line", async (line) => {
     case "thread/resume":
       threadConfig = params.config ?? {};
       instructions = { base: params.baseInstructions ?? null, developer: params.developerInstructions ?? null };
-      return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: null } });
+      return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: process.env.FAKE_CODEX_EFFORT ?? null } });
     case "turn/start": {
       const tid = `turn-${++turn}`;
       if (params.input?.some((i) => i.text === "instructions")) {
@@ -47,6 +47,10 @@ rl.on("line", async (line) => {
       }
       send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
       notify("turn/started", { threadId: params.threadId, turn: { id: tid } });
+      // Like the real app-server, the user's message comes back under Codex's own id.
+      const um = { type: "userMessage", id: `u-${tid}`, content: params.input.filter((i) => i.type === "text") };
+      notify("item/started", { threadId: params.threadId, turnId: tid, item: um });
+      notify("item/completed", { threadId: params.threadId, turnId: tid, item: um });
       notify("item/started", { threadId: params.threadId, turnId: tid, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/", status: "inProgress" } });
       const approval = await request("item/commandExecution/requestApproval", { threadId: params.threadId, turnId: tid, itemId: "c1", command: "ls", cwd: "/" });
       notify("item/commandExecution/outputDelta", { threadId: params.threadId, turnId: tid, itemId: "c1", delta: `decision=${typeof approval.decision === "string" ? approval.decision : "amend"} sandbox=${params.sandboxPolicy?.type} approval=${params.approvalPolicy}` });

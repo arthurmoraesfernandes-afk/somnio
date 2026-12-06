@@ -36,6 +36,7 @@ import { mediaUrl, rpc } from "../rpc";
 import { act, setView, toast, toggleSidebar, useStore } from "../store";
 import { groupByVendor, modelVendor, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
+import { useFitBar } from "./Composer";
 import { AgentMark, IconButton, Picker, Popover, VendorLogo } from "./ui";
 
 const KINDS: [ArtKind, LucideIcon, string][] = [
@@ -106,6 +107,8 @@ async function toAttachment(blob: Blob, name?: string): Promise<ImageAttachment>
 
 /** Prompt image, video and audio models directly; results collect in a gallery. */
 export function Art() {
+  const barRef = useRef<HTMLDivElement>(null);
+  useFitBar(barRef);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
   const agents = useStore((s) => s.agents);
@@ -306,7 +309,7 @@ export function Art() {
               }
             }}
           />
-          <div className="composer-bar">
+          <div className="composer-bar" ref={barRef}>
             <div className="art-kinds" role="tablist">
               {KINDS.map(([k, Icon, label]) => (
                 <button key={k} role="tab" aria-selected={kind === k} className={`chip ${kind === k ? "on" : ""}`} title={label} aria-label={label} onClick={() => setSaved({ ...saved, kind: k })}>

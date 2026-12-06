@@ -10,12 +10,12 @@ import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, 
 
 /** Claude Code's own permission modes (as of the CLI the user has installed; free text is accepted too). */
 export const CLAUDE_MODES: ChoiceOption[] = [
-  { id: "default", label: "Ask before edits", description: "Prompt for anything not already allowed" },
+  { id: "default", label: "Ask", description: "Prompt for anything not already allowed" },
   { id: "acceptEdits", label: "Accept edits", description: "Auto-approve file edits" },
-  { id: "plan", label: "Plan mode", description: "Read-only until a plan is approved" },
+  { id: "plan", label: "Plan", description: "Read-only until a plan is approved" },
   { id: "auto", label: "Auto", description: "A classifier approves or asks" },
   { id: "dontAsk", label: "Don't ask", description: "Deny anything not pre-approved" },
-  { id: "bypassPermissions", label: "Bypass permissions", description: "Run everything without asking" },
+  { id: "bypassPermissions", label: "Bypass", description: "Run everything without asking" },
 ];
 
 const CLAUDE_EFFORTS: ChoiceOption[] = ["low", "medium", "high", "xhigh", "max"].map((e) => ({ id: e, label: e }));
@@ -64,7 +64,17 @@ export class ClaudeMapper {
   /** A prompt was sent and its result has not arrived: `init` (which the SDK emits on the first prompt) must not end the turn. */
   turnOpen = false;
 
-  constructor(private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">) {}
+  /**
+   * The SDK's total_cost_usd is a running total for the whole query (all turns), so a turn's own
+   * price is the change since the last result. A resumed session's first total also carries the
+   * turns before it, so that turn's own price is unknown.
+   */
+  private lastTotal: number | undefined;
+
+  constructor(
+    private readonly ctx: Pick<DriverContext, "upsert" | "appendText" | "patchSummary" | "child" | "getItem" | "setOptions" | "sessionId">,
+    private readonly resumed = false
+  ) {}
 
   private sinkFor(parentToolId: string | null | undefined): Sink {
     if (!parentToolId) return this.ctx;
@@ -274,13 +284,22 @@ export class ClaudeMapper {
     }
   }
 
+  private turnCost(total: unknown): { costUsd?: number; sessionCostUsd?: number } {
+    if (typeof total !== "number" || !Number.isFinite(total) || total < 0) return {};
+    const prev = this.lastTotal;
+    this.lastTotal = total;
+    // A lower total means the running total restarted (/clear).
+    if (prev === undefined) return this.resumed ? { sessionCostUsd: total } : { costUsd: total, sessionCostUsd: total };
+    return { costUsd: total >= prev ? total - prev : total, sessionCostUsd: total };
+  }
+
   private onResult(msg: any): void {
     this.ctx.upsert({
       type: "result",
       id: msg.uuid ?? `result-${Date.now()}`,
       text: msg.subtype === "success" ? undefined : msg.result ?? msg.subtype,
       isError: !!msg.is_error,
-      costUsd: msg.total_cost_usd,
+      ...this.turnCost(msg.total_cost_usd),
       durationMs: msg.duration_ms,
       turns: msg.num_turns,
       at: Date.now(),
@@ -307,7 +326,7 @@ class ClaudeSession implements DriverSession {
   private reminders = new Map<string, string>();
 
   constructor(private readonly ctx: DriverContext) {
-    this.mapper = new ClaudeMapper(ctx);
+    this.mapper = new ClaudeMapper(ctx, !!ctx.resumeNativeId);
   }
 
   async start(): Promise<void> {
@@ -542,7 +561,7 @@ function alwaysLabel(suggestions: any[]): string {
     return `Always allow ${r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName}`;
   }
   const mode = suggestions.find((s) => s.type === "setMode");
-  if (mode) return `Allow and switch to ${mode.mode}`;
+  if (mode) return `Allow and switch to ${CLAUDE_MODES.find((m) => m.id === mode.mode)?.label ?? mode.mode}`;
   const dirs = suggestions.find((s) => s.type === "addDirectories");
   if (dirs) return `Always allow in ${dirs.directories?.[0] ?? "directory"}`;
   return "Always allow";
