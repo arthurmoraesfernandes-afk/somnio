@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "cross-spawn";
 import os from "node:os";
 
 import type { HelperSettings, HelperStatus } from "@somnio/protocol";
@@ -51,8 +51,8 @@ const defaultRun: Run = (command, args, input, env) =>
     const child = spawn(resolved, args, {
       env: env as NodeJS.ProcessEnv,
       cwd: os.tmpdir(),
+      // cross-spawn quotes arguments for .cmd shims on Windows (the empty --tools value included).
       windowsHide: true,
-      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -66,6 +66,8 @@ const defaultRun: Run = (command, args, input, env) =>
       if (code === 0) resolve(out);
       else reject(new Error(err.trim().split(/\r?\n/).slice(-3).join("\n") || `${command} exited with ${code}`));
     });
+    // A child that exits without reading stdin would otherwise raise EPIPE on the server.
+    child.stdin.on("error", () => undefined);
     child.stdin.end(input);
   });
 
