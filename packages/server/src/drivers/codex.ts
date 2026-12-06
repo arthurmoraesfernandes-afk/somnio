@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 
-import type { AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
 import { killTree, spawnAgent } from "../proc.js";
@@ -362,7 +362,17 @@ class CodexSession implements DriverSession {
     if (this.approval) threadParams.approvalPolicy = this.approval;
     if (this.sandbox) threadParams.sandbox = this.sandbox;
     // Somnio's session tools (nested sessions, messaging), added to the user's own MCP servers.
-    if (ctx.mcp) threadParams.config = { [`mcp_servers.${ctx.mcp.name}`]: { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env } };
+    const config: Record<string, unknown> = {};
+    // Library servers: stdio as they are, streamable HTTP through codex's own client. Codex has no legacy SSE transport.
+    for (const m of ctx.library?.servers ?? []) {
+      if (m.transport === "sse") {
+        ctx.log(`MCP server ${m.name} uses SSE, which Codex does not support; left out`);
+        continue;
+      }
+      config[`mcp_servers.${m.name}`] = m.transport === "stdio" ? { command: m.command, args: m.args, env: m.env } : { url: m.url, http_headers: m.headers };
+    }
+    if (ctx.mcp) config[`mcp_servers.${ctx.mcp.name}`] = { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env };
+    if (Object.keys(config).length) threadParams.config = config;
     const opts = { timeoutMs: SETUP_TIMEOUT };
     let res: any;
     if (ctx.resumeNativeId) {
@@ -605,4 +615,31 @@ export const codexDriver: Driver = {
       killTree(child);
     }
   },
+  /** Codex's effective config for this folder (config/read), with the catalog's default model and effort as fallback. */
+  async defaults(profile, env, cwd) {
+    const { child, peer } = spawnAppServer(profile, env, cwd);
+    try {
+      await initializeAppServer(peer);
+      const [cfg, list]: any[] = await Promise.all([
+        peer.request("config/read", { cwd }, { timeoutMs: 20_000 }).catch(() => null),
+        peer.request("model/list", { cursor: null, includeHidden: true, limit: 100 }, { timeoutMs: 20_000 }).catch(() => null),
+      ]);
+      return codexDefaults(cfg?.config, list?.data);
+    } finally {
+      killTree(child);
+    }
+  },
 };
+
+/** Exported for tests. config: config/read's effective config; models: model/list rows. */
+export function codexDefaults(config: any, models: any[] | undefined): AgentDefaults {
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const rows = Array.isArray(models) ? models : [];
+  const model = str(config?.model) ?? str(rows.find((m) => m?.isDefault)?.model);
+  const row = rows.find((m) => m?.model === model || m?.id === model);
+  const effort = str(config?.model_reasoning_effort) ?? str(row?.defaultReasoningEffort);
+  // Codex's own defaults when nothing is configured: ask on request, write inside the workspace.
+  const approval = str(config?.approval_policy) ?? (config?.approval_policy == null ? "on-request" : undefined);
+  const sandbox = str(config?.sandbox_mode) ?? "workspace-write";
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approval ? { mode: presetFor(approval, sandbox) } : {}) };
+}

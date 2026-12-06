@@ -53,6 +53,8 @@ export interface AgentProfile {
   historyFormat?: HistoryFormat;
   /** True for profiles Somnio ships with; they can be edited but are re-created if deleted. */
   builtin?: boolean;
+  /** Arguments that sign the CLI in (run in a terminal, in the agent's home); empty uses the vendor's own. */
+  login?: string[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -166,6 +168,15 @@ export interface ChoiceOption {
   id: string;
   label: string;
   description?: string;
+  /** The concrete model an alias points at right now (Claude's "default" -> claude-opus-5-5). */
+  resolved?: string;
+}
+
+/** What the CLI runs with when Somnio passes nothing: its own config and built-in defaults. */
+export interface AgentDefaults {
+  model?: string;
+  mode?: string;
+  effort?: string;
 }
 
 /** What the live process says it supports right now. Everything is advisory, never a gate. */
@@ -174,6 +185,8 @@ export interface SessionOptions {
   modes: ChoiceOption[];
   efforts: ChoiceOption[];
   commands: SlashCommand[];
+  /** Values in effect that the session summary doesn't carry (Claude's effort level). */
+  current?: AgentDefaults;
   /** Extra vendor-specific knobs (ACP config options, Codex sandbox...). */
   config: ConfigOption[];
 }
@@ -328,6 +341,11 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /**
+   * "somnio" (default): every CLI runs from its own home inside Somnio's data folder, so Somnio
+   * keeps a profile apart from the user's terminal setup. "shared": CLIs use their usual homes.
+   */
+  profile?: "somnio" | "shared";
   /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
   dictation?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
@@ -506,6 +524,112 @@ export interface HarnessEntry {
   parent?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Library: MCP servers, skills and plugins shared by every agent
+// ---------------------------------------------------------------------------
+
+/** One MCP server in Somnio's library, added to every session of every agent while enabled. */
+export interface LibraryMcp {
+  /** Unique, also the server name the CLI sees ([A-Za-z0-9_-]). */
+  name: string;
+  enabled: boolean;
+  transport: "stdio" | "http" | "sse";
+  command?: string;
+  args?: string[];
+  /** For stdio; `${VAR}` is filled from the session's environment. */
+  env?: Record<string, string>;
+  url?: string;
+  /** For http/sse; `${VAR}` is filled from the session's environment. */
+  headers?: Record<string, string>;
+  description?: string;
+  /** Where it came from: "registry:<name>", "plugin:<id>", "import:<agent>", "manual". */
+  source?: string;
+}
+
+/** A skill (a folder with SKILL.md): native for agents that load skills, offered through Somnio's MCP server to the rest. */
+export interface LibrarySkill {
+  name: string;
+  description: string;
+  /** The skill's folder. */
+  path: string;
+  enabled: boolean;
+  /** "plugin:<id>" for a plugin's skill (it follows the plugin's toggle), else where it was added from. */
+  source?: string;
+}
+
+/** A slash command (a Markdown prompt template): native in Claude, expanded by Somnio for every other agent. */
+export interface LibraryCommand {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+  path: string;
+  source?: string;
+}
+
+/** An installed plugin (Claude Code plugin layout). */
+export interface LibraryPlugin {
+  /** name@marketplace, or the name for a local one. */
+  id: string;
+  name: string;
+  description?: string;
+  version?: string;
+  path: string;
+  enabled: boolean;
+  marketplace?: string;
+  /** What it brings, for display. */
+  skills: string[];
+  commands: string[];
+  agents: string[];
+  mcps: string[];
+  hooks: boolean;
+}
+
+export interface LibraryMarketplace {
+  name: string;
+  /** owner/repo, a git URL, or a local folder. */
+  source: string;
+  description?: string;
+  plugins: MarketplacePlugin[];
+  /** When the listing was last read. */
+  at?: number;
+  error?: string;
+}
+
+export interface MarketplacePlugin {
+  name: string;
+  description?: string;
+  version?: string;
+  category?: string;
+  homepage?: string;
+  /** Id of the installed copy, when installed. */
+  installed?: string;
+}
+
+/** An MCP server listed in the public MCP registry, ready to add. */
+export interface RegistryMcp {
+  /** Registry name, e.g. io.github.owner/server. */
+  id: string;
+  title?: string;
+  description?: string;
+  version?: string;
+  website?: string;
+  repository?: string;
+  /** The server entry it would add (variables still blank). */
+  server: LibraryMcp;
+  /** Variables to fill in before it works: env vars (stdio) or headers (remote). */
+  inputs: { name: string; description?: string; required?: boolean; secret?: boolean; default?: string; kind: "env" | "header" }[];
+}
+
+export interface Library {
+  mcps: LibraryMcp[];
+  skills: LibrarySkill[];
+  commands: LibraryCommand[];
+  plugins: LibraryPlugin[];
+  marketplaces: LibraryMarketplace[];
+  /** Folder that holds the library's files. */
+  dir: string;
+}
+
 export interface DirEntry {
   name: string;
   path: string;
@@ -520,6 +644,8 @@ export interface RpcMethods {
   "agents.probe": { params: { id: string }; result: AgentProbe };
   /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
   "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
+  /** What a new session would run with if nothing is picked, so the UI can name it. */
+  "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
   "settings.get": { params: void; result: AppSettings };
   "settings.save": { params: Partial<AppSettings>; result: AppSettings };
   "sessions.list": { params: void; result: SessionSummary[] };
@@ -559,6 +685,24 @@ export interface RpcMethods {
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
   "agents.registry": { params: void; result: RegistryAgent[] };
+  "library.get": { params: void; result: Library };
+  /** Add or replace (by name; rename passes the old name as `previous`). */
+  "library.saveMcp": { params: { server: LibraryMcp; previous?: string }; result: Library };
+  "library.deleteMcp": { params: { name: string }; result: Library };
+  /** Search the public MCP registry. */
+  "library.searchRegistry": { params: { query: string; cursor?: string }; result: { servers: RegistryMcp[]; next?: string } };
+  /** Copy a skill folder (or every skill under a folder or git repository) into the library. */
+  "library.addSkills": { params: { source: string }; result: Library };
+  /** Turn a skill, plugin or MCP server on or off for every agent. */
+  "library.toggle": { params: { kind: "mcp" | "skill" | "plugin"; name: string; enabled: boolean }; result: Library };
+  "library.deleteSkill": { params: { name: string }; result: Library };
+  "library.addMarketplace": { params: { source: string }; result: Library };
+  "library.refreshMarketplace": { params: { name: string }; result: Library };
+  "library.deleteMarketplace": { params: { name: string }; result: Library };
+  "library.installPlugin": { params: { marketplace: string; name: string }; result: Library };
+  /** Copy a plugin folder from disk. */
+  "library.addPlugin": { params: { source: string }; result: Library };
+  "library.deletePlugin": { params: { id: string }; result: Library };
   "harness.list": { params: { cwd?: string }; result: HarnessEntry[] };
   "harness.read": { params: { path: string; cwd?: string }; result: { content: string; exists: boolean; /** Pass back on write/delete to refuse when the file changed meanwhile. */ rev: string } };
   "harness.write": { params: { path: string; content: string; cwd?: string; /** The revision the edit was based on ("absent" for a new file). */ rev: string }; result: { rev: string } };
@@ -601,6 +745,13 @@ export interface RpcMethods {
   "terminal.write": { params: { id: string; data: string }; result: void };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: void };
   "terminal.close": { params: { id: string }; result: void };
+  /** Each CLI's home and sign-in state. */
+  "profile.homes": { params: void; result: VendorHome[] };
+  /** Opens a terminal that runs the CLI's sign-in in Somnio's home for it. */
+  "profile.login": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
+  "profile.imports": { params: void; result: ImportOption[] };
+  /** Copies items (all when omitted) from the usual home; existing names are kept. */
+  "profile.import": { params: { vendor: string; kind: ImportKind; items?: string[] }; result: { imported: string[] } };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
@@ -644,6 +795,35 @@ export interface ArtifactContent {
   versions: { version: number; at: number; size: number; sessionId?: string }[];
 }
 
+/** One vendor CLI's home as Somnio runs it. */
+export interface VendorHome {
+  /** "claude", "codex", "gemini", "opencode", … */
+  vendor: string;
+  /** Profiles that run this CLI. */
+  agentIds: string[];
+  /** Folder the CLI runs from (Somnio's own when rehomed). */
+  home: string;
+  /** The CLI's usual home, which history keeps reading. */
+  original: string;
+  rehomed: boolean;
+  /** true / false when the CLI can tell; absent when unknown. */
+  signedIn?: boolean;
+  /** Settings copied from the usual home on first run. */
+  migrated?: string[];
+}
+
+export type ImportKind = "memory" | "skills" | "mcp" | "plugins";
+
+/** Something "Import your settings" can bring over from a CLI's usual home. */
+export interface ImportOption {
+  vendor: string;
+  kind: ImportKind;
+  /** Names of what would be imported (files, skills, servers, plugins). */
+  items: string[];
+  /** Names already in Somnio's home. */
+  present: string[];
+}
+
 export interface FileContent {
   /** Absolute path. */
   path: string;
@@ -671,7 +851,10 @@ export interface ServerEvents {
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
   "artifacts.changed": ArtifactMeta[];
+  "library.changed": Library;
   "tasks.changed": ScheduledTask[];
+  /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
+  "profile.changed": { vendor?: string };
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
 }
@@ -701,7 +884,7 @@ export interface SessionQuery {
   origins?: SessionOrigin[];
   agents?: string[];
   archived?: boolean;
-  /** Include every origin, not only desktop-app and Somnio sessions. */
+  /** Include every origin, not only Somnio's own sessions. */
   all?: boolean;
   /** Include subagent sessions. */
   subagents?: boolean;
@@ -731,7 +914,7 @@ export function isAutomated(s: Pick<SessionSummary, "origin">): boolean {
 }
 
 /** Origins the list shows by default: sessions from the vendors' desktop apps and from Somnio. */
-export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["desktop", "somnio"];
+export const PRIMARY_ORIGINS: readonly SessionOrigin[] = ["somnio"];
 
 /** Listed only when the list asks for every origin (CLI, IDE, cloud, automated runs). */
 export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
@@ -740,7 +923,8 @@ export function isSecondary(s: Pick<SessionSummary, "origin">): boolean {
 
 /** Whether a top-level session's origin passes the list's origin rules (chips, and the default set). Live ones always do. */
 export function originAllowed(top: SessionSummary, q: SessionQuery): boolean {
-  if (q.origins?.length && !q.origins.includes(top.origin)) return false;
+  // Picked sources are shown whatever they are; with none picked, Somnio's own (or every one with all).
+  if (q.origins?.length) return q.origins.includes(top.origin) || !!top.live;
   return !!q.all || !isSecondary(top) || !!top.live;
 }
 

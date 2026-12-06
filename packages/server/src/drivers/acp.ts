@@ -2,9 +2,11 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
+import type { ResolvedMcp } from "../library.js";
+import { remoteBridge } from "../mcp.js";
 import { killTree, spawnAgent, spawnOwned } from "../proc.js";
 import { toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./types.js";
@@ -471,7 +473,7 @@ class AcpSession implements DriverSession {
     const authMethods: any[] = init?.authMethods ?? [];
 
     const open = async (): Promise<any> => {
-      const base = { cwd: ctx.cwd, mcpServers: somnioMcp(ctx.mcp, this.caps) };
+      const base = { cwd: ctx.cwd, mcpServers: [...libraryMcp(ctx.library?.servers ?? [], this.caps), ...somnioMcp(ctx.mcp, this.caps)] };
       const opts = { timeoutMs: SETUP_TIMEOUT };
       if (ctx.resumeNativeId) {
         if (ctx.fork) {
@@ -830,6 +832,29 @@ class AcpSession implements DriverSession {
   }
 }
 
+/** What session/new reported as current, kept from the model probe so naming defaults costs no extra session. */
+const probedDefaults = new Map<string, AgentDefaults>();
+const defaultsKey = (profile: AgentProfile, env: Record<string, string>, cwd: string) => JSON.stringify([profile, env, cwd]);
+
+/** Exported for tests: the current model, mode and effort from a session/new answer. */
+export function acpDefaults(res: any): AgentDefaults {
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const out: AgentDefaults = {};
+  const model = str(res?.models?.currentModelId);
+  const mode = str(res?.modes?.currentModeId);
+  if (model) out.model = model;
+  if (mode) out.mode = mode;
+  for (const o of Array.isArray(res?.configOptions) ? res.configOptions : []) {
+    const cat = String(o?.category ?? o?.id ?? "").toLowerCase();
+    const value = str(o?.currentValue ?? o?.value);
+    if (!value) continue;
+    if (cat === "model") out.model ??= value;
+    else if (cat === "mode") out.mode ??= value;
+    else if (cat === "thought_level" || cat === "effort" || cat === "reasoning_effort") out.effort ??= value;
+  }
+  return out;
+}
+
 export const acpDriver: Driver = {
   create: (ctx) => new AcpSession(ctx),
   async listModels(profile, env, cwd, onSession) {
@@ -838,6 +863,11 @@ export const acpDriver: Driver = {
       await initialize(peer);
       const res: any = await peer.request("session/new", { cwd, mcpServers: [] }, { timeoutMs: SETUP_TIMEOUT });
       if (typeof res?.sessionId === "string" && res.sessionId) onSession?.(res.sessionId);
+      const key = defaultsKey(profile, env, cwd);
+      probedDefaults.delete(key);
+      probedDefaults.set(key, acpDefaults(res));
+      // Bounded: one entry per agent, folder and environment recently asked about.
+      while (probedDefaults.size > 64) probedDefaults.delete(probedDefaults.keys().next().value!);
       const models = (res?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, label: m.name ?? m.modelId, description: m.description }));
       if (models.length) return models;
       const opt = (res?.configOptions ?? []).find((o: any) => String(o.category ?? o.id).toLowerCase() === "model");
@@ -846,7 +876,23 @@ export const acpDriver: Driver = {
       killTree(child);
     }
   },
+  async defaults(profile, env, cwd) {
+    return probedDefaults.get(defaultsKey(profile, env, cwd)) ?? {};
+  },
 };
+
+/** Library servers as ACP MCP server entries: remote ones natively where the agent supports the transport, else HTTP ones through a stdio bridge. */
+export function libraryMcp(servers: ResolvedMcp[], caps: any): unknown[] {
+  const pairs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
+  return servers.flatMap((m): unknown[] => {
+    if (m.transport === "stdio") return [{ name: m.name, command: m.command, args: m.args, env: pairs(m.env) }];
+    if (caps?.mcpCapabilities?.[m.transport]) return [{ type: m.transport, name: m.name, url: m.url, headers: pairs(m.headers) }];
+    // The bridge speaks streamable HTTP only; a legacy SSE server needs the agent's own support.
+    if (m.transport !== "http") return [];
+    const b = remoteBridge(m.url, m.headers);
+    return [{ name: m.name, command: b.command, args: b.args, env: pairs(b.env) }];
+  });
+}
 
 /** Somnio's session tools as an ACP MCP server entry: HTTP where the agent supports it, stdio otherwise. */
 export function somnioMcp(mcp: DriverContext["mcp"], caps: any): unknown[] {

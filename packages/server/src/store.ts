@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AgentProfile, AppSettings, SessionOptions, SessionSummary, TranscriptItem } from "@somnio/protocol";
 
 import { BUILTIN_AGENTS, defaultSettings } from "./defaults.js";
+import { SomnioProfile } from "./profile.js";
 
 interface ConfigFile {
   version: 1;
@@ -41,12 +42,15 @@ export class Store {
 
   /** Generated once per data folder and kept there: identifies this backend to clients. */
   readonly instanceId: string;
+  /** Somnio's own home for each vendor CLI, and the environment agents run with. */
+  readonly profile: SomnioProfile;
 
   constructor(readonly dataDir: string) {
     fs.mkdirSync(path.join(dataDir, "sessions"), { recursive: true });
     this.instanceId = loadInstanceId(path.join(dataDir, "instance-id"));
     this.config = this.readConfig();
     this.hidden = new Set(this.config.hiddenHistory ?? []);
+    this.profile = new SomnioProfile(dataDir, () => this.config.settings);
   }
 
   private get configPath(): string {
