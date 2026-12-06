@@ -177,6 +177,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         if (next) {
           setViewingRaw(null);
           setChangesOpen(false);
+          setFilesOpen(false);
         }
       }}
     />

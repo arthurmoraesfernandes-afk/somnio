@@ -778,12 +778,15 @@ const GROUP_MIN = 2;
  * thinking, notices and answered requests. Prompts and replies, waiting requests, running tools,
  * the latest plan, turn results, errors and published artifacts stay in view.
  */
-function foldable(it: TranscriptItem, last: boolean): boolean {
+function foldable(it: TranscriptItem, last: boolean, busy: ReadonlySet<string>): boolean {
   switch (it.type) {
-    case "tool":
-      // A failed call keeps its own row, so its error stays in view.
-      // Finished spawns fold too (subagents and nested sessions); published artifacts stay in view.
-      return it.status === "done" && !artifactRef(it);
+    case "tool": {
+      // A failed call keeps its own row, so its error stays in view. A spawn folds once its child has
+      // stopped working (a nested session's call returns at once); published artifacts stay in view.
+      if (it.status !== "done" || artifactRef(it)) return false;
+      const sp = spawnOf(it);
+      return !sp || !(sp.childId && busy.has(sp.childId));
+    }
     case "user":
       // A message another session sent folds with the calls around it.
       return !!it.from && !last;
@@ -803,7 +806,7 @@ function foldable(it: TranscriptItem, last: boolean): boolean {
 }
 
 /** Rows to render: superseded plans dropped, runs of rows between messages folded together. */
-function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
+function renderUnits(items: TranscriptItem[], lastPlan: number, busy: ReadonlySet<string>): Unit[] {
   const out: Unit[] = [];
   let run: { it: TranscriptItem; i: number }[] = [];
   const flush = () => {
@@ -814,7 +817,7 @@ function renderUnits(items: TranscriptItem[], lastPlan: number): Unit[] {
   items.forEach((it, i) => {
     if (it.type === "plan" && i !== lastPlan) return;
     // A superseded plan is gone, so it doesn't split a run; the latest one does.
-    if (foldable(it, i === items.length - 1)) return void run.push({ it, i });
+    if (foldable(it, i === items.length - 1, busy)) return void run.push({ it, i });
     flush();
     out.push({ it, i });
   });
@@ -972,7 +975,11 @@ export function Transcript({
   });
   // Plans render once, pinned where they were last updated.
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
-  const units = useMemo(() => renderUnits(items, lastPlan), [items, lastPlan]);
+  // Children spawned here that are still working keep their spawn cards in view.
+  const childIds = useMemo(() => items.flatMap((it) => (it.type === "tool" ? spawnOf(it)?.childId ?? [] : [])), [items]);
+  const busyKey = useStore((s) => childIds.filter((c) => ["running", "starting", "awaiting"].includes(s.sessions[c]?.status ?? "")).join("|"));
+  const busy = useMemo(() => new Set(busyKey ? busyKey.split("|") : []), [busyKey]);
+  const units = useMemo(() => renderUnits(items, lastPlan, busy), [items, lastPlan, busy]);
   // Any row of the running turn can still receive deltas, not only the last one. The turn starts at
   // the prompt that was last when running began; prompts that steer it meanwhile don't move that start.
   const turnStart = useRef<string | null>(null);

@@ -6209,3 +6209,9 @@ html.pop-open * {
 .session-details .branch-tabs {
   align-items: center;
 }
+/* Narrow windows: an open file takes the whole side; the explorer comes back when it closes. */
+@media (max-width: 1000px) {
+  .session-body .files-pane:has(~ .file-view) {
+    display: none;
+  }
+}
