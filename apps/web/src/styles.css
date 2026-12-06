@@ -399,9 +399,9 @@ select {
 .brand {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
 }
 .brand:hover {
   background: var(--hover);
@@ -3512,4 +3512,39 @@ kbd {
 .sb-row.unseen .sb-title {
   font-weight: 600;
   color: var(--text);
+}
+
+/* Left nav: New, Artifacts, Settings, Harness above the sessions. */
+.sb-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 8px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.sb-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  text-align: left;
+}
+.sb-nav-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.sb-nav-item.on {
+  background: var(--active);
+  color: var(--text);
+}
+.artifacts-view {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
 }
