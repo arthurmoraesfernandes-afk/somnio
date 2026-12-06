@@ -1120,7 +1120,9 @@ select {
   content-visibility: auto;
   contain-intrinsic-size: auto 64px;
 }
-/* Containment clips paint to the row: a hovered or focused row shows its floating actions below it. */
+/* The newest rows always lay out, so opening at the bottom lands on real heights. Containment
+   also clips paint to the row: a hovered or focused row shows its floating actions below it. */
+.transcript-inner > :nth-last-child(-n + 40),
 .transcript-inner > :hover,
 .transcript-inner > :focus-within {
   content-visibility: visible;
