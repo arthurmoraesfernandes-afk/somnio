@@ -81,7 +81,30 @@ export function parseJsonc(text: string): any {
       i++;
     }
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+  return JSON.parse(dropTrailingCommas(out));
+}
+
+/** Removes commas that close an object or array, leaving string contents alone. */
+function dropTrailingCommas(text: string): string {
+  let out = "";
+  let str = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (str) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') str = false;
+      continue;
+    }
+    if (c === '"') str = true;
+    if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === "}" || text[j] === "]") continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /** A JSON settings file without the given top-level keys; null (not copied) when it can't be read. */
@@ -625,9 +648,15 @@ export class SomnioProfile {
     return vars;
   }
 
-  /** The environment the CLI runs with: process, Somnio home, global, agent, session. */
-  env(profile: AgentProfile, sessionEnv?: Record<string, string>): Record<string, string> {
-    return buildEnv(this.homeVars(profile, sessionEnv), this.settings().env, profile.env, sessionEnv);
+  /**
+   * The environment the CLI runs with: process, Somnio home, global, agent, session. A shell
+   * (`shell`) gets only the CLI's own variables: shared ones such as XDG_DATA_HOME would move
+   * every other tool's data too.
+   */
+  env(profile: AgentProfile, sessionEnv?: Record<string, string>, shell = false): Record<string, string> {
+    let vars = this.homeVars(profile, sessionEnv);
+    if (shell) vars = Object.fromEntries(Object.entries(vars).filter(([k]) => !k.startsWith("XDG_")));
+    return buildEnv(vars, this.settings().env, profile.env, sessionEnv);
   }
 
   /** The environment of the CLI's usual home (history and imports read it). */

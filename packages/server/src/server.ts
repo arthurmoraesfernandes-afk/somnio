@@ -292,7 +292,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "terminal.create": ({ owner, cwd, cols, rows }) => {
       const s = owner ? manager.summaryOf(owner) : undefined;
       const agent = s ? store.agent(s.agentId) : undefined;
-      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: agent ? store.profile.env(agent, s?.env) : buildEnv(store.settings().env, s?.env) });
+      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: agent ? store.profile.env(agent, s?.env, true) : buildEnv(store.settings().env, s?.env) });
     },
     "profile.homes": () => store.profile.homes(store.agents()),
     "profile.login": async ({ agentId, cols, rows }) => {

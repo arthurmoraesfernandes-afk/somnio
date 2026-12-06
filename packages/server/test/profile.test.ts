@@ -56,6 +56,7 @@ describe("Somnio profile", () => {
     expect(store.profile.env(claude).CLAUDE_CONFIG_DIR).toBe(home);
     // Opencode's data moves with XDG_DATA_HOME; both OpenCode profiles share one home.
     expect(store.profile.env(store.agent("openrouter")!).XDG_DATA_HOME).toBe(path.join(store.dataDir, "homes", "opencode", "data"));
+    expect(store.profile.env(store.agent("openrouter")!, undefined, true).XDG_DATA_HOME).not.toBe(path.join(store.dataDir, "homes", "opencode", "data"));
     expect(store.profile.env({ ...claude, env: { CLAUDE_CONFIG_DIR: "/mine" } }).CLAUDE_CONFIG_DIR).toBe("/mine");
     expect(store.profile.env(claude, { CLAUDE_CONFIG_DIR: "" }).CLAUDE_CONFIG_DIR).toBeUndefined();
     setEnv("CLAUDE_CONFIG_DIR", "/usual");
@@ -135,6 +136,7 @@ describe("Somnio profile", () => {
 
   it("filters JSONC, TOML and YAML settings", () => {
     expect(parseJsonc('{ // c\n "a": "//x", /* b */ "b": [1,], }')).toEqual({ a: "//x", b: [1] });
+    expect(parseJsonc('{"p": "choose [A,B,]", "q": "x,}"}')).toEqual({ p: "choose [A,B,]", q: "x,}" });
     expect(dropJsonKeys(["mcpServers"])('{"mcpServers":{},"theme":"x"}')).toBe('{\n  "theme": "x"\n}\n');
     expect(dropJsonKeys(["x"])("not json")).toBeNull();
     expect(dropTomlTables(["mcp_servers"])('a = 1\n[mcp_servers."my server"]\nc = 2\n[other]\nd = 3')).toBe("a = 1\n[other]\nd = 3");

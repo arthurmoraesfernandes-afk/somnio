@@ -40,7 +40,7 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
 
   return (
     <div className="panel">
-      <Field icon={Fingerprint} label="Somnio's own profile: every CLI runs from its own home in Somnio">
+      <Field icon={Fingerprint} label="Somnio profile">
         <Toggle on={on} onChange={(v) => act(rpc.call("settings.save", { profile: v ? "somnio" : "shared" }))} label="Somnio profile" />
       </Field>
       <div className="homes">
