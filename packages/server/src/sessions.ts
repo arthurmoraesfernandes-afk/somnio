@@ -458,6 +458,9 @@ export class SessionManager extends EventEmitter {
    * home is resumed there, its transcript (and the folder beside it, such as Claude's subagents)
    * is copied to the same place in Somnio's home; the original is never written.
    */
+  /** Copies made by adoptHistory, by agent and native id, until a history scan indexes them. */
+  private adopted = new Map<string, string>();
+
   private adoptHistory(agent: AgentProfile, nativeId: string): void {
     if (agent.historyDir) return;
     const format = agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none");
@@ -472,6 +475,7 @@ export class SessionManager extends EventEmitter {
     try {
       if (!fs.statSync(file).isFile()) return;
       const dest = path.join(to, rel);
+      this.adopted.set(`${agent.id}\0${nativeId}`, dest);
       if (!fs.existsSync(dest)) {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(file, dest);
@@ -1895,6 +1899,8 @@ export class SessionManager extends EventEmitter {
     if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
       // A resumed import writes to its copy in Somnio's home: the most recently written file holds the totals.
       const files = new Set<string>(sum.historyPath ? [sum.historyPath] : []);
+      const copy = sum.nativeId && this.adopted.get(`${sum.agentId}\0${sum.nativeId}`);
+      if (copy) files.add(copy);
       if (sum.nativeId) for (const h of this.history.values()) if (h.agentId === sum.agentId && h.nativeId === sum.nativeId && h.kind === "top" && h.path) files.add(h.path);
       let file: string | undefined;
       let newest = -1;
