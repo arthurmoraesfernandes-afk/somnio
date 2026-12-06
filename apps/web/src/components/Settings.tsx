@@ -2,6 +2,7 @@ import {
   Bell,
   Mic,
   Keyboard,
+  Minimize2,
   PanelBottomClose,
   Bot,
   Braces,
@@ -264,6 +265,11 @@ function General({ settings }: { settings: AppSettings }) {
           <Field icon={PanelBottomClose} label="Keep running in the tray when closed">
             <Toggle on={settings.closeToTray !== false} onChange={(v) => save({ closeToTray: v })} label="Tray" />
           </Field>
+          {!navigator.platform.startsWith("Mac") && (
+            <Field icon={Minimize2} label="Hide in the tray when minimized">
+              <Toggle on={settings.minimizeToTray !== false} onChange={(v) => save({ minimizeToTray: v })} label="Minimize to tray" />
+            </Field>
+          )}
         </>
       )}
       <Helpers settings={settings} save={save} />

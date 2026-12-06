@@ -440,6 +440,8 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /** Desktop: minimizing the window hides it to the tray (Windows and Linux). Default on. */
+  minimizeToTray?: boolean;
   /**
    * "somnio" (default): every CLI runs from its own home inside Somnio's data folder, so Somnio
    * keeps a profile apart from the user's terminal setup. "shared": CLIs use their usual homes.
