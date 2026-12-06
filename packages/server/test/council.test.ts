@@ -57,7 +57,8 @@ describe("council", () => {
     const loginFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-login-")), "ok");
     const gamma = fake("gamma", "FAIL 1");
     gamma.env = { ...gamma.env, FAKE_ACP_LOGIN_FILE: loginFile, FAKE_ACP_LOGIN_ASK: "1" };
-    const agents = [fake("alpha", "PASS 8"), fake("beta", "PASS 9"), gamma];
+    // The member that can't sign in is the first one, so it would have chaired.
+    const agents = [gamma, fake("alpha", "PASS 8"), fake("beta", "PASS 9")];
     const { url } = await setup({ enabled: true, members: agents.map((a) => ({ agentId: a.id })) }, agents);
     await rpc<CouncilRun>(url, "council.start", { use: "decision", subject: "Which cache?", cwd: os.tmpdir() });
     const run = await waitFor(async () => {
@@ -66,8 +67,10 @@ describe("council", () => {
     }, 20000);
     expect(run.status).toBe("done");
     const first = run.rounds[0]!.passes[0]!.entries;
-    expect(first[2]).toMatchObject({ status: "error", dropped: true });
-    expect(first[2]!.error).toMatch(/sign-in/);
+    expect(first[0]).toMatchObject({ status: "error", dropped: true });
+    expect(first[0]!.error).toMatch(/sign-in/);
+    // The chair goes to the first member that answered.
+    expect(run.rounds[0]!.passes[2]!.entries[0]!.seat.agentId).toBe("alpha");
     expect(run.verdict).toBe("PASS");
     expect(run.summary).toBeTruthy();
   });

@@ -396,6 +396,8 @@ export class Council {
     const target = o.us.target ?? 8.5;
     const brief = o.us.prompt?.trim() || USE_BRIEFS[run.use];
     const seatIds: (string | undefined)[] = [];
+    // Members whose seat never started sit out the rest of the run (later rounds and the chair).
+    const dropped = new Map<number, string>();
     let chairSeat: string | undefined;
     let previous: string | undefined;
     for (let r = 1; r <= rounds; r++) {
@@ -410,6 +412,7 @@ export class Council {
       await Promise.all(
         o.members.map(async (seat, i) => {
           const entry = p1.entries[i]!;
+          if (dropped.has(i)) return void Object.assign(entry, { status: "error", dropped: true, error: dropped.get(i) });
           await this.seat(run, entry, o.signal, async () => {
             if (seatIds[i]) return (await this.seatRunner.follow(seatIds[i]!, prompt, o.signal)).text;
             const res = await this.seatRunner.run({ parentId: run.sessionId, ...seat, prompt, title: `Council · ${entry.label}`, cwd: run.cwd, council: run.id, signal: o.signal });
@@ -419,6 +422,7 @@ export class Council {
           }, () => seatIds[i]);
         }),
       );
+      for (const [i, e] of p1.entries.entries()) if (e.dropped) dropped.set(i, e.error ?? "Did not start");
       if (o.signal.aborted) throw new Error("stopped");
       let last = p1;
       // Pass 2: anonymous peer review (council), the other judge's verdict, or a pre-mortem (one judge).
@@ -444,7 +448,9 @@ export class Council {
       round.summary = last.entries.filter((e) => e.text).map((e, i) => `${o.anonymize && run.mode === "council" ? `Response ${letter(i)}` : e.label}:\n${e.text}`).join("\n\n");
       // Pass 3: the chair's synthesis (councils only).
       if (o.passes >= 3 && run.mode === "council" && o.chair && last.entries.some((e) => e.status === "done")) {
-        const chair = o.chair;
+        // A chair whose agent sat out hands the chair to the first member that answered.
+        const sitsOut = [...dropped.keys()].some((i) => o.members[i]!.agentId === o.chair!.agentId);
+        const chair = sitsOut ? o.members[last.entries.findIndex((e) => e.status === "done")]! : o.chair;
         const memberAt = o.members.findIndex((m, i) => m.agentId === chair.agentId && (m.model ?? "") === (chair.model ?? "") && (m.mode ?? "") === (chair.mode ?? "") && (m.effort ?? "") === (chair.effort ?? "") && seatIds[i]);
         const entry: CouncilEntry = { seat: chair, label: seatLabel(chair, agents), status: "running", sessionId: memberAt >= 0 ? seatIds[memberAt] : chairSeat };
         const p3: CouncilPass = { kind: "synthesis", entries: [entry] };

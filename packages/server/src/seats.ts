@@ -87,13 +87,18 @@ export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<
     return await settle(sessions, created.id, Promise.race([wait, start.failed]), p.signal);
   } catch (e) {
     if (start.tripped()) void sessions.close(created.id).catch(() => {});
-    if (!start.started() && !p.signal?.aborted && !(e instanceof SeatStartError)) throw new SeatStartError((e as Error).message, created.id);
+    if (!p.signal?.aborted && !(e instanceof SeatStartError)) {
+      const msg = (e as Error).message;
+      // Never got going, or the agent refused the first prompt for want of a sign-in before saying anything.
+      if (!start.started() || (!(e instanceof SeatError && e.text) && SIGNED_OUT.test(msg))) throw new SeatStartError(msg, created.id);
+    }
     throw e;
   } finally {
     start.stop();
   }
 }
 
+const SIGNED_OUT = /authenticat|sign[- ]?in|log[- ]?in|unauthori[sz]ed|credential/i;
 const startTimeout = () => Number(process.env.SOMNIO_SEAT_START_MS) || 3 * 60_000;
 
 /**
