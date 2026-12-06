@@ -222,9 +222,11 @@ export class ArtManager {
     }
     // A model that takes fewer images refuses more, rather than dropping them quietly. The catalog is
     // read first (cached), so the limit and the request that follows agree.
-    if (images.length) await this.models().catch(() => []);
-    const limit = this.imageLimit(p.provider, p.kind, model);
-    const frames = images.length && p.kind === "video" ? (this.cache?.models.find((m) => m.provider === p.provider && m.id === model && m.kind === "video")?.frames ?? []) : [];
+    const list = images.length ? await this.models().catch(() => [] as ArtModel[]) : undefined;
+    // Without the provider's catalog, the attachment mode (frames or references) would be a guess.
+    if (list && p.provider === "openrouter" && p.kind === "video" && !list.some((m) => m.provider === "openrouter" && m.kind === "video")) throw new Error("Model list unavailable, try again");
+    const limit = this.imageLimit(p.provider, p.kind, model, list);
+    const frames = list && p.kind === "video" ? (list.find((m) => m.provider === p.provider && m.id === model && m.kind === "video")?.frames ?? []) : [];
     if (images.length > limit) throw new Error(limit ? `This model takes at most ${limit} image${limit > 1 ? "s" : ""}` : "This model takes no images");
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
     if (images.length) {
@@ -435,8 +437,8 @@ export class ArtManager {
    * How many images a model takes: from its catalog entry when listed (video: its frame slots), and
    * from what each provider route can send otherwise, so a typed id gets the same rules.
    */
-  imageLimit(provider: ArtProvider, kind: ArtKind, model: string): number {
-    const listed = this.cache?.models.find((m) => m.provider === provider && m.id === model && m.kind === kind);
+  imageLimit(provider: ArtProvider, kind: ArtKind, model: string, list = this.cache?.models): number {
+    const listed = list?.find((m) => m.provider === provider && m.id === model && m.kind === kind);
     const route = (() => {
       if (kind === "audio") return provider === "gemini" && /^lyria/i.test(model) ? Infinity : 0;
       if (provider === "gemini") return /imagen/i.test(model) ? 0 : kind === "video" ? 1 : Infinity;

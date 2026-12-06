@@ -85,15 +85,18 @@ const MAX_REFS = 8;
 const MAX_REF_BYTES = 40 * 1024 * 1024;
 
 /** Gallery files as attachments; throws when any can't be read back. */
-async function loadRefs(files: string[]): Promise<ImageAttachment[]> {
+async function fetchRefs(files: string[]): Promise<{ blob: Blob; name: string }[]> {
   return Promise.all(
     files.map(async (f) => {
       const r = await fetch(mediaUrl(`/art/${f}`));
       if (!r.ok) throw new Error(`${r.status}`);
-      return toAttachment(await r.blob(), f);
+      return { blob: await r.blob(), name: f };
     }),
   );
 }
+
+const loadRefs = async (files: string[]) => Promise.all((await fetchRefs(files)).map((b) => toAttachment(b.blob, b.name)));
+const refBytes = (r: ImageAttachment) => (r.data.length * 3) / 4;
 
 async function toAttachment(blob: Blob, name?: string): Promise<ImageAttachment> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -119,28 +122,53 @@ export function Art() {
   const fileRef = useRef<HTMLInputElement>(null);
   /** Image reads still in flight: Generate waits for them. */
   const [pending, setPending] = useState(0);
-  const ingest = async (load: () => Promise<ImageAttachment[]>) => {
+  // Count and bytes held by reads in flight, so overlapping adds can't each pass against the same refs.
+  const reserved = useRef({ count: 0, bytes: 0 });
+  const refsRef = useRef(refs);
+  refsRef.current = refs;
+  const ingest = async (count: number, load: () => Promise<{ blob: Blob; name: string }[]>) => {
+    const fits = (n: number, b: number) => {
+      const cur = refsRef.current;
+      if (cur.length + reserved.current.count + n > MAX_REFS) return `≤ ${MAX_REFS}`;
+      if (cur.reduce((t, r) => t + refBytes(r), 0) + reserved.current.bytes + b > MAX_REF_BYTES) return "≤ 40 MB";
+      return null;
+    };
+    const tooMany = fits(count, 0);
+    if (tooMany) return toast(tooMany);
+    reserved.current.count += count;
     setPending((n) => n + 1);
+    let held = 0;
     try {
-      const added = await load();
-      setRefs((r) => (r.length + added.length > MAX_REFS ? (toast(`≤ ${MAX_REFS}`), r) : [...r, ...added]));
+      const blobs = await load();
+      const size = blobs.reduce((t, b) => t + b.blob.size, 0);
+      reserved.current.count -= count;
+      count = 0;
+      const over = fits(blobs.length, size);
+      if (over) return toast(over);
+      // Sizes are known before anything is encoded.
+      reserved.current.count += blobs.length;
+      reserved.current.bytes += size;
+      count = blobs.length;
+      held = size;
+      const added = await Promise.all(blobs.map((b) => toAttachment(b.blob, b.name)));
+      // Committed before the reservation is released, so the next check sees these refs.
+      refsRef.current = [...refsRef.current, ...added];
+      setRefs(refsRef.current);
+      return true;
     } catch (e) {
       toast(String((e as Error)?.message ?? e));
     } finally {
+      reserved.current.count -= count;
+      reserved.current.bytes -= held;
       setPending((n) => n - 1);
     }
   };
   const addImages = (files: FileList | File[]) => {
     const imgs = Array.from(files).filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
-    if (!imgs.length) return;
-    // Checked before anything is read, against the server's own limits.
-    const bytes = refs.reduce((n, r) => n + (r.data.length * 3) / 4, 0) + imgs.reduce((n, f) => n + f.size, 0);
-    if (refs.length + imgs.length > MAX_REFS || bytes > MAX_REF_BYTES) return toast(refs.length + imgs.length > MAX_REFS ? `≤ ${MAX_REFS}` : "≤ 40 MB");
-    void ingest(() => Promise.all(imgs.map((f) => toAttachment(f, f.name))));
+    if (imgs.length) void ingest(imgs.length, async () => imgs.map((f) => ({ blob: f, name: f.name })));
   };
   const useAsReference = (f: string) => {
-    if (refs.length >= MAX_REFS) return toast(`≤ ${MAX_REFS}`);
-    void ingest(() => loadRefs([f])).then(() => taRef.current?.focus());
+    void ingest(1, () => fetchRefs([f])).then((ok) => ok && taRef.current?.focus());
   };
   const [menu, setMenu] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ item: ArtItem; file: string } | null>(null);

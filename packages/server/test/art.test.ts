@@ -266,6 +266,15 @@ describe("art", () => {
     // A cold cache is filled before the check, so a one-slot model refuses two images there too.
     const cold = make();
     await expect(cold.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img, img] })).rejects.toThrow(/at most 1 image/);
+    // Another provider's catalog failing doesn't change the plan: frames still go to the frame model.
+    const partial = setup({
+      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [{ id: "v/first", input_modalities: [{ type: "image" }], supported_frame_images: ["first_frame"] }] }),
+      "https://openrouter.ai/api/v1/videos": () => json({ id: "j", status: "failed", error: "stop", polling_url: "https://openrouter.ai/api/v1/videos/j" }),
+    });
+    await settle(partial.art, (await partial.art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img] })).id);
+    expect(partial.calls.find((c) => c.url.endsWith("/videos") && c.body)!.body.frame_images).toHaveLength(1);
+    // Without OpenRouter's video catalog, it asks for a retry rather than guessing.
+    await expect(setup({}).art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img] })).rejects.toThrow(/try again/);
     // An unlisted video model takes them as references.
     await settle(art, (await art.generate({ provider: "openrouter", model: "v/typed", kind: "video", prompt: "p", images: [img, img] })).id);
     expect(calls.filter((c) => c.url.endsWith("/videos") && c.body).at(-1)!.body.input_references).toHaveLength(2);
