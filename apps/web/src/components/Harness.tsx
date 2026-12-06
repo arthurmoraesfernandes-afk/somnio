@@ -222,7 +222,7 @@ export function Harness() {
   const [whenOpen, setWhenOpen] = useState(false);
   const whenRef = useRef<HTMLButtonElement>(null);
   const [ask, setAsk] = useState("");
-  const [busy, setBusy] = useState(agentBusy);
+  const [busy, setBusy] = useState(agentBusy || !!agentResult);
   const [wake, setWake] = useState(0);
   const [turns, setTurnsState] = useState<Turn[]>(keptTurns);
   const setTurns = (fn: (t: Turn[]) => Turn[]) => setTurnsState((t) => (keptTurns = fn(t)));
@@ -337,7 +337,7 @@ export function Harness() {
 
   const send = async (text = ask) => {
     const request = text.trim();
-    if (!request || busy || agentBusy) return;
+    if (!request || busy || agentBusy || agentResult) return;
     setAsk("");
     const history = turns.filter((t) => !t.error).map(({ role, text: t }) => ({ role, text: t }));
     setTurns((t) => [...t.map(({ undo: _u, ...rest }) => rest), { role: "user", text: request }]);
