@@ -1,4 +1,4 @@
-import type { ContextCategory, ContextUsage, SessionSummary, TranscriptItem } from "@somnio/protocol";
+import type { ContextCategory, ContextUsage, PlanEntry, SessionSummary, SubagentInfo, TranscriptItem } from "@somnio/protocol";
 
 /** Rough tokens for a piece of text (about four characters per token). */
 export function tokensOf(text: string | undefined): number {
@@ -110,4 +110,76 @@ export function estimateContext(items: TranscriptItem[], summary: Pick<SessionSu
   const categories = rows.filter((r) => r.tokens > 0);
   if (max && max > used) categories.push({ id: "free_space", name: "Free", tokens: max - used, kind: "free" });
   return { used, max, model: summary.model, estimated: true, categories };
+}
+
+const clip = (t: string, n: number) => {
+  const one = t.replace(/\s+/g, " ").trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+};
+
+/** A subagent's tool result as a report: Claude Code's hand-back framing taken off, one short paragraph. */
+export function subagentReport(output: string): string {
+  let t = output.replace(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>/g, "");
+  const frame = t.indexOf("[Subagent hand-back]");
+  if (frame >= 0) {
+    const mark = "The report follows:";
+    const at = t.indexOf(mark, frame);
+    const nl = t.indexOf("\n", frame);
+    t = at >= 0 ? t.slice(at + mark.length) : nl >= 0 ? t.slice(nl + 1) : "";
+  }
+  // The trailer naming the agent id (for continuing it) is not part of the report.
+  t = t.replace(/\n\s*agentId: [\s\S]*$/, "");
+  return clip(t, 280);
+}
+
+/**
+ * What a subagent did, from its transcript: when it worked, what it was asked, its latest step,
+ * tool calls, plan and context use (the agent's own figure when it reported one, else an estimate).
+ */
+export function subagentStats(
+  items: TranscriptItem[],
+  summary: Pick<SessionSummary, "createdAt" | "updatedAt" | "status" | "context" | "model">,
+): Pick<SubagentInfo, "startedAt" | "lastAt" | "context" | "task" | "latest" | "tools" | "plan"> {
+  let first: number | undefined;
+  let last: number | undefined;
+  let task: string | undefined;
+  let tools = 0;
+  let plan: PlanEntry[] | undefined;
+  let reply: string | undefined;
+  let running: string | undefined;
+  for (const it of items) {
+    if (it.at) {
+      if (first === undefined || it.at < first) first = it.at;
+      if (last === undefined || it.at > last) last = it.at;
+    }
+    switch (it.type) {
+      case "user":
+        if (task === undefined && !it.from && it.text.trim()) task = it.text;
+        break;
+      case "assistant":
+        if (!it.parentToolId && it.text.trim()) reply = it.text;
+        break;
+      case "tool":
+        tools++;
+        running = it.status === "running" || it.status === "pending" ? it.title || it.name : undefined;
+        break;
+      case "plan":
+        plan = it.entries;
+        break;
+      default:
+        break;
+    }
+  }
+  const working = summary.status === "running" || summary.status === "starting" || summary.status === "awaiting";
+  const latest = working && running ? running : reply;
+  const ctx = summary.context ? { used: summary.context.used, max: summary.context.max ?? modelWindow(summary.model) } : items.length ? (({ used, max }) => ({ used, max, estimated: true }))(estimateContext(items, summary)) : undefined;
+  return {
+    startedAt: first ?? summary.createdAt,
+    lastAt: Math.max(last ?? 0, summary.updatedAt),
+    context: ctx,
+    task: task ? clip(task, 2000) : undefined,
+    latest: latest ? clip(latest, 280) : undefined,
+    tools,
+    plan,
+  };
 }

@@ -1,10 +1,10 @@
-import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow, X } from "lucide-react";
+import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { act, ElsewhereError, getState, loadChildren, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
+import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
 import { Composer } from "./Composer";
@@ -14,8 +14,9 @@ import { FindBar } from "./FindBar";
 import { TerminalPanel } from "./TerminalPanel";
 import { OpenIn } from "./OpenIn";
 import { ContextMeter } from "./ContextMeter";
+import { SubagentsButton, SubagentsPane } from "./Subagents";
 import { Transcript } from "./Transcript";
-import { AgentMark, IconButton, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
+import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
 
 /** Save the whole conversation as a Markdown file. */
 async function exportMarkdown(id: string): Promise<void> {
@@ -64,6 +65,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const [renaming, setRenaming] = useState(false);
   const [viewing, setViewingRaw] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [subsOpen, setSubsOpen] = useState(false);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
     (v: boolean) => {
@@ -213,7 +215,10 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             open={changesOpen}
             onClick={() => {
               setChangesOpen(!changesOpen);
-              if (!changesOpen) setViewingRaw(null);
+              if (!changesOpen) {
+                setViewingRaw(null);
+                setSubsOpen(false);
+              }
             }}
           />
         )}
@@ -233,7 +238,17 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
-        <SubagentsButton id={id} />
+        <SubagentsButton
+          id={id}
+          paneOpen={subsOpen}
+          onPane={() => {
+            setSubsOpen(!subsOpen);
+            if (!subsOpen) {
+              setViewingRaw(null);
+              setChangesOpen(false);
+            }
+          }}
+        />
         {secondary && <IconButton icon={X} label="Close pane" onClick={() => closeSplit(id)} />}
       </header>
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={360}>
@@ -261,7 +276,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <pre className="logs">{logs?.length ? logs.join("\n") : "—"}</pre>
       </Popover>
       <FileLinks.Provider value={fileLinks}>
-        <div className={`session-body ${viewing || changesOpen ? "with-file" : ""}`}>
+        <div className={`session-body ${viewing || changesOpen || subsOpen ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
             {finding && (
               <FindBar
@@ -307,6 +322,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {changesOpen && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
+          {subsOpen && !changesOpen && !viewing && <SubagentsPane id={id} onClose={() => setSubsOpen(false)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
@@ -324,56 +340,6 @@ function ChangesButton({ cwd, rev, open, onClick }: { cwd: string; rev: number; 
       <GitCompare size={16} strokeWidth={1.8} />
       {n > 0 && <span className="badge">{n > 99 ? "99+" : n}</span>}
     </button>
-  );
-}
-
-/** The session's subagents, beside the window controls. Hidden while it has none. */
-function SubagentsButton({ id }: { id: string }) {
-  const home = useStore((s) => s.home);
-  const ids = useStore((s) => s.children[id]);
-  const connected = useStore((s) => s.connected);
-  const sessions = useStore((s) => s.sessions);
-  const agents = useStore((s) => s.agents);
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (connected) void loadChildren(id).catch(() => undefined);
-  }, [id, connected]);
-
-  const list = (ids ?? []).map((c) => sessions[c]).filter((s): s is NonNullable<typeof s> => !!s && s.parentId === id);
-  if (!list.length) return null;
-  const running = list.filter((s) => s.status === "running" || s.status === "starting" || s.status === "awaiting").length;
-  return (
-    <>
-      <button ref={ref} className={`icon-btn subagents-btn ${open ? "active" : ""} ${running ? "busy" : ""}`} aria-label="Subagents" title="Subagents" onClick={() => setOpen(!open)}>
-        <Workflow size={16} strokeWidth={1.8} />
-        <span className="badge">{running || list.length}</span>
-      </button>
-      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={340}>
-        <div className="subagents" role="list">
-          {list.map((s) => (
-            <button
-              key={s.id}
-              role="listitem"
-              className="sub-row"
-              onClick={() => {
-                setOpen(false);
-                void openSession(s.id);
-              }}
-              title={s.title}
-            >
-              <span className="sb-mark">
-                <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
-                <StatusDot status={s.status} />
-              </span>
-              <span className={`sub-title ${s.status === "running" ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
-              <span className="sb-time">{relTime(s.updatedAt)}</span>
-            </button>
-          ))}
-        </div>
-      </Popover>
-    </>
   );
 }
 

@@ -36,7 +36,7 @@ import { createPortal } from "react-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import type { ArtifactKind, TranscriptItem } from "@somnio/protocol";
+import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useStore } from "../store";
@@ -620,29 +620,32 @@ function UserBubble({ text }: { text: string }) {
 
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
-    case "user":
+    case "user": {
       if (item.from) return <PeerMessage item={item} />;
+      // Harness text Somnio added for the agent (read back from vendor history) stays out of view.
+      const text = stripHarness(item.text);
       return (
         <div className="msg user">
           {item.images?.map((img, i) => <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} />)}
-          <UserBubble text={item.text} />
-          {(item.text || !!item.images?.length) && (
+          <UserBubble text={text} />
+          {(text || !!item.images?.length) && (
             <div className="msg-actions">
               <IconButtonSmall
                 icon={Pencil}
                 label="Edit"
                 onClick={() => {
                   // Into the composer, to change and send again.
-                  setDraft(sessionId, { text: item.text, images: item.images ?? [] });
+                  setDraft(sessionId, { text, images: item.images ?? [] });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
               />
-              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, item.text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
-              {item.text && <CopyButton text={item.text} />}
+              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
+              {text && <CopyButton text={text} />}
             </div>
           )}
         </div>
       );
+    }
     case "assistant":
       return (
         <div className="msg assistant">

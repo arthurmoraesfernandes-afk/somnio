@@ -1,4 +1,4 @@
-import { Bot, Check, Code2, FileText, FolderOpen, ListTree, PanelLeftOpen, Plug, Plus, RotateCcw, Palette, Ruler, Save, Settings2, Sparkles, SquareSlash, Trash2, User, type LucideIcon } from "lucide-react";
+import { Bell, Bot, Check, Code2, FileText, FolderOpen, ListTree, PanelLeftOpen, Plug, Plus, RotateCcw, Palette, Ruler, Save, Settings2, Sparkles, SquareSlash, TextQuote, Trash2, User, Wrench, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { HarnessEntry, HarnessKind } from "@somnio/protocol";
@@ -6,6 +6,7 @@ import type { HarnessEntry, HarnessKind } from "@somnio/protocol";
 import { RpcError, rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { shapeFor } from "../settingsSchema";
+import { HarnessPrompts } from "./HarnessPrompts";
 import { JsonForm } from "./JsonForm";
 import { FolderPicker } from "./NewSession";
 import { AgentMark, IconButton, Popover, baseName } from "./ui";
@@ -20,6 +21,8 @@ const KIND_ICON: Record<HarnessKind, LucideIcon> = {
   rule: Ruler,
   style: Palette,
 };
+/** The selection that shows the agent's harness layer (system prompt, tools, reminders) instead of a file. */
+const PROMPTS = "@prompts";
 const KIND_ORDER: HarnessKind[] = ["instructions", "settings", "mcp", "skill", "command", "agent", "rule", "style"];
 
 /** Syntax check for structured files; a broken file is flagged, never blocked from saving. */
@@ -146,10 +149,10 @@ export function Harness() {
 
   // Nothing open (first visit, another agent or scope): show the first file that exists.
   useEffect(() => {
-    if (current) return;
+    if (current || sel === PROMPTS) return;
     const first = visible.find((e) => e.exists && !e.folder);
     if (first) void open(first);
-  }, [visible, current]);
+  }, [visible, current, sel]);
 
   const save = async () => {
     if (!current || !buf || buf.text === buf.saved) return;
@@ -267,6 +270,13 @@ export function Harness() {
             </button>
           )}
         </div>
+        <div className="harness-group">
+          <button className={`harness-row hp-row ${sel === PROMPTS ? "on" : ""} ${agent?.harness ? "set" : ""}`} title="Prompts" aria-label="Prompts" onClick={() => setSel(PROMPTS)}>
+            <TextQuote size={14} />
+            <Bell size={12} />
+            <Wrench size={12} />
+          </button>
+        </div>
         {groups.map((g) => {
           const Icon = KIND_ICON[g.kind];
           return (
@@ -319,7 +329,9 @@ export function Harness() {
         })}
       </div>
       <div className="harness-editor">
-        {current ? (
+        {sel === PROMPTS && agent ? (
+          <HarnessPrompts key={agent.id} agent={agent} />
+        ) : current ? (
           <>
             <div className="harness-head">
               {agent && <AgentMark agent={agent} size={16} />}
