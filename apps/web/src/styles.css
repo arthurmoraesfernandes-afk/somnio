@@ -4148,12 +4148,6 @@ kbd {
   background: var(--active);
   color: var(--text);
 }
-.artifacts-view {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-}
 
 /* Session list menu: text items with a check, grouped under small heads. */
 .anchor {
@@ -4258,4 +4252,251 @@ kbd {
 }
 .toast-undo:hover {
   background: rgba(127, 127, 127, 0.2);
+}
+
+/* Visuals in chat: charts, diagrams, SVG and HTML blocks */
+.visual-block {
+  position: relative;
+  margin: 0.7em 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  overflow-x: auto;
+}
+.visual-block.code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.visual-block.code .code-wrap {
+  margin: 0;
+}
+.visual-toggle {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 1;
+}
+.visual-block.code .visual-toggle {
+  right: 38px;
+}
+.visual-block:hover .visual-toggle,
+.visual-toggle:focus-visible {
+  opacity: 1;
+}
+.visual-mermaid {
+  display: flex;
+  justify-content: center;
+}
+.visual-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+.visual-vega {
+  display: flex;
+  justify-content: center;
+}
+.visual-vega svg {
+  max-width: 100%;
+  height: auto;
+}
+.visual-svg {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+.visual-frame,
+.artifact-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  background: #fff;
+}
+.visual-error {
+  margin: 0;
+  color: var(--err);
+  font: 12.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
+.visual-wait,
+.img-wait {
+  display: block;
+  min-height: 60px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--hover), var(--active), var(--hover));
+  background-size: 200% 100%;
+  animation: visual-wait 1.4s linear infinite;
+}
+.img-wait {
+  display: inline-block;
+  width: 160px;
+  height: 100px;
+}
+@keyframes visual-wait {
+  to {
+    background-position: -200% 0;
+  }
+}
+.img-missing {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+  border: 1px dashed var(--line-2);
+  border-radius: 7px;
+}
+.md .msg-img {
+  max-width: 100%;
+  max-height: 420px;
+}
+
+/* Artifact card under the tool call that published it */
+.artifact-card {
+  margin: 6px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.artifact-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.artifact-kind {
+  color: var(--accent);
+  flex: none;
+}
+.artifact-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.artifact-ver {
+  color: var(--muted);
+  font-size: 12px;
+}
+.artifact-card-body {
+  max-height: 420px;
+  overflow: auto;
+  padding: 10px;
+}
+.artifact-card-body .artifact-frame {
+  height: 360px;
+}
+.artifact-doc {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+/* Artifacts view */
+.artifacts-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.artifacts-search {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+}
+.artifacts-search input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: none;
+  outline: none;
+  color: var(--text);
+}
+.artifacts-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.artifacts-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--line-2);
+}
+.artifact-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.artifact-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+.artifact-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.artifact-versions {
+  background: var(--bg-2);
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 2px 6px;
+  font-size: 12.5px;
+}
+.artifact-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+}
+.artifact-view:has(> .artifact-frame) {
+  padding: 0;
+}
+.artifact-view > .artifact-frame {
+  height: 100%;
+  border-radius: 0;
+}
+.artifact-source {
+  margin: 0;
+  font: 12.5px/1.55 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
 }
