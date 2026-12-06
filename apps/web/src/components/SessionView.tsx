@@ -1,5 +1,5 @@
 import { CornerDownRight, CornerLeftUp, Download, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, Workflow, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
@@ -106,6 +106,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
 
   // Ctrl/Cmd+F finds in the transcript; a new session starts without the bar.
+  const headRef = useRef<HTMLElement>(null);
+  const tight = useTightHeader(headRef, `${summary?.title}|${summary?.cwd}|${renaming}`);
   const [finding, setFinding] = useState(false);
   const mainRef = useRef<HTMLDivElement>(null);
   const findRoot = useCallback(() => mainRef.current?.querySelector(".transcript-inner") ?? null, []);
@@ -148,7 +150,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
 
   return (
     <div className={`session ${secondary ? "secondary" : ""}`} ref={rootRef}>
-      <header className="session-head">
+      <header ref={headRef} className={`session-head ${tight ? "tight" : ""}`}>
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         {isSub && summary.parentId && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.parentId!)} />}
         {!isSub && summary.nestedUnder && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.nestedUnder!)} />}
@@ -373,4 +375,30 @@ function SubagentsButton({ id }: { id: string }) {
       </Popover>
     </>
   );
+}
+
+/**
+ * True while the header is too narrow for the whole title: the folder chip then drops its name. The
+ * name comes back only once the free space could hold it, so the two states don't flip back and forth.
+ */
+function useTightHeader(head: RefObject<HTMLElement | null>, key: string): boolean {
+  const [tight, setTight] = useState(false);
+  const nameWidth = useRef(0);
+  useLayoutEffect(() => {
+    const el = head.current;
+    if (!el) return;
+    const check = () => {
+      const title = el.querySelector<HTMLElement>(".session-title");
+      const name = el.querySelector<HTMLElement>("button.cwd span");
+      if (name?.offsetWidth) nameWidth.current = name.offsetWidth + 4;
+      const clipped = !!title && title.scrollWidth > title.clientWidth;
+      const room = el.querySelector<HTMLElement>(".grow")?.offsetWidth ?? 0;
+      setTight((was) => clipped || (was && room < nameWidth.current));
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [head, key]);
+  return tight;
 }
