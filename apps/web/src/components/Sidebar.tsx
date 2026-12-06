@@ -156,7 +156,7 @@ export function Sidebar() {
       )}
       <nav className="sb-list" aria-label="Sessions">
         {tree.map((n) => (
-          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} />
+          <Row key={n.s.id} node={n} depth={0} selectedId={selectedId} searching={!!q.query} />
         ))}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
@@ -186,11 +186,12 @@ function containsSelected(n: Node, id: string | null): boolean {
   return !!id && n.children.some((c) => c.s.id === id || containsSelected(c, id));
 }
 
-function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedId: string | null }) {
+function Row({ node, depth, selectedId, searching }: { node: Node; depth: number; selectedId: string | null; searching: boolean }) {
   const agents = useStore((s) => s.agents);
   const { s, children } = node;
   const [open, setOpen] = useState(false);
-  const expanded = open || containsSelected(node, selectedId);
+  // A search shows every row it returned, hosts found under an ancestor included.
+  const expanded = open || searching || containsSelected(node, selectedId);
   const agent = agents.find((a) => a.id === s.agentId);
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
@@ -254,7 +255,7 @@ function Row({ node, depth, selectedId }: { node: Node; depth: number; selectedI
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => act(rpc.call("sessions.delete", { id: s.id }))} />}
         </span>
       </div>
-      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} />)}
+      {expanded && children.map((c) => <Row key={c.s.id} node={c} depth={depth + 1} selectedId={selectedId} searching={searching} />)}
     </>
   );
 }
