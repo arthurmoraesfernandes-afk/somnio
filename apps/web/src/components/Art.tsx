@@ -6,7 +6,10 @@ import {
   Clock,
   ExternalLink,
   FileAudio,
+  FileImage,
+  Layers2,
   FolderOpen,
+  ImagePlus,
   Gauge,
   Image as ImageIcon,
   KeyRound,
@@ -22,11 +25,12 @@ import {
   Sprout,
   Trash2,
   Volume2,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentProfile, ArtItem, ArtKind, ArtModel, ArtProvider } from "@somnio/protocol";
+import type { AgentProfile, ArtItem, ArtKind, ArtModel, ArtProvider, ImageAttachment } from "@somnio/protocol";
 
 import { mediaUrl, rpc } from "../rpc";
 import { act, setView, toggleSidebar, useStore } from "../store";
@@ -52,6 +56,8 @@ const OPTION_ICONS: Record<string, LucideIcon> = {
   seconds: Clock,
   voice: Mic,
   response_format: FileAudio,
+  output_format: FileImage,
+  background: Layers2,
   generate_audio: Volume2,
   sampleCount: Gauge,
   seed: Sprout,
@@ -75,6 +81,13 @@ function loadSaved(): Saved {
 }
 const modelKey = (c: Choice) => `${c.provider}\n${c.id}`;
 
+async function toAttachment(blob: Blob, name?: string): Promise<ImageAttachment> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { mediaType: blob.type || "image/png", data: btoa(bin), name };
+}
+
 /** Prompt image, video and audio models directly; results collect in a gallery. */
 export function Art() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
@@ -84,6 +97,15 @@ export function Art() {
   const [models, setModels] = useState<ArtModel[] | null>(null);
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const [prompt, setPrompt] = useState("");
+  const [refs, setRefs] = useState<ImageAttachment[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const addImages = async (files: FileList | File[]) => {
+    const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (imgs.length) {
+      const added = await Promise.all(imgs.map((f) => toAttachment(f, f.name)));
+      setRefs((r) => [...r, ...added]);
+    }
+  };
   const [menu, setMenu] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ item: ArtItem; file: string } | null>(null);
   const anchors = useRef<Record<string, HTMLElement | null>>({});
@@ -111,6 +133,8 @@ export function Art() {
   const model = choice && (models ?? []).find((m) => m.provider === choice.provider && m.id === choice.id);
   const options = (choice && saved.options[modelKey(choice)]) || {};
   const providers = new Set(ofKind.map((m) => m.provider));
+  // A typed model id may take images too; a listed one says whether it does.
+  const takesImages = !model || !!model.images;
 
   const setOption = (key: string, value: string) => {
     if (!choice) return;
@@ -124,13 +148,15 @@ export function Art() {
   const send = () => {
     const text = prompt.trim();
     if (!text || !choice) return;
-    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
+    void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(takesImages && refs.length ? { images: refs } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
   };
 
   const again = (item: ArtItem) => {
     const c = { provider: item.provider, id: item.model };
     setSaved({ kind: item.kind, models: { ...saved.models, [item.kind]: c }, options: { ...saved.options, [modelKey(c)]: item.options ?? {} } });
     setPrompt(item.prompt);
+    // The references it was made from come back too.
+    void Promise.all((item.inputs ?? []).map(async (f) => toAttachment(await (await fetch(mediaUrl(`/art/${f}`))).blob(), f))).then(setRefs, () => setRefs([]));
     taRef.current?.focus();
   };
 
@@ -151,14 +177,43 @@ export function Art() {
         )}
         <div className="art-grid">
           {items.map((item) => (
-            <ArtCard key={item.id} item={item} agents={agents} onZoom={(file) => setZoom({ item, file })} onAgain={() => again(item)} />
+            <ArtCard key={item.id} item={item} agents={agents} onZoom={(file) => setZoom({ item, file })} onAgain={() => again(item)} onReference={(f) => void fetch(mediaUrl(`/art/${f}`)).then((r) => r.blob()).then((b) => toAttachment(b, f)).then((a) => {
+                setRefs((r) => [...r, a]);
+                taRef.current?.focus();
+              })} />
           ))}
         </div>
       </div>
 
       <div className="art-dock">
-        <div className="composer art-composer">
+        <div
+          className="composer art-composer"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            void addImages(e.dataTransfer.files);
+          }}
+        >
+          {refs.length > 0 && (
+            <div className={`art-refs ${takesImages ? "" : "off"}`}>
+              {refs.map((r, i) => (
+                <span key={i} className="art-ref">
+                  <img src={`data:${r.mediaType};base64,${r.data}`} alt={r.name ?? ""} />
+                  <button type="button" aria-label="Remove" title="Remove" onClick={() => setRefs(refs.filter((_, j) => j !== i))}>
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.some((f) => f.type.startsWith("image/"))) {
+                e.preventDefault();
+                void addImages(files);
+              }
+            }}
             ref={taRef}
             rows={2}
             value={prompt}
@@ -180,6 +235,22 @@ export function Art() {
                 </button>
               ))}
             </div>
+            {takesImages && (
+              <button className="chip" aria-label="Add image" title="Add image" onClick={() => fileRef.current?.click()}>
+                <ImagePlus size={14} />
+              </button>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) void addImages(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={choice ? `${choice.id}` : "Model"} onClick={() => setMenu("model")} disabled={!models}>
               {choice ? <VendorLogo vendor={artVendor(choice.id, model?.label ?? "", choice.provider)} size={14} /> : models ? <SlidersHorizontal size={14} /> : <Loader2 size={14} className="spin" />}
               {choice && <span>{model?.label ?? choice.id}</span>}
@@ -246,7 +317,7 @@ function artVendor(id: string, label: string, provider: ArtProvider): string {
   return provider === "gemini" ? "google" : provider === "openai" || provider === "codex" ? "openai" : "other";
 }
 
-function ArtCard({ item, agents, onZoom, onAgain }: { item: ArtItem; agents: AgentProfile[]; onZoom: (file: string) => void; onAgain: () => void }) {
+function ArtCard({ item, agents, onZoom, onAgain, onReference }: { item: ArtItem; agents: AgentProfile[]; onZoom: (file: string) => void; onAgain: () => void; onReference: (file: string) => void }) {
   const file = item.files[0];
   const src = file ? mediaUrl(`/art/${file}`) : "";
   const title = `${item.prompt}\n${item.model}`;
@@ -280,10 +351,14 @@ function ArtCard({ item, agents, onZoom, onAgain }: { item: ArtItem; agents: Age
         </div>
       )}
       <figcaption className="art-bar">
+        {(item.inputs ?? []).map((f) => (
+          <img key={f} className="art-input" src={mediaUrl(`/art/${f}`)} alt="" />
+        ))}
         <VendorLogo vendor={artVendor(item.model, "", item.provider)} size={13} />
         <AgentMark agent={agents.find((a) => a.id === item.provider)} id={item.provider} size={12} />
         <div className="grow" />
         <IconButton icon={RotateCcw} label="Again" size={13} onClick={onAgain} />
+        {item.kind === "image" && file && <IconButton icon={ImagePlus} label="Use as reference" size={13} onClick={() => onReference(file)} />}
         {file && <IconButton icon={ExternalLink} label="Open" size={13} onClick={() => void act(rpc.call("art.open", { id: item.id }))} />}
         {file && <IconButton icon={FolderOpen} label="Show in folder" size={13} onClick={() => void act(rpc.call("art.open", { id: item.id, reveal: true }))} />}
         <IconButton icon={Trash2} label="Delete" size={13} onClick={() => void act(rpc.call("art.delete", { id: item.id }))} />

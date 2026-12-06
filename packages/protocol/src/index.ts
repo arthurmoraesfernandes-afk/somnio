@@ -754,6 +754,10 @@ export interface ArtModel {
   kind: ArtKind;
   options?: ArtOption[];
   description?: string;
+  /** Takes images with the prompt (edits, references, first/last video frames). */
+  images?: boolean;
+  /** Video frames the images can pin, in order ("first_frame", "last_frame"). */
+  frames?: string[];
 }
 
 export interface ArtItem {
@@ -767,6 +771,8 @@ export interface ArtItem {
   status: "running" | "done" | "failed";
   /** File names, served at /art/<name>. */
   files: string[];
+  /** The images sent with the prompt, saved beside the results. */
+  inputs?: string[];
   error?: string;
   finishedAt?: number;
   /** A provider job that outlives a restart (video). */
@@ -779,6 +785,7 @@ export interface ArtGenerateParams {
   kind: ArtKind;
   prompt: string;
   options?: Record<string, string>;
+  images?: ImageAttachment[];
 }
 
 export interface RpcMethods {

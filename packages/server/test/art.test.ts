@@ -224,12 +224,46 @@ describe("art", () => {
     expect(await art.models()).toEqual([expect.objectContaining({ provider: "codex", kind: "image" })]);
     const item = await settle(art, art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "a fox" }).id);
     expect(item).toMatchObject({ status: "done", files: [expect.stringMatching(/\.png$/)] });
-    expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "$imagegen a fox"]);
+    expect(runs[0]).toEqual(["exec", "--skip-git-repo-check", "--color", "never", "--", "$imagegen a fox"]);
+    const edit = await settle(art, art.generate({ provider: "codex", model: "gpt-image-2", kind: "image", prompt: "bluer", images: [{ mediaType: "image/png", data: PNG.toString("base64") }] }).id);
+    expect(runs[1]!.slice(4)).toEqual([`--image=${art.filePath(edit.inputs![0]!)}`, "--", "$imagegen bluer"]);
   });
 
   it("treats local and private hosts as off limits for result files", () => {
     for (const h of ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "[::1]", "[fd00::1]", "[::ffff:127.0.0.1]", "box.local", "localhost.", "box.local."]) expect(privateHost(h)).toBe(true);
     for (const h of ["openrouter.ai", "storage.googleapis.com", "8.8.8.8", "172.32.0.1"]) expect(privateHost(h)).toBe(false);
+  });
+
+  it("sends reference images: edits, pinned video frames and Gemini parts, and keeps them with the item", async () => {
+    const img = { mediaType: "image/png", data: PNG.toString("base64") };
+    const url = `data:image/png;base64,${PNG.toString("base64")}`;
+    const { art, calls } = setup({
+      "https://openrouter.ai/api/v1/images/models": () => json({ data: [] }),
+      "https://openrouter.ai/api/v1/audio/speech/models": () => json({ data: [] }),
+      "https://openrouter.ai/api/v1/videos/models": () => json({ data: [{ id: "v/first", input_modalities: [{ type: "text" }, { type: "image" }], supported_frame_images: ["first_frame"] }] }),
+      "https://generativelanguage.googleapis.com/v1beta/models?": () => json({ models: [] }),
+      "https://openrouter.ai/api/v1/images": () => json({ data: [{ b64_json: PNG.toString("base64") }] }),
+      "https://openrouter.ai/api/v1/videos": () => json({ id: "j", status: "failed", error: "stop here", polling_url: "https://openrouter.ai/api/v1/videos/j" }),
+      "https://generativelanguage.googleapis.com/v1beta/models/": () => json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG.toString("base64") } }] } }] }),
+    });
+    expect((await art.models()).find((m) => m.id === "v/first")).toMatchObject({ images: true, frames: ["first_frame"] });
+
+    const edited = await settle(art, art.generate({ provider: "openrouter", model: "i/edit", kind: "image", prompt: "p", images: [img] }).id);
+    expect(edited.inputs).toEqual([expect.stringMatching(/^[0-9a-f]{8}-r0\.png$/)]);
+    expect(calls.find((c) => c.url.endsWith("/images"))!.body.input_references).toEqual([{ type: "image_url", image_url: { url } }]);
+
+    await settle(art, art.generate({ provider: "openrouter", model: "v/first", kind: "video", prompt: "p", images: [img, img] }).id);
+    const video = calls.find((c) => c.url.endsWith("/videos") && c.body)!.body;
+    expect(video.frame_images).toEqual([{ type: "image_url", image_url: { url }, frame_type: "first_frame" }]);
+    expect(video.input_references).toHaveLength(1);
+
+    await settle(art, art.generate({ provider: "gemini", model: "gemini-x-image", kind: "image", prompt: "p", images: [img] }).id);
+    expect(calls.at(-1)!.body.contents[0].parts[1]).toEqual({ inlineData: { mimeType: "image/png", data: PNG.toString("base64") } });
+
+    const file = art.filePath(edited.inputs![0]!)!;
+    await art.delete(edited.id);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(() => art.generate({ provider: "openrouter", model: "m", kind: "image", prompt: "p", images: Array(9).fill(img) })).toThrow(/At most 8/);
   });
 
   it("builds a valid WAV header", () => {

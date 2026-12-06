@@ -37,6 +37,8 @@ const GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 const OPENAI = "https://api.openai.com/v1";
 const ORIGIN = { openrouter: new URL(OPENROUTER).origin, gemini: new URL(GEMINI).origin };
 const MODELS_TTL = 3600_000;
+const MAX_INPUTS = 8;
+const MAX_INPUT_BYTES = 40 * 1024 * 1024;
 /** A result file that takes longer than this to download is given up on. */
 const DOWNLOAD_LIMIT = 10 * 60_000;
 const JOB_LIMIT = 60 * 60_000;
@@ -164,7 +166,7 @@ export class ArtManager {
 
   /** Where an item's file lives, or undefined for a name that isn't one of the gallery's files. */
   filePath(name: string): string | undefined {
-    if (!/^[0-9a-f]{8}-\d+\.[a-z0-9]{2,5}$/.test(name)) return undefined;
+    if (!/^[0-9a-f]{8}-r?\d+\.[a-z0-9]{2,5}$/.test(name)) return undefined;
     const p = path.join(this.dir, name);
     return fs.existsSync(p) ? p : undefined;
   }
@@ -185,7 +187,7 @@ export class ArtManager {
     if (!item) return;
     this.items = this.items.filter((i) => i !== item);
     this.save();
-    for (const f of item.files) await fsp.rm(path.join(this.dir, f), { force: true }).catch(() => undefined);
+    for (const f of [...item.files, ...(item.inputs ?? [])]) await fsp.rm(path.join(this.dir, f), { force: true }).catch(() => undefined);
     this.deps.emit("art.removed", { id });
   }
 
@@ -197,7 +199,21 @@ export class ArtManager {
     if (!["image", "video", "audio"].includes(p.kind)) throw new Error(`Unknown kind ${String(p.kind)}`);
     const options: Record<string, string> = {};
     for (const [k, v] of Object.entries(p.options ?? {})) if (typeof v === "string" && v.trim()) options[k] = v.trim();
+    const images = (Array.isArray(p.images) ? p.images : []).filter((i) => i && typeof i.data === "string" && /^image\//.test(String(i.mediaType)));
+    if (images.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
+    if (images.length) {
+      // References are kept with the item, so "again" can send them once more.
+      const decoded = images.map((img) => Buffer.from(img.data, "base64"));
+      if (decoded.reduce((n, b) => n + b.length, 0) > MAX_INPUT_BYTES) throw new Error("Images too large");
+      fs.mkdirSync(this.dir, { recursive: true });
+      item.inputs = images.map((img, i) => {
+        const data = decoded[i]!;
+        const name = `${item.id.slice(0, 8)}-r${i}.${EXT[img.mediaType.toLowerCase()] ?? "png"}`;
+        fs.writeFileSync(path.join(this.dir, name), data);
+        return name;
+      });
+    }
     this.items.push(item);
     this.update(item);
     void this.track(item, () => this.run(item));
@@ -253,7 +269,7 @@ export class ArtManager {
       keys.openrouter(env) ? soft(this.openrouterModels()) : [],
       keys.gemini(env) ? soft(this.geminiModels(keys.gemini(env)!)) : [],
       keys.openai(env) ? soft(this.openaiModels(keys.openai(env)!)) : [],
-      codex ? [{ provider: "codex", id: "gpt-image-2", label: "GPT Image 2", kind: "image" } satisfies ArtModel] : [],
+      codex ? [{ provider: "codex", id: "gpt-image-2", label: "GPT Image 2", kind: "image", images: true } satisfies ArtModel] : [],
     ]);
     const models = lists.flat();
     // A provider that failed to answer is asked again next time rather than cached as empty.
@@ -278,7 +294,8 @@ export class ArtManager {
       });
     const [images, speech, videos] = await Promise.all([get(`${OPENROUTER}/images/models`), get(`${OPENROUTER}/audio/speech/models`), get(`${OPENROUTER}/videos/models`)]);
     const out: ArtModel[] = [];
-    const base = (m: any) => ({ provider: "openrouter" as const, id: String(m.id), label: String(m.name ?? m.id).replace(/^[^:]+:\s*/, ""), description: m.description ? String(m.description) : undefined });
+    const takesImages = (m: any) => [...(m.input_modalities ?? []), ...(m.architecture?.input_modalities ?? [])].some((x: any) => (typeof x === "string" ? x : x?.type) === "image");
+    const base = (m: any) => ({ provider: "openrouter" as const, id: String(m.id), label: String(m.name ?? m.id).replace(/^[^:]+:\s*/, ""), description: m.description ? String(m.description) : undefined, ...(takesImages(m) ? { images: true } : {}) });
     for (const m of images.data ?? []) {
       const sp = m.output_modalities?.[0]?.supported_parameters ?? m.supported_parameters ?? {};
       const list: [string, string[]][] = Object.entries(sp)
@@ -300,6 +317,7 @@ export class ArtManager {
           ["aspect_ratio", values(m.supported_aspect_ratios)],
           ["generate_audio", m.generate_audio ? ["true", "false"] : []],
         ]),
+        ...(Array.isArray(m.supported_frame_images) && m.supported_frame_images.length ? { frames: m.supported_frame_images.map(String) } : {}),
       });
     }
     if (miss) throw Object.assign(new Error("partial"), { partial: out });
@@ -314,13 +332,13 @@ export class ArtManager {
       const methods: string[] = m.supportedGenerationMethods ?? [];
       const label = String(m.displayName ?? id);
       const description = m.description ? String(m.description) : undefined;
-      const add = (kind: ArtKind, options?: ArtOption[]) => out.push({ provider: "gemini", id, label, kind, options, description });
-      if (methods.includes("predictLongRunning") && /veo/i.test(id)) add("video", opts([["aspectRatio", ["16:9", "9:16"]], ["durationSeconds", ["4", "6", "8"]], ["resolution", ["720p", "1080p"]]]));
+      const add = (kind: ArtKind, options?: ArtOption[], images = false) => out.push({ provider: "gemini", id, label, kind, options, description, ...(images ? { images, ...(kind === "video" ? { frames: ["first_frame"] } : {}) } : {}) });
+      if (methods.includes("predictLongRunning") && /veo/i.test(id)) add("video", opts([["aspectRatio", ["16:9", "9:16"]], ["durationSeconds", ["4", "6", "8"]], ["resolution", ["720p", "1080p"]]]), true);
       else if (methods.includes("predict") && /imagen/i.test(id)) add("image", opts([["aspectRatio", ["1:1", "3:4", "4:3", "9:16", "16:9"]], ["sampleCount", ["1", "2", "3", "4"]]]));
       else if (!methods.includes("generateContent")) continue;
       else if (/tts/i.test(id)) add("audio", opts([["voice", GEMINI_VOICES]]));
-      else if (/^lyria/i.test(id)) add("audio");
-      else if (/image/i.test(id) && !/embed/i.test(id)) add("image", opts([["aspectRatio", ASPECTS]]));
+      else if (/^lyria/i.test(id)) add("audio", undefined, true);
+      else if (/image/i.test(id) && !/embed/i.test(id)) add("image", opts([["aspectRatio", ASPECTS]]), true);
     }
     return out;
   }
@@ -331,7 +349,7 @@ export class ArtManager {
     const out: ArtModel[] = [];
     for (const m of data.data ?? []) {
       const id = String(m.id);
-      if (/^(gpt-image|dall-e|chatgpt-image)/.test(id)) out.push({ provider: "openai", id, label: id, kind: "image", options: opts([["size", ["auto", "1024x1024", "1536x1024", "1024x1536"]], ["quality", ["auto", "low", "medium", "high"]]]) });
+      if (/^(gpt-image|dall-e|chatgpt-image)/.test(id)) out.push({ provider: "openai", id, label: id, kind: "image", images: !/^dall-e-3/.test(id), options: opts([["size", ["auto", "1024x1024", "1536x1024", "1024x1536"]], ["quality", ["auto", "low", "medium", "high"]]]) });
       else if (/tts/.test(id)) out.push({ provider: "openai", id, label: id, kind: "audio", options: opts([["voice", OPENAI_VOICES]]) });
       else if (/^sora/.test(id)) out.push({ provider: "openai", id, label: id, kind: "video", options: opts([["seconds", ["4", "8", "12"]], ["size", ["1280x720", "720x1280", "1792x1024", "1024x1792"]]]) });
     }
@@ -377,6 +395,17 @@ export class ArtManager {
     return Promise.reject(new Error("Interrupted"));
   }
 
+  /** The item's reference images. */
+  private async refs(item: ArtItem): Promise<{ data: Buffer; mime: string; file: string }[]> {
+    const out = [];
+    for (const name of item.inputs ?? []) {
+      const file = this.filePath(name);
+      if (!file) throw new Error("A reference image is missing");
+      out.push({ data: await fsp.readFile(file), mime: ART_MIME[path.extname(name).slice(1)] ?? "image/png", file });
+    }
+    return out;
+  }
+
   private async post(url: string, headers: Record<string, string>, body: unknown): Promise<Response> {
     const res = await this.fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
     if (!res.ok) throw await failure(res);
@@ -415,7 +444,8 @@ export class ArtManager {
   }
 
   private async openrouterImage(item: ArtItem, k: string) {
-    const res = await this.post(`${OPENROUTER}/images`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["seed"]) });
+    const refs = await this.refs(item);
+    const res = await this.post(`${OPENROUTER}/images`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["seed"]), ...(refs.length ? { input_references: refs.map(imagePart) } : {}) });
     const data = (await res.json()).data ?? [];
     const out: { data: Buffer; mime: string }[] = [];
     for (const d of data) {
@@ -445,7 +475,17 @@ export class ArtManager {
   }
 
   private async openrouterVideo(item: ArtItem, k: string) {
-    const res = await this.post(`${OPENROUTER}/videos`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["duration", "seed"]) });
+    const refs = await this.refs(item);
+    const media: Record<string, unknown> = {};
+    if (refs.length) {
+      // Images pin the frames the model lists (first, then last); any others go as references.
+      const frames = (await this.models()).find((m) => m.provider === "openrouter" && m.id === item.model)?.frames ?? [];
+      const pinned = refs.slice(0, frames.length).map((r, i) => ({ ...imagePart(r), frame_type: frames[i] }));
+      const rest = refs.slice(frames.length).map(imagePart);
+      if (pinned.length) media.frame_images = pinned;
+      if (rest.length) media.input_references = rest;
+    }
+    const res = await this.post(`${OPENROUTER}/videos`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["duration", "seed"]), ...media });
     const job = await res.json();
     const url = String(job.polling_url ?? `${OPENROUTER}/videos/${job.id}`);
     this.startJob(item, url);
@@ -479,7 +519,7 @@ export class ArtManager {
       generationConfig.responseModalities = ["AUDIO"];
       generationConfig.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: o.voice || "Kore" } } };
     }
-    const res = await this.post(`${GEMINI}/models/${encodeURIComponent(item.model)}:generateContent`, { "x-goog-api-key": k }, { contents: [{ parts: [{ text: item.prompt }] }], ...(Object.keys(generationConfig).length ? { generationConfig } : {}) });
+    const res = await this.post(`${GEMINI}/models/${encodeURIComponent(item.model)}:generateContent`, { "x-goog-api-key": k }, { contents: [{ parts: [{ text: item.prompt }, ...(await this.refs(item)).map((r) => ({ inlineData: { mimeType: r.mime, data: r.data.toString("base64") } }))] }], ...(Object.keys(generationConfig).length ? { generationConfig } : {}) });
     const r = await res.json();
     const parts: any[] = r.candidates?.[0]?.content?.parts ?? [];
     const out = parts.filter((p) => p.inlineData?.data).map((p) => media(Buffer.from(p.inlineData.data, "base64"), p.inlineData.mimeType ?? ""));
@@ -494,7 +534,7 @@ export class ArtManager {
   }
 
   private async geminiVideo(item: ArtItem, k: string) {
-    const res = await this.post(`${GEMINI}/models/${encodeURIComponent(item.model)}:predictLongRunning`, { "x-goog-api-key": k }, { instances: [{ prompt: item.prompt }], parameters: this.typed(item.options, ["durationSeconds"]) });
+    const res = await this.post(`${GEMINI}/models/${encodeURIComponent(item.model)}:predictLongRunning`, { "x-goog-api-key": k }, { instances: [{ prompt: item.prompt, ...(await this.refs(item)).slice(0, 1).reduce((o, r) => ({ ...o, image: { bytesBase64Encoded: r.data.toString("base64"), mimeType: r.mime } }), {}) }], parameters: this.typed(item.options, ["durationSeconds"]) });
     const op = await res.json();
     this.startJob(item, `${GEMINI}/${op.name}`);
     return this.geminiPoll(item, k, op);
@@ -516,7 +556,18 @@ export class ArtManager {
   }
 
   private async openaiImage(item: ArtItem, k: string, base: string) {
-    const res = await this.post(`${base}/images/generations`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["n"]) });
+    const refs = await this.refs(item);
+    let res: Response;
+    if (refs.length) {
+      // With images it's an edit: multipart, one image[] field per reference.
+      const form = new FormData();
+      form.append("model", item.model);
+      form.append("prompt", item.prompt);
+      for (const [key, v] of Object.entries(item.options ?? {})) form.append(key, v);
+      refs.forEach((r, i) => form.append("image[]", new Blob([new Uint8Array(r.data)], { type: r.mime }), `ref${i}.${EXT[r.mime] ?? "png"}`));
+      res = await this.fetch(`${base}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${k}` }, body: form });
+      if (!res.ok) throw await failure(res);
+    } else res = await this.post(`${base}/images/generations`, { Authorization: `Bearer ${k}` }, { model: item.model, prompt: item.prompt, ...this.typed(item.options, ["n"]) });
     const out = [];
     for (const d of (await res.json()).data ?? []) {
       if (d.b64_json) out.push(media(Buffer.from(d.b64_json, "base64"), "image/png"));
@@ -595,7 +646,10 @@ export class ArtManager {
     const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), "somnio-art-"));
     try {
       const run = this.deps.run ?? runCommand;
-      await run(resolveCommand(cli.command, cli.env) ?? cli.command, ["exec", "--skip-git-repo-check", "--color", "never", `$imagegen ${item.prompt}`], { cwd, env: cli.env, timeout: 15 * 60_000 });
+      // Reference images ride along with -i (from the gallery folder, so the scan below never takes them).
+      // --image takes several values, so each goes as --image=<file> and "--" ends the options before the prompt.
+      const images = (await this.refs(item)).map((r) => `--image=${r.file}`);
+      await run(resolveCommand(cli.command, cli.env) ?? cli.command, ["exec", "--skip-git-repo-check", "--color", "never", ...images, "--", `$imagegen ${item.prompt}`], { cwd, env: cli.env, timeout: 15 * 60_000 });
       const fresh = [...(await listFiles(generated)).filter((f) => !before.has(f)), ...(await listFiles(cwd))].filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f));
       const out = [];
       for (const f of fresh) out.push(media(await fsp.readFile(f), ART_MIME[path.extname(f).slice(1).toLowerCase().replace("jpeg", "jpg")] ?? "image/png"));
@@ -617,6 +671,11 @@ export function privateHost(host: string): boolean {
   }
   if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
   return false;
+}
+
+/** An image as an OpenRouter content part (data URL). */
+function imagePart(r: { data: Buffer; mime: string }) {
+  return { type: "image_url", image_url: { url: `data:${r.mime};base64,${r.data.toString("base64")}` } };
 }
 
 function keyBase(url: string | undefined, fallback: string): string {
