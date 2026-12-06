@@ -136,6 +136,25 @@ describe("review before ready", () => {
   });
 });
 
+describe("reviewer seats that cannot run", () => {
+  it("skips a missing CLI and hands over from a seat that fails to the next agent", async () => {
+    const { m, verdictFile } = await setup({ seat: { agentId: "broken" }, fallback: { agentId: "missing" } });
+    // Only the fakes take part.
+    const store = (m as any).store as Store;
+    for (const a of store.agents()) if (!["alpha", "beta"].includes(a.id)) store.saveAgent({ ...a, enabled: false });
+    store.saveAgent({ id: "broken", name: "Broken", driver: "acp", command: process.execPath, args: ["-e", "process.exit(3)"], env: {}, enabled: true });
+    store.saveAgent({ id: "missing", name: "Missing", driver: "acp", command: "/nonexistent/somnio-cli", args: [], env: {}, enabled: true });
+    fs.writeFileSync(verdictFile, "PASS");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "two\n");
+    await m.send(a.id, "edit");
+    const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
+    expect(done.review!.runs![0]).toMatchObject({ agentId: "beta", verdict: "PASS" });
+  });
+});
+
 describe("review helpers", () => {
   it("parses verdicts and counts findings", () => {
     expect(parseVerdict("**Verdict:** PASS-WITH-FIXES (1 important)")).toBe("PASS-WITH-FIXES");

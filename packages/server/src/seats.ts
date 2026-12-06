@@ -137,12 +137,11 @@ export function family(p: Pick<AgentProfile, "id" | "driver" | "command" | "hist
 const PREFERRED = ["codex", "claude", "gemini", "grok", "kimi", "qwen", "opencode", "openrouter"];
 
 /**
- * A seat from another vendor family than the author's ("opposite family"); the author's own agent
- * when it is the only one enabled. undefined when no agent is enabled.
+ * Agents to review with, best first: other vendor families than the author's (strongest first), then
+ * the author's own agent. Only enabled agents.
  */
-export function defaultSeat(authorAgentId: string | undefined, agents: AgentProfile[]): SeatChoice | undefined {
+export function rankSeats(authorAgentId: string | undefined, agents: AgentProfile[]): SeatChoice[] {
   const enabled = agents.filter((a) => a.enabled);
-  if (!enabled.length) return undefined;
   const author = agents.find((a) => a.id === authorAgentId);
   const authorFamily = author ? family(author) : undefined;
   const rank = (a: AgentProfile) => {
@@ -150,6 +149,14 @@ export function defaultSeat(authorAgentId: string | undefined, agents: AgentProf
     return i < 0 ? PREFERRED.length : i;
   };
   const others = enabled.filter((a) => !authorFamily || family(a) !== authorFamily).sort((x, y) => rank(x) - rank(y));
-  const pick = others[0] ?? author ?? enabled[0]!;
-  return { agentId: pick.id };
+  const same = enabled.filter((a) => authorFamily && family(a) === authorFamily).sort((x, y) => Number(y.id === authorAgentId) - Number(x.id === authorAgentId));
+  return [...others, ...same].map((a) => ({ agentId: a.id }));
+}
+
+/**
+ * A seat from another vendor family than the author's ("opposite family"); the author's own agent
+ * when it is the only one enabled. undefined when no agent is enabled.
+ */
+export function defaultSeat(authorAgentId: string | undefined, agents: AgentProfile[]): SeatChoice | undefined {
+  return rankSeats(authorAgentId, agents)[0];
 }

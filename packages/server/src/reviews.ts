@@ -8,7 +8,7 @@ import { git } from "./git.js";
 import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
 import { BASE_BRIEF, recommend, reviewerKinds } from "./reviewers.js";
-import { countFindings, defaultSeat, follow, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
+import { countFindings, follow, rankSeats, parseVerdict, SeatError, worstVerdict, type SeatAnswer } from "./seats.js";
 import type { SessionManager } from "./sessions.js";
 import type { Store } from "./store.js";
 
@@ -246,15 +246,41 @@ export class Reviews {
     return chosen.slice(0, 3);
   }
 
-  private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
+  /** Agents whose CLI says it is signed out, refreshed at most once a minute. */
+  private signedOut: { at: number; ids: Set<string> } = { at: 0, ids: new Set() };
+
+  private async refreshSignIn(): Promise<void> {
+    if (Date.now() - this.signedOut.at < 60_000) return;
+    try {
+      const homes = await this.store.profile.homes(this.store.agents());
+      this.signedOut = { at: Date.now(), ids: new Set(homes.filter((h) => h.signedIn === false).flatMap((h) => h.agentIds)) };
+    } catch {
+      this.signedOut = { at: Date.now(), ids: new Set() };
+    }
+  }
+
+  /** Whether an agent can run a seat here: enabled, its CLI installed (Claude falls back to the SDK's own), not signed out. */
+  private runnable(agentId: string): boolean {
+    const a = this.store.agent(agentId);
+    if (!a?.enabled || this.signedOut.ids.has(a.id)) return false;
+    return a.driver === "claude" || !!resolveCommand(a.command, this.store.profile.env(a));
+  }
+
+  /** Seats to try for a kind, best first: the chosen one, the fallback, then runnable agents of other vendors, then the author's. */
+  private seatsFor(s: SessionSummary, kind: ReviewerKind): SeatChoice[] {
     const r = this.settings();
-    const pick = kind.seat ?? s.review?.seat ?? r.seat;
-    const agents = this.store.agents();
-    if (pick?.agentId && agents.some((a) => a.id === pick.agentId && a.enabled)) return pick;
-    // Only agents whose CLI is installed here, so the default never names a missing one.
-    // The Claude driver falls back to the SDK's bundled Claude Code, so it is always runnable.
-    const installed = agents.filter((a) => a.enabled && (a.id === s.agentId || a.driver === "claude" || !!resolveCommand(a.command, this.store.profile.env(a))));
-    return defaultSeat(s.agentId, installed.length ? installed : agents);
+    const out: SeatChoice[] = [];
+    const add = (c: SeatChoice | undefined) => {
+      if (c?.agentId && this.runnable(c.agentId) && !out.some((x) => x.agentId === c.agentId)) out.push(c);
+    };
+    add(kind.seat ?? s.review?.seat ?? r.seat);
+    add(r.fallback);
+    for (const c of rankSeats(s.agentId, this.store.agents())) add(c);
+    return out;
+  }
+
+  private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
+    return this.seatsFor(s, kind)[0];
   }
 
   private async run(id: string, ch: Change | null, act: Active, override?: string[]): Promise<void> {
@@ -271,6 +297,7 @@ export class Reviews {
     // Kinds the user assigned since then win.
     const earlierKinds = delta && !override?.length && !s.review?.kinds?.length ? prev.runs?.map((x) => x.kind) : undefined;
     const kinds = this.chooseKinds(s, ch, override?.length ? override : earlierKinds);
+    await this.refreshSignIn();
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
       // The same warm seat only while it is still the chosen agent and model.
@@ -290,14 +317,13 @@ export class Reviews {
       kinds.map(async (kind, i): Promise<{ sessionId?: string; text: string; error?: string; seat?: SeatChoice }> => {
         const run = runs[i]!;
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
-        const seat = this.seatFor(s, kind)!;
         try {
           let ans: SeatAnswer;
           if (run.seatId && this.sessions.summaryOf(run.seatId)) {
             act.seats.push(run.seatId);
             ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
           } else {
-            ans = await this.startSeat(s, kind, seat, round, ch, task, report, act);
+            ans = await this.startSeat(s, kind, round, ch, task, report, act);
           }
           run.seatId = ans.sessionId;
           return ans;
@@ -365,7 +391,7 @@ export class Reviews {
     await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
-  private async startSeat(s: SessionSummary, kind: ReviewerKind, seat: SeatChoice, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
+  private async startSeat(s: SessionSummary, kind: ReviewerKind, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
     const r = this.settings();
     const prompt = fullBrief(kind, round, ch, task, report, r.instructions);
     const title = `Review · ${kind.name}`;
@@ -378,14 +404,22 @@ export class Reviews {
       const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
       return { sessionId: created.id, text: t.text, error: t.error, seat: c };
     };
-    try {
-      const a = await start(seat);
-      if (!a.error || a.text) return a;
-      if (!r.fallback?.agentId || r.fallback.agentId === seat.agentId) return a;
-    } catch (e) {
-      if (!r.fallback?.agentId || r.fallback.agentId === seat.agentId) throw e;
+    // A seat that cannot run (not signed in, a vendor error) hands over to the next, up to three tries.
+    const seats = this.seatsFor(s, kind).slice(0, 3);
+    if (!seats.length) throw new Error("No agent here can review: install or sign in to one");
+    let last: (SeatAnswer & { error?: string; seat: SeatChoice }) | undefined;
+    let lastError: unknown;
+    for (const c of seats) {
+      if (act.stop) break;
+      try {
+        last = await start(c);
+        if (!last.error) return last;
+      } catch (e) {
+        lastError = e;
+      }
     }
-    return start(r.fallback);
+    if (last) return last;
+    throw lastError instanceof Error ? lastError : new Error("The reviewer could not start");
   }
 
   private agentName(agentId: string): string {
