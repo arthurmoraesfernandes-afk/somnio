@@ -46,7 +46,7 @@ export function joinArgs(a: string[]): string {
   return a.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
 }
 
-function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
+export function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
   return (
     <label className="field" title={label}>
       <Icon size={15} strokeWidth={1.8} aria-label={label} />
@@ -74,7 +74,7 @@ function Suggest({ value, options, onChange, placeholder = "—" }: { value: str
   );
 }
 
-function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return <button type="button" role="switch" aria-checked={on} aria-label={label} title={label} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)} />;
 }
 

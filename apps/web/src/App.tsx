@@ -7,6 +7,7 @@ import { NewSession } from "./components/NewSession";
 import { SessionView } from "./components/SessionView";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
+import { Tasks } from "./components/Tasks";
 import { browserCommand, desktop, useBrowser } from "./desktop";
 import { openSearch, setView, toggleSidebar, useStore } from "./store";
 
@@ -65,6 +66,7 @@ export function App() {
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
         {view.kind === "settings" && <Settings />}
         {view.kind === "harness" && <Harness />}
+        {view.kind === "tasks" && <Tasks />}
       </main>
       {browserOpen && (
         <BrowserPane

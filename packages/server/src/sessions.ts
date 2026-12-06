@@ -1017,6 +1017,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt ? firstLine(params.prompt) : "New session"),
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
+      task: params.task,
       origin: "somnio",
       kind: "top",
       createdAt: now,

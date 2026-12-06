@@ -19,6 +19,7 @@ import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
+import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
 
 export const VERSION = "0.1.0";
@@ -103,6 +104,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
   const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
+  scheduler.begin();
   manager.on("event", (event: ServerEvent, data: unknown) => {
     broadcast(event, data as never);
     // A deleted session takes its terminals with it.
@@ -251,6 +254,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.commit": ({ cwd, message, all, amend }) => gitOps.commit(cwd, message, { all: !!all, amend: !!amend }),
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
+    "tasks.list": () => scheduler.list(),
+    "tasks.save": (p) => scheduler.save(p),
+    "tasks.delete": ({ id }) => scheduler.delete(id),
+    "tasks.run": ({ id }) => scheduler.run(id),
     "terminal.list": ({ owner } = {}) => terminals.list(owner),
     "terminal.create": ({ owner, cwd, cols, rows }) => {
       const s = owner ? manager.summaryOf(owner) : undefined;
@@ -385,6 +392,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     store,
     async close() {
       clearInterval(rescan);
+      scheduler.stop();
       terminals.shutdown();
       await manager.shutdown();
       for (const ws of clients) ws.close();
