@@ -72,6 +72,10 @@ export interface State {
   backend: string | null;
 }
 
+/** Below this width the sidebar starts hidden, so the session keeps the room; the saved preference returns on a wider window. */
+const narrowWindow = typeof matchMedia === "function" ? matchMedia("(max-width: 900px)") : null;
+const sidebarPref = () => localStorage.getItem("somnio-sidebar") !== "0";
+
 let state: State = {
   connected: false,
   agents: [],
@@ -84,7 +88,7 @@ let state: State = {
   drafts: {},
   view: { kind: "new" },
   split: null,
-  sidebarOpen: localStorage.getItem("somnio-sidebar") !== "0",
+  sidebarOpen: sidebarPref() && !narrowWindow?.matches,
   searchNonce: 0,
   toast: null,
   home: "",
@@ -681,9 +685,12 @@ export function setView(view: View): void {
   if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" ? `#${view.kind}` : "#");
 }
 
+narrowWindow?.addEventListener("change", (e) => set({ sidebarOpen: !e.matches && sidebarPref() }));
+
 export function toggleSidebar(): void {
   const open = !state.sidebarOpen;
-  localStorage.setItem("somnio-sidebar", open ? "1" : "0");
+  // On a narrow window this is a passing look; the saved preference is for wide ones.
+  if (!narrowWindow?.matches) localStorage.setItem("somnio-sidebar", open ? "1" : "0");
   set({ sidebarOpen: open });
 }
 
@@ -694,7 +701,7 @@ export function leaveNarrowSidebar(): void {
 
 /** Shows the sidebar if hidden and focuses its search. */
 export function openSearch(): void {
-  localStorage.setItem("somnio-sidebar", "1");
+  if (!narrowWindow?.matches) localStorage.setItem("somnio-sidebar", "1");
   set({ sidebarOpen: true, searchNonce: state.searchNonce + 1 });
 }
 
