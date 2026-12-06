@@ -183,7 +183,7 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       break;
     }
     case "cursor": {
-      const dir = path.join(home, ".cursor");
+      const dir = env.CURSOR_CONFIG_DIR || path.join(home, ".cursor");
       user("settings", path.join(dir, "cli-config.json"));
       user("mcp", path.join(dir, "mcp.json"));
       user("skill", path.join(dir, "skills"), SKILL);
@@ -195,7 +195,7 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       break;
     }
     case "kiro": {
-      const dir = path.join(home, ".kiro");
+      const dir = env.KIRO_HOME || path.join(home, ".kiro");
       user("settings", path.join(dir, "settings", "cli.json"));
       user("mcp", path.join(dir, "settings", "mcp.json"));
       user("rule", path.join(dir, "steering"), MD);

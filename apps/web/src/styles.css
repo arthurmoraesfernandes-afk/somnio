@@ -3514,6 +3514,103 @@ kbd {
   color: var(--text);
 }
 
+/* Settings > Profile: each CLI's Somnio home, sign-in and imports. */
+.homes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 36px;
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.home-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.imports {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+.import-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.import-row .agent-mark {
+  margin-right: 6px;
+}
+.import-chip span {
+  font-size: 11.5px;
+  display: inline-flex;
+}
+.import-items {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 8px 54px;
+}
+.import-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--text-2);
+  text-align: left;
+}
+.import-item span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.import-item.on {
+  color: var(--muted);
+}
+.import-item.on svg:last-child {
+  color: var(--ok);
+}
+.chip.warn {
+  color: var(--warn);
+}
+.login-dialog {
+  width: min(820px, 100%);
+  height: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.login-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.login-term {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 4px 6px 12px;
+  background: var(--bg);
 /* Left nav: New, Artifacts, Settings, Harness above the sessions. */
 .sb-nav {
   display: flex;

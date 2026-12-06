@@ -59,7 +59,8 @@ export class TerminalManager {
     return [...this.terms.values()].map((t) => t.info).filter((i) => owner === undefined || i.owner === owner);
   }
 
-  async create(p: { cwd?: string; owner?: string; cols?: number; rows?: number; env: Record<string, string> }): Promise<TerminalInfo> {
+  /** run: a program to start instead of the user's shell (it closes the terminal when it exits). */
+  async create(p: { cwd?: string; owner?: string; cols?: number; rows?: number; env: Record<string, string>; run?: { command: string; args: string[] } }): Promise<TerminalInfo> {
     const pty = await loadPty();
     if (!pty) throw new Error("Terminal unavailable on this platform");
     let cwd = p.cwd ? path.resolve(p.cwd) : os.homedir();
@@ -68,7 +69,7 @@ export class TerminalManager {
     } catch {
       cwd = os.homedir();
     }
-    const shell = defaultShell(p.env);
+    const shell = p.run ? programOf(p.run.command, p.run.args, p.env) : defaultShell(p.env);
     const id = `t${Date.now().toString(36)}${(++this.seq).toString(36)}`;
     const proc = pty.spawn(shell.file, shell.args, {
       name: "xterm-256color",
@@ -77,7 +78,7 @@ export class TerminalManager {
       cwd,
       env: { ...p.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Somnio" },
     });
-    const info: TerminalInfo = { id, owner: p.owner, cwd, shell: path.basename(shell.file).replace(/\.exe$/i, ""), pid: proc.pid };
+    const info: TerminalInfo = { id, owner: p.owner, cwd, shell: p.run ? path.basename(p.run.command) : path.basename(shell.file).replace(/\.exe$/i, ""), pid: proc.pid };
     const term: Term = { info, pty: proc, buffer: "" };
     this.terms.set(id, term);
     proc.onData((d) => {
@@ -139,6 +140,14 @@ export class TerminalManager {
   shutdown(): void {
     for (const id of [...this.terms.keys()]) this.close(id);
   }
+}
+
+/** A program for the pty: resolved on PATH; Windows .cmd/.bat shims run through cmd.exe. */
+export function programOf(command: string, args: string[], env: Record<string, string | undefined>): { file: string; args: string[] } {
+  const resolved = resolveCommand(command, env);
+  if (!resolved) throw new Error(`${command} not found on PATH`);
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved)) return { file: env.COMSPEC || "cmd.exe", args: ["/d", "/c", resolved, ...args] };
+  return { file: resolved, args };
 }
 
 function clamp(n: unknown, fallback: number): number {

@@ -23,6 +23,7 @@ import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
 import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
+import { VENDORS, vendorOf } from "./profile.js";
 import { transcribe } from "./voice.js";
 import { toMarkdown } from "./export.js";
 
@@ -113,7 +114,24 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const frame = JSON.stringify({ event, data });
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(frame);
   };
-  const terminals = new TerminalManager((event, data) => broadcast(event, data));
+  /** Sign-in terminals by id: when one ends, clients re-read that CLI's sign-in state. */
+  const loginTerms = new Map<string, string | undefined>();
+  const terminals = new TerminalManager((event, data) => {
+    broadcast(event, data);
+    if (event === "terminal.exit" && loginTerms.has(data.id)) {
+      broadcast("profile.changed", { vendor: loginTerms.get(data.id) });
+      loginTerms.delete(data.id);
+    }
+  });
+  // First run: each CLI that is set up on this machine gets its Somnio home, with its settings copied.
+  for (const agent of store.agents()) {
+    try {
+      const vendor = vendorOf(agent);
+      if (vendor && fs.existsSync(VENDORS[vendor].dir(store.profile.originalEnv(agent)))) store.profile.prepare(agent);
+    } catch (e) {
+      console.warn(`[somnio] couldn't set up Somnio's home for ${agent.id}: ${(e as Error).message}`);
+    }
+  }
   const scheduler = Scheduler.at(dataDir, (p) => manager.create(p), (tasks) => broadcast("tasks.changed", tasks));
   scheduler.begin();
   manager.on("event", (event: ServerEvent, data: unknown) => {
@@ -132,7 +150,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Not a folder");
     return dir;
   };
-  const harnessAgents = () => store.agents().map((profile) => ({ profile, env: buildEnv(store.settings().env, profile.env) }));
+  const harnessAgents = () => store.agents().map((profile) => ({ profile, env: store.profile.env(profile) }));
   const specs = (cwd?: string): Spec[] => {
     const dir = projectDir(cwd);
     return harnessAgents().flatMap(({ profile, env }) => harnessSpecs(profile, env, dir));
@@ -158,7 +176,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const probe = async (id: string): Promise<AgentProbe> => {
     const agent = store.agent(id);
     if (!agent) return { agentId: id, ok: false, error: "Unknown agent" };
-    const env = buildEnv(store.settings().env, agent.env);
+    const env = store.profile.env(agent);
     const resolved = resolveCommand(agent.command, env);
     if (!resolved) return { agentId: id, ok: false, error: `${agent.command} not found on PATH` };
     try {
@@ -188,7 +206,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (!agent) throw new Error("Unknown agent");
       const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
       const d = driver ?? (await import("./sessions.js")).DRIVERS[agent.driver];
-      const env = buildEnv(store.settings().env, agent.env);
+      const env = store.profile.env(agent);
       const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
       const source = catalogSource(agent, env);
       const [live, catalog] = await Promise.all([
@@ -236,6 +254,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();
       if ("scanHistory" in p) void manager.refreshHistory().then(broadcastChanges);
+      if ("profile" in p) broadcast("profile.changed", {});
       return s;
     },
     "sessions.list": () => manager.list(),
@@ -294,7 +313,22 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "terminal.create": ({ owner, cwd, cols, rows }) => {
       const s = owner ? manager.summaryOf(owner) : undefined;
       const agent = s ? store.agent(s.agentId) : undefined;
-      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: buildEnv(store.settings().env, agent?.env, s?.env) });
+      return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: agent ? store.profile.env(agent, s?.env, true) : buildEnv(store.settings().env, s?.env) });
+    },
+    "profile.homes": () => store.profile.homes(store.agents()),
+    "profile.login": async ({ agentId, cols, rows }) => {
+      const agent = store.agent(agentId);
+      if (!agent) throw new Error("Unknown agent");
+      const login = store.profile.login(agent);
+      const t = await terminals.create({ cwd: store.settings().defaultCwd, cols, rows, env: login.env, run: { command: login.command, args: login.args } });
+      loginTerms.set(t.id, vendorOf(agent));
+      return t;
+    },
+    "profile.imports": () => store.profile.imports(store.agents()),
+    "profile.import": ({ vendor, kind, items }) => {
+      const imported = store.profile.import(store.agents(), String(vendor), kind, Array.isArray(items) ? items.map(String) : undefined);
+      broadcast("profile.changed", { vendor });
+      return { imported };
     },
     "terminal.attach": ({ id }) => terminals.attach(id),
     "terminal.write": ({ id, data }) => terminals.write(id, data),

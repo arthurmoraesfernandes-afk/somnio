@@ -53,6 +53,8 @@ export interface AgentProfile {
   historyFormat?: HistoryFormat;
   /** True for profiles Somnio ships with; they can be edited but are re-created if deleted. */
   builtin?: boolean;
+  /** Arguments that sign the CLI in (run in a terminal, in the agent's home); empty uses the vendor's own. */
+  login?: string[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -339,6 +341,11 @@ export interface AppSettings {
   quickEntry?: string;
   /** Desktop: closing the window keeps Somnio running in the tray. Default on. */
   closeToTray?: boolean;
+  /**
+   * "somnio" (default): every CLI runs from its own home inside Somnio's data folder, so Somnio
+   * keeps a profile apart from the user's terminal setup. "shared": CLIs use their usual homes.
+   */
+  profile?: "somnio" | "shared";
   /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
   dictation?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
@@ -614,6 +621,13 @@ export interface RpcMethods {
   "terminal.write": { params: { id: string; data: string }; result: void };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: void };
   "terminal.close": { params: { id: string }; result: void };
+  /** Each CLI's home and sign-in state. */
+  "profile.homes": { params: void; result: VendorHome[] };
+  /** Opens a terminal that runs the CLI's sign-in in Somnio's home for it. */
+  "profile.login": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
+  "profile.imports": { params: void; result: ImportOption[] };
+  /** Copies items (all when omitted) from the usual home; existing names are kept. */
+  "profile.import": { params: { vendor: string; kind: ImportKind; items?: string[] }; result: { imported: string[] } };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
@@ -622,6 +636,35 @@ export interface RpcMethods {
   "files.read": { params: { path: string; cwd?: string }; result: FileContent };
   /** Opens a file with the system's default app, or shows it in the file manager when reveal is set. */
   "files.open": { params: { path: string; cwd?: string; reveal?: boolean }; result: { path: string } };
+}
+
+/** One vendor CLI's home as Somnio runs it. */
+export interface VendorHome {
+  /** "claude", "codex", "gemini", "opencode", … */
+  vendor: string;
+  /** Profiles that run this CLI. */
+  agentIds: string[];
+  /** Folder the CLI runs from (Somnio's own when rehomed). */
+  home: string;
+  /** The CLI's usual home, which history keeps reading. */
+  original: string;
+  rehomed: boolean;
+  /** true / false when the CLI can tell; absent when unknown. */
+  signedIn?: boolean;
+  /** Settings copied from the usual home on first run. */
+  migrated?: string[];
+}
+
+export type ImportKind = "memory" | "skills" | "mcp" | "plugins";
+
+/** Something "Import your settings" can bring over from a CLI's usual home. */
+export interface ImportOption {
+  vendor: string;
+  kind: ImportKind;
+  /** Names of what would be imported (files, skills, servers, plugins). */
+  items: string[];
+  /** Names already in Somnio's home. */
+  present: string[];
 }
 
 export interface FileContent {
@@ -651,6 +694,8 @@ export interface ServerEvents {
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
   "tasks.changed": ScheduledTask[];
+  /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
+  "profile.changed": { vendor?: string };
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
 }

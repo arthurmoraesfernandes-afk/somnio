@@ -96,7 +96,7 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function TerminalView({ id }: { id: string }) {
+export function TerminalView({ id }: { id: string }) {
   const host = useRef<HTMLDivElement>(null);
   const theme = useStore((s) => s.settings?.theme);
 
