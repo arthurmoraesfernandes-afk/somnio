@@ -12,7 +12,7 @@ import { useGitStatus } from "./Changes";
 import { Composer, EnvEditor, type ComposerValues } from "./Composer";
 import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
-import { AgentMark, IconButton, Logo, Popover, baseName, shortPath } from "./ui";
+import { AgentMark, IconButton, Logo, Popover, baseName, shortPath, whileDialog } from "./ui";
 
 /** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
 const probeCache: Record<string, AgentProbe> = {};
@@ -332,7 +332,7 @@ export function FolderPicker({ start, recent, home, onPick }: { start: string; r
             className="icon-btn"
             aria-label="Browse"
             title="Browse"
-            onClick={() => void desktop!.pickFolder!(dir).then((p) => p && onPick(p), () => {})}
+            onClick={() => void whileDialog(() => desktop!.pickFolder!(dir)).then((p) => p && onPick(p), () => {})}
           >
             <FolderSearch size={14} />
           </button>
