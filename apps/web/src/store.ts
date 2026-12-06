@@ -364,9 +364,10 @@ rpc.on((event, data: any) => {
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
       const prev = state.sessions[s.id];
       const shown = (state.view.kind === "session" && state.view.id === s.id) || state.split === s.id;
-      const finished = prev?.status === "running" && s.status !== "running" && s.kind !== "subagent" && !shown;
+      const busy = (st?: string) => st === "running" || st === "starting";
+      const finished = busy(prev?.status) && !busy(s.status) && s.kind !== "subagent" && !shown;
       set({
-        unseen: finished ? { ...state.unseen, [s.id]: true } : state.unseen,
+        unseen: finished && !state.unseen[s.id] ? { ...state.unseen, [s.id]: true } : state.unseen,
         sessions: { ...state.sessions, [s.id]: s },
         list,
         children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
