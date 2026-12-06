@@ -238,7 +238,8 @@ export function Harness() {
   const byId = useMemo(() => new Map(views.map((v) => [v.id, v])), [views]);
   const label = scopeLabel(scope, agents);
   const when = scopeWhen(scope, agents);
-  const items = useMemo(() => sorted(draft.filter((s) => promptArea(s.id) === area && applies(s, scope, agents))), [draft, area, scope, agents]);
+  // The open section stays listed even after its condition is edited out of the scope.
+  const items = useMemo(() => sorted(draft.filter((s) => promptArea(s.id) === area && (s.id === sel || applies(s, scope, agents)))), [draft, area, scope, agents, sel]);
   const cur = sel && sel !== PREVIEW ? draft.find((s) => s.id === sel) : undefined;
   const base = cur ? byId.get(cur.id)?.base : undefined;
   const set = (id: string, patch: Partial<PromptSection>) => setDraft((d) => d.map((s) => (s.id === id ? { ...s, ...patch } : s)));
@@ -247,12 +248,29 @@ export function Harness() {
   useEffect(() => setLayerAgent(scopeAgent), [scopeAgent]);
   const layer = agents.find((a) => a.id === layerAgent);
 
+  // Another scope: an open section that doesn't load for it closes.
+  const scopeKey = JSON.stringify(scope);
+  useEffect(() => {
+    setSel((s) => {
+      const open = s ? draft.find((x) => x.id === s) : undefined;
+      return open && !applies(open, scope, agents) ? null : s;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
   // Nothing open in the area (first visit, another area or scope): open its first section.
   useEffect(() => {
     if (sel === PREVIEW || sel === AGENT_LAYER || sel === FILES) return;
-    if (cur && promptArea(cur.id) === area && applies(cur, scope, agents)) return;
+    if (cur && promptArea(cur.id) === area) return;
     setSel(items[0]?.id ?? null);
-  }, [items, sel, cur, area, scope, agents]);
+  }, [items, sel, cur, area]);
+  useEffect(() => setWhenOpen(false), [sel]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // The model list for the model scope comes from the agent's own catalog.
   const modelAgent = scope.kind === "model" ? scope.agentId : null;
@@ -314,8 +332,14 @@ export function Harness() {
     setTurns((t) => [...t.map(({ undo: _u, ...rest }) => rest), { role: "user", text: request }]);
     setBusy(true);
     try {
-      const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area, focus: cur?.id, history });
       const before = draft;
+      const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area, focus: cur?.id, history });
+      if (!mounted.current) {
+        // The page was left meanwhile: the edits and the answer wait for it in the kept state.
+        if (r.changes.length) keptDraft = apply(keptDraft ?? before, r.changes);
+        keptTurns = [...keptTurns, { role: "agent", text: r.reply }];
+        return;
+      }
       if (r.changes.length) {
         setDraft((d) => apply(d, r.changes));
         // Show what changed: the first edited section opens in its own area.
@@ -329,7 +353,9 @@ export function Harness() {
       }
       setTurns((t) => [...t, { role: "agent", text: r.reply, ...(r.changes.length ? { undo: before } : {}) }]);
     } catch (e) {
-      setTurns((t) => [...t, { role: "agent", text: e instanceof Error ? e.message : String(e), error: true }]);
+      const turn: Turn = { role: "agent", text: e instanceof Error ? e.message : String(e), error: true };
+      if (!mounted.current) keptTurns = [...keptTurns, turn];
+      else setTurns((t) => [...t, turn]);
     } finally {
       setBusy(false);
       askRef.current?.focus();
@@ -496,7 +522,7 @@ export function Harness() {
           ) : cur ? (
             <div className="sp-editor">
               <div className="sp-head">
-                <input className="sp-title" value={cur.title} aria-label="Title" title={cur.id} spellCheck={false} onChange={(e) => set(cur.id, { title: e.target.value })} />
+                <input className="sp-title" readOnly={busy} value={cur.title} aria-label="Title" title={cur.id} spellCheck={false} onChange={(e) => set(cur.id, { title: e.target.value })} />
                 <button ref={whenRef} type="button" className="sp-applies" title="Where this section loads" onClick={() => setWhenOpen(!whenOpen)}>
                   {whenText(cur.when, agents) || "Every session"}
                 </button>
@@ -518,7 +544,7 @@ export function Harness() {
                   </button>
                 )}
               </div>
-              <textarea className="harness-text sp-body" value={cur.body} aria-label="Text" spellCheck={false} onChange={(e) => set(cur.id, { body: e.target.value })} />
+              <textarea className="harness-text sp-body" readOnly={busy} value={cur.body} aria-label="Text" spellCheck={false} onChange={(e) => set(cur.id, { body: e.target.value })} />
               <Popover anchor={whenRef.current} open={whenOpen} onClose={() => setWhenOpen(false)} placement="bottom" width={420}>
                 <div className="sp-when">
                   <label className="sp-order">
