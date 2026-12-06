@@ -223,6 +223,25 @@ describe("session list paging", () => {
     expect(m.list()).toEqual([]);
   });
 
+  it("puts sessions started from a claude.ai project behind the all-sessions toggle", async () => {
+    const root = history(1, () => "claude-desktop", (dir) => {
+      const rec = (o: object, sid: string) => JSON.stringify({ sessionId: sid, cwd: "/p", entrypoint: "claude-desktop", timestamp: iso(5), ...o });
+      const prompt = (sid: string) => rec({ type: "user", uuid: `${sid}-u`, turnOrigin: "human", message: { role: "user", content: "hi" } }, sid);
+      fs.writeFileSync(path.join(dir, "rc1.jsonl"), [JSON.stringify({ type: "tools-used", sessionId: "rc1" }), rec({ type: "attachment", uuid: "a", projectsSession: true }, "rc1"), prompt("rc1")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "rc2.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "rc2", sessions: [{ type: "unknown", id: null, via: "launch" }] }), prompt("rc2")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "tab.jsonl"), [JSON.stringify({ type: "bridge-session", sessionId: "tab" }), prompt("tab")].join("\n") + "\n");
+      fs.writeFileSync(path.join(dir, "cron.jsonl"), [JSON.stringify({ type: "derived-from", v: 1, sessionId: "cron", sessions: [{ type: "unknown", id: null, via: "launch", started: 1 }] }), prompt("cron")].join("\n") + "\n");
+    });
+    const m = manager(root);
+    await m.refreshHistory();
+    const by = Object.fromEntries(m.list().map((s) => [s.nativeId, s]));
+    expect(by.rc1).toMatchObject({ origin: "cloud", originDetail: "claude-desktop · project" });
+    expect(by.rc2!.origin).toBe("cloud");
+    expect(by.tab!.origin).toBe("desktop");
+    expect(by.cron!.origin).toBe("desktop");
+    expect(m.page({}).sessions.map((s) => s.nativeId).sort()).toEqual(["cron", "s0", "tab"]);
+  });
+
   it("matches the same way on client and server", () => {
     const base = { id: "x", agentId: "claude", nativeId: "x", title: "Fix parser", cwd: "/p", origin: "sdk", kind: "top", status: "idle", createdAt: 0, updatedAt: 0 } as any;
     expect(sessionMatches(base, {})).toBe(false);

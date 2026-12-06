@@ -180,8 +180,8 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
   return undefined;
 }
 
-/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app). */
-const HISTORY_CACHE_VERSION = 3;
+/** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: claude.ai project sessions). */
+const HISTORY_CACHE_VERSION = 4;
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
@@ -265,6 +265,8 @@ export class SessionManager extends EventEmitter {
     const query = { ...q, query: q.query?.trim().toLowerCase() || undefined };
     for (const s of all) {
       if (!sessionMatches(s, query)) continue;
+      // A subagent whose parent isn't listed (not scanned yet, or gone) would show as a flat row.
+      if (s.parentId && !byId.has(s.parentId)) continue;
       // A match keeps its ancestors, so the tree stays intact, unless one of them is hidden by origin.
       const chain: string[] = [];
       let hidden = false;

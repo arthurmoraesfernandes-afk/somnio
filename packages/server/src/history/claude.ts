@@ -41,6 +41,17 @@ export function claudeAutomated(records: any[]): boolean {
   return sdk || records[0]?.type === "session-owner";
 }
 
+/**
+ * Whether a session was started from a claude.ai project (Remote Control from the web), not by the
+ * user in the desktop app: its records carry projectsSession, or it was launched (derived-from via
+ * "launch", no scheduled-task start) with no desktop bridge-session.
+ */
+export function claudeFromProject(records: any[]): boolean {
+  if (records.some((r) => r?.projectsSession === true)) return true;
+  const launched = records.some((r) => r?.type === "derived-from" && Array.isArray(r.sessions) && r.sessions.some((x: any) => x?.via === "launch" && !x.started));
+  return launched && !records.some((r) => r?.type === "bridge-session");
+}
+
 /** Turn command wrapper markup into what the user typed. */
 function displayUserText(text: string): string | null {
   // Reminders injected ahead of the prompt are not what the user typed; the prompt after them is.
@@ -106,6 +117,7 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     }
   }
   const automated = claudeAutomated([...head, ...tail]);
+  const fromProject = !automated && claudeFromProject(head);
   const base = path.basename(file, ".jsonl");
   const isSub = !!parentNative || sidechain;
   const nativeId = isSub ? base : sessionId ?? base;
@@ -117,8 +129,8 @@ async function summarize(file: string, agentId: string, parentNative?: string): 
     nativeId: isSub ? parent ?? nativeId : nativeId,
     title: cleanTitle(customTitle ?? agentName ?? title ?? "Untitled"),
     cwd,
-    origin: automated ? "sdk" : claudeOrigin(entrypoint),
-    originDetail: automated && entrypoint && claudeOrigin(entrypoint) !== "sdk" ? `${entrypoint} · sdk` : entrypoint,
+    origin: automated ? "sdk" : fromProject ? "cloud" : claudeOrigin(entrypoint),
+    originDetail: automated && entrypoint && claudeOrigin(entrypoint) !== "sdk" ? `${entrypoint} · sdk` : fromProject ? `${entrypoint ?? "claude"} · project` : entrypoint,
     kind: isSub ? "subagent" : "top",
     parentId: isSub && parent ? `h:${agentId}:${parent}` : undefined,
     createdAt: createdAt ?? stat.birthtimeMs ?? stat.mtimeMs,
