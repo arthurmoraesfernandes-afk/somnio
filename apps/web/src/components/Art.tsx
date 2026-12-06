@@ -117,29 +117,30 @@ export function Art() {
   const [lost, setLost] = useState(false);
   const restoreSeq = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
-  const addImages = async (files: FileList | File[]) => {
-    const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
+  /** Image reads still in flight: Generate waits for them. */
+  const [pending, setPending] = useState(0);
+  const ingest = async (load: () => Promise<ImageAttachment[]>) => {
+    setPending((n) => n + 1);
+    try {
+      const added = await load();
+      setRefs((r) => (r.length + added.length > MAX_REFS ? (toast(`≤ ${MAX_REFS}`), r) : [...r, ...added]));
+    } catch (e) {
+      toast(String((e as Error)?.message ?? e));
+    } finally {
+      setPending((n) => n - 1);
+    }
+  };
+  const addImages = (files: FileList | File[]) => {
+    const imgs = Array.from(files).filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
     if (!imgs.length) return;
     // Checked before anything is read, against the server's own limits.
     const bytes = refs.reduce((n, r) => n + (r.data.length * 3) / 4, 0) + imgs.reduce((n, f) => n + f.size, 0);
     if (refs.length + imgs.length > MAX_REFS || bytes > MAX_REF_BYTES) return toast(refs.length + imgs.length > MAX_REFS ? `≤ ${MAX_REFS}` : "≤ 40 MB");
-    setRestoring(true);
-    try {
-      const added = await Promise.all(imgs.map((f) => toAttachment(f, f.name)));
-      setRefs((r) => [...r, ...added]);
-    } finally {
-      setRestoring(false);
-    }
+    void ingest(() => Promise.all(imgs.map((f) => toAttachment(f, f.name))));
   };
   const useAsReference = (f: string) => {
     if (refs.length >= MAX_REFS) return toast(`≤ ${MAX_REFS}`);
-    void loadRefs([f]).then(
-      (a) => {
-        setRefs((r) => [...r, ...a]);
-        taRef.current?.focus();
-      },
-      (e) => toast(String(e?.message ?? e)),
-    );
+    void ingest(() => loadRefs([f])).then(() => taRef.current?.focus());
   };
   const [menu, setMenu] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ item: ArtItem; file: string } | null>(null);
@@ -185,7 +186,7 @@ export function Art() {
 
   const send = () => {
     const text = prompt.trim();
-    if (!text || !choice || restoring || lost || !refsFit) return;
+    if (!text || !choice || restoring || pending > 0 || lost || !refsFit) return;
     void act(rpc.call("art.generate", { provider: choice.provider, model: choice.id, kind, prompt: text, options, ...(refs.length ? { images: refs } : {}) })).then((item) => item && setItems((l) => [item, ...l.filter((i) => i.id !== item.id)]));
   };
 
@@ -241,7 +242,7 @@ export function Art() {
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            if (takesImages) void addImages(e.dataTransfer.files);
+            if (takesImages) addImages(e.dataTransfer.files);
           }}
         >
           {(refs.length > 0 || lost) && (
@@ -269,7 +270,7 @@ export function Art() {
               const files = Array.from(e.clipboardData.files);
               if (takesImages && files.some((f) => f.type.startsWith("image/"))) {
                 e.preventDefault();
-                void addImages(files);
+                addImages(files);
               }
             }}
             ref={taRef}
@@ -305,7 +306,7 @@ export function Art() {
               multiple
               hidden
               onChange={(e) => {
-                if (e.target.files) void addImages(e.target.files);
+                if (e.target.files) addImages(e.target.files);
                 e.target.value = "";
               }}
             />
@@ -324,7 +325,7 @@ export function Art() {
               );
             })}
             <div className="grow" />
-            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring || lost || !refsFit} onClick={send}>
+            <button className="send" aria-label="Generate" title="Generate" disabled={!prompt.trim() || !choice || restoring || pending > 0 || lost || !refsFit} onClick={send}>
               <ArrowUp size={17} />
             </button>
           </div>

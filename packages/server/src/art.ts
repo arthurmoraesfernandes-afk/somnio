@@ -191,7 +191,10 @@ export class ArtManager {
     this.deps.emit("art.removed", { id });
   }
 
-  generate(p: ArtGenerateParams): ArtItem {
+  /** Video frame slots each running item's images were checked against, so the request uses the same plan. */
+  private frames = new Map<string, string[]>();
+
+  async generate(p: ArtGenerateParams): Promise<ArtItem> {
     const prompt = String(p?.prompt ?? "").trim();
     const model = String(p?.model ?? "").trim();
     if (!prompt || !model) throw new Error("Prompt and model are required");
@@ -204,7 +207,7 @@ export class ArtManager {
     if (raw.length > MAX_INPUTS) throw new Error(`At most ${MAX_INPUTS} images`);
     const images = raw.map((i: any) => {
       const type = typeof i?.mediaType === "string" ? i.mediaType.toLowerCase() : "";
-      if (typeof i?.data !== "string" || !i.data || !/^[A-Za-z0-9+/]+={0,2}$/.test(i.data) || i.data.length % 4 === 1) throw new Error("Bad image");
+      if (typeof i?.data !== "string" || !i.data || i.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(i.data)) throw new Error("Bad image");
       if (!type.startsWith("image/") || !EXT[type]) throw new Error(`Unsupported image type ${type || "?"}`);
       return { type, data: i.data as string, bytes: Buffer.alloc(0) };
     });
@@ -213,10 +216,15 @@ export class ArtManager {
     if (bytes > MAX_INPUT_BYTES) throw new Error("Images too large");
     for (const i of images) {
       i.bytes = Buffer.from(i.data, "base64");
+      // Canonical base64 only: anything that doesn't round-trip was malformed.
+      if (i.bytes.toString("base64") !== i.data) throw new Error("Bad image");
       if (!looksLike(i.type, i.bytes)) throw new Error(`Not a ${i.type} image`);
     }
-    // A model that takes fewer images refuses more, rather than dropping them quietly.
+    // A model that takes fewer images refuses more, rather than dropping them quietly. The catalog is
+    // read first (cached), so the limit and the request that follows agree.
+    if (images.length) await this.models().catch(() => []);
     const limit = this.imageLimit(p.provider, p.kind, model);
+    const frames = images.length && p.kind === "video" ? (this.cache?.models.find((m) => m.provider === p.provider && m.id === model && m.kind === "video")?.frames ?? []) : [];
     if (images.length > limit) throw new Error(limit ? `This model takes at most ${limit} image${limit > 1 ? "s" : ""}` : "This model takes no images");
     const item: ArtItem = { id: crypto.randomUUID(), kind: p.kind, provider: p.provider, model, prompt, options, createdAt: Date.now(), status: "running", files: [] };
     if (images.length) {
@@ -237,7 +245,8 @@ export class ArtManager {
     }
     this.items.push(item);
     this.update(item);
-    void this.track(item, () => this.run(item));
+    if (frames.length) this.frames.set(item.id, frames);
+    void this.track(item, () => this.run(item)).finally(() => this.frames.delete(item.id));
     return item;
   }
 
@@ -526,7 +535,7 @@ export class ArtManager {
     if (refs.length) {
       // A model with frame slots gets its images as frames (first, then last; generate() keeps the
       // count within them); one without takes them as references.
-      const frames = (await this.models()).find((m) => m.provider === "openrouter" && m.id === item.model)?.frames ?? [];
+      const frames = this.frames.get(item.id) ?? [];
       if (frames.length) media.frame_images = refs.slice(0, frames.length).map((r, i) => ({ ...imagePart(r), frame_type: frames[i] }));
       else media.input_references = refs.map(imagePart);
     }
@@ -723,10 +732,10 @@ export function privateHost(host: string): boolean {
 /** Whether bytes start the way their image type does (types without a fixed signature pass). */
 function looksLike(type: string, b: Buffer): boolean {
   const at = (sig: number[], off = 0) => sig.every((v, i) => b[off + i] === v);
-  if (type === "image/png") return at([0x89, 0x50, 0x4e, 0x47]);
-  if (type === "image/jpeg" || type === "image/jpg") return at([0xff, 0xd8, 0xff]);
-  if (type === "image/gif") return at([0x47, 0x49, 0x46, 0x38]);
-  if (type === "image/webp") return at([0x52, 0x49, 0x46, 0x46]) && at([0x57, 0x45, 0x42, 0x50], 8);
+  if (type === "image/png") return b.length > 8 && at([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (type === "image/jpeg" || type === "image/jpg") return b.length > 3 && at([0xff, 0xd8, 0xff]);
+  if (type === "image/gif") return b.length > 6 && (at([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || at([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]));
+  if (type === "image/webp") return b.length > 12 && at([0x52, 0x49, 0x46, 0x46]) && at([0x57, 0x45, 0x42, 0x50], 8);
   return b.length > 0;
 }
 
