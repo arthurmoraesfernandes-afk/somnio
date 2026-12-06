@@ -107,7 +107,7 @@ function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: st
   }
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
   // Media only: never sniffed or run as a page if opened directly.
-  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" };
+  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "private, no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" };
   const pipe = (stream: fs.ReadStream) => {
     stream.on("error", () => res.destroy());
     res.on("close", () => stream.destroy());

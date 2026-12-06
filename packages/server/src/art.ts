@@ -37,6 +37,8 @@ const GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 const OPENAI = "https://api.openai.com/v1";
 const ORIGIN = { openrouter: new URL(OPENROUTER).origin, gemini: new URL(GEMINI).origin };
 const MODELS_TTL = 3600_000;
+/** A result file that takes longer than this to download is given up on. */
+const DOWNLOAD_LIMIT = 10 * 60_000;
 const JOB_LIMIT = 60 * 60_000;
 const GEMINI_VOICES = "Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix Sadachbia Sadaltager Sulafat".split(" ");
 const OPENAI_VOICES = "alloy ash ballad coral echo fable nova onyx sage shimmer verse marin cedar".split(" ");
@@ -241,14 +243,21 @@ export class ArtManager {
     const codex = this.codexCli();
     const sig = crypto.createHash("sha256").update(JSON.stringify([keys.openrouter(env), keys.gemini(env), keys.openai(env), env.OPENAI_BASE_URL, codex?.command])).digest("hex");
     if (!refresh && this.cache && this.cache.sig === sig && Date.now() - this.cache.at < MODELS_TTL) return this.cache.models;
+    let failed = false;
+    const soft = (p: Promise<ArtModel[]>) =>
+      p.catch((e) => {
+        failed = true;
+        return (e?.partial ?? []) as ArtModel[];
+      });
     const lists = await Promise.all([
-      keys.openrouter(env) ? this.openrouterModels().catch(() => []) : [],
-      keys.gemini(env) ? this.geminiModels(keys.gemini(env)!).catch(() => []) : [],
-      keys.openai(env) ? this.openaiModels(keys.openai(env)!).catch(() => []) : [],
+      keys.openrouter(env) ? soft(this.openrouterModels()) : [],
+      keys.gemini(env) ? soft(this.geminiModels(keys.gemini(env)!)) : [],
+      keys.openai(env) ? soft(this.openaiModels(keys.openai(env)!)) : [],
       codex ? [{ provider: "codex", id: "gpt-image-2", label: "GPT Image 2", kind: "image" } satisfies ArtModel] : [],
     ]);
     const models = lists.flat();
-    this.cache = { at: Date.now(), sig, models };
+    // A provider that failed to answer is asked again next time rather than cached as empty.
+    this.cache = failed ? null : { at: Date.now(), sig, models };
     return models;
   }
 
@@ -259,11 +268,14 @@ export class ArtManager {
   }
 
   private async openrouterModels(): Promise<ArtModel[]> {
-    const [images, speech, videos] = await Promise.all([
-      this.getJson(`${OPENROUTER}/images/models`).catch(() => ({ data: [] })),
-      this.getJson(`${OPENROUTER}/audio/speech/models`).catch(() => ({ data: [] })),
-      this.getJson(`${OPENROUTER}/videos/models`).catch(() => ({ data: [] })),
-    ]);
+    // One catalog failing keeps the others; the miss still keeps the list out of the cache.
+    let miss: unknown;
+    const get = (url: string) =>
+      this.getJson(url).catch((e) => {
+        miss = e;
+        return { data: [] };
+      });
+    const [images, speech, videos] = await Promise.all([get(`${OPENROUTER}/images/models`), get(`${OPENROUTER}/audio/speech/models`), get(`${OPENROUTER}/videos/models`)]);
     const out: ArtModel[] = [];
     const base = (m: any) => ({ provider: "openrouter" as const, id: String(m.id), label: String(m.name ?? m.id).replace(/^[^:]+:\s*/, ""), description: m.description ? String(m.description) : undefined });
     for (const m of images.data ?? []) {
@@ -289,6 +301,7 @@ export class ArtManager {
         ]),
       });
     }
+    if (miss) throw Object.assign(new Error("partial"), { partial: out });
     return out;
   }
 
@@ -382,9 +395,10 @@ export class ArtManager {
     }
     if (u.protocol !== "https:") throw new Error("Bad media URL");
     const authed = !!origin && u.origin === origin;
-    const res = await this.fetch(u.href, { headers: authed ? headers : {}, redirect: "manual" });
+    const res = await this.fetch(u.href, { headers: authed ? headers : {}, redirect: "manual", signal: AbortSignal.timeout(DOWNLOAD_LIMIT) });
     const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (next) {
+      await res.body?.cancel().catch(() => undefined);
       if (hops >= 5) throw new Error("Too many redirects");
       return this.download(new URL(next, u).href, {}, undefined, hops + 1);
     }
@@ -563,7 +577,10 @@ export class ArtManager {
 
   /** One Codex generation at a time: new files in its shared images folder belong to the run that saw them appear. */
   private codexImage(item: ArtItem): Promise<{ data: Buffer; mime: string }[]> {
-    const run = this.codexQueue.then(() => this.codexRun(item));
+    const run = this.codexQueue.then(() => {
+      if (this.closed || !this.items.includes(item)) throw new Error("Interrupted");
+      return this.codexRun(item);
+    });
     this.codexQueue = run.catch(() => undefined);
     return run;
   }
