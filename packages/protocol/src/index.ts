@@ -1448,6 +1448,8 @@ export interface VendorHome {
   /** The CLI's usual home, which history keeps reading. */
   original: string;
   rehomed: boolean;
+  /** false when the CLI's command isn't found; absent when it is. */
+  installed?: boolean;
   /** true / false when the CLI can tell; absent when unknown. */
   signedIn?: boolean;
   /** Settings copied from the usual home on first run. */
