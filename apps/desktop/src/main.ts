@@ -17,7 +17,7 @@ const token = randomBytes(24).toString("hex");
 let server: RunningServer | null = null;
 let win: BrowserWindow | null = null;
 const browser = new DesktopBrowser();
-const deskShell = new DesktopShell(here, () => win, () => (server ? `${server.url}/?token=${token}` : null), path.join(here, "preload.cjs"));
+const deskShell = new DesktopShell(here, () => win, () => (server ? `${server.url}/?token=${token}` : null), path.join(here, "preload.cjs"), () => createWindow());
 
 /** GUI apps on macOS/Linux start with a minimal PATH; pick up the login shell's so vendor CLIs resolve. */
 async function adoptShellPath(): Promise<void> {
@@ -56,6 +56,16 @@ async function createWindow(): Promise<void> {
   win.once("ready-to-show", () => win?.show());
   browser.attach(win);
   deskShell.manage(win);
+  // The hidden quick-entry window would otherwise keep the app alive with no main window.
+  const self = win;
+  win.on("closed", () => {
+    if (win !== self) return;
+    win = null;
+    if (process.platform !== "darwin" && !deskShell.quitting) {
+      deskShell.quitting = true;
+      app.quit();
+    }
+  });
   win.on("focus", () => win?.flashFrame(false));
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);

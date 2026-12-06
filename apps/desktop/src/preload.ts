@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+type NavView = "new" | { session: string };
+// A navigation sent before the page subscribed (a window just made) is kept for the first subscriber.
+let navListener: ((view: NavView) => void) | null = null;
+let pendingNav: NavView | null = null;
+ipcRenderer.on("somnio:navigate", (_e, view: NavView) => {
+  if (navListener) navListener(view);
+  else pendingNav = view;
+});
+
 contextBridge.exposeInMainWorld("somnioDesktop", {
   platform: process.platform,
   /** Version of a downloaded update waiting to be installed, or null. */
@@ -31,9 +40,12 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
   openMain: (view: "new" | { session: string }): void => ipcRenderer.send("somnio:open-main", view),
   hideQuick: (): void => ipcRenderer.send("somnio:quick-hide"),
   onNavigate: (cb: (view: "new" | { session: string }) => void): (() => void) => {
-    const listener = (_e: unknown, view: "new" | { session: string }) => cb(view);
-    ipcRenderer.on("somnio:navigate", listener);
-    return () => ipcRenderer.removeListener("somnio:navigate", listener);
+    navListener = cb;
+    if (pendingNav) cb(pendingNav);
+    pendingNav = null;
+    return () => {
+      if (navListener === cb) navListener = null;
+    };
   },
   onQuickShown: (cb: () => void): (() => void) => {
     const listener = () => cb();

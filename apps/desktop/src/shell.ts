@@ -17,6 +17,7 @@ export class DesktopShell {
   private tray: Tray | null = null;
   private quick: BrowserWindow | null = null;
   private shortcut: string | null = null;
+  private creating: Promise<void> | null = null;
   private opts: Required<ShellOptions> = { quickEntry: DEFAULT_QUICK_ENTRY, closeToTray: true };
   quitting = false;
 
@@ -25,6 +26,8 @@ export class DesktopShell {
     private readonly main: () => BrowserWindow | null,
     private readonly url: () => string | null,
     private readonly preload: string,
+    /** Makes the main window again (macOS keeps running after it is closed). */
+    private readonly create: () => Promise<void>,
   ) {}
 
   private icon(size: number): Electron.NativeImage {
@@ -85,17 +88,30 @@ export class DesktopShell {
   }
 
   showMain(view?: "new" | { session: string }): void {
+    if (this.creating) {
+      void this.creating.then(() => this.showMain(view), () => undefined);
+      return;
+    }
     const win = this.main();
-    if (!win) return;
+    if (!win || win.isDestroyed()) {
+      // One window however many clicks arrive while it is being made.
+      this.creating = this.create().finally(() => (this.creating = null));
+      this.creating.then(() => this.showMain(view)).catch((e) => console.error("somnio: main window", e));
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    if (view) win.webContents.send("somnio:navigate", view);
+    if (!view) return;
+    // A page still loading drops messages: send once it has loaded (the preload then holds it until the UI subscribes).
+    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", () => !win.isDestroyed() && win.webContents.send("somnio:navigate", view));
+    else win.webContents.send("somnio:navigate", view);
   }
+
 
   private toggleMain(): void {
     const win = this.main();
-    if (win?.isVisible() && win.isFocused()) win.hide();
+    if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) win.hide();
     else this.showMain();
   }
 
@@ -133,7 +149,7 @@ export class DesktopShell {
     });
     this.quick = q;
     this.place(q);
-    q.on("blur", () => q.hide());
+    // Not hidden on blur: the attach button's file dialog takes focus. Esc, sending, or the shortcut again close it.
     q.once("ready-to-show", () => {
       q.show();
       q.focus();
