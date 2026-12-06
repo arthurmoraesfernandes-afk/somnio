@@ -22,6 +22,7 @@ import { listOpeners, openPath } from "./system.js";
 import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
 import { transcribe } from "./voice.js";
+import { toMarkdown } from "./export.js";
 
 export const VERSION = "0.1.0";
 
@@ -248,6 +249,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
     "sessions.context": ({ id }) => manager.context(id),
+    "sessions.export": async ({ id }) => {
+      const { summary, items } = await manager.open(id);
+      const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;
+      return { markdown: toMarkdown(summary, items, store.agent(summary.agentId)?.name ?? summary.agentId), name };
+    },
     "git.status": ({ cwd }) => gitOps.status(cwd),
     "git.diff": ({ cwd, path: p, staged }) => gitOps.diff(cwd, p, !!staged),
     "git.stage": ({ cwd, paths, staged }) => gitOps.stage(cwd, paths, !!staged),

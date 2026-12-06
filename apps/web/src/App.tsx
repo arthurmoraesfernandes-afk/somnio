@@ -8,6 +8,7 @@ import { SessionView } from "./components/SessionView";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { QuickEntry } from "./components/QuickEntry";
+import { Shortcuts } from "./components/Shortcuts";
 import { Tasks } from "./components/Tasks";
 import { browserCommand, desktop, useBrowser } from "./desktop";
 import { openSearch, openSession, setView, toast as showToast, toggleSidebar, useStore } from "./store";
@@ -38,6 +39,7 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
 
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const quickEntry = useStore((s) => s.settings?.quickEntry);
   const closeToTray = useStore((s) => s.settings?.closeToTray);
   const loaded = useStore((s) => !!s.settings);
@@ -72,6 +74,9 @@ export function App() {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "b" && desktop?.browser) {
         e.preventDefault();
         browserCommand({ kind: "toggle" });
+      } else if (mod && e.key === "/") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setView({ kind: "settings" });
@@ -115,6 +120,7 @@ export function App() {
         </div>
       )}
       {toast && <div className="toast">{toast.text}</div>}
+      {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
     </div>
   );
 }
