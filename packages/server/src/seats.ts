@@ -98,7 +98,7 @@ export async function runSeat(sessions: SessionManager, p: SeatParams): Promise<
   }
 }
 
-const SIGNED_OUT = /auth|sign[- ]?in|log[- ]?in|credential|api[ _-]?key/i;
+const SIGNED_OUT = /auth|sign(ed)?[- ]?in|log(ged)?[- ]?in|credential|api[ _-]?key|(bearer|access) token|token expired|invalid token/i;
 const startTimeout = () => Number(process.env.SOMNIO_SEAT_START_MS) || 3 * 60_000;
 
 /**
