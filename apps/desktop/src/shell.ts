@@ -68,8 +68,11 @@ export class DesktopShell {
     });
     win.on("minimize", () => {
       if (process.platform === "darwin" || !this.opts.minimizeToTray || !this.tray) return;
-      // Hidden while minimized: showMain() restores it, so it comes back at its size.
-      win.hide();
+      // Hidden while minimized: showMain() restores it, so it comes back at its size. Deferred past
+      // the native minimize dispatch, which on Windows can leave a window hidden inside it unresponsive.
+      setImmediate(() => {
+        if (!win.isDestroyed() && win.isMinimized()) win.hide();
+      });
     });
   }
 
