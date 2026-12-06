@@ -881,6 +881,8 @@ export interface CouncilEntry {
   /** 0-10. */
   score?: number;
   error?: string;
+  /** The seat never started (signed out, asked for a sign-in, timed out starting): it sits out. */
+  dropped?: boolean;
 }
 
 export interface CouncilPass {
