@@ -1,3 +1,5 @@
+import { stripHarness } from "@somnio/protocol";
+
 /** Map a tool name and input to a short title and a render kind. Vendor-neutral where possible. */
 export function describeTool(name: string, input: unknown): { title: string; kind: string } {
   const i = (input && typeof input === "object" ? input : {}) as Record<string, any>;
@@ -59,7 +61,7 @@ export function toolOutputText(content: unknown): string {
 /** A session title from its first prompt: the prompt's first non-blank line, so a pasted log under it stays out. */
 export function promptTitle(text: string, max = 80): string {
   // The title lies near the top; a multi-megabyte paste isn't scanned past that.
-  const line = text.slice(0, 4000).replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  const line = stripHarness(text.slice(0, 4000)).replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
   return firstLine(line, max);
 }
 

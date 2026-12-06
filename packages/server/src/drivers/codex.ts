@@ -361,6 +361,9 @@ class CodexSession implements DriverSession {
     if (this.model) threadParams.model = this.model;
     if (this.approval) threadParams.approvalPolicy = this.approval;
     if (this.sandbox) threadParams.sandbox = this.sandbox;
+    // Harness system prompt: Codex's base instructions replaced, or developer instructions added to them.
+    const sys = ctx.profile.harness?.systemPrompt?.trim();
+    if (sys) threadParams[ctx.profile.harness?.systemPromptMode === "replace" ? "baseInstructions" : "developerInstructions"] = sys;
     // Somnio's session tools (nested sessions, messaging), added to the user's own MCP servers.
     if (ctx.mcp) threadParams.config = { [`mcp_servers.${ctx.mcp.name}`]: { command: ctx.mcp.stdio.command, args: ctx.mcp.stdio.args, env: ctx.mcp.stdio.env } };
     const opts = { timeoutMs: SETUP_TIMEOUT };

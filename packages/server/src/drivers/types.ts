@@ -68,7 +68,8 @@ export interface DriverSession {
    * Checked before the user item is recorded, in the same tick as send().
    */
   refuseSend?(): string | undefined;
-  send(text: string, images?: ImageAttachment[]): Promise<void>;
+  /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
+  send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
   interrupt(): Promise<void>;
   /** Setters resolve "published" when the driver already published the agent's resulting state. */
   setModel(model: string): Promise<Published>;
