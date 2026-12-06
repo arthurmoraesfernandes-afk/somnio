@@ -25,6 +25,10 @@ const apps = {
 }[process.platform];
 
 for (const [resources, target] of apps) {
+  const pty = path.join(release, resources, "app.asar.unpacked/node_modules/@lydell");
+  const ptyPkgs = fs.existsSync(pty) ? fs.readdirSync(pty).filter((d) => d.startsWith("node-pty-")) : [];
+  if (!fs.existsSync(path.join(pty, "node-pty"))) fail(`${resources}: no unpacked @lydell/node-pty`);
+  else if (ptyPkgs.length !== 1 || ptyPkgs[0] !== `node-pty-${target}`) fail(`${resources}: expected only node-pty-${target}, found [${ptyPkgs.join(", ")}]`);
   const scope = path.join(release, resources, "app.asar.unpacked/node_modules/@anthropic-ai");
   if (!fs.existsSync(scope)) {
     fail(`${resources}: no unpacked @anthropic-ai modules`);

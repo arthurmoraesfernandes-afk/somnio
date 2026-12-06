@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffRows, diffStat, inputDiffs, relativeTo, displayTitle } from "../src/tools";
+import { diffRows, diffStat, displayTitle, inputDiffs, parsePatch, relativeTo } from "../src/tools";
 
 describe("tool display helpers", () => {
   it("reads edits from tool inputs", () => {
@@ -23,6 +23,23 @@ describe("tool display helpers", () => {
     expect(relativeTo("Read /home/u/px/a.ts", "/home/u/p")).toBe("Read /home/u/px/a.ts");
     expect(relativeTo("Edit C:\\proj\\src\\a.ts", "C:\\proj\\")).toBe("Edit src\\a.ts");
     expect(relativeTo("ls /", "/")).toBe("ls /");
+  });
+});
+
+describe("unified diffs", () => {
+  it("reads hunks with line numbers", () => {
+    const patch = "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@ fn\n one\n-two\n+TWO\n three\n\\ No newline at end of file\n";
+    expect(parsePatch(patch)).toEqual([
+      { kind: "hunk", text: "@@ -1,3 +1,3 @@ fn" },
+      { kind: "ctx", text: "one", old: 1, new: 1 },
+      { kind: "del", text: "two", old: 2 },
+      { kind: "add", text: "TWO", new: 2 },
+      { kind: "ctx", text: "three", old: 3, new: 3 },
+    ]);
+  });
+  it("ignores headers and empty patches", () => {
+    expect(parsePatch("")).toEqual([]);
+    expect(parsePatch("--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+new\n")).toEqual([{ kind: "hunk", text: "@@ -0,0 +1 @@" }, { kind: "add", text: "new", new: 1 }]);
   });
 });
 

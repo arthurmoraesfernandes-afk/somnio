@@ -8,7 +8,7 @@ const common = {
   format: "esm",
   target: "node20",
   sourcemap: true,
-  external: ["@anthropic-ai/claude-agent-sdk", "bufferutil", "utf-8-validate"],
+  external: ["@anthropic-ai/claude-agent-sdk", "@lydell/node-pty", "bufferutil", "utf-8-validate"],
   banner: {
     js: "import { createRequire as __somnioCreateRequire } from 'node:module'; const require = __somnioCreateRequire(import.meta.url);",
   },

@@ -134,6 +134,8 @@ export interface SessionSummary {
   historyPath?: string;
   /** Context window use as the agent last reported it (tokens). */
   context?: { used: number; max?: number };
+  /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
+  worktree?: { branch: string; repo: string; root: string };
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -318,6 +320,41 @@ export interface AppSettings {
   opener?: string;
 }
 
+/** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
+export interface GitFile {
+  /** Relative to the repository root. */
+  path: string;
+  /** Former path of a rename or copy. */
+  orig?: string;
+  index: string;
+  worktree: string;
+  conflict?: boolean;
+  /** Lines added and removed, staged and unstaged together (absent for untracked and binary files). */
+  add?: number;
+  del?: number;
+}
+
+export interface GitStatus {
+  root: string;
+  branch?: string;
+  detached?: boolean;
+  head?: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  files: GitFile[];
+}
+
+/** A shell running in a pseudo-terminal on the server's machine. */
+export interface TerminalInfo {
+  id: string;
+  /** The session the terminal belongs to (it opens in that session's folder and environment). */
+  owner?: string;
+  cwd: string;
+  shell: string;
+  pid: number;
+}
+
 /** An app that can open a path on the server's machine. */
 export interface Opener {
   /** "files", "terminal", or the editor's launcher command. */
@@ -352,6 +389,8 @@ export interface CreateSessionParams {
   title?: string;
   /** Start it as a nested session of this Somnio session (any vendor under any vendor). */
   nestedUnder?: string;
+  /** Run it in a new git worktree (own branch) of the repository holding cwd. */
+  worktree?: boolean;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -446,6 +485,23 @@ export interface RpcMethods {
   "harness.delete": { params: { path: string; cwd?: string; rev: string }; result: void };
   "fs.list": { params: { path: string }; result: { path: string; parent: string | null; entries: DirEntry[] } };
   /** Paths under a folder (relative, folders end with "/") ranked against a query, for @-mentions. */
+  /** null when the folder is not inside a git repository. */
+  "git.status": { params: { cwd: string }; result: GitStatus | null };
+  "git.diff": { params: { cwd: string; path: string; staged?: boolean }; result: { patch: string; truncated?: boolean } };
+  "git.stage": { params: { cwd: string; paths: string[]; staged: boolean }; result: void };
+  "git.discard": { params: { cwd: string; paths: string[] }; result: void };
+  /** all: stage everything first. */
+  "git.commit": { params: { cwd: string; message: string; all?: boolean; amend?: boolean }; result: { head: string } };
+  "git.push": { params: { cwd: string }; result: void };
+  "git.pull": { params: { cwd: string }; result: void };
+  "terminal.list": { params: { owner?: string }; result: TerminalInfo[] };
+  /** owner: a session id (its folder and env apply); else cwd. */
+  "terminal.create": { params: { owner?: string; cwd?: string; cols?: number; rows?: number }; result: TerminalInfo };
+  /** Output so far (the tail), to paint a pane that opens on a running terminal. */
+  "terminal.attach": { params: { id: string }; result: { buffer: string; info: TerminalInfo } };
+  "terminal.write": { params: { id: string; data: string }; result: void };
+  "terminal.resize": { params: { id: string; cols: number; rows: number }; result: void };
+  "terminal.close": { params: { id: string }; result: void };
   "system.openers": { params: void; result: Opener[] };
   /** Open a file or folder with an Opener id, or any command given the path. */
   "system.open": { params: { path: string; with?: string }; result: void };
@@ -482,6 +538,8 @@ export interface ServerEvents {
   "sessions.invalidated": { removed: string[] };
   "agents.changed": AgentProfile[];
   "settings.changed": AppSettings;
+  "terminal.data": { id: string; data: string };
+  "terminal.exit": { id: string; code: number };
 }
 
 export type ServerEvent = keyof ServerEvents;
