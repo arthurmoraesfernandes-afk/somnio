@@ -9,7 +9,7 @@ describe("styles.css", () => {
     // keeping newlines so a failure names the right line.
     const css = fs
       .readFileSync(path.join(__dirname, "../src/styles.css"), "utf8")
-      .replace(/\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (m) => m.replace(/[^\n]/g, " "));
+      .replace(/\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\n]|\\(?:\r\n|[\s\S]))*'/g, (m) => m.replace(/[^\n]/g, " "));
     let depth = 0;
     let line = 1;
     for (const ch of css) {
