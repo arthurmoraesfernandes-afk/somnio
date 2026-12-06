@@ -137,7 +137,7 @@ export class Reviews {
     const working = s.status === "running" || s.status === "awaiting";
     if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
-    const auto = this.settings().trigger !== "ready" || s.review?.state === "changes";
+    const auto = this.settings().trigger !== "ready" || openFindings(s.review);
     if (s.status === "idle" && (before === "running" || before === "awaiting") && this.reviewed(s) && auto && s.review?.state !== "stopped") {
       void this.request(s.id, { force: false }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
@@ -205,7 +205,7 @@ export class Reviews {
     const ch = await readChange(s.cwd, s.review?.base).catch(() => null);
     if (!opts.force) {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
-      if (!ch || (!ch.files.length && !(s.review?.state === "changes" && ch.fingerprint !== s.review.reviewed))) return { started: false, why: "No changes" };
+      if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
     }
     // A review that started meanwhile wins.
@@ -264,7 +264,7 @@ export class Reviews {
     const prev: SessionReview = stored.state === "stopped" ? { ...stored, streak: 0, round: 0 } : stored;
     // A fresh change after a pass (or nothing yet) starts at round 1 with fresh seats; after findings it is a delta round.
     // A failed delta round is attempted again as a delta: its findings are still open.
-    const delta = prev.state === "changes" || stored.state === "stopped" || (prev.state === "failed" && (prev.round ?? 0) > 1);
+    const delta = openFindings(prev) || stored.state === "stopped";
     const round = delta ? (prev.round ?? 0) + 1 : 1;
     // A delta round re-runs the kinds that raised the findings.
     const earlierKinds = delta && !override?.length ? prev.runs?.map((x) => x.kind) : undefined;
@@ -416,6 +416,11 @@ export class Reviews {
         throw new Error(`Unknown tool ${name}`);
     }
   }
+}
+
+/** Findings are waiting on the author: sent back, or a later attempt at re-reviewing them failed. */
+function openFindings(r: SessionReview | undefined): boolean {
+  return r?.state === "changes" || (r?.state === "failed" && (r.streak ?? 0) > 0);
 }
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}… (clipped at ${n} of ${t.length} characters)` : t);
