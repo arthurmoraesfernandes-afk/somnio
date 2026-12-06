@@ -700,7 +700,42 @@ select {
   gap: 4px;
   margin-top: 6px;
   margin-left: -6px;
-  flex-wrap: wrap;
+  /* One line always: chips drop their labels (data-tight, set by Composer) instead of wrapping. */
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+.composer-bar > * {
+  flex-shrink: 0;
+}
+.composer-bar > .grow {
+  flex-shrink: 1;
+  min-width: 0;
+}
+/* Labels are the chips' bare spans; logos and counts carry a class and stay. */
+.composer-bar[data-tight="1"] .chip:not(.model-chip) > span:not([class]),
+.composer-bar[data-tight="2"] .chip > span:not([class]),
+.composer-bar[data-tight="3"] .chip > span:not([class]) {
+  display: none;
+}
+/* Send and Stop stay reachable even if a very narrow pane still clips the chips. */
+.composer-bar > .send {
+  position: sticky;
+  right: 0;
+}
+/* Stop with a Send beside it (a draft while running): Stop sits one button further left. */
+.composer-bar > .send.stop:has(+ .send) {
+  right: calc(var(--send-size, 32px) + 4px);
+}
+.composer-bar[data-tight="2"],
+.composer-bar[data-tight="3"] {
+  gap: 2px;
+}
+.composer-bar[data-tight="2"] .chip {
+  padding: 0 6px;
+}
+.composer-bar[data-tight="3"] .chip {
+  padding: 0 4px;
 }
 .chip {
   display: inline-flex;
@@ -5530,4 +5565,26 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+.sb-list-head {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 10px 0;
+  margin-bottom: -4px;
+}
+.wt-toggle {
+  width: 100%;
+  padding: 0 10px;
+  margin-bottom: 4px;
+}
+.wt-toggle .wt-branch {
+  font: 11.5px var(--mono);
+  color: var(--text-3);
+}
+.wt-toggle .toggle {
+  transform: scale(0.8);
+  pointer-events: none;
+}
+.chip .wt-on {
+  color: var(--accent);
 }

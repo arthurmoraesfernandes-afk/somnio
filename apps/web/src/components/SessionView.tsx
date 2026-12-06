@@ -1,9 +1,10 @@
-import { CornerDownRight, CornerLeftUp, Download, Ellipsis, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
+import { Globe, CornerDownRight, CornerLeftUp, Download, Ellipsis, FolderOpen, GitCompare, GitFork, Info, MessageSquareDashed, PanelLeftOpen, Play, Power, ScrollText, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
+import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
@@ -63,6 +64,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   // What the CLI runs with for anything the session didn't pick, so chips name it (as on the new-session page).
   const defaults = useAgentDefaults(agent, summary?.cwd || undefined);
   const agents = useStore((s) => s.agents);
+  const browserOpen = useBrowser().open;
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const folderFilter = useStore((s) => s.list.query.cwd);
   const home = useStore((s) => s.home);
@@ -265,6 +267,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         </div>
         )}
         {isSub && subagents}
+        {desktop?.browser && !secondary && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={Ellipsis} label={actionsOpen ? "Fewer" : "More"} active={actionsOpen} onClick={() => {
           setActionsOpen(!actionsOpen);
           setInfoOpen(false);

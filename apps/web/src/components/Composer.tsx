@@ -1,5 +1,5 @@
 import { ArrowUp, Braces, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plus, Shield, Square, Trash2, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, SessionOptions, SlashCommand } from "@somnio/protocol";
 
@@ -158,6 +158,8 @@ export function Composer(p: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
+  const barRef = useRef<HTMLDivElement>(null);
+  useFitBar(barRef);
 
   const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
   const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
@@ -475,12 +477,7 @@ export function Composer(p: Props) {
           }
         }}
       />
-      <div className="composer-bar">
-        {p.leading}
-        {p.envWithLeading && envChip}
-        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
-          <Paperclip size={14} />
-        </button>
+      <div className="composer-bar" ref={barRef}>
         <MicButton
           onText={(t) => {
             // Transcription finishes after Stop: read the draft as it is now, not as it was then.
@@ -495,6 +492,11 @@ export function Composer(p: Props) {
             ta?.focus();
           }}
         />
+        {p.leading}
+        {p.envWithLeading && envChip}
+        <button className="chip" aria-label="Attach" title="Attach" onClick={() => fileRef.current?.click()}>
+          <Paperclip size={14} />
+        </button>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
         <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
@@ -567,6 +569,30 @@ export function Composer(p: Props) {
       </Popover>
     </div>
   );
+}
+
+/**
+ * Keeps the composer's controls on one line: as room runs out, chips drop their labels (all but
+ * the model's first, then that too) and keep only their icons.
+ */
+export function useFitBar(ref: React.RefObject<HTMLDivElement | null>): void {
+  const fit = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    for (let level = 0; level <= 3; level++) {
+      el.dataset.tight = String(level);
+      if (el.scrollWidth <= el.clientWidth + 1) break;
+    }
+  }, [ref]);
+  // Labels change with picks and loads: refit after every render (a few layout reads).
+  useLayoutEffect(fit);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit, ref]);
 }
 
 /** Key/value editor. An empty value unsets a variable inherited from a lower layer. */

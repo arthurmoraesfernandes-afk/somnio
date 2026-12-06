@@ -1,9 +1,9 @@
-import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, Globe, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Archive, Blocks, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
-import { browserCommand, desktop, useBrowser, useUpdateReady } from "../desktop";
+import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
 import { compareSessions, groupRows, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, deleteSession, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
@@ -65,7 +65,6 @@ export function Sidebar() {
   const agents = useStore((s) => s.agents);
   const view = useStore((s) => s.view);
   const update = useUpdateReady();
-  const browserOpen = useBrowser().open;
   const [query, setQuery] = useState(list.query.query ?? "");
   const [searching, setSearching] = useState(false);
   const searchNonce = useStore((s) => s.searchNonce);
@@ -172,7 +171,6 @@ export function Sidebar() {
         </button>
         <div className="grow" />
         <IconButton icon={Search} label="Search" active={searching} onClick={() => setSearching((v) => !v)} />
-        {desktop?.browser && <IconButton icon={Globe} label="Browser" active={browserOpen} onClick={() => browserCommand({ kind: "toggle" })} />}
         <IconButton icon={PanelLeftClose} label="Hide sidebar" onClick={toggleSidebar} />
       </div>
       <nav className="sb-nav" aria-label="Somnio">
@@ -215,6 +213,11 @@ export function Sidebar() {
           <IconButton icon={X} label="Clear" size={13} onClick={() => setListQuery({ cwd: undefined })} />
         </div>
       )}
+      <div className="sb-list-head">
+        <span ref={filtersBtn} className="anchor">
+          <IconButton icon={ListFilter} label="Filter, sort and group" size={14} active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
+        </span>
+      </div>
       <nav className="sb-list" aria-label="Sessions">
         {groups.map((g) => {
           const folded = !!g.key && listView.folded.includes(`${listView.group}:${g.key}`) && !g.rows.some((n) => n.s.id === selectedId || containsSelected(n, selectedId));
@@ -233,7 +236,7 @@ export function Sidebar() {
         })}
         {list.next !== undefined && <div ref={sentinel} className="sb-more" />}
       </nav>
-      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} width={240} maxHeight={720}>
+      <Popover anchor={filtersBtn.current} open={filtersOpen} onClose={() => setFiltersOpen(false)} placement="bottom" width={240} maxHeight={720}>
         <div className="menu sb-menu">
           <div className="menu-head">Show</div>
           <MenuItem on={!q.all && originFilter.size === 0} onClick={() => (setListQuery({ origins: undefined }), q.all && act(rpc.call("settings.save", { showAll: false })))}>
@@ -302,9 +305,6 @@ export function Sidebar() {
         <IconButton icon={CalendarClock} label="Scheduled tasks" active={view.kind === "tasks"} onClick={() => setView({ kind: "tasks" })} />
         {update && <IconButton icon={CircleArrowDown} label={`Restart to update to ${update}`} className="update" onClick={() => void desktop?.installUpdate?.()} />}
         <div className="grow" />
-        <span ref={filtersBtn} className="anchor">
-          <IconButton icon={SlidersHorizontal} label="Filters" active={filtersOpen || filtered} onClick={() => setFiltersOpen((v) => !v)} />
-        </span>
       </div>
     </aside>
   );
