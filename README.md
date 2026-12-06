@@ -27,8 +27,8 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   commands, plan approval, questions and permission prompts. Pickers accept free text, so anything the CLI accepts works.
 - **Model picker grouped by vendor**, with real logos, plan vs. API labels and optional list prices (input/output per
   million tokens, or per image/second for media).
-- **History from every CLI**: Claude Code, Codex, Gemini CLI, OpenCode, Qwen Code, Kimi Code and Grok Build sessions show
-  up with their origin (desktop, CLI, IDE, SDK, cloud, Somnio). Open any of them read-only, resume or fork it live. Scans
+- **History from every CLI**: Claude Code (and the Claude desktop app), Codex, Gemini CLI, OpenCode, Grok Build,
+  GitHub Copilot, Qwen Code, Cursor Agent, Kimi Code, Kiro and goose sessions show up with their origin (desktop, CLI, IDE, SDK, cloud, Somnio). Open any of them read-only, resume or fork it live. Scans
   stay bounded and cached for machines with tens of thousands of session files.
 - **Somnio profiles**: each CLI runs from its own home under Somnio's data folder, with in-app sign-in and
   "Import your settings" to bring over plugins, skills, MCP servers and memory from your usual setup.
