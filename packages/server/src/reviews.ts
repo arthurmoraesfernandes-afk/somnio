@@ -274,8 +274,9 @@ export class Reviews {
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
       // The same warm seat only while it is still the chosen agent and model.
-      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId && x.agentId === seat?.agentId && (x.model ?? "") === (seat?.model ?? "")) : undefined;
-      return { kind: k.id, agentId: seat?.agentId ?? "", model: seat?.model, state: "running", seatId: earlier?.seatId };
+      const same = (c: SeatChoice | undefined, x: ReviewRun) => !!c && x.agentId === c.agentId && (x.model ?? "") === (c.model ?? "");
+      const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId && (same(seat, x) || same(r.fallback, x))) : undefined;
+      return { kind: k.id, agentId: earlier?.agentId ?? seat?.agentId ?? "", model: earlier ? earlier.model : seat?.model, state: "running", seatId: earlier?.seatId };
     });
     const publish = (patch: Partial<SessionReview>) => {
       const now = this.sessions.summaryOf(id);

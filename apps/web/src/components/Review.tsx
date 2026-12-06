@@ -220,7 +220,8 @@ export function ReviewSettingsPanel({ settings }: { settings: AppSettings }) {
   // A reset editor remounts once the reset kind has come back, so its fields show the built-in values.
   const [resetting, setResetting] = useState<string | null>(null);
   useEffect(() => {
-    if (!resetting) return;
+    // Only once the override is really gone (an earlier edit's refresh can arrive first).
+    if (!resetting || latestCatalog().some((x) => x.id === resetting)) return;
     setResets((r) => ({ ...r, [resetting]: (r[resetting] ?? 0) + 1 }));
     setResetting(null);
   }, [kinds]);
