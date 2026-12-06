@@ -46,8 +46,9 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)
   that review a session's changes with another model, by default from another vendor, before it calls the work ready.
-- **Council**: a panel of strong models from different vendors (picked for you, or your own lineup) gives
-  independent opinions, peer-reviews them and writes a chaired verdict that quotes the dissent. It can judge plans, break review deadlocks
+- **Council**: strong models from three or more vendors (picked for you, or your own lineup) give
+  independent opinions, peer-review them and get a chaired verdict that quotes the dissent; with fewer vendors, one
+  or two judges score the work instead. It can judge plans, break review deadlocks
   and review releases on its own.
 - **Swarm**: cheap workers from several vendors fan out over a task (research, deep research, sweep, map) and a
   larger model digests their results.
