@@ -3,6 +3,8 @@ import path from "node:path";
 
 import type { AgentProfile } from "@somnio/protocol";
 
+import { tomlTablesOf } from "./profile.js";
+
 /**
  * Making every CLI start from the same project context.
  *
@@ -76,8 +78,13 @@ export function instructionFolders(cwd: string): string[] {
   return out;
 }
 
-function readFile(p: string): string | undefined {
+function readFile(p: string, inside?: string): string | undefined {
   try {
+    // A link out of the project (AGENTS.md -> ~/.ssh/...) is not an instruction file.
+    if (inside) {
+      const rel = path.relative(fs.realpathSync(inside), fs.realpathSync(p));
+      if (rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+    }
     const st = fs.statSync(p);
     if (!st.isFile()) return undefined;
     return fs.readFileSync(p, "utf8");
@@ -104,7 +111,7 @@ export function missingInstructions(profile: Pick<AgentProfile, "driver" | "comm
   for (const dir of folders) {
     const present = new Map<string, string>();
     for (const f of new Set([...SHARED_INSTRUCTIONS, ...groups.flat()])) {
-      const t = readFile(path.join(dir, f));
+      const t = readFile(path.join(dir, f), folders[0]);
       if (t !== undefined) present.set(f, t);
     }
     const want = SHARED_INSTRUCTIONS.find((f) => present.has(f));
@@ -123,14 +130,16 @@ export function missingInstructions(profile: Pick<AgentProfile, "driver" | "comm
 
 /** The missing files as one block for the {{instructions}} prompt variable ("" when none). */
 export function instructionsText(files: InstructionFile[], max = MAX_INSTRUCTION_BYTES): string {
+  // The budget goes to the deepest files first, since they take precedence; output stays root first.
   const parts: string[] = [];
   let left = max;
-  for (const f of files) {
+  for (const f of files.slice().reverse()) {
     if (left <= 0) break;
     let body = f.text.trim();
-    if (Buffer.byteLength(body) > left) body = `${Buffer.from(body).subarray(0, left).toString("utf8").replace(/�+$/, "")}\n[cut: the rest of ${f.rel} is in the file]`;
-    left -= Buffer.byteLength(body);
-    parts.push(`<file path="${f.rel}">\n${body}\n</file>`);
+    const size = Buffer.byteLength(body);
+    if (size > left) body = `${Buffer.from(body).subarray(0, left).toString("utf8").replace(/�+$/, "")}\n[cut: the rest of ${f.rel} is in the file]`;
+    left -= Math.min(size, left);
+    parts.unshift(`<file path="${f.rel}">\n${body}\n</file>`);
   }
   return parts.join("\n");
 }
@@ -158,7 +167,7 @@ export function trustGrokFolder(file: string, cwd: string, now = Date.now()): bo
   }
   const key = `[folders.${JSON.stringify(dir)}]`;
   const current = readFile(file) ?? "";
-  if (current.split(/\r?\n/).some((l) => l.trim() === key)) return false;
+  if (current.split(/\r?\n/).some((l) => l.trim() === key) || Object.hasOwn(tomlTablesOf(current, "folders"), dir)) return false;
   const entry = `${key}\ntrusted = true\ndecided_at = ${Math.floor(now / 1000)}\n`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
