@@ -67,6 +67,7 @@ import { startLogin } from "../profile";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
+import { ModelSettingsPanel } from "./ModelSettings";
 import { VendorSettingsPanel } from "./VendorSettings";
 import { AgentFiles } from "./AgentFiles";
 import { HarnessPrompts } from "./HarnessPrompts";
@@ -141,6 +142,9 @@ export function Settings() {
         <button className={`snav ${sel === "memory" ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
           <span>Memory</span>
         </button>
+        <button className={`snav ${sel === "models" ? "on" : ""}`} onClick={() => setSel("models")} title="Models">
+          <span>Models</span>
+        </button>
         <div className="snav-sep" />
         {agents.map((a) => (
           <button key={a.id} className={`snav ${sel === a.id ? "on" : ""} ${a.enabled ? "" : "off"}`} onClick={() => setSel(a.id)} title={a.name}>
@@ -160,6 +164,7 @@ export function Settings() {
         {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
         {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
+        {sel === "models" && settings && <ModelSettingsPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
       </div>

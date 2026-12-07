@@ -10,6 +10,7 @@ import { openSession, setView, toast, toggleSidebar, useCodingView, useStore } f
 import { vendorOf, type ModelRow } from "../vendors";
 import { useGitStatus } from "./Changes";
 import { Composer, EnvEditor, type ComposerValues } from "./Composer";
+import { rankedSort } from "../modelList";
 import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath, whileDialog } from "./ui";
@@ -32,7 +33,7 @@ const cachedList = (key: string) => {
 };
 const asking = new Set<string>();
 /** Prices are only sent while their setting is on, so the setting is part of the key. */
-const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices]);
+const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean, ranked?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices, !!ranked]);
 
 export function NewSession({ under }: { under?: string } = {}) {
   const host = useStore((s) => (under ? s.sessions[under] : undefined));
@@ -44,6 +45,7 @@ export function NewSession({ under }: { under?: string } = {}) {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const connected = useStore((s) => s.connected);
   const showPrices = useStore((s) => !!s.settings?.prices?.chat);
+  const ranked = useStore((s) => rankedSort(s.settings?.models?.sort));
   // A folder the list is narrowed to is where a new session most likely belongs.
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
@@ -142,7 +144,7 @@ export function NewSession({ under }: { under?: string } = {}) {
   useEffect(() => {
     if (!connected || !cwd) return;
     for (const a of agents) {
-      const key = modelKey(a, cwd, env, showPrices);
+      const key = modelKey(a, cwd, env, showPrices, ranked);
       if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
@@ -160,14 +162,16 @@ export function NewSession({ under }: { under?: string } = {}) {
           setModelsPending((n) => n - 1);
         });
     }
-  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick, showPrices]);
+  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick, showPrices, ranked]);
 
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];
     const order = agent ? [agent, ...sorted.filter((a) => a.id !== agent.id)] : sorted;
-    for (const a of order) for (const m of cachedList(modelKey(a, cwd, env, showPrices)) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
+    // While a list with ranks or prices loads, the plain one stands in.
+    const list = (a: AgentProfile) => cachedList(modelKey(a, cwd, env, showPrices, ranked)) ?? cachedList(modelKey(a, cwd, env, !showPrices, ranked)) ?? cachedList(modelKey(a, cwd, env, showPrices, !ranked)) ?? cachedList(modelKey(a, cwd, env, !showPrices, !ranked));
+    for (const a of order) for (const m of list(a) ?? []) rows.push({ agentId: a.id, model: m, vendor: vendorOf(m, a.id) });
     return rows;
-  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick, showPrices]);
+  }, [modelsPending, agent?.id, JSON.stringify(sorted), cwd, JSON.stringify(env), tick, showPrices, ranked]);
 
   const homeInfo = useHomeInfo();
   const [envOpen, setEnvOpen] = useState(false);

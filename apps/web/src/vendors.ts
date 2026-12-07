@@ -52,6 +52,12 @@ export const VENDORS: Record<string, Vendor> = {
 /** Order of vendor groups in the picker. */
 const ORDER = Object.keys(VENDORS);
 
+/** A lab's place in the fixed maker order (unknown labs last). */
+export const labRank = (lab: string): number => {
+  const i = ORDER.indexOf(lab);
+  return i < 0 ? ORDER.length : i;
+};
+
 /** OpenRouter-style "maker/model" prefixes. */
 const PREFIX: Record<string, string> = {
   anthropic: "anthropic",

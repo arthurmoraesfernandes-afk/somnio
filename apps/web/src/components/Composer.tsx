@@ -12,6 +12,7 @@ import { rpc } from "../rpc";
 import { record, type Recording } from "../voice";
 import { prettyModel, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
+import { cleanLabel, rankedSort } from "../modelList";
 import { AgentMark, Picker, Popover, VendorLogo, type PickItem } from "./ui";
 
 /** Known modes per driver, shown before a live session reports its own list. Free text is always accepted. */
@@ -173,13 +174,18 @@ export function Composer(p: Props) {
   const modes = p.options.modes.length ? p.options.modes : DRIVER_MODES[p.driver] ?? [];
   const efforts = p.options.efforts.length ? p.options.efforts : DRIVER_EFFORTS[p.driver] ?? [];
   const showPrices = useStore((s) => !!s.settings?.prices?.chat);
-  // Prices only come with a list asked for while they're on: a toggle asks again.
-  useEffect(() => setLazyModels([]), [showPrices]);
+  const ranked = useStore((s) => rankedSort(s.settings?.models?.sort));
+  // Prices, ranks and costs only come with a list asked for while they're on: a toggle asks again.
+  useEffect(() => setLazyModels([]), [showPrices, ranked]);
   const models = useMemo(() => {
     if (!p.options.models.length) return lazyModels;
     // The live process lists models without prices: take them from the CLI's catalog by id.
-    const priced = new Map(lazyModels.filter((m) => m.price).map((m) => [m.id, m.price]));
-    return priced.size ? p.options.models.map((m) => (priced.has(m.id) ? { ...m, price: priced.get(m.id) } : m)) : p.options.models;
+    const extra = new Map(lazyModels.filter((m) => m.price || m.rank !== undefined || m.cost !== undefined).map((m) => [m.id, m]));
+    if (!extra.size) return p.options.models;
+    return p.options.models.map((m) => {
+      const x = extra.get(m.id);
+      return x ? { ...m, ...(x.price ? { price: x.price } : {}), ...(x.rank !== undefined ? { rank: x.rank } : {}), ...(x.cost !== undefined ? { cost: x.cost } : {}) } : m;
+    });
   }, [p.options.models, lazyModels]);
 
   useEffect(() => {
@@ -346,7 +352,7 @@ export function Composer(p: Props) {
 
   const openMenu = async (m: typeof menu) => {
     setMenu(menu === m ? null : m);
-    if (m === "model" && (!p.options.models.length || showPrices) && !lazyModels.length && p.loadModels) {
+    if (m === "model" && (!p.options.models.length || showPrices || ranked) && !lazyModels.length && p.loadModels) {
       const blocking = !p.options.models.length;
       if (blocking) setLoadingModels(true);
       const list = await p.loadModels().catch(() => []);
@@ -366,7 +372,7 @@ export function Composer(p: Props) {
   };
   const modelOption: ChoiceOption | undefined = (p.catalog?.find((r) => r.agentId === p.agentId && r.model.id === shown.model)?.model ?? models.find((m) => m.id === shown.model)) || (shown.model ? { id: shown.model, label: prettyModel(shown.model) } : undefined);
   // An alias names the model it points at ("Default (recommended)" -> "Opus 5.5").
-  const modelLabel = modelOption && (modelOption.resolved ? prettyModel(modelOption.resolved) : modelOption.label);
+  const modelLabel = modelOption && (modelOption.resolved ? prettyModel(modelOption.resolved) : cleanLabel(modelOption.label));
   const agent = p.agents.find((a) => a.id === p.agentId);
   const empty = !text.trim() && !images.length;
   const mic = (
@@ -591,6 +597,7 @@ export function Composer(p: Props) {
           showAgent={!!p.catalog}
           loading={p.catalog ? p.catalogLoading : loadingModels}
           prices={showPrices}
+          chat
           onPick={(agentId, v) => (p.onModel(v, agentId), setMenu(null))}
         />
       </Popover>

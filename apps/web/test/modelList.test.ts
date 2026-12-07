@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+
+import type { ChoiceOption } from "@somnio/protocol";
+
+import { arrange, cleanLabel, refKey, withGroups, type Filters } from "../src/modelList";
+import type { ModelRow } from "../src/vendors";
+
+const row = (agentId: string, id: string, vendor: string, extra: Partial<ChoiceOption> = {}): ModelRow => ({ agentId, model: { id, label: id, ...extra }, vendor });
+const none = new Set<string>();
+const f = (p: Partial<Filters> = {}): Filters => ({ hiddenProviders: none, hiddenLabs: none, hiddenModels: none, text: "", sort: "default", ...p });
+const vendorOf = () => "other";
+const ids = (rows: ModelRow[]) => rows.map((r) => `${r.agentId}:${r.model.id}`);
+
+describe("model picker list", () => {
+  const rows = [
+    row("claude", "claude-opus-5-5", "anthropic", { rank: 59, cost: 10 }),
+    row("openrouter", "openrouter/google/gemini-4-neon", "google", { rank: 61, cost: 5 }),
+    row("openrouter", "openrouter/anthropic/claude-opus-5.5", "anthropic", { rank: 59, cost: 10 }),
+    row("openrouter", "openrouter/x-ai/grok-4.7", "xai", { cost: 4 }),
+    row("codex", "gpt-6.2-sol", "openai", { rank: 57 }),
+  ];
+
+  it("groups by provider, and by lab inside an aggregator", () => {
+    expect(ids(arrange(rows, f(), vendorOf))).toEqual(["claude:claude-opus-5-5", "openrouter:openrouter/anthropic/claude-opus-5.5", "openrouter:openrouter/google/gemini-4-neon", "openrouter:openrouter/x-ai/grok-4.7", "codex:gpt-6.2-sol"]);
+    const lines = withGroups(arrange(rows, f(), vendorOf), rows).map((l) => (l.kind === "row" ? "row" : l.kind === "provider" ? `p:${l.agentId}` : `l:${l.lab}`));
+    expect(lines).toEqual(["p:claude", "row", "p:openrouter", "row", "l:google", "row", "l:xai", "row", "p:codex", "row"]);
+  });
+
+  it("sorts by ranking and by cost, unknowns last", () => {
+    expect(ids(arrange(rows, f({ sort: "rank" }), vendorOf))[0]).toBe("openrouter:openrouter/google/gemini-4-neon");
+    expect(ids(arrange(rows, f({ sort: "rank" }), vendorOf)).at(-1)).toBe("openrouter:openrouter/x-ai/grok-4.7");
+    expect(ids(arrange(rows, f({ sort: "cost" }), vendorOf))).toEqual(["openrouter:openrouter/x-ai/grok-4.7", "openrouter:openrouter/google/gemini-4-neon", "claude:claude-opus-5-5", "openrouter:openrouter/anthropic/claude-opus-5.5", "codex:gpt-6.2-sol"]);
+  });
+
+  it("hides what the rail or Settings hide; a list shows its own members", () => {
+    expect(ids(arrange(rows, f({ hiddenProviders: new Set(["openrouter"]) }), vendorOf))).toEqual(["claude:claude-opus-5-5", "codex:gpt-6.2-sol"]);
+    expect(ids(arrange(rows, f({ hiddenLabs: new Set(["anthropic"]) }), vendorOf))).toHaveLength(3);
+    const hiddenModels = new Set([refKey("codex", "gpt-6.2-sol")]);
+    expect(ids(arrange(rows, f({ hiddenModels }), vendorOf))).not.toContain("codex:gpt-6.2-sol");
+    const list = { id: "l", name: "Mine", models: [{ agent: "codex", model: "gpt-6.2-sol" }, { agent: "claude", model: "claude-haiku-5-5" }, { agent: "kimi", model: "k3" }] };
+    expect(ids(arrange(rows, f({ hiddenModels, list }), vendorOf))).toEqual(["codex:gpt-6.2-sol", "claude:claude-haiku-5-5"]);
+  });
+
+  it("drops what the row already shows from a name", () => {
+    expect(cleanLabel("OpenRouter/Anthropic: Claude Opus 5.5")).toBe("Claude Opus 5.5");
+    expect(cleanLabel("openrouter/anthropic/claude-opus-5.5")).toBe("claude-opus-5.5");
+    expect(cleanLabel("Claude Opus 5.5")).toBe("Claude Opus 5.5");
+    expect(cleanLabel("GPT-6.2 Sol")).toBe("GPT-6.2 Sol");
+  });
+});
