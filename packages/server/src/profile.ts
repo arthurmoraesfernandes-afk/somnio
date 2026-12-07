@@ -766,6 +766,18 @@ export class SomnioProfile {
     return buildEnv(vars, this.settings().env, profile.env, sessionEnv);
   }
 
+  /** Names of the MCP servers configured in the CLI's own settings, in the home it runs with. */
+  ownMcp(profile: AgentProfile, env: Record<string, string>): string[] {
+    const vendor = vendorOf(profile);
+    const v = vendor ? VENDORS[vendor] : undefined;
+    if (!v?.imports.mcp) return [];
+    try {
+      return v.imports.mcp.list({ dir: v.dir(env), env });
+    } catch {
+      return [];
+    }
+  }
+
   /** The environment of the CLI's usual home (history and imports read it). */
   originalEnv(profile: AgentProfile, sessionEnv?: Record<string, string>): Record<string, string> {
     return buildEnv(this.settings().env, profile.env, sessionEnv);

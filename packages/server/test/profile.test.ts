@@ -164,6 +164,16 @@ describe("Somnio profile", () => {
     expect(after).toContain('model = "gpt-6"');
   });
 
+  it("names the MCP servers configured in the home a CLI runs with", () => {
+    const usual = tmp();
+    write(path.join(usual, "config.toml"), ["[mcp_servers.docs]", 'command = "docs"', ""].join("\n"));
+    setEnv("CODEX_HOME", usual);
+    const store = tempStore();
+    const codex = store.agent("codex")!;
+    expect(store.profile.ownMcp(codex, { CODEX_HOME: usual })).toEqual(["docs"]);
+    expect(store.profile.ownMcp(codex, store.profile.env(codex))).toEqual([]);
+  });
+
   it("filters JSONC, TOML and YAML settings", () => {
     expect(parseJsonc('{ // c\n "a": "//x", /* b */ "b": [1,], }')).toEqual({ a: "//x", b: [1] });
     expect(parseJsonc('{"p": "choose [A,B,]", "q": "x,}"}')).toEqual({ p: "choose [A,B,]", q: "x,}" });

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   PROMPT_FAMILIES,
   harnessFamily,
+  promptArea,
   type AgentProfile,
   type ChoiceOption,
   type PromptAgentChange,
@@ -24,6 +25,20 @@ type Role = Exclude<SeatRole, "none">;
 const FAMILY_NAME: Record<Family, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", other: "Other CLIs" };
 const ROLE_NAME: Record<Role, string> = { reviewer: "Reviewers", judge: "Judges", worker: "Swarm workers", synthesizer: "Synthesizers", planner: "Planners" };
 const ROLES = Object.keys(ROLE_NAME) as Role[];
+
+/** The editor's parts: the base prompt (roles and side chats included), the CLI's own tools, Somnio's tools. */
+type Area = "base" | "native" | "somnio";
+const AREAS: { id: Area; label: string }[] = [
+  { id: "base", label: "Base prompt" },
+  { id: "native", label: "Native tools" },
+  { id: "somnio", label: "Somnio tools" },
+];
+const areaOf = (id: string): Area => {
+  const a = promptArea(id);
+  return a === "misc" ? "base" : a;
+};
+/** Native tools differ per CLI, so that part always shows one vendor's (or one model's) prompt. */
+const pinsFamily = (s: Scope) => s.kind === "vendor" || s.kind === "model";
 
 /** Which sessions the editor shows the prompt of; new sections and agent edits default to it. */
 type Scope =
@@ -134,7 +149,11 @@ function whenText(w: PromptCondition | undefined, agents: AgentProfile[]): strin
   return parts.join(" · ") || "Every session";
 }
 
-const HINTS = ["Make the whole prompt more concise", "Tell sub-sessions to never push to git", "Make judges flag only real bugs", "Add a rule: keep answers short"];
+const HINTS: Record<Area, string[]> = {
+  base: ["Make the whole prompt more concise", "Tell sub-sessions to never push to git", "Make judges flag only real bugs", "Add a rule: keep answers short"],
+  native: ["Make the tool guidance more concise", "Tell it to run long builds in the background", "Tell it to never commit unless asked"],
+  somnio: ["Use sub-sessions only for big tasks", "Tell agents to draw charts more often", "Make the Somnio tools text shorter"],
+};
 
 const plain = (s: PromptSection): PromptSection => {
   const out: PromptSection = { id: s.id, title: s.title, body: s.body, order: s.order };
@@ -154,6 +173,7 @@ interface Turn extends PromptAgentTurn {
 /** Unsaved edits and the agent conversation outlive the view. */
 let keptDraft: PromptSection[] | null = null;
 let keptTurns: Turn[] = [];
+let keptArea: Area = "base";
 /**
  * The agent request in flight lives outside the page: leaving and coming back while it runs keeps
  * it busy, and its answer lands in whichever page is open (or waits for the next one).
@@ -202,7 +222,8 @@ export function Harness() {
   const defaultAgent = settings?.defaultAgentId ?? agents[0]?.id ?? "claude";
   const [views, setViews] = useState<PromptSectionView[]>([]);
   const [draft, setDraft] = useState<PromptSection[]>([]);
-  const [scope, setScope] = useState<Scope>({ kind: "all" });
+  const [area, setAreaState] = useState<Area>(keptArea);
+  const [scope, setScope] = useState<Scope>(() => (keptArea === "native" ? { kind: "vendor", family: famOf(agents.find((a) => a.id === defaultAgent) ?? agents[0]) } : { kind: "all" }));
   const [models, setModels] = useState<ChoiceOption[]>([]);
   const [previewOn, setPreviewOn] = useState(false);
   const [preview, setPreview] = useState<PromptPreview | null>(null);
@@ -241,8 +262,13 @@ export function Harness() {
   const byId = useMemo(() => new Map(views.map((v) => [v.id, v])), [views]);
   const label = scopeLabel(scope);
   const when = scopeWhen(scope, agents);
-  useEffect(() => setFocus(null), [scope]);
-  const blocks = useMemo(() => sorted(draft.filter((s) => !s.off && (s.body.trim() || s.id === focus) && shows(s, scope, agents))), [draft, scope, agents, focus]);
+  useEffect(() => setFocus(null), [scope, area]);
+  const setArea = (a: Area) => {
+    keptArea = a;
+    setAreaState(a);
+    if (a === "native") setScope((s) => (pinsFamily(s) ? s : { kind: "vendor", family: famOf(agents.find((x) => x.id === defaultAgent) ?? agents[0]) }));
+  };
+  const blocks = useMemo(() => sorted(draft.filter((s) => !s.off && areaOf(s.id) === area && (s.body.trim() || s.id === focus) && shows(s, scope, agents))), [draft, area, scope, agents, focus]);
   const scopeAgent = scope.kind === "model" ? scope.agentId : scope.kind === "vendor" ? agents.find((a) => famOf(a) === scope.family)?.id ?? defaultAgent : defaultAgent;
 
   // The model list for the model scope comes from the agent's own catalog.
@@ -306,7 +332,7 @@ export function Harness() {
     agentBusy = true;
     const before = draft;
     try {
-      const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area: "base", focus: focus ?? undefined, history });
+      const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area, focus: focus ?? undefined, history });
       agentResult = { changes: r.changes, turn: { role: "agent", text: r.reply, ...(r.changes.length ? { undo: before } : {}) } };
     } catch (e) {
       agentResult = { changes: [], turn: { role: "agent", text: e instanceof Error ? e.message : String(e), error: true } };
@@ -327,7 +353,13 @@ export function Harness() {
       // Show where the first edit landed.
       const first = changes.find((c) => c.section)?.section;
       if (first) {
-        setScope((s) => scopeFor(first, agents, s));
+        const a = areaOf(first.id);
+        keptArea = a;
+        setAreaState(a);
+        setScope((s) => {
+          const next = scopeFor(first, agents, s);
+          return a === "native" && !pinsFamily(next) ? { kind: "vendor", family: first.when?.family?.[0] ?? famOf(agents.find((x) => x.id === defaultAgent) ?? agents[0]) } : next;
+        });
         setFlash(first.id);
       }
     }
@@ -362,25 +394,31 @@ export function Harness() {
             <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
           </div>
         )}
-        <button className="sp-area on" aria-current="page">
-          Base prompt
-        </button>
+        {AREAS.map((a) => (
+          <button key={a.id} type="button" className={`sp-area ${area === a.id ? "on" : ""}`} aria-current={area === a.id ? "page" : undefined} onClick={() => setArea(a.id)}>
+            {a.label}
+          </button>
+        ))}
       </nav>
 
       <div className="sp-main">
         <div className="sp-top">
           <select className="sp-select" value={scopeValue} aria-label="Applies to" title="Whose prompt to show; edits by the system prompt agent apply to them" onChange={(e) => pickScope(e.target.value)}>
-            <option value="all">Every session</option>
-            <option value="top">Top sessions</option>
-            <option value="nested">Sub-sessions</option>
-            <option value="side">Side chats</option>
-            <optgroup label="Agent roles">
-              {ROLES.map((r) => (
-                <option key={r} value={`role:${r}`}>
-                  {ROLE_NAME[r]}
-                </option>
-              ))}
-            </optgroup>
+            {area !== "native" && (
+              <>
+                <option value="all">Every session</option>
+                <option value="top">Top sessions</option>
+                <option value="nested">Sub-sessions</option>
+                <option value="side">Side chats</option>
+                <optgroup label="Agent roles">
+                  {ROLES.map((r) => (
+                    <option key={r} value={`role:${r}`}>
+                      {ROLE_NAME[r]}
+                    </option>
+                  ))}
+                </optgroup>
+              </>
+            )}
             <option value="vendor">One vendor</option>
             <option value="model">One model</option>
           </select>
@@ -433,7 +471,7 @@ export function Harness() {
           {previewOn ? (
             <textarea className="harness-text" readOnly value={preview?.text ?? ""} aria-label="Preview" spellCheck={false} />
           ) : (
-            <div className="sp-doc" aria-label="Base prompt">
+            <div className="sp-doc" aria-label={AREAS.find((a) => a.id === area)!.label}>
               {blocks.map((s) => (
                 <Block
                   key={s.id}
@@ -474,7 +512,7 @@ export function Harness() {
           )}
           {!turns.length && !busy && (
             <div className="sp-hints">
-              {HINTS.map((h) => (
+              {HINTS[area].map((h) => (
                 <button key={h} type="button" className="sp-hint" onClick={() => (setAsk(h), askRef.current?.focus())}>
                   {h}
                 </button>
