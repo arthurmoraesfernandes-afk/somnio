@@ -66,6 +66,8 @@ import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
 import { VendorSettingsPanel } from "./VendorSettings";
+import { AgentFiles } from "./AgentFiles";
+import { HarnessPrompts } from "./HarnessPrompts";
 import { ProfilePanel } from "./ProfileSettings";
 import { ReviewSettingsPanel } from "./Review";
 import { AgentMark, IconButton, Logo, whileDialog } from "./ui";
@@ -430,7 +432,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
   // The Settings tabs save environment variables straight to the agent: keep the draft in step.
   useEffect(() => setDraft((d) => ({ ...d, env: agent.env })), [agent.env]);
   const hasVendorSettings = !!vendorSettingsFor(agent);
-  const [tab, setTab] = useState<"agent" | "settings" | "advanced">("agent");
+  const [tab, setTab] = useState<"agent" | "settings" | "advanced" | "prompt" | "files">("agent");
 
   return (
     <div className="panel">
@@ -451,13 +453,19 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
         </button>
         <Toggle on={draft.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />
       </div>
-      {hasVendorSettings && (
+      {(
         <div className="seg text vs-tabs" role="tablist">
           {(
             [
               ["agent", "Agent"],
-              ["settings", "Settings"],
-              ["advanced", "Advanced settings"],
+              ...(hasVendorSettings
+                ? ([
+                    ["settings", "Settings"],
+                    ["advanced", "Advanced settings"],
+                  ] as const)
+                : []),
+              ["prompt", "Prompt and tools"],
+              ["files", "Files"],
             ] as const
           ).map(([id, label]) => (
             <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
@@ -466,7 +474,17 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           ))}
         </div>
       )}
-      {tab !== "agent" && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} />}
+      {(tab === "settings" || tab === "advanced") && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} />}
+      {tab === "prompt" && (
+        <div className="agent-layer">
+          <HarnessPrompts key={agent.id} agent={agent} />
+        </div>
+      )}
+      {tab === "files" && (
+        <div className="agent-layer files">
+          <AgentFiles agentId={agent.id} />
+        </div>
+      )}
       {tab === "agent" && (
         <>
           {/* Built-in vendors run on the one driver their CLI supports; only custom agents choose. */}

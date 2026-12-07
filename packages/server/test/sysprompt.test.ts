@@ -6,7 +6,7 @@ import type { AgentProfile, PromptFeature } from "@somnio/protocol";
 
 import { SessionManager } from "../src/sessions.js";
 import { BUILTIN_SECTIONS } from "../src/sysprompt-sections.js";
-import { compose, matches, PromptStore, render, sessionHarness, type PromptContext } from "../src/sysprompt.js";
+import { compose, matches, modelMaker, modelName, PromptStore, render, sessionHarness, type PromptContext } from "../src/sysprompt.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 let mgr: SessionManager | undefined;
@@ -54,21 +54,36 @@ describe("system prompt sections", () => {
     expect(matches({ delivery: ["replace"] }, ctx({ delivery: "append" }))).toBe(false);
   });
 
+  it("names the model and its maker for the identity line", () => {
+    expect(modelName("claude-opus-5-5", "claude", "x")).toBe("Claude Opus 5.5");
+    expect(modelName("opus", "claude", "x")).toBe("Claude Opus");
+    expect(modelName("claude-haiku-4-5-20251001", "claude", "x")).toBe("Claude Haiku 4.5");
+    expect(modelName("gpt-6-luna", "codex", "x")).toBe("GPT 6 Luna");
+    expect(modelName(undefined, "codex", "x")).toBe("GPT");
+    expect(modelName("x-ai/grok-4.7", "other", "Grok")).toBe("Grok 4.7");
+    expect(modelMaker("openrouter/moonshotai/kimi-k3", "other")).toBe("Moonshot AI");
+    expect(modelMaker("gemini-3-pro", "gemini")).toBe("Google");
+    expect(modelMaker("mystery", "other")).toBe("");
+  });
+
   it("builds a whole prompt for CLIs whose prompt Somnio replaces, adapted to vendor and model", () => {
     const claude = ids(ctx({ model: "claude-opus-5-5" }));
-    expect(claude).toContain("identity.claude");
+    expect(claude).toContain("identity");
     expect(claude).toContain("tools.claude");
     expect(claude).toContain("somnio.council");
     expect(claude).not.toContain("tools.codex");
     expect(claude).not.toContain("model.fast");
     expect(ids(ctx({ model: "claude-haiku-4-5" }))).toContain("model.fast");
     const codex = ids(ctx({ family: "codex", model: "gpt-6.2-sol" }));
-    expect(codex).toEqual(expect.arrayContaining(["identity.codex", "tools.codex", "model.gpt"]));
+    expect(codex).toEqual(expect.arrayContaining(["identity", "tools.codex", "model.gpt"]));
     // "gemini" contains "mini", but a Pro model isn't a fast one.
     expect(ids(ctx({ family: "gemini", model: "gemini-3-pro" }))).not.toContain("model.fast");
     expect(ids(ctx({ family: "gemini", model: "gemini-2.5-flash" }))).toContain("model.fast");
     const text = compose(BUILTIN_SECTIONS, ctx({ family: "gemini" })).text;
-    expect(text).toContain("You are Gemini");
+    expect(text).toContain("You are Gemini, an AI model made by Google, running inside the Somnio Desktop App.");
+    const opus = compose(BUILTIN_SECTIONS, ctx({ model: "claude-opus-5-5" })).text;
+    expect(opus).toContain("You are Claude Opus 5.5, an AI model made by Anthropic, running inside the Somnio Desktop App.\nYour model id in this session is `claude-opus-5-5`.");
+    expect(compose(BUILTIN_SECTIONS, ctx({ family: "codex", model: "gpt-6.2-astra" })).text).toContain("You are GPT 6.2 Astra, an AI model made by OpenAI");
     expect(text).toContain("${AvailableTools}");
     // Nothing about code only, and no vendor policy boilerplate.
     expect(text).toContain("don't assume it is about code");
@@ -158,7 +173,7 @@ describe("system prompt sections", () => {
     const got = await waitFor(async () => (await mgr!.open(c.id)).items.find((i) => i.type === "assistant") as { text: string } | undefined);
     const sent = JSON.parse(got.text);
     expect(sent.developer).toBeNull();
-    expect(sent.base).toContain("You are a GPT model made by OpenAI");
+    expect(sent.base).toContain("You are GPT, an AI model made by OpenAI");
     expect(sent.base).toContain("## Tool guidelines");
 
     const preview = mgr.previewPrompt({ agentId: "codex", model: "gpt-6-luna", kind: "nested" });
