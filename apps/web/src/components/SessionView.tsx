@@ -1,4 +1,4 @@
-import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
@@ -292,6 +292,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             <Transcript sessionId={id} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
+                {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
                 <Composer
                   draftKey={id}
                   cwd={summary.cwd || undefined}
@@ -307,6 +308,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                     </>
                   }
                   running={running}
+                  suggestion={summary.suggestion}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
                   autoFocus={!secondary || !!summary.side}
                   onSend={(text, images, clear) =>
@@ -329,13 +331,28 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
           </div>
           {filesOpen && cwd && !changesOpen && <FilesPane cwd={cwd} selected={viewing} onOpenFile={setViewing} onClose={() => setFilesOpen(false)} />}
-          {changesOpen && coding && cwd && <Changes cwd={cwd} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
+          {changesOpen && coding && cwd && <Changes cwd={cwd} sessionId={id} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {sidePane === "subagents" && !changesOpen && !viewing && !filesOpen && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "council" && !changesOpen && !viewing && !filesOpen && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "swarm" && !changesOpen && !viewing && !filesOpen && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
+    </div>
+  );
+}
+
+/** A helper's recap of a long turn (Claude Code's away summary), until the next prompt or a dismiss. */
+function Recap({ text }: { text: string }) {
+  const [shown, setShown] = useState(true);
+  if (!shown) return null;
+  return (
+    <div className="recap" role="note">
+      <History size={14} className="recap-icon" />
+      <span className="recap-text">{text}</span>
+      <button className="recap-x" aria-label="Dismiss" title="Dismiss" onClick={() => setShown(false)}>
+        <X size={12} />
+      </button>
     </div>
   );
 }

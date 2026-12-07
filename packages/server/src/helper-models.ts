@@ -1,7 +1,7 @@
 import { spawn } from "cross-spawn";
 import os from "node:os";
 
-import type { HelperSettings, HelperStatus } from "@somnio/protocol";
+import { helperAutomationOn, HELPER_PROMPT_OF, HELPER_PROMPTS, type HelperAutomationId, type HelperSettings, type HelperStatus } from "@somnio/protocol";
 
 import { resolveCommand } from "./proc.js";
 
@@ -10,9 +10,10 @@ import { resolveCommand } from "./proc.js";
  * tags, quick classifications), never for the user's own sessions. Off unless settings.helpers.enabled.
  *
  * Fast LLM ("llm" setting, "auto" by default), first one set up wins:
- *   1. OpenRouter (OPENROUTER_API_KEY): DeepSeek V4.1 Flash, then GLM 5.3 Flash, then Hy4 Flash (OpenRouter's own fallback list).
- *   2. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
- *   3. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`.
+ *   1. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
+ *      (the session's own vendor first). With settings.helpers.preferPlan false these go last.
+ *   2. OpenRouter (OPENROUTER_API_KEY): DeepSeek V4.1 Flash, then GLM 5.3 Flash, then Hy4 Flash (OpenRouter's own fallback list).
+ *   3. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
  * Or one named: "openrouter:<id>" (or a bare "vendor/model" id), "gemini:<model>", "claude:<model>", "codex:<model>".
  *
  * Classifier ("classifier" setting, "auto" by default): Gemini Decisions (gemini-decision-1), then
@@ -33,6 +34,8 @@ export const GEMINI_DECISION = "gemini-decision-1";
 export const JEV = "jev-latest";
 
 const TIMEOUT = 30_000;
+/** How long a route that failed goes to the back of the line. */
+const ROUTE_DOWN_MS = 10 * 60_000;
 
 const geminiKey = (env: Env) => env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
 
@@ -81,19 +84,24 @@ function parseRoute(spec: string): Route | null {
   return null;
 }
 
-/** The routes "auto" tries, in order, given what this machine has. */
-export function llmRoutes(setting: string | undefined, env: Env): Route[] {
+/**
+ * The routes "auto" tries, in order, given what this machine has. With `plan` the small models on
+ * the user's own plans (Claude Code, Codex) go first, `prefer`'s vendor ahead of the other; paid
+ * API keys (OpenRouter, Gemini) follow.
+ */
+export function llmRoutes(setting: string | undefined, env: Env, plan?: { prefer?: string }): Route[] {
   const want = (setting ?? "auto").trim() || "auto";
   if (want !== "auto") {
     const r = parseRoute(want);
     return r ? [r] : [];
   }
-  const out: Route[] = [];
-  if (env.OPENROUTER_API_KEY) out.push({ via: "openrouter", model: OPENROUTER_FAST.join(",") });
-  if (geminiKey(env)) out.push({ via: "gemini", model: GEMINI_FAST });
-  if (resolveCommand("claude", env)) out.push({ via: "claude", model: CLAUDE_FAST });
-  if (resolveCommand("codex", env)) out.push({ via: "codex", model: CODEX_FAST });
-  return out;
+  const keyed: Route[] = [];
+  if (env.OPENROUTER_API_KEY) keyed.push({ via: "openrouter", model: OPENROUTER_FAST.join(",") });
+  if (geminiKey(env)) keyed.push({ via: "gemini", model: GEMINI_FAST });
+  const local = localRoutes(env);
+  if (!plan) return [...keyed, ...local];
+  if (plan.prefer === "codex") local.reverse();
+  return [...local, ...keyed];
 }
 
 /** The local small models, on the user's own plan: Claude Code's Haiku, then Codex's Luna. */
@@ -122,6 +130,9 @@ export interface Classification {
 }
 
 export class Helpers {
+  /** Routes that failed lately, until when they go last. */
+  private readonly down = new Map<string, number>();
+
   constructor(
     private readonly settings: () => HelperSettings | undefined,
     private readonly env: () => Env,
@@ -133,10 +144,28 @@ export class Helpers {
     return this.settings()?.enabled === true;
   }
 
+  /** Whether helper models are on and this automation's own switch is (its default when unset). */
+  automation(id: HelperAutomationId): boolean {
+    return helperAutomationOn(this.settings(), id);
+  }
+
+  /** The prompt an automation runs with: the user's own, else the vendor's. */
+  prompt(id: HelperAutomationId): string {
+    const own = this.settings()?.prompts?.[id]?.trim();
+    if (own) return own;
+    if (id === "title" && this.settings()?.titleStyle === "codex") return HELPER_PROMPTS.titleCodex;
+    return HELPER_PROMPTS[HELPER_PROMPT_OF[id]];
+  }
+
+  private routes(env: Env, prefer?: string): Route[] {
+    const s = this.settings() ?? {};
+    return llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer });
+  }
+
   status(): HelperStatus {
     const s = this.settings() ?? {};
     const env = this.env();
-    const llm = llmRoutes(s.llm, env);
+    const llm = this.routes(env);
     const cls = classifierRoute(s.classifier, env, llm);
     return {
       enabled: s.enabled === true,
@@ -146,18 +175,24 @@ export class Helpers {
   }
 
   /** One short completion from the first fast LLM that answers. `task` says what to do with `input`. */
-  async ask(task: string, input: string, maxTokens = 200, routes = llmRoutes(this.settings()?.llm, this.env())): Promise<{ text: string; engine: string }> {
+  async ask(task: string, input: string, maxTokens = 200, prefer?: string): Promise<{ text: string; engine: string }> {
     const env = this.env();
+    const routes = this.routes(env, prefer);
     if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
     let last: unknown;
-    for (const r of routes) {
+    // A route that just failed (a CLI that isn't signed in, a key out of credit) waits its turn at the end.
+    const now = Date.now();
+    const order = [...routes.filter((r) => !((this.down.get(label(r)) ?? 0) > now)), ...routes.filter((r) => (this.down.get(label(r)) ?? 0) > now)];
+    for (const r of order) {
       try {
         const text = clean(await this.complete(r, prompt, maxTokens, env));
+        this.down.delete(label(r));
         if (text) return { text, engine: label(r) };
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
+        if (routes.length > 1) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
         last = e;
       }
     }
@@ -190,15 +225,20 @@ export class Helpers {
     switch (r.via) {
       case "openrouter": {
         const models = r.model.split(",").map((m) => m.trim()).filter(Boolean);
-        const res = await postJson(this.fetcher, "https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" }, {
-          ...(models.length > 1 ? { models } : { model: models[0] }),
-          max_tokens: maxTokens + 400,
-          temperature: 0.2,
-          // Some fast models (GLM 5.3 Flash) can't turn reasoning off; keep it minimal and out of the reply.
-          reasoning: { effort: "minimal", exclude: true },
-          messages: [{ role: "user", content: prompt }],
-        });
-        return String(res.choices?.[0]?.message?.content ?? "");
+        const ask = async (reasoning: Record<string, unknown>, headroom: number) => {
+          const res = await postJson(this.fetcher, "https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" }, {
+            ...(models.length > 1 ? { models } : { model: models[0] }),
+            max_tokens: maxTokens + headroom,
+            temperature: 0.2,
+            reasoning,
+            messages: [{ role: "user", content: prompt }],
+          });
+          return String(res.choices?.[0]?.message?.content ?? "");
+        };
+        // Reasoning off first: an "analyze..." task can spend every token thinking. Models that can't
+        // turn it off (GLM 5.3 Flash) refuse that, so the retry keeps it minimal and out of the reply.
+        const first = await ask({ effort: "none", exclude: true }, 400).catch(() => "");
+        return first.trim() ? first : ask({ effort: "minimal", exclude: true }, 2000);
       }
       case "gemini": {
         const res = await postJson(this.fetcher, `https://generativelanguage.googleapis.com/v1beta/models/${r.model}:generateContent`, { "x-goog-api-key": geminiKey(env) ?? "" }, {
@@ -221,7 +261,7 @@ export class Helpers {
     if (ids.length < 2) throw new Error("A classification needs at least two options");
     const env = this.env();
     const s = this.settings() ?? {};
-    const llm = llmRoutes(s.llm, env);
+    const llm = this.routes(env);
     const route = classifierRoute(s.classifier, env, llm);
     const text = input.slice(0, 20_000);
     if (route === "gemini" || route === "jev") {
@@ -247,40 +287,30 @@ export class Helpers {
     return { choice, engine };
   }
 
-  /** A 3-6 word title for a session from its first prompt. */
-  async title(prompt: string): Promise<string> {
-    const { text } = await this.ask(
-      "Write a title for the coding-agent session this first message starts. 3 to 6 words, sentence case, in the message's own language, naming the goal. No quotes, no trailing period. Reply with the title only.",
-      prompt.slice(0, 4000),
-      40
-    );
-    return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s]+|["'`*.\s]+$/g, "").slice(0, 80);
+  /** A short title for a session from its first prompt, in the vendor style the settings pick. */
+  async title(prompt: string, prefer?: string): Promise<string> {
+    const lang = "Write the title in the predominant language of the session \u2014 a stray word or code token in another language doesn't change it, and neither does the English of these instructions.";
+    const { text } = await this.ask(`${this.prompt("title")}\n\n${lang}`, prompt.slice(0, 4000), 60, prefer);
+    const json = parseJson(text);
+    const title = typeof json?.title === "string" ? json.title : text.split(/\r?\n/)[0]!;
+    return title.replace(/^["'`*#\s]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
 
   /**
    * A transcript label for a batch of tool calls, the way Claude Code labels them for its apps.
-   * The user's plan comes first (Claude Code's Haiku, Codex's Luna), then a cheap OpenRouter model;
-   * a fast LLM named in the settings is used instead.
+   * With the prompt Claude Code uses (tool_use_summary_generation). Plan models come first unless
+   * the settings turn that off; a fast LLM named in the settings is used instead.
    */
-  async toolSummary(calls: string[]): Promise<string> {
-    const env = this.env();
-    const named = (this.settings()?.llm ?? "auto").trim();
-    const routes = named && named !== "auto" ? llmRoutes(named, env) : [...localRoutes(env), ...(env.OPENROUTER_API_KEY ? [{ via: "openrouter" as const, model: OPENROUTER_FAST.join(",") }] : []), ...(geminiKey(env) ? [{ via: "gemini" as const, model: GEMINI_FAST }] : [])];
-    const { text } = await this.ask(TOOL_SUMMARY_TASK, calls.join("\n").slice(0, 6000), 30, routes);
+  async toolSummary(calls: string[], prefer?: string): Promise<string> {
+    const { text } = await this.ask(this.prompt("toolLabels"), `Tools completed:\n\n${calls.join("\n").slice(0, 6000)}\n\nLabel:`, 30, prefer);
     return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
 
   /** The kind of work a session's first prompt asks for (one of TOPICS). */
   async topic(prompt: string): Promise<string> {
-    return (await this.classify("What kind of work does this message ask a coding agent to do?", prompt.slice(0, 8000), TOPICS)).choice;
+    return (await this.classify(this.prompt("topic"), prompt.slice(0, 8000), TOPICS)).choice;
   }
 }
-
-/** Modeled on the label Claude Code writes for each batch of tool calls (tool use summaries). */
-export const TOOL_SUMMARY_TASK =
-  "Write a short label describing what these tool calls by a coding agent accomplished. It appears as a single collapsed row in a transcript and truncates around 40 characters, so think git commit subject, not sentence. " +
-  "Use the past tense and keep the most distinctive noun; drop articles, connectors and long paths first. " +
-  "Examples: Searched in auth/, Fixed NPE in UserService, Created signup endpoint, Read config.json, Ran failing tests, Inspected pending DECISIONS diff. Reply with the label only.";
 
 /** Task kinds a session can be tagged with, for filtering and grouping. */
 export const TOPICS: Record<string, string> = {
@@ -295,6 +325,17 @@ export const TOPICS: Record<string, string> = {
   design: "UI, UX, visuals or styling",
   other: "",
 };
+
+/** The first JSON object in a reply (models wrap it in fences or prose now and then). */
+export function parseJson(text: string): any {
+  const m = /\{[\s\S]*\}/.exec(text);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[0]);
+  } catch {
+    return null;
+  }
+}
 
 function clean(s: string): string {
   // Drop a reasoning block some models inline into the reply.

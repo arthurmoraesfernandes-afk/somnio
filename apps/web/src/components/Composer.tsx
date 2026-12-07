@@ -74,6 +74,8 @@ interface Props {
   trailing?: ReactNode;
   /** At the end of the row below the box (the context meter). */
   meter?: ReactNode;
+  /** What the user would likely type next (a helper's suggestion): shown in the empty box, Tab takes it. */
+  suggestion?: string;
   /**
    * May return a promise. The input is cleared when `clear` is called (once the message is safely
    * queued) or when the promise settles successfully; if it rejects after clearing, it is put back.
@@ -451,7 +453,7 @@ export function Composer(p: Props) {
         ref={taRef}
         rows={1}
         value={text}
-        placeholder=""
+        placeholder={!p.running && p.suggestion ? p.suggestion : ""}
         aria-label="Message"
         onChange={(e) => {
           setText(e.target.value);
@@ -525,6 +527,11 @@ export function Composer(p: Props) {
               setText(next.text);
               return;
             }
+          }
+          if (e.key === "Tab" && !e.shiftKey && !text && !p.running && p.suggestion) {
+            e.preventDefault();
+            setText(p.suggestion);
+            return;
           }
           if (e.key === "Tab" && e.shiftKey) {
             e.preventDefault();

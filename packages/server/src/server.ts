@@ -29,6 +29,7 @@ import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
 import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
+import * as automations from "./helper-automations.js";
 import { onPlan, PriceIndex } from "./prices.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
@@ -186,6 +187,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     // Somnio's own Claude home first, then the CLI's usual one.
     claudeHomes: () => [store.profile.homeOf("claude"), process.env.CLAUDE_CONFIG_DIR || os.homedir()],
   });
+  /** The plan whose small model goes first for a session's helper calls. */
+  const planOf = (sessionId: string): string | undefined => {
+    const d = store.agent(manager.summaryOf(sessionId)?.agentId ?? "")?.driver;
+    return d === "claude" || d === "codex" ? d : undefined;
+  };
   const helpersOn = (): true => {
     if (!helpers.enabled()) throw new Error("Helper models are off");
     return true;
@@ -567,7 +573,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "git.push": ({ cwd }) => gitOps.push(cwd),
     "git.pull": ({ cwd }) => gitOps.pull(cwd),
     "git.pr": ({ cwd }) => prOps.prStatus(cwd),
-    "git.createPr": ({ cwd, draft }) => prOps.createPr(cwd, !!draft),
+    "git.createPr": async ({ cwd, draft, sessionId }) => {
+      // With pull request texts on, the session that did the work describes it (Claude Code's /ship); gh's --fill otherwise.
+      let texts: { title: string; body: string } | undefined;
+      if (sessionId && helpers.automation("prTexts"))
+        texts = await automations
+          .prTexts(helpers, await gitOps.branchFiles(cwd), await manager.conversation(sessionId), "prTexts", planOf(sessionId))
+          .catch((e: unknown) => (console.warn(`[somnio] helper pull request texts failed: ${e instanceof Error ? e.message : String(e)}`), undefined));
+      return prOps.createPr(cwd, !!draft, texts);
+    },
+    "helpers.commitMessage": async ({ cwd, sessionId }) => {
+      if (!helpers.automation("commit")) throw new Error("Commit messages are off");
+      const files = ((await gitOps.status(cwd))?.files ?? []).map((f) => f.path);
+      const conversation = sessionId ? await manager.conversation(sessionId).catch(() => "") : "";
+      return automations.prTexts(helpers, files, conversation, "commit", sessionId ? planOf(sessionId) : undefined);
+    },
     "helpers.status": () => helpers.status(),
     "home.get": () => home.get(),
     "helpers.ask": ({ task, input, maxTokens }) => helpersOn() && helpers.ask(String(task ?? ""), String(input ?? ""), Math.min(Math.max(Number(maxTokens) || 200, 1), 4000)),

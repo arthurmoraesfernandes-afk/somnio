@@ -63,11 +63,12 @@ export async function prStatus(cwd: string): Promise<{ pr: GitPullRequest | null
   return null;
 }
 
-/** Push the branch when needed, then open a pull request with gh (title and body from the commits). */
-export async function createPr(cwd: string, draft: boolean): Promise<{ url: string }> {
+/** Push the branch when needed, then open a pull request with gh: the given title and body, else both from the commits. */
+export async function createPr(cwd: string, draft: boolean, texts?: { title: string; body: string }): Promise<{ url: string }> {
   const root = await rootOf(cwd);
   await push(root);
-  const r = await gh(root, ["pr", "create", "--fill", ...(draft ? ["--draft"] : [])], 120_000);
+  const fill = texts?.title ? ["--title", texts.title, "--body", texts.body || " "] : ["--fill"];
+  const r = await gh(root, ["pr", "create", ...fill, ...(draft ? ["--draft"] : [])], 120_000);
   if (r.missing) throw new Error("gh not found");
   if (r.code !== 0) throw new Error((r.stderr.trim() || r.stdout.trim() || "gh pr create failed").split(/\r?\n/).slice(-4).join("\n"));
   const url = r.stdout.match(/https?:\/\/\S+/g)?.pop() ?? "";

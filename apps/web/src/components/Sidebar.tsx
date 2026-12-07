@@ -1,4 +1,4 @@
-import { Archive, Blocks, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleArrowDown, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
+import { Archive, Blocks, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
@@ -464,6 +464,11 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}
+        {s.status === "idle" && (s.turnState?.state === "blocked" || s.turnState?.state === "failed") && (
+          <span className={`sb-turn ${s.turnState.state}`} title={s.turnState.needs || s.turnState.detail} aria-label={s.turnState.needs || s.turnState.detail}>
+            {s.turnState.state === "blocked" ? <CircleAlert size={12} /> : <CircleX size={12} />}
+          </span>
+        )}
         <span className="sb-meta">
           {s.origin !== "somnio" && <OriginIcon origin={s.origin} detail={s.originDetail} size={12} />}
           <span className="sb-time">{relTime(s.updatedAt)}</span>
