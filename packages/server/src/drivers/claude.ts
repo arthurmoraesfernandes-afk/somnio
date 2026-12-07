@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
-import { resolveCommand } from "../proc.js";
+import { probeVersion, resolveCommand } from "../proc.js";
 import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { narrationIndexes } from "./narration.js";
@@ -321,10 +321,41 @@ export class ClaudeMapper {
  * the progress updates written between tool calls alike. Only the display is set, so the CLI's
  * own config still decides whether and how much the model thinks.
  */
-export function claudeExtraArgs(args: string[]): Record<string, string | null> {
+export function claudeExtraArgs(args: string[], displaySupported = true): Record<string, string | null> {
   const flags = argsToFlagMap(args);
-  if (!("thinking-display" in flags) && flags.thinking !== "disabled") flags["thinking-display"] = "summarized";
+  if (displaySupported && !("thinking-display" in flags) && flags.thinking !== "disabled") flags["thinking-display"] = "summarized";
   return flags;
+}
+
+/** Claude Code added --thinking-display in 2.1.94; older CLIs refuse to start with an unknown flag. */
+const THINKING_DISPLAY_SINCE = [2, 1, 94];
+const displayProbe = new Map<string, Promise<boolean>>();
+
+/** Whether a version string ("2.1.337 (Claude Code)") is at least THINKING_DISPLAY_SINCE. */
+export function versionHasThinkingDisplay(version: string): boolean {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const v = m.slice(1, 4).map(Number);
+  for (let i = 0; i < 3; i++) if (v[i] !== THINKING_DISPLAY_SINCE[i]) return v[i]! > THINKING_DISPLAY_SINCE[i]!;
+  return true;
+}
+
+/** The SDK's bundled CLI always has the flag; the user's own CLI is asked for its version once per path and mtime. */
+async function thinkingDisplaySupported(executable: string | undefined, env: Record<string, string>): Promise<boolean> {
+  if (!executable) return true;
+  let key = executable;
+  try {
+    key += `:${fs.statSync(executable).mtimeMs}`;
+  } catch {
+    // Unreadable: probe anyway; the probe's own failure answers no.
+  }
+  let p = displayProbe.get(key);
+  if (!p) {
+    const js = /\.(c?js|mjs)$/i.test(executable);
+    p = probeVersion(js ? process.execPath : executable, env, js ? [executable, "--version"] : ["--version"]).then(versionHasThinkingDisplay, () => false);
+    displayProbe.set(key, p);
+  }
+  return p;
 }
 
 /** The SDK system prompt for a harness: Claude Code's own, with the harness text appended, or the harness text alone. */
@@ -360,7 +391,7 @@ class ClaudeSession implements DriverSession {
       systemPrompt: claudeSystemPrompt(ctx.profile.harness),
       canUseTool: (toolName: string, input: Record<string, unknown>, opts: any) => this.canUseTool(toolName, input, opts),
       stderr: (data: string) => ctx.log(data.trimEnd()),
-      extraArgs: claudeExtraArgs(ctx.profile.args ?? []),
+      extraArgs: claudeExtraArgs(ctx.profile.args ?? [], await thinkingDisplaySupported(executable, ctx.env)),
     };
     const h = ctx.profile.harness;
     const allow = (h?.allowTools ?? []).map((t) => t.trim()).filter(Boolean);

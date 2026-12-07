@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ClaudeMapper, claudeExtraArgs } from "../src/drivers/claude.js";
+import { ClaudeMapper, claudeExtraArgs, versionHasThinkingDisplay } from "../src/drivers/claude.js";
 import { isNarrationSignature, narrationIndexes } from "../src/drivers/narration.js";
 import { claudeHistory } from "../src/history/claude.js";
 import { scanHistory } from "../src/history/common.js";
@@ -101,5 +101,15 @@ describe("Claude thinking display", () => {
     expect(claudeExtraArgs(["--thinking-display", "omitted"])).toEqual({ "thinking-display": "omitted" });
     expect(claudeExtraArgs(["--thinking=disabled"])).toEqual({ thinking: "disabled" });
     expect(claudeExtraArgs(["--add-dir", "/x"])).toEqual({ "add-dir": "/x", "thinking-display": "summarized" });
+    expect(claudeExtraArgs([], false)).toEqual({});
+  });
+
+  it("only sends the flag to CLIs that know it (2.1.94 and later)", () => {
+    expect(versionHasThinkingDisplay("2.1.337 (Claude Code)")).toBe(true);
+    expect(versionHasThinkingDisplay("2.1.94")).toBe(true);
+    expect(versionHasThinkingDisplay("2.2.0")).toBe(true);
+    expect(versionHasThinkingDisplay("2.1.92 (Claude Code)")).toBe(false);
+    expect(versionHasThinkingDisplay("1.9.999")).toBe(false);
+    expect(versionHasThinkingDisplay("unknown")).toBe(false);
   });
 });
