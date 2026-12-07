@@ -42,6 +42,15 @@ describe("system prompt sections", () => {
     expect(render("{{tool:start_session}}", ctx({ family: "gemini" }))).toBe("start_session");
   });
 
+  it("lists the session's MCP servers in the native tools part, only when there are some", () => {
+    const withMcp = ctx({ features: new Set<PromptFeature>([...ALL, "mcp"]), mcp: ["somnio", "github"] });
+    expect(ids(withMcp)).toContain("tools.mcp");
+    expect(compose(BUILTIN_SECTIONS, withMcp).text).toContain("MCP servers connected to this session: somnio, github.");
+    expect(ids(ctx())).not.toContain("tools.mcp");
+    // Other CLIs keep their own prompt but still hear which servers they have.
+    expect(ids({ ...withMcp, family: "other", delivery: "append" })).toContain("tools.mcp");
+  });
+
   it("matches conditions on vendor, model, kind, role, features and delivery", () => {
     expect(matches({ family: ["codex"] }, ctx())).toBe(false);
     expect(matches({ model: "haiku" }, ctx())).toBe(false);

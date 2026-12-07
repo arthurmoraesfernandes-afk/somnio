@@ -1541,6 +1541,9 @@ export class SessionManager extends EventEmitter {
   private systemPrompt(s: Session, profile: AgentProfile, env: Record<string, string>, library: LaunchLibrary | undefined, sections?: PromptSection[]) {
     const x = s.summary;
     const kind: PromptKind = x.side ? "side" : x.nestedUnder && !x.role ? "nested" : "top";
+    const mcp = [...new Set([...(this.mcp ? ["somnio"] : []), ...(library?.servers.map((m) => m.name) ?? []), ...this.store.profile.ownMcp(profile, env)])];
+    const features = this.features(library);
+    if (mcp.length) features.add("mcp");
     return sessionHarness(profile, this.store.settings().systemPrompt, sections ?? this.prompts.sections(), {
       agentId: profile.id,
       agentName: profile.name,
@@ -1552,11 +1555,12 @@ export class SessionManager extends EventEmitter {
       role: x.role,
       parent: x.nestedUnder,
       session: x.id,
-      features: this.features(library),
+      features,
       os: osName(),
       shell: shellName(env),
       git: inGit(x.cwd),
       date: localDate(),
+      mcp,
     });
   }
 
