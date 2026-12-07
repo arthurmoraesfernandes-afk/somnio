@@ -7203,3 +7203,107 @@ select.choice:focus {
 .diff.diff-full pre {
   max-height: none;
 }
+
+/* Helper automations: recap, turn state, tool labels, subagent progress, commit message. */
+.recap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-2);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.recap-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.recap-text {
+  flex: 1;
+  min-width: 0;
+}
+.recap-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.recap-x:hover {
+  background: var(--bg-3, var(--line));
+  color: var(--text);
+}
+.sb-turn {
+  display: inline-flex;
+  flex: none;
+  color: var(--warn);
+}
+.sb-turn.failed {
+  color: var(--err);
+}
+.tool-label {
+  font-family: inherit;
+  color: var(--text-2);
+}
+.sa-progress {
+  margin: 4px 0 0 22px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-style: italic;
+}
+.chg-write {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.chg-write:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line-2);
+}
+.chg-write:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.automation-ctl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.automation-prompt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 0 12px;
+}
+.automation-text {
+  flex: 1;
+  min-height: 120px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-2);
+  color: var(--text);
+  padding: 8px 10px;
+  font: 12px/1.5 var(--mono);
+}
+.automation-text:focus {
+  outline: none;
+  border-color: var(--line-2);
+}

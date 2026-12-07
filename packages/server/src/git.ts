@@ -162,6 +162,16 @@ export async function rootOf(cwd: string): Promise<string> {
   return (await git(folder(cwd), ["rev-parse", "--show-toplevel"])).trim();
 }
 
+/** Paths a pull request from this branch would change: commits since the remote's default branch, plus uncommitted work. */
+export async function branchFiles(cwd: string): Promise<string[]> {
+  const root = await rootOf(cwd);
+  const out = new Set<string>();
+  const base = (await git(root, ["rev-parse", "--abbrev-ref", "origin/HEAD"]).catch(() => "")).trim();
+  if (base) for (const f of (await git(root, ["diff", "--name-only", `${base}...HEAD`]).catch(() => "")).split(/\r?\n/)) if (f.trim()) out.add(f.trim());
+  for (const f of (await status(root))?.files ?? []) out.add(f.path);
+  return [...out];
+}
+
 /** Repo-relative paths only: nothing that climbs out of the repository or starts like an option. */
 function clean(paths: unknown): string[] {
   if (!Array.isArray(paths) || !paths.length) throw new Error("No files");
@@ -296,14 +306,16 @@ export function slug(text: string): string {
 /**
  * Give a session its own git worktree: a new branch from the folder's HEAD, checked out under
  * `baseDir`. Files listed in the repository's `.worktreeinclude` (gitignored ones like .env)
- * are copied over. Returns the folder matching `cwd` inside the new worktree.
+ * are copied over. Returns the folder matching `cwd` inside the new worktree. `branchName`: a
+ * somnio/... name a helper model wrote, used in place of the name's slug (a tag keeps it unique).
  */
-export async function createWorktree(cwd: string, baseDir: string, name: string): Promise<{ cwd: string; root: string; branch: string; repo: string }> {
+export async function createWorktree(cwd: string, baseDir: string, name: string, branchName?: string): Promise<{ cwd: string; root: string; branch: string; repo: string }> {
   const dir = folder(cwd);
   const repo = path.normalize((await git(dir, ["rev-parse", "--show-toplevel"])).trim());
   const sub = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(dir));
   const tag = Date.now().toString(36).slice(-5);
-  const base = `${slug(name)}-${tag}`;
+  const named = branchName?.startsWith("somnio/") ? slug(branchName.slice(7)) : "";
+  const base = `${named || slug(name)}-${tag}`;
   const branch = `somnio/${base}`;
   const root = path.join(baseDir, `${path.basename(repo)}-${base}`);
   fs.mkdirSync(baseDir, { recursive: true });

@@ -18,12 +18,13 @@ import {
   GitPullRequestDraft,
   LoaderCircle,
   RotateCw,
+  Sparkles,
   Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { sameFolder, type GitBranches, type GitCheck, type GitFile, type GitPullRequest, type GitStatus } from "@somnio/protocol";
+import { helperAutomationOn, sameFolder, type GitBranches, type GitCheck, type GitFile, type GitPullRequest, type GitStatus } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, useStore } from "../store";
@@ -97,7 +98,8 @@ const unstaged = (f: GitFile) => f.worktree !== ".";
 const letter = (f: GitFile) => (f.conflict ? "!" : f.index === "?" ? "U" : unstaged(f) ? f.worktree : f.index);
 
 /** The session folder's working-tree changes: diffs, stage, discard, commit, push and pull. */
-export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: string; rev: number; onOpenFile: (path: string) => void; onClose: () => void }) {
+export function Changes({ cwd: sessionCwd, sessionId, rev, onOpenFile, onClose }: { cwd: string; sessionId?: string; rev: number; onOpenFile: (path: string) => void; onClose: () => void }) {
+  const writeMessages = useStore((s) => helperAutomationOn(s.settings?.helpers, "commit"));
   // The checkout shown: the session's, or another worktree of the same repository picked in the header.
   const [cwd, setCwd] = useState(sessionCwd);
   useEffect(() => setCwd(sessionCwd), [sessionCwd]);
@@ -178,7 +180,7 @@ export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: st
             disabled={!!busy}
             onClick={async () => {
               setBusy("pr");
-              const r = await act(rpc.call("git.createPr", { cwd }));
+              const r = await act(rpc.call("git.createPr", { cwd, sessionId }));
               setBusy(null);
               reload();
               reloadPr();
@@ -281,6 +283,22 @@ export function Changes({ cwd: sessionCwd, rev, onOpenFile, onClose }: { cwd: st
               }
             }}
           />
+          {writeMessages && (
+            <button
+              className="chg-write"
+              aria-label="Write commit message"
+              title="Write commit message"
+              disabled={!files.length || !!busy}
+              onClick={async () => {
+                setBusy("message");
+                const r = await act(rpc.call("helpers.commitMessage", { cwd, sessionId }));
+                setBusy(null);
+                if (r?.title) setMsg(r.body ? `${r.title}\n\n${r.body}` : r.title);
+              }}
+            >
+              <Sparkles size={14} />
+            </button>
+          )}
           <button className="send" aria-label="Commit" title={anyStaged ? "Commit staged" : "Commit all"} disabled={!msg.trim() || !files.length || !!busy} onClick={() => void commit()}>
             <Check size={15} />
           </button>

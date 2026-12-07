@@ -15,6 +15,7 @@ import {
   Bot,
   Braces,
   Eye,
+  FilePenLine,
   Fingerprint,
   KeyRound,
   Landmark,
@@ -28,6 +29,7 @@ import {
   Laptop,
   MoonStar,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Power,
   RotateCw,
@@ -54,8 +56,8 @@ import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import { DEFAULT_NEWS_TOPICS, NEWS_TOPICS, vendorSettingsFor } from "@somnio/protocol";
-import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
+import { DEFAULT_NEWS_TOPICS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { agentLogo } from "../vendors";
@@ -356,6 +358,43 @@ function Lazy({ value, commit, children }: { value: string; commit: (v: string) 
   );
 }
 
+const TITLE_STYLES: ChoiceOption[] = [{ id: "codex", label: "Codex" }];
+
+/** One helper automation: its switch, and its prompt (the vendor's, or one of your own) behind the pencil. */
+function Automation({ a, h, set }: { a: HelperAutomation; h: HelperSettings; set: (p: Partial<HelperSettings>) => void }) {
+  const [editing, setEditing] = useState(false);
+  const own = h.prompts?.[a.id];
+  const vendor = a.id === "title" && h.titleStyle === "codex" ? HELPER_PROMPTS.titleCodex : HELPER_PROMPTS[HELPER_PROMPT_OF[a.id]];
+  const savePrompt = (v: string) => {
+    const prompts = { ...h.prompts };
+    if (v.trim() && v.trim() !== vendor.trim()) prompts[a.id] = v;
+    else delete prompts[a.id];
+    set({ prompts });
+  };
+  return (
+    <>
+      <Field label={a.label} hint={`${a.description} ${a.vendor}: ${a.source}.`}>
+        <div className="automation-ctl">
+          <IconButton icon={own ? FilePenLine : Pencil} label={editing ? "Hide prompt" : "Edit prompt"} size={14} active={editing} onClick={() => setEditing(!editing)} />
+          <Toggle on={helperAutomationOn(h, a.id)} onChange={(v) => set({ automations: { ...h.automations, [a.id]: v } })} label={a.label} />
+        </div>
+      </Field>
+      {editing && (
+        <div className="automation-prompt">
+          <PromptBox key={`${a.id}:${own ?? ""}:${vendor.length}`} value={own ?? vendor} onSave={savePrompt} label={`${a.label} prompt`} />
+          {own && <IconButton icon={RotateCw} label="Use the vendor's prompt" size={14} onClick={() => savePrompt("")} />}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** A prompt textarea that saves when focus leaves it. */
+function PromptBox({ value, onSave, label }: { value: string; onSave: (v: string) => void; label: string }) {
+  const [v, setV] = useState(value);
+  return <textarea className="automation-text" aria-label={label} spellCheck={false} rows={8} value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onSave(v)} />;
+}
+
 /** Small cheap models Somnio uses for its own features. Empty pickers show what "auto" resolves to here. */
 function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
   const h = settings.helpers ?? {};
@@ -373,7 +412,7 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
   const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
   return (
     <Section title="Helper models">
-      <Field label="Helper models for titles and tags" hint="Small, cheap models name sessions and tag them by kind of work. They run only when this is on.">
+      <Field label="Helper models" hint="Small, cheap models run the vendors' own helper automations: titles, tags, recaps, next-prompt suggestions, turn state, tool labels, subagent progress, commit and pull request texts. They run only when this is on.">
         <Toggle on={!!h.enabled} onChange={(v) => set({ enabled: v })} label="Helper models" />
       </Field>
       {h.enabled && (
@@ -384,12 +423,15 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
           <Field label="Classifier" hint="What tags sessions by kind of work.">
             <Choice value={h.classifier && h.classifier !== "auto" ? h.classifier : undefined} options={CLASSIFIER_OPTIONS} onChange={(v) => set({ classifier: v })} empty={`Automatic${status?.classifier ? ` (${status.classifier})` : ""}`} label="Classifier" />
           </Field>
-          <Field label="Generated session titles" hint="Replaces a session's first-prompt title with a short generated one.">
-            <Toggle on={h.titles !== false} onChange={(v) => set({ titles: v })} label="Titles" />
+          <Field label="Plan models first" hint="Runs helpers on the small model of the session's own plan (Claude Code's Haiku, Codex's Luna) before paid API keys, when the fast model is automatic.">
+            <Toggle on={h.preferPlan !== false} onChange={(v) => set({ preferPlan: v })} label="Plan models first" />
           </Field>
-          <Field label="Tag sessions by kind of work" hint="Adds tags such as bug fix, feature or research, used by filters.">
-            <Toggle on={h.topics !== false} onChange={(v) => set({ topics: v })} label="Tags" />
+          <Field label="Title style" hint="Claude Code names a session with a short noun phrase; Codex starts its title with a verb.">
+            <Choice value={h.titleStyle === "codex" ? "codex" : undefined} options={TITLE_STYLES} onChange={(v) => set({ titleStyle: v === "codex" ? "codex" : undefined })} empty="Claude Code" label="Title style" />
           </Field>
+          {HELPER_AUTOMATIONS.map((a) => (
+            <Automation key={a.id} a={a} h={h} set={set} />
+          ))}
         </>
       )}
       <Field label="Dictation engine" hint="Turns speech from the microphone button into text. Automatic uses the first engine you have a key for.">

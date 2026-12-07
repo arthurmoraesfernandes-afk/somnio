@@ -340,6 +340,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
                           }}
                         />
                       </div>
+                      {s.progress && isWorking(s.status) && <p className="sa-progress">{s.progress}</p>}
                       {s.latest && <p className={`sa-latest ${open ? "" : "clamp"}`}>{s.latest}</p>}
                       <div className="sa-card-foot">
                         <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={13} />

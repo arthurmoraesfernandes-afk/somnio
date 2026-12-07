@@ -902,6 +902,8 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
   const counts = new Map<LucideIcon, number>();
   for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
+  // A helper's label for this run of calls (Claude Code's tool use summary), kept on its first call.
+  const label = tools.find((t) => t.label)?.label;
   const errors = items.filter(failed).length;
   const groupDiffs = tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : []));
   const stat = diffStat(groupDiffs);
@@ -928,7 +930,7 @@ function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: Trans
             {n > 1 && <span>{n}</span>}
           </span>
         ))}
-        {nested && <span className="tool-title">{titles.split("\n").join(" · ")}</span>}
+        {nested ? <span className="tool-title">{titles.split("\n").join(" · ")}</span> : label && <span className="tool-title tool-label">{label}</span>}
         {(stat.add > 0 || stat.del > 0) && <StatLink stat={stat} onOpen={() => openDiff({ diffs: groupDiffs, cwd, open: links?.open })} />}
         {errors > 0 ? (
           <span className="tool-count err">

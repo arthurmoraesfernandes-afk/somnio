@@ -72,6 +72,7 @@ import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
+import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, toolLabel, toolRuns, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
 
@@ -248,6 +249,14 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
 const HISTORY_CACHE_VERSION = 5;
 /** Most children the side pane describes (the latest ones). */
 const SUBAGENT_CAP = 200;
+/** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
+const RECAP_AFTER_MS = 120_000;
+/** Most runs of tool calls labelled per turn. */
+const TOOL_LABEL_RUNS = 8;
+/** A running subagent's progress label is refreshed at most this often. */
+const PROGRESS_EVERY_MS = 20_000;
+/** How long a new worktree waits for a generated branch name before using the prompt's slug. */
+const BRANCH_WAIT_MS = 8_000;
 const isWorking = (st: SessionSummary["status"]) => st === "running" || st === "starting" || st === "awaiting";
 
 export class SessionManager extends EventEmitter {
@@ -794,6 +803,7 @@ export class SessionManager extends EventEmitter {
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle") this.noteTurnEnd(s, s.summary.status);
     if (s.summary.status === "idle" && before.status !== "idle") {
+      if (before.status === "running" || before.status === "awaiting") this.afterTurn(s);
       if (this.memory && !s.ephemeral && (before.status === "running" || before.status === "awaiting")) {
         try {
           this.memory.turnEnded(s.summary, s.items);
@@ -832,7 +842,116 @@ export class SessionManager extends EventEmitter {
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
       if (item.text) this.autoName(s, item.text);
+    } else if (item.type === "user" && !item.from && i === undefined) {
+      // A new prompt: last turn's suggestion and recap no longer apply.
+      if (s.summary.suggestion || s.summary.recap) this.patch(s, { suggestion: undefined, recap: undefined }, false);
+      else this.persist(s);
+      this.maybeRetitle(s, item.text);
     } else this.persist(s);
+    if (item.type === "tool" && i === undefined) this.maybeProgress(s);
+  }
+
+  // -------------------------------------------------------------------------
+  // Helper automations (the vendors' own small-model features, see HELPER_AUTOMATIONS)
+  // -------------------------------------------------------------------------
+
+  /** Sessions the automations serve: the user's own Somnio sessions, not seats, side chats or history. */
+  private automated(s: Session): boolean {
+    return !!this.helpers?.enabled() && !s.ephemeral && s.summary.origin === "somnio" && !s.summary.role && !s.summary.side;
+  }
+
+  /** The plan whose small model goes first for this session ("claude" or "codex"), when it is one of those. */
+  private planOf(agentId: string): string | undefined {
+    const d = this.store.agent(agentId)?.driver;
+    return d === "claude" || d === "codex" ? d : undefined;
+  }
+
+  /** A turn of a top-level session ended: state, next-prompt suggestion, tool labels and (after a long turn) a recap. */
+  private afterTurn(s: Session): void {
+    const h = this.helpers;
+    if (!h || !this.automated(s) || s.summary.kind !== "top") return;
+    const turn = lastTurn(s.items);
+    if (!turn.some((it) => it.type === "assistant" || it.type === "tool")) return;
+    const prefer = this.planOf(s.summary.agentId);
+    const fail = (what: string) => (e: unknown) => console.warn(`[somnio] helper ${what} failed: ${errorText(e)}`);
+    const turnAt = turn[0]?.at;
+    // A result is dropped when another turn started meanwhile.
+    const still = () => this.current(s) && lastTurn(s.items)[0]?.at === turnAt && s.summary.status === "idle";
+    if (h.automation("status"))
+      turnState(h, s.items, s.summary.turnState, prefer).then((st) => {
+        if (st && still()) this.patch(s, { turnState: st }, false);
+      }, fail("turn state"));
+    if (h.automation("suggestion"))
+      suggestion(h, s.items, prefer).then((text) => {
+        if (still()) this.patch(s, { suggestion: text ?? undefined }, false);
+      }, fail("suggestion"));
+    // Claude Code recaps when the person was away; a turn this long is one they likely stepped away from.
+    if (h.automation("recap") && turnAt && Date.now() - turnAt >= RECAP_AFTER_MS)
+      recap(h, s.items, prefer).then((text) => {
+        if (text && still()) this.patch(s, { recap: { text, at: Date.now() } }, false);
+      }, fail("recap"));
+    if (h.automation("toolLabels")) {
+      const intent = (() => {
+        for (const it of turn) if (it.type === "assistant" && it.text.trim()) return it.text;
+        return "";
+      })();
+      for (const run of toolRuns(turn).slice(-TOOL_LABEL_RUNS)) {
+        if (run[0]!.label) continue;
+        toolLabel(h, run, intent, prefer).then((label) => {
+          const i = s.index.get(run[0]!.id);
+          const cur = i === undefined ? undefined : s.items[i];
+          if (label && cur?.type === "tool" && this.current(s)) this.upsertItem(s, { ...cur, label });
+        }, fail("tool label"));
+      }
+    }
+  }
+
+  /** A later prompt in a session whose title a helper wrote: rename it when the topic changed. */
+  private maybeRetitle(s: Session, prompt: string): void {
+    const h = this.helpers;
+    if (!h || !this.automated(s) || s.summary.kind !== "top" || s.summary.titleBy !== "helper" || !h.automation("retitle") || !prompt.trim()) return;
+    // The first prompt named the session; only a later one can change its topic.
+    if (s.items.filter((it) => it.type === "user" && !it.from).length < 2) return;
+    const was = s.summary.title;
+    newTopicTitle(h, prompt, this.planOf(s.summary.agentId)).then(
+      (title) => {
+        if (title && this.current(s) && s.summary.title === was) this.patch(s, { title, titleBy: "helper" }, false);
+      },
+      (e) => console.warn(`[somnio] helper retitle failed: ${errorText(e)}`)
+    );
+  }
+
+  /** A running subagent or nested session: refresh its 3-5 word progress label, at most every PROGRESS_EVERY_MS. */
+  private maybeProgress(s: Session): void {
+    const h = this.helpers;
+    if (!h?.enabled() || s.ephemeral || s.summary.role || s.summary.side || !(s.summary.kind === "subagent" || s.summary.nestedUnder)) return;
+    if (!h.automation("progress") || (s.summary.status !== "running" && s.summary.status !== "starting")) return;
+    const now = Date.now();
+    if ((this.progressAt.get(s.summary.id) ?? 0) > now - PROGRESS_EVERY_MS) return;
+    this.progressAt.set(s.summary.id, now);
+    const first = s.items.find((it) => it.type === "user");
+    const task = first?.type === "user" ? first.text : "";
+    progress(h, s.items, task, s.summary.progress, this.planOf(s.summary.agentId)).then(
+      (label) => {
+        if (label && this.current(s)) this.patch(s, { progress: label });
+      },
+      (e) => console.warn(`[somnio] helper progress failed: ${errorText(e)}`)
+    );
+  }
+
+  /** A worktree branch name from the first prompt, when that automation is on; null after BRANCH_WAIT_MS or on failure. */
+  private async helperBranch(prompt: string | undefined, profile: AgentProfile): Promise<string | undefined> {
+    const h = this.helpers;
+    if (!h || !prompt?.trim() || !h.automation("branch")) return undefined;
+    const timer = new Promise<null>((r) => setTimeout(() => r(null), BRANCH_WAIT_MS).unref?.());
+    const name = await Promise.race([branchName(h, prompt, this.planOf(profile.id)).catch(() => null), timer]);
+    return name ?? undefined;
+  }
+
+  /** The tail of a session's conversation as plain text (for commit and pull request texts). */
+  async conversation(id: string, max = 12_000): Promise<string> {
+    const s = this.sessions.get(id) ?? (await this.load(id));
+    return conversationText(s.items, max);
   }
 
   /**
@@ -841,15 +960,14 @@ export class SessionManager extends EventEmitter {
    */
   private autoName(s: Session, prompt: string, retitle = true): void {
     const h = this.helpers;
-    const cfg = this.store.settings().helpers;
-    if (!h || !cfg?.enabled || s.ephemeral || s.summary.origin !== "somnio" || s.summary.side || s.summary.kind !== "top" || !prompt.trim()) return;
+    if (!h || !this.automated(s) || s.summary.kind !== "top" || !prompt.trim()) return;
     const placeholder = s.summary.title;
     const fail = (what: string) => (e: unknown) => console.warn(`[somnio] helper ${what} failed: ${errorText(e)}`);
-    if (retitle && cfg.titles !== false)
-      h.title(prompt).then((title) => {
-        if (title && this.current(s) && s.summary.title === placeholder) this.patch(s, { title }, false);
+    if (retitle && h.automation("title"))
+      h.title(prompt, this.planOf(s.summary.agentId)).then((title) => {
+        if (title && this.current(s) && s.summary.title === placeholder) this.patch(s, { title, titleBy: "helper" }, false);
       }, fail("title"));
-    if (cfg.topics !== false && !s.summary.topic)
+    if (h.automation("topic") && !s.summary.topic)
       h.topic(prompt).then((topic) => {
         if (this.current(s) && !s.summary.topic) this.patch(s, { topic }, false);
       }, fail("topic"));
@@ -1168,7 +1286,7 @@ export class SessionManager extends EventEmitter {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
-    const wt = params.worktree ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name) : undefined;
+    const wt = params.worktree ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const s = record({
@@ -1916,6 +2034,8 @@ export class SessionManager extends EventEmitter {
 
   /** Per child: the stats last computed, keyed by what they were computed from. */
   private subagentMemo = new Map<string, { key: string; info: SubagentInfo }>();
+  /** When each subagent's progress label was last asked for. */
+  private progressAt = new Map<string, number>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {
@@ -1945,7 +2065,7 @@ export class SessionManager extends EventEmitter {
   private async subagentInfo(c: SessionSummary): Promise<SubagentInfo> {
     const rec = this.sessions.get(c.id);
     // A record in memory grows without its summary changing: its item count is part of the key.
-    const key = `${c.updatedAt}:${c.status}:${rec?.items.length ?? c.itemCount ?? ""}:${c.model ?? ""}:${c.context?.used ?? ""}`;
+    const key = `${c.updatedAt}:${c.status}:${rec?.items.length ?? c.itemCount ?? ""}:${c.model ?? ""}:${c.context?.used ?? ""}:${(rec?.summary ?? c).progress ?? ""}`;
     const memo = this.subagentMemo.get(c.id);
     if (memo && memo.key === key) return memo.info;
     const base: SubagentInfo = {
@@ -1958,6 +2078,7 @@ export class SessionManager extends EventEmitter {
       startedAt: c.createdAt,
       lastAt: c.updatedAt,
       tools: 0,
+      progress: (rec?.summary ?? c).progress,
     };
     let info = base;
     try {

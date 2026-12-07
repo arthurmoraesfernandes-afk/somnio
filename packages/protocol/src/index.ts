@@ -8,7 +8,9 @@
  */
 
 export * from "./vendor-settings";
+export * from "./helper-automations";
 import type { VendorSettingValue } from "./vendor-settings";
+import type { HelperAutomationId } from "./helper-automations";
 
 
 // ---------------------------------------------------------------------------
@@ -347,6 +349,16 @@ export interface SessionSummary {
   swarm?: string;
   /** Review before ready: what this session's reviewers are and how the last review went. */
   review?: SessionReview;
+  /** The title came from a helper model (so a later topic change may rename it). */
+  titleBy?: "helper";
+  /** Helper automations: a recap of a long turn, written when it ended. */
+  recap?: { text: string; at: number };
+  /** Helper automations: what the user would likely type next. Cleared when they send. */
+  suggestion?: string;
+  /** Helper automations: how the last turn ended, read by a classifier. */
+  turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
+  /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
+  progress?: string;
 }
 
 /** Why Somnio started a seat session (reviews, the council, swarms). */
@@ -586,6 +598,8 @@ export interface SubagentInfo {
   tools: number;
   /** Its own plan, when it keeps one. */
   plan?: PlanEntry[];
+  /** A helper's 3-5 word label of what it is doing. */
+  progress?: string;
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */
@@ -723,6 +737,8 @@ export type TranscriptItem =
       locations?: string[];
       diff?: { path: string; oldText?: string; newText: string }[];
       at?: number;
+      /** A helper's label for the run of tool calls this one starts (Claude Code's tool use summary). */
+      label?: string;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
   | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number }
@@ -1033,6 +1049,14 @@ export interface HelperSettings {
   titles?: boolean;
   /** Tag new sessions with the kind of work they ask for. Default on while helpers are on. */
   topics?: boolean;
+  /** Each helper automation's switch, by id (see HELPER_AUTOMATIONS); unset uses its default. */
+  automations?: Partial<Record<HelperAutomationId, boolean>>;
+  /** A prompt of your own for an automation, by id, in place of the vendor's. */
+  prompts?: Partial<Record<HelperAutomationId, string>>;
+  /** Session titles in Claude Code's style (a short noun phrase, default) or Codex's (starts with a verb). */
+  titleStyle?: "claude" | "codex";
+  /** Run automations on the session's own vendor plan first (Claude Code's Haiku, Codex's Luna) when "auto". Default on. */
+  preferPlan?: boolean;
 }
 
 export interface MemorySettings {
@@ -1623,7 +1647,8 @@ export interface RpcMethods {
   /** null when gh is missing or can't read the repo; pr null when the branch has none. */
   "git.pr": { params: { cwd: string }; result: { pr: GitPullRequest | null } | null };
   /** Push if needed, then `gh pr create --fill`. */
-  "git.createPr": { params: { cwd: string; draft?: boolean }; result: { url: string } };
+  /** sessionId: with helper models and pull request texts on, the title and description come from that session. */
+  "git.createPr": { params: { cwd: string; draft?: boolean; sessionId?: string }; result: { url: string } };
   /** Speech to text for the composer's microphone (16 kHz mono WAV, base64). */
   "helpers.status": { params: void; result: HelperStatus };
   /** The New page's greeting name and headlines (fetched at most about twice a day). */
@@ -1639,6 +1664,8 @@ export interface RpcMethods {
   /** One short completion from the helper fast LLM: `task` is the instruction, `input` the text it applies to. */
   "helpers.ask": { params: { task: string; input: string; maxTokens?: number }; result: { text: string; engine: string } };
   /** Pick one option (id -> description) for `input` with the helper classifier. */
+  /** A commit message for the folder's changes, from the diff and (when given) the session that made them. */
+  "helpers.commitMessage": { params: { cwd: string; sessionId?: string }; result: { title: string; body: string } };
   "helpers.classify": { params: { question: string; input: string; options: Record<string, string> }; result: { choice: string; probabilities?: Record<string, number>; engine: string } };
   "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
