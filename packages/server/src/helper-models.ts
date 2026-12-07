@@ -312,7 +312,6 @@ export class Helpers {
   }
 }
 
-/** Modeled on the label Claude Code writes for each batch of tool calls (tool use summaries). */
 /** Task kinds a session can be tagged with, for filtering and grouping. */
 export const TOPICS: Record<string, string> = {
   bugfix: "fix a bug, error, failing test or broken behaviour",
