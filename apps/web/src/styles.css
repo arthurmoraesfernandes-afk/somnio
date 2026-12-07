@@ -2463,6 +2463,55 @@ select {
   max-height: 120px;
   field-sizing: content;
 }
+.agent-layer {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.agent-layer.files {
+  height: min(70vh, 720px);
+}
+.agent-layer > .agent-files {
+  flex: 1;
+}
+.sp-doc {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 22px 40px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.sp-block {
+  flex: none;
+  field-sizing: content;
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  margin: 0 0 1.55em;
+  padding: 0 0 0 10px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  box-shadow: inset 2px 0 0 transparent;
+  transition: box-shadow 0.2s, background 0.4s;
+}
+.sp-block:focus {
+  box-shadow: inset 2px 0 0 var(--line-2);
+}
+.sp-block.flash {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .agent-files {
   display: grid;
   grid-template-columns: 260px 1fr;

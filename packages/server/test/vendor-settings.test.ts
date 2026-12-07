@@ -85,6 +85,16 @@ describe("vendor settings files", () => {
     expect(read(f)).toBe("[toolset]\nbash.timeout_secs = 60\nbash.output_byte_limit = 50000\n");
   });
 
+  it("writes and reads three-level TOML keys", () => {
+    const f = path.join(tmp(), "config.toml");
+    const spec = VENDOR_SETTINGS.codex!;
+    writeFileValues(spec, f, { "browser_use.default_origin_policy.access": "allow", "skills.bundled.enabled": false, "skills.max_context_tokens": 1000 });
+    expect(readFileValues(spec, f).values).toMatchObject({ "browser_use.default_origin_policy.access": "allow", "skills.bundled.enabled": false, "skills.max_context_tokens": 1000 });
+    writeFileValues(spec, f, { "browser_use.default_origin_policy.uploads": "deny" });
+    expect(read(f).match(/\[browser_use\.default_origin_policy\]/g)).toHaveLength(1);
+    expect(readFileValues(spec, f).values).toMatchObject({ "browser_use.default_origin_policy.access": "allow", "browser_use.default_origin_policy.uploads": "deny" });
+  });
+
   it("refuses a TOML value spread over several lines", () => {
     const f = path.join(tmp(), "config.toml");
     write(f, 'model = """\nx\n"""\n');
@@ -120,10 +130,10 @@ describe("vendor settings files", () => {
     const f = path.join(tmp(), "config.yaml");
     write(f, "GOOSE_PROVIDER: anthropic\nextensions:\n  dev:\n    enabled: true\nGOOSE_MODE: approve\n");
     const spec = VENDOR_SETTINGS.goose!;
-    expect(readFileValues(spec, f).values).toEqual({ GOOSE_MODE: "approve" });
+    expect(readFileValues(spec, f).values).toEqual({ GOOSE_PROVIDER: "anthropic", GOOSE_MODE: "approve" });
     writeFileValues(spec, f, { GOOSE_MODE: "smart_approve", GOOSE_TEMPERATURE: 0.2 });
     expect(read(f)).toBe('GOOSE_PROVIDER: anthropic\nextensions:\n  dev:\n    enabled: true\nGOOSE_MODE: "smart_approve"\nGOOSE_TEMPERATURE: 0.2\n');
-    expect(readFileValues(spec, f).values).toEqual({ GOOSE_MODE: "smart_approve", GOOSE_TEMPERATURE: 0.2 });
+    expect(readFileValues(spec, f).values).toEqual({ GOOSE_PROVIDER: "anthropic", GOOSE_MODE: "smart_approve", GOOSE_TEMPERATURE: 0.2 });
   });
 });
 

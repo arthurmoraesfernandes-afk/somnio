@@ -90,11 +90,52 @@ export function toolName(family: PromptContext["family"], name: string): string 
   return family === "claude" || family === "codex" ? `mcp__somnio__${name}` : name;
 }
 
+/** Who makes a model, from its id ("claude-...", "openai/gpt-...") or else the CLI family. */
+export function modelMaker(model: string | undefined, family: PromptContext["family"]): string {
+  const m = (model ?? "").toLowerCase();
+  const known: [RegExp, string][] = [
+    [/(^|\/)(claude|anthropic)|^(opus|sonnet|haiku|fable)\b/, "Anthropic"],
+    [/(^|\/)(gpt|o\d|codex|openai|chatgpt)/, "OpenAI"],
+    [/(^|\/)(gemini|gemma|google)/, "Google"],
+    [/(^|\/)(grok|x-ai|xai)/, "xAI"],
+    [/(^|\/)(kimi|moonshot)/, "Moonshot AI"],
+    [/(^|\/)(qwen)/, "Alibaba"],
+    [/(^|\/)(deepseek)/, "DeepSeek"],
+    [/(^|\/)(glm|z-ai|zhipu)/, "Z.ai"],
+    [/(^|\/)(llama|meta)/, "Meta"],
+    [/(^|\/)(mistral|codestral|devstral|magistral)/, "Mistral AI"],
+  ];
+  for (const [re, who] of known) if (re.test(m)) return who;
+  return family === "claude" ? "Anthropic" : family === "codex" ? "OpenAI" : family === "gemini" ? "Google" : "";
+}
+
+const UPPER = new Set(["gpt", "glm", "ai", "oss"]);
+
+/** A model's name as people say it: claude-opus-5-5 -> Claude Opus 5.5, gpt-6.2-astra -> GPT 6.2 Astra. */
+export function modelName(model: string | undefined, family: PromptContext["family"], agentName: string): string {
+  const id = (model ?? "").split("/").pop()!.replace(/\[.*\]$/, "").trim();
+  const fallback = family === "claude" ? "Claude" : family === "codex" ? "GPT" : family === "gemini" ? "Gemini" : agentName;
+  if (!id || id === "default") return fallback;
+  const words: string[] = [];
+  for (const t of id.split(/[-_\s]+/).filter(Boolean)) {
+    if (/^\d{8}$/.test(t) || t === "latest") continue;
+    const prev = words[words.length - 1];
+    // Version digits split by dashes (claude-opus-5-5) read as one number.
+    if (/^\d+$/.test(t) && prev && /^\d+(\.\d+)*$/.test(prev)) words[words.length - 1] = `${prev}.${t}`;
+    else words.push(UPPER.has(t.toLowerCase()) ? t.toUpperCase() : /^\d/.test(t) ? t : t[0]!.toUpperCase() + t.slice(1));
+  }
+  // Claude Code's aliases (opus, sonnet, haiku) name the family too.
+  if (family === "claude" && /^(opus|sonnet|haiku|fable)$/i.test(words[0] ?? "")) words.unshift("Claude");
+  return words.join(" ") || fallback;
+}
+
 function vars(ctx: PromptContext): Record<string, string> {
   return {
     agent: ctx.agentName,
     family: ctx.family,
     model: ctx.model ?? "",
+    modelName: modelName(ctx.model, ctx.family, ctx.agentName),
+    maker: modelMaker(ctx.model, ctx.family),
     effort: ctx.effort ?? "",
     mode: ctx.mode ?? "",
     cwd: ctx.cwd,
@@ -200,6 +241,8 @@ export function localDate(d = new Date()): string {
 // ---------------------------------------------------------------------------
 
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
+/** Built-ins that were merged into others (one identity block): stored copies of them are dropped. */
+const RETIRED = new Set(["identity.claude", "identity.codex", "identity.gemini"]);
 const MAX_SECTIONS = 300;
 const MAX_BODY = 64 * 1024;
 
@@ -271,7 +314,7 @@ export class PromptStore {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
       const items: unknown[] = Array.isArray(raw?.sections) ? raw.sections : [];
-      stored = items.map(cleanSection).filter((s): s is PromptSection => !!s);
+      stored = items.map(cleanSection).filter((s): s is PromptSection => !!s && !RETIRED.has(s.id));
     } catch (e) {
       console.warn(`[somnio] system-prompt.json unreadable, using the built-in sections: ${(e as Error).message}`);
     }
