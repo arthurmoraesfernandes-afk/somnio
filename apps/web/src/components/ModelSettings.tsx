@@ -8,6 +8,7 @@ import { rpc } from "../rpc";
 import { act, getState, useStore } from "../store";
 import { prettyModel, VENDORS, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
+import { Toggle } from "./Settings";
 import { Choice, Field, Section } from "./SettingsKit";
 import { AgentMark, IconButton, Popover, VendorLogo } from "./ui";
 
@@ -57,6 +58,9 @@ export function ModelSettingsPanel({ settings }: { settings: AppSettings }) {
       <Section title="Model picker">
         <Field label="Sort" hint="How the model picker orders models. Ranking uses the Artificial Analysis Intelligence Index; cost is the list price per million tokens, three input tokens to one output.">
           <Choice value={ms.sort ?? "default"} options={SORT_OPTIONS} onChange={(v) => save({ sort: (v as ModelPickerSettings["sort"]) ?? "default" })} label="Sort" />
+        </Field>
+        <Field label="Hide duplicates" hint="One entry per model when several providers serve it, batch and regional copies included: the lab's own CLI first, then OpenCode, then OpenRouter.">
+          <Toggle on={!!ms.dedupe} onChange={(v) => save({ dedupe: v })} label="Hide duplicates" />
         </Field>
         <Row label="Hidden providers" hint="Providers the picker opens with hidden. Click one in the picker's rail to show it again.">
           <div className="ms-marks">

@@ -59,7 +59,7 @@ export const labRank = (lab: string): number => {
 };
 
 /** OpenRouter-style "maker/model" prefixes. */
-const PREFIX: Record<string, string> = {
+export const PREFIX: Record<string, string> = {
   anthropic: "anthropic",
   openai: "openai",
   google: "google",
@@ -134,7 +134,7 @@ export function modelVendor(id: string, label = ""): string {
 }
 
 /** What a vendor CLI's own models default to when the id says nothing (Claude Code's "default", say). */
-const AGENT_VENDOR: Record<string, string> = {
+export const AGENT_VENDOR: Record<string, string> = {
   claude: "anthropic",
   codex: "openai",
   gemini: "google",

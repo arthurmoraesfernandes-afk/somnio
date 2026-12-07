@@ -1,6 +1,6 @@
 import type { ModelList, ModelRef, ModelSort } from "@somnio/protocol";
 
-import { labRank, prettyModel, type ModelRow } from "./vendors";
+import { AGENT_VENDOR, labRank, PREFIX, prettyModel, type ModelRow } from "./vendors";
 
 /**
  * A model's name without what the row already shows elsewhere: the provider path ("OpenRouter/",
@@ -28,6 +28,8 @@ export interface Filters {
   hiddenModels: ReadonlySet<string>;
   /** The custom list in use, if any. */
   list?: ModelList;
+  /** One row per model: the direct CLI's, else OpenCode's, else OpenRouter's, else the first other provider's. */
+  dedupe?: boolean;
   text: string;
   sort: ModelSort;
 }
@@ -73,11 +75,12 @@ function listRows(list: ModelList, rows: ModelRow[], vendorOf: (ref: ModelRef) =
 export function arrange(rows: ModelRow[], f: Filters, vendorOf: (ref: ModelRef) => string): ModelRow[] {
   const text = f.text.trim().toLowerCase();
   const base = f.list ? listRows(f.list, rows, vendorOf) : rows;
-  const kept = base.filter((r) => {
+  const visible = base.filter((r) => {
     if (f.hiddenProviders.has(r.agentId) || f.hiddenLabs.has(r.vendor)) return false;
-    if (!f.list && f.hiddenModels.has(refKey(r.agentId, r.model.id))) return false;
-    return !text || r.model.label.toLowerCase().includes(text) || r.model.id.toLowerCase().includes(text);
+    return f.list || !f.hiddenModels.has(refKey(r.agentId, r.model.id));
   });
+  // Twins are judged among what's visible, so hiding the direct CLI lets OpenCode's copy show.
+  const kept = (f.dedupe && !f.list ? dedupe(visible) : visible).filter((r) => !text || r.model.label.toLowerCase().includes(text) || r.model.id.toLowerCase().includes(text));
   if (f.sort === "rank") return byNumber(kept, (r) => r.model.rank, -1);
   if (f.sort === "cost") return byNumber(kept, (r) => r.model.cost, 1);
   if (f.list) return kept;
@@ -93,6 +96,56 @@ export function arrange(rows: ModelRow[], f: Filters, vendorOf: (ref: ModelRef) 
       if (l) return l;
     }
     return pos.get(a)! - pos.get(b)!;
+  });
+}
+
+/**
+ * The model behind an id, wherever it's served: "openrouter/anthropic/claude-fable-5.2:batch",
+ * "amazon-bedrock/global.anthropic.claude-fable-5-2" and Claude Code's "fable" (resolving to
+ * claude-fable-5-2) are one model. ":free" stays apart: it is a different offer.
+ */
+export function modelKey(m: { id: string; resolved?: string }): string {
+  return (m.resolved || m.id)
+    .toLowerCase()
+    .split("/")
+    .pop()!
+    .replace(/:batch$/, "")
+    // Bedrock-style "us.anthropic.", "global.xai.": every dotted lead before the model name.
+    .replace(/^([a-z0-9-]+\.)+(?=[a-z])/, "")
+    .replace(/-v\d+(:\d+)?$/, "")
+    .replace(/\./g, "-")
+    .replace(/-\d{8}$/, "");
+}
+
+/** Lower is preferred: the lab's own CLI, then OpenCode, then OpenRouter, then the rest; inside a provider, the lab's own route, a plain (not batch or regional) id. */
+function preference(r: ModelRow): number[] {
+  const provider = AGENT_VENDOR[r.agentId] === r.vendor && r.agentId !== "opencode" && r.agentId !== "openrouter" ? 0 : r.agentId === "opencode" ? 1 : r.agentId === "openrouter" ? 2 : 3;
+  const parts = r.model.id.toLowerCase().split("/");
+  const route = parts.length < 2 ? 0 : PREFIX[parts[0]!] === r.vendor ? 0 : parts[0] === "opencode" ? 1 : parts[0] === "openrouter" ? 2 : 3;
+  const last = parts[parts.length - 1]!;
+  // A batch copy, or a regional route ("us.anthropic.x": two dotted leads).
+  const variant = /:batch$/.test(last) || /^([a-z0-9-]+\.){2,}(?=[a-z])/.test(last) ? 1 : 0;
+  return [provider, route, variant];
+}
+
+const before = (a: number[], b: number[]): boolean => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! < b[i]!;
+  return false;
+};
+
+/** One row per model. The winning provider's own ids (Claude Code's aliases, say) all stay; other copies go. */
+export function dedupe(rows: ModelRow[]): ModelRow[] {
+  const best = new Map<string, ModelRow>();
+  for (const r of rows) {
+    if (!r.model.id) continue;
+    const k = modelKey(r.model);
+    const cur = best.get(k);
+    if (!cur || before(preference(r), preference(cur))) best.set(k, r);
+  }
+  return rows.filter((r) => {
+    if (!r.model.id) return true;
+    const win = best.get(modelKey(r.model))!;
+    return r === win || (r.agentId === win.agentId && !r.model.id.includes("/") && !win.model.id.includes("/"));
   });
 }
 

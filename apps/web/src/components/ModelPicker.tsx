@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleDollarSign, ListTree, Trophy, type LucideIcon } from "lucide-react";
+import { CircleDollarSign, CopyMinus, ListTree, Trophy, type LucideIcon } from "lucide-react";
 
 import type { AgentProfile, ModelPickerSettings, ModelSort } from "@somnio/protocol";
 
@@ -74,7 +74,7 @@ export function ModelPicker({
   const saved = (ms.lists ?? []).find((l) => l.id === listId);
   const list = saved && arrange(rows, { hiddenProviders: NONE, hiddenLabs: NONE, hiddenModels: NONE, list: saved, text: "", sort: "default" }, vendorOfRef).length ? saved : undefined;
   const text = q.trim();
-  const arranged = useMemo(() => arrange(rows, { hiddenProviders: offP, hiddenLabs: offL, hiddenModels: hiddenM, list, text, sort }, vendorOfRef), [rows, offP, offL, hiddenM, list, text, sort]);
+  const arranged = useMemo(() => arrange(rows, { hiddenProviders: offP, hiddenLabs: offL, hiddenModels: hiddenM, list, text, sort, dedupe: !!ms.dedupe }, vendorOfRef), [rows, offP, offL, hiddenM, list, text, sort, ms.dedupe]);
   // The CLI's own default comes first.
   const shown = useMemo(
     () => (text || list || noDefault || offP.has(agentId) ? arranged : [{ agentId, model: { id: "", label: "—" }, vendor: "" }, ...arranged]),
@@ -168,6 +168,22 @@ export function ModelPicker({
               e.preventDefault();
             }}
           />
+          {chat && (
+            <button
+              type="button"
+              aria-pressed={!!ms.dedupe}
+              className={`mp-sort ${ms.dedupe ? "on" : ""}`}
+              title="Hide duplicates"
+              aria-label="Hide duplicates"
+              onMouseDown={keepFocus}
+              onClick={() => {
+                saveModelSettings({ dedupe: !ms.dedupe });
+                setHi(0);
+              }}
+            >
+              <CopyMinus size={14} />
+            </button>
+          )}
           {chat && (
             <div className="mp-sorts" role="radiogroup" aria-label="Sort">
               {SORTS.map(([id, Icon, label]) => (

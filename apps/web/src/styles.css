@@ -2915,6 +2915,10 @@ select {
   gap: 1px;
   margin-bottom: 4px;
 }
+.mp-head > .mp-sort {
+  margin-bottom: 4px;
+  margin-right: 3px;
+}
 .mp-sort {
   display: grid;
   place-items: center;
