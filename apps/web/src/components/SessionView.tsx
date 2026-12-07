@@ -188,7 +188,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   );
 
   return (
-    <div className={`session ${secondary ? "secondary" : ""}`} ref={rootRef}>
+    <div className={`session owns-titlebar ${secondary ? "secondary" : ""}`} ref={rootRef}>
       <header ref={headRef} className={`session-head ${tight ? "tight" : ""}`}>
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
         {isSub && summary.parentId && <IconButton icon={CornerLeftUp} label="Parent" onClick={() => openSession(summary.parentId!)} />}

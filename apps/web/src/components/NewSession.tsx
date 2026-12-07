@@ -175,7 +175,7 @@ export function NewSession({ under }: { under?: string } = {}) {
   const defaults = useAgentDefaults(agent, cwd || undefined, !!agent && probeOf(agent)?.ok === true);
 
   return (
-    <div className="new-session">
+    <div className="new-session owns-titlebar">
       {!sidebarOpen && (
         <div className="floating-left">
           <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />

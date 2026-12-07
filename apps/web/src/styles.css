@@ -2022,7 +2022,7 @@ select {
 
 @media (max-width: 760px) {
   .app.with-sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .app.with-sidebar .main {
     display: none;
@@ -2048,6 +2048,36 @@ select {
 }
 
 /* Desktop shell: keep header controls clear of native window buttons. */
+/* The window buttons (Windows, Linux) cover the top-right (or top-left) of the window. Every view
+   starts below them, with the strip above it dragging the window, unless the view marks itself
+   .owns-titlebar: then its header row sits beside the buttons and pads itself with --wco-left /
+   --wco-right. scripts/ux/wco.mjs fails when any control ends up under the buttons. */
+:root[data-platform="win32"],
+:root[data-platform="linux"] {
+  --wco-h: env(titlebar-area-height, 40px);
+  --wco-left: env(titlebar-area-x, 0px);
+  --wco-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)));
+}
+:root[data-platform="win32"] .main > :not(.owns-titlebar),
+:root[data-platform="linux"] .main > :not(.owns-titlebar) {
+  padding-top: var(--wco-h);
+  -webkit-app-region: drag;
+}
+:root[data-platform="win32"] .main > :not(.owns-titlebar) > *,
+:root[data-platform="linux"] .main > :not(.owns-titlebar) > * {
+  -webkit-app-region: no-drag;
+}
+/* A view's floating "Show sidebar" button stays clear of window buttons on the left (some Linux desktops). */
+:root[data-platform="win32"] .floating-left,
+:root[data-platform="linux"] .floating-left {
+  left: calc(var(--wco-left) + 12px);
+}
+/* The strip above already clears the buttons: the gallery needs no tall top padding of its own. */
+:root[data-platform="win32"] .art-gallery,
+:root[data-platform="linux"] .art-gallery {
+  padding-top: 16px;
+}
+
 /* Window controls may sit on either side (Linux follows the desktop's layout): the overlay's
    titlebar area says where the free space is. Without it, assume controls on the right. */
 :root[data-platform="win32"] .session-head,
@@ -3781,23 +3811,12 @@ button.diff-path:hover {
 .browser-view.loading {
   border-top-color: var(--accent-soft);
 }
-/* Full-page views keep their top bars clear of the window buttons too. */
-:root[data-platform="win32"] .sp-top,
-:root[data-platform="linux"] .sp-top {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
-}
-:root[data-platform="win32"] .app:not(.with-sidebar) .sp-nav,
-:root[data-platform="linux"] .app:not(.with-sidebar) .sp-nav {
-  padding-left: calc(env(titlebar-area-x, 0px) + 8px);
-}
 :root[data-platform="darwin"] .app:not(.with-sidebar) .sp-nav-top {
   padding-left: 76px;
 }
 /* The browser's head is the rightmost one: it keeps clear of the window buttons instead. */
 :root[data-platform="win32"] .app.with-browser .session-head,
-:root[data-platform="linux"] .app.with-browser .session-head,
-:root[data-platform="win32"] .app.with-browser .sp-top,
-:root[data-platform="linux"] .app.with-browser .sp-top {
+:root[data-platform="linux"] .app.with-browser .session-head {
   padding-right: 12px;
 }
 :root[data-platform="win32"] .browser-head,
@@ -4475,9 +4494,12 @@ kbd {
 .main.split .session-head [aria-label="Logs"] {
   display: none;
 }
-:root[data-platform="win32"] .main.split > .session .session-head,
-:root[data-platform="linux"] .main.split > .session .session-head {
-  padding-right: 12px;
+/* The split pane holds the right edge only while it shows (it hides at 900px and below). */
+@media (min-width: 901px) {
+  :root[data-platform="win32"] .main.split > .session .session-head,
+  :root[data-platform="linux"] .main.split > .session .session-head {
+    padding-right: 12px;
+  }
 }
 :root[data-platform="win32"] .split-pane .session-head,
 :root[data-platform="linux"] .split-pane .session-head,
@@ -5297,15 +5319,6 @@ kbd {
 }
 /* The artifact view runs to the window's top edge: its buttons sit below the native window
    buttons, and the strip above them drags the window. */
-:root[data-platform="win32"] .artifacts-body,
-:root[data-platform="linux"] .artifacts-body {
-  padding-top: env(titlebar-area-height, 40px);
-  -webkit-app-region: drag;
-}
-:root[data-platform="win32"] .artifacts-body > *,
-:root[data-platform="linux"] .artifacts-body > * {
-  -webkit-app-region: no-drag;
-}
 :root[data-platform="win32"] .artifact-bar,
 :root[data-platform="linux"] .artifact-bar {
   border-top: 1px solid var(--line);

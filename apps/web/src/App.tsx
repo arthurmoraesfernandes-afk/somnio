@@ -125,7 +125,7 @@ export function App() {
         {view.kind === "new" && <NewSession key={view.under ?? ""} under={view.under} />}
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
         {showSplit && (
-          <div className="split-pane">
+          <div className="split-pane owns-titlebar">
             <SessionView key={showSplit} id={showSplit} pane="split" />
           </div>
         )}
