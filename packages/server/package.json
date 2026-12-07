@@ -1,6 +1,6 @@
 {
   "name": "@somnio/server",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -19,7 +19,7 @@
     "ws": "^8.18.3"
   },
   "devDependencies": {
-    "@somnio/protocol": "0.1.19",
+    "@somnio/protocol": "0.1.20",
     "@types/cross-spawn": "^6.0.6",
     "@types/ws": "^8.18.1",
     "esbuild": "^0.25.10"
