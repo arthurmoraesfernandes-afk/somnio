@@ -63,6 +63,8 @@ describe("duplicate models", () => {
     expect(modelKey({ id: "amazon-bedrock/global.anthropic.claude-fable-5-2" })).toBe("claude-fable-5-2");
     expect(modelKey({ id: "amazon-bedrock/ca.anthropic.claude-sonnet-5-5" })).toBe("claude-sonnet-5-5");
     expect(modelKey({ id: "gpt-6.2-sol" })).toBe("gpt-6-2-sol");
+    expect(modelKey({ id: "deepseek/deepseek-v3" })).not.toBe(modelKey({ id: "deepseek/deepseek-v4" }));
+    expect(modelKey({ id: "amazon-bedrock/us.anthropic.claude-fable-5-2-v1:0" })).toBe("claude-fable-5-2");
     expect(modelKey({ id: "fable", resolved: "claude-fable-5-2" })).toBe("claude-fable-5-2");
     expect(modelKey({ id: "claude-haiku-4-5-20251001" })).toBe(modelKey({ id: "anthropic/claude-haiku-4.5" }));
     expect(modelKey({ id: "qwen/qwen3-coder:free" })).not.toBe(modelKey({ id: "qwen/qwen3-coder" }));

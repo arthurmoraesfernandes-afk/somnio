@@ -110,9 +110,10 @@ export function modelKey(m: { id: string; resolved?: string }): string {
     .split("/")
     .pop()!
     .replace(/:batch$/, "")
+    // Bedrock's "-v1:0" version suffix (only with the colon: "deepseek-v4" is a model name).
+    .replace(/-v\d+:\d+$/, "")
     // Bedrock-style "us.anthropic.", "global.xai.": every dotted lead before the model name.
     .replace(/^([a-z0-9-]+\.)+(?=[a-z])/, "")
-    .replace(/-v\d+(:\d+)?$/, "")
     .replace(/\./g, "-")
     .replace(/-\d{8}$/, "");
 }
