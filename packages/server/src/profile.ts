@@ -778,6 +778,13 @@ export class SomnioProfile {
     }
   }
 
+  /** The CLI's home folder when Somnio rehomes it (undefined when it runs from the user's own home). */
+  somnioHome(profile: AgentProfile, sessionEnv?: Record<string, string>): string | undefined {
+    const vendor = vendorOf(profile);
+    if (!vendor || !Object.keys(this.homeVars(profile, sessionEnv)).length) return undefined;
+    return VENDORS[vendor].dir(this.env(profile, sessionEnv));
+  }
+
   /** The environment of the CLI's usual home (history and imports read it). */
   originalEnv(profile: AgentProfile, sessionEnv?: Record<string, string>): Record<string, string> {
     return buildEnv(this.settings().env, profile.env, sessionEnv);

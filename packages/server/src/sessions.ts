@@ -70,6 +70,7 @@ import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
+import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
@@ -1160,6 +1161,8 @@ export class SessionManager extends EventEmitter {
       if (!this.owns(s, gen)) return false;
       if (launch.args.length) profile = { ...profile, args: [...profile.args, ...launch.args] };
       Object.assign(env, launch.env);
+      // The opened folder counts as trusted, so Gemini and Grok load its instructions, MCP servers and skills.
+      Object.assign(env, folderTrust(profile, s.summary.cwd, env, this.store.profile.somnioHome(profile, s.summary.env)));
       const source = catalogSource(profile, env);
       if (profile.driver !== "claude" && !resolveCommand(profile.command, env)) throw Object.assign(new Error(`${profile.command || profile.name} is not installed or not on PATH`), { bare: true });
       // Claude Code labels each batch of tool calls ("Read the release fields") when asked; the
@@ -1648,6 +1651,8 @@ export class SessionManager extends EventEmitter {
     const mcp = [...new Set([...(this.mcp ? ["somnio"] : []), ...(library?.servers.map((m) => m.name) ?? []), ...this.store.profile.ownMcp(profile, env)])];
     const features = this.features(library);
     if (mcp.length) features.add("mcp");
+    const instructions = instructionsText(missingInstructions(profile, x.cwd));
+    if (instructions) features.add("instructions");
     return sessionHarness(profile, this.store.settings().systemPrompt, sections ?? this.prompts.sections(), {
       agentId: profile.id,
       agentName: profile.name,
@@ -1665,6 +1670,7 @@ export class SessionManager extends EventEmitter {
       git: inGit(x.cwd),
       date: localDate(),
       mcp,
+      instructions,
     });
   }
 

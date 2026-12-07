@@ -266,6 +266,15 @@ MCP servers connected to this session: {{mcp}}.
 - Model: {{model}}
 - Permission mode: {{mode}}`,
   },
+  {
+    id: "project.instructions",
+    title: "Project instructions",
+    order: 62,
+    when: { features: ["instructions"] },
+    body: `# Project instructions
+The project keeps instructions for every agent that works in it, in files your CLI does not load by itself, so they are given here. Follow them like the instruction files your CLI loads; a file in a deeper folder takes precedence over one above it.
+{{instructions}}`,
+  },
 
   // -------------------------------------------------------------------------
   // Somnio itself (every agent)

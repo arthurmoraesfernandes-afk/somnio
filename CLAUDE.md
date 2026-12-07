@@ -13,6 +13,7 @@ One desktop app for every coding agent CLI (Claude, Codex, Gemini, OpenCode, Gro
 - `npx vitest run packages/server/test/<file>` — one test file.
 - `npm run dev` — server on :4317 and Vite on :5317.
 - `npm run build && npm run smoke:live [agentId...]` — drives the real CLIs installed on the machine. In cloud sessions it signs in from `SOMNIO_CLAUDE_OAUTH_TOKEN`, `SOMNIO_CODEX_AUTH_JSON`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` when set; agents without credentials report errors, which is expected.
+- `npm run build && npm run probe:context [agentId...]` — what each CLI sends its model (system prompt, tools, instruction files, tokens), via a local capture proxy; report in `context-probe-out/`.
 - `xvfb-run -a npm run start -w @somnio/desktop` — run the desktop app headless (after `npm run build`).
 
 ## Docs MCPs

@@ -54,6 +54,8 @@ export interface PromptContext {
   date: string;
   /** MCP servers the CLI gets this session: Somnio's, the library's and the CLI's own. */
   mcp?: string[];
+  /** The project's instruction files this CLI doesn't load itself (project-context.ts). */
+  instructions?: string;
 }
 
 function regex(src: string): RegExp | undefined {
@@ -149,6 +151,7 @@ function vars(ctx: PromptContext): Record<string, string> {
     parent: ctx.parent ?? "",
     role: ctx.role ?? "",
     mcp: (ctx.mcp ?? []).join(", "),
+    instructions: ctx.instructions ?? "",
   };
 }
 
