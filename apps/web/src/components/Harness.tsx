@@ -389,7 +389,7 @@ export function Harness() {
 
   return (
     <div
-      className="harness owns-titlebar"
+      className="harness"
       onKeyDown={(e) => {
         if (sectionMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
           e.preventDefault();

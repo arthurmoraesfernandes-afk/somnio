@@ -29,7 +29,7 @@ describe("styles.css", () => {
       expect(css).toMatch(new RegExp(`:root\\[data-platform="${p}"\\] \\.main > :not\\(\\.owns-titlebar\\)[^{]*\\{\\s*padding-top: var\\(--wco-h\\)`));
     // A view that owns the titlebar must pad its own header: these are the ones known to.
     const src = (f: string) => fs.readFileSync(path.join(__dirname, "../src", f), "utf8");
-    const owners = ["components/SessionView.tsx", "components/NewSession.tsx", "components/Harness.tsx", "components/Art.tsx", "App.tsx"];
+    const owners = ["components/SessionView.tsx", "components/NewSession.tsx", "App.tsx"];
     const all = ["App.tsx", ...fs.readdirSync(path.join(__dirname, "../src/components")).map((f) => `components/${f}`)].filter((f) => /\.tsx$/.test(f));
     expect(all.filter((f) => src(f).includes("owns-titlebar")).sort()).toEqual(owners.sort());
   });

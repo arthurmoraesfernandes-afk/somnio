@@ -254,7 +254,7 @@ export function Art() {
   const noModels = models !== null && models.length === 0;
 
   return (
-    <div className="art owns-titlebar">
+    <div className="art">
       {!sidebarOpen && (
         <div className="floating-left">
           <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />

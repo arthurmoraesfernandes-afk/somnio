@@ -1,5 +1,5 @@
 // Fails when any control sits under the native window buttons (minimize / maximize / close).
-// Visits every view, every Settings page, with the sidebar open and closed, at a wide and a narrow size.
+// Visits every view, every Settings page, with the sidebar open and closed, at wide, medium and narrow sizes.
 //   node scripts/ux/wco.mjs [port]        exit code 1 lists each overlap
 // Needs a window with the controls overlay (Windows or Linux build started by launch.mjs).
 import { attach, report } from "./lib.mjs";
@@ -7,7 +7,7 @@ import { attach, report } from "./lib.mjs";
 const s = await attach(Number(process.argv[2] ?? 9333));
 const { page } = s;
 page.setDefaultTimeout(5000);
-const sizes = (process.env.UX_SIZES ?? "1280x820,820x600").split(",").map((x) => x.split("x").map(Number));
+const sizes = (process.env.UX_SIZES ?? "1280x820,820x600,700x560").split(",").map((x) => x.split("x").map(Number));
 const views = ["new", "settings", "harness", "library", "artifacts", "art", "tasks"];
 // Show every imported session so there are sessions to open.
 await s.rpc("settings.save", { ...(await s.rpc("settings.get")), showAll: true });

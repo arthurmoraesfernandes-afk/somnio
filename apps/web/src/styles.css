@@ -2022,7 +2022,7 @@ select {
 
 @media (max-width: 760px) {
   .app.with-sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .app.with-sidebar .main {
     display: none;
@@ -2067,11 +2067,15 @@ select {
 :root[data-platform="linux"] .main > :not(.owns-titlebar) > * {
   -webkit-app-region: no-drag;
 }
-/* Side navs run to the top edge (their border stays whole); their items still start below the buttons. */
-:root[data-platform="win32"] .main > :not(.owns-titlebar) > .settings-nav,
-:root[data-platform="linux"] .main > :not(.owns-titlebar) > .settings-nav {
-  margin-top: calc(-1 * var(--wco-h));
-  padding-top: calc(14px + var(--wco-h));
+/* A view's floating "Show sidebar" button stays clear of window buttons on the left (some Linux desktops). */
+:root[data-platform="win32"] .floating-left,
+:root[data-platform="linux"] .floating-left {
+  left: calc(var(--wco-left) + 12px);
+}
+/* The strip above already clears the buttons: the gallery needs no tall top padding of its own. */
+:root[data-platform="win32"] .art-gallery,
+:root[data-platform="linux"] .art-gallery {
+  padding-top: 16px;
 }
 
 /* Window controls may sit on either side (Linux follows the desktop's layout): the overlay's
@@ -3758,23 +3762,12 @@ button.diff-path:hover {
 .browser-view.loading {
   border-top-color: var(--accent-soft);
 }
-/* Full-page views keep their top bars clear of the window buttons too. */
-:root[data-platform="win32"] .sp-top,
-:root[data-platform="linux"] .sp-top {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px);
-}
-:root[data-platform="win32"] .app:not(.with-sidebar) .sp-nav,
-:root[data-platform="linux"] .app:not(.with-sidebar) .sp-nav {
-  padding-left: calc(env(titlebar-area-x, 0px) + 8px);
-}
 :root[data-platform="darwin"] .app:not(.with-sidebar) .sp-nav-top {
   padding-left: 76px;
 }
 /* The browser's head is the rightmost one: it keeps clear of the window buttons instead. */
 :root[data-platform="win32"] .app.with-browser .session-head,
-:root[data-platform="linux"] .app.with-browser .session-head,
-:root[data-platform="win32"] .app.with-browser .sp-top,
-:root[data-platform="linux"] .app.with-browser .sp-top {
+:root[data-platform="linux"] .app.with-browser .session-head {
   padding-right: 12px;
 }
 :root[data-platform="win32"] .browser-head,
@@ -4452,9 +4445,12 @@ kbd {
 .main.split .session-head [aria-label="Logs"] {
   display: none;
 }
-:root[data-platform="win32"] .main.split > .session .session-head,
-:root[data-platform="linux"] .main.split > .session .session-head {
-  padding-right: 12px;
+/* The split pane holds the right edge only while it shows (it hides at 900px and below). */
+@media (min-width: 901px) {
+  :root[data-platform="win32"] .main.split > .session .session-head,
+  :root[data-platform="linux"] .main.split > .session .session-head {
+    padding-right: 12px;
+  }
 }
 :root[data-platform="win32"] .split-pane .session-head,
 :root[data-platform="linux"] .split-pane .session-head,
