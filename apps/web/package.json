@@ -1,6 +1,6 @@
 {
   "name": "@somnio/web",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,20 +11,23 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "katex": "0.16",
     "lucide-react": "^0.544.0",
     "mermaid": "^12.4.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-markdown": "^10.1.0",
     "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "vega": "^6.4.0",
     "vega-embed": "^7.4.0",
     "vega-interpreter": "^2.3.2",
     "vega-lite": "^6.5.0"
   },
   "devDependencies": {
-    "@somnio/protocol": "0.1.11",
+    "@somnio/protocol": "0.1.13",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
     "@vitejs/plugin-react": "^5.0.2",

@@ -11,6 +11,9 @@ export interface Vendor {
   mono?: boolean;
 }
 
+/** Colour logos with parts drawn in currentColor, which an <img> renders black: they get flipped on dark themes. */
+export const THEMED_LOGOS = new Set(["kimi-color", "aws-color"].map(url).filter(Boolean));
+
 const V = (id: string, name: string, file: string, mono = false): Vendor => ({ id, name, logo: url(file), mono });
 
 export const VENDORS: Record<string, Vendor> = {

@@ -565,15 +565,16 @@ export function loadMoreSessions(): void {
   void fetchList(l.next, LIST_PAGE).catch((e) => toast(e instanceof Error ? e.message : String(e)));
 }
 
-/** Change the list filters and load the first page for them. */
-export function setListQuery(patch: Partial<SessionQuery>): void {
+/** Change the list filters and load the first page for them (resolves once it is loaded). */
+export function setListQuery(patch: Partial<SessionQuery>): Promise<void> {
   set({ list: { ...state.list, query: normalizeQuery({ ...state.list.query, ...patch }) } });
-  void reloadList();
+  const loaded = reloadList();
   if (KEPT_FILTERS.some((k) => k in patch)) {
     const q = state.list.query;
     // Saved with the settings, so the filters come back after a restart (or a crash).
     void rpc.call("settings.save", { listFilters: { origins: q.origins, agents: q.agents, updatedWithin: q.updatedWithin, cwd: q.cwd } }).catch(() => undefined);
   }
+  return loaded;
 }
 
 const KEPT_FILTERS = ["origins", "agents", "updatedWithin", "cwd"] as const;
@@ -620,6 +621,8 @@ function seen(id: string): Record<string, true> {
 export async function openSession(id: string, force = false): Promise<void> {
   // The session moves out of the split pane when it becomes the main view.
   set({ view: { kind: "session", id }, split: state.split === id ? null : state.split, unseen: seen(id) });
+  // A reload (reconnect, refresh) must not hide a sidebar the user opened on a narrow window.
+  if (!force) leaveNarrowSidebar();
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
   return loadSession(id, force);
 }
@@ -760,6 +763,7 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 
 export function setView(view: View): void {
   set({ view });
+  leaveNarrowSidebar();
   if (view.kind !== "session") history.replaceState(null, "", view.kind === "settings" || view.kind === "harness" || view.kind === "tasks" || view.kind === "library" || view.kind === "art" ? `#${view.kind}` : view.kind === "artifacts" ? `#artifacts${view.id ? `/${view.id}` : ""}` : "#");
 }
 

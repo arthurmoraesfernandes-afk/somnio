@@ -72,13 +72,15 @@ describe("git operations", () => {
   it("lists changes with line counts, from a subfolder too", async () => {
     fs.writeFileSync(path.join(dir, "a.txt"), "one\n2\nthree\nfour\n");
     fs.mkdirSync(path.join(dir, "sub"));
-    fs.writeFileSync(path.join(dir, "sub", "n.txt"), "x\n");
+    fs.writeFileSync(path.join(dir, "sub", "n.txt"), "x\ny");
+    fs.writeFileSync(path.join(dir, "sub", "bin"), Buffer.from([1, 0, 2]));
     const s = (await status(path.join(dir, "sub")))!;
     expect(s.branch).toBe("main");
     expect(fs.realpathSync.native(s.root)).toBe(fs.realpathSync.native(dir));
     expect(s.files).toEqual([
       { path: "a.txt", index: ".", worktree: "M", add: 2, del: 1 },
-      { path: "sub/n.txt", index: "?", worktree: "?" },
+      { path: "sub/bin", index: "?", worktree: "?" },
+      { path: "sub/n.txt", index: "?", worktree: "?", add: 2, del: 0 },
     ]);
   });
 

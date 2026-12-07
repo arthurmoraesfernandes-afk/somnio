@@ -37,6 +37,7 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, u
 import { createPortal } from "react-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
 
@@ -49,7 +50,7 @@ import { AgentMark } from "./ui";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
-import { VISUAL_LANGS, Visual } from "./Visual";
+import { VISUAL_LANGS, Visual, WidgetPrompt } from "./Visual";
 
 /** The folder of the session a transcript belongs to, for relative image paths. */
 export const SessionCwd = createContext<string | undefined>(undefined);
@@ -102,11 +103,12 @@ let highlighter: Promise<void> | null = null;
 const pluginListeners = new Set<() => void>();
 function subscribePlugins(fn: () => void) {
   pluginListeners.add(fn);
-  highlighter ??= import("rehype-highlight").then(
-    ({ default: rehypeHighlight }) => {
+  highlighter ??= Promise.all([import("rehype-highlight"), import("rehype-katex"), import("katex/dist/katex.min.css")]).then(
+    ([{ default: rehypeHighlight }, { default: rehypeKatex }]) => {
+      const katex: Plugins[number] = [rehypeKatex, { throwOnError: false, strict: "ignore" }];
       plugins = {
-        done: [[plainCode, { all: false }], [rehypeHighlight, { detect: false }]],
-        streaming: [[plainCode, { all: true }], [rehypeHighlight, { detect: false }]],
+        done: [katex, [plainCode, { all: false }], [rehypeHighlight, { detect: false }]],
+        streaming: [katex, [plainCode, { all: true }], [rehypeHighlight, { detect: false }]],
       };
       for (const l of pluginListeners) l();
     },
@@ -117,8 +119,23 @@ function subscribePlugins(fn: () => void) {
   return () => void pluginListeners.delete(fn);
 }
 
-/** Set while a message streams: visual blocks show their code until it is whole. */
+/** Set while a message streams: charts and diagrams show their code until their block is closed; html and svg draw as they grow. */
 const Streaming = createContext(false);
+/** The Markdown source being rendered, to tell a closed fenced block from one still being written. */
+const MdSource = createContext("");
+
+/**
+ * Math as Claude and ChatGPT write it: $$...$$ (inline or display), and \(...\) / \[...\], which
+ * remark-math doesn't read, turned into $$ form. Single dollars stay text, so prices survive. Code is left alone.
+ */
+function prepareMath(text: string): string {
+  if (!text.includes("\\(") && !text.includes("\\[")) return text;
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 ? part : part.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex: string) => `\n$$\n${tex.trim()}\n$$\n`).replace(/\\\(([\s\S]+?)\\\)/g, (_m, tex: string) => `$$${tex.trim()}$$`)))
+    .join("");
+}
+const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 
 const MD_COMPONENTS = {
   a: ({ href, children }: React.ComponentProps<"a">) => (
@@ -147,12 +164,15 @@ function isLocalImage(src: string): boolean {
 
 export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const set = useSyncExternalStore(subscribePlugins, () => plugins);
+  const md = useMemo(() => prepareMath(text), [text]);
   return (
     <div className="md">
       <Streaming.Provider value={streaming}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? set.streaming : set.done} components={MD_COMPONENTS} urlTransform={urlTransform}>
-          {text}
-        </ReactMarkdown>
+        <MdSource.Provider value={md}>
+          <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={streaming ? set.streaming : set.done} components={MD_COMPONENTS} urlTransform={urlTransform}>
+            {md}
+          </ReactMarkdown>
+        </MdSource.Provider>
       </Streaming.Provider>
     </div>
   );
@@ -161,21 +181,27 @@ export function Markdown({ text, streaming = false }: { text: string; streaming?
 /** A fenced block: charts, diagrams, SVG and HTML are drawn (their code a click away); the rest is code. */
 function MdPre({ children, node }: React.ComponentProps<"pre"> & { node?: HastNode }) {
   const streaming = useContext(Streaming);
+  const md = useContext(MdSource);
   const code = node?.children?.find((c) => c.type === "element" && c.tagName === "code");
   const cls = code?.properties?.className;
   const lang = Array.isArray(cls) ? (cls.find((c) => typeof c === "string" && c.startsWith("language-")) as string | undefined)?.slice(9).toLowerCase() : undefined;
   const kind = lang ? VISUAL_LANGS[lang] : undefined;
-  if (!kind || streaming || !code) return <CodeBlock>{children}</CodeBlock>;
-  return <VisualBlock kind={kind} source={hastText(code).replace(/\n$/, "")}>{children}</VisualBlock>;
+  if (!kind || !code) return <CodeBlock>{children}</CodeBlock>;
+  // While the message streams, a block is whole once its closing fence has arrived.
+  const pos = (node as { position?: { start?: { offset?: number }; end?: { offset?: number } } } | undefined)?.position;
+  const raw = streaming && pos?.start?.offset !== undefined && pos.end?.offset !== undefined ? md.slice(pos.start.offset, pos.end.offset) : "";
+  const partial = streaming && !/\n[ \t]*(`{3,}|~{3,})[ \t]*$/.test(raw);
+  if (partial && kind !== "html" && kind !== "svg") return <CodeBlock>{children}</CodeBlock>;
+  return <VisualBlock kind={kind} source={hastText(code).replace(/\n$/, "")} partial={partial}>{children}</VisualBlock>;
 }
 
 const hastText = (n: HastNode): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(hastText).join(""));
 
-function VisualBlock({ kind, source, children }: { kind: ArtifactKind; source: string; children: ReactNode }) {
+function VisualBlock({ kind, source, partial, children }: { kind: ArtifactKind; source: string; partial?: boolean; children: ReactNode }) {
   const [code, setCode] = useState(false);
   return (
     <div className={`visual-block ${code ? "code" : ""}`}>
-      {code ? <CodeBlock>{children}</CodeBlock> : <Visual kind={kind} content={source} />}
+      {code ? <CodeBlock>{children}</CodeBlock> : <Visual kind={kind} content={source} partial={partial} />}
       <button className="visual-toggle" aria-label={code ? "Show visual" : "Show code"} title={code ? "Show visual" : "Show code"} onClick={() => setCode(!code)}>
         {code ? <Eye size={13} /> : <Code2 size={13} />}
       </button>
@@ -1012,6 +1038,7 @@ export function Transcript({
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
   // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
+  const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div
       className="transcript"
@@ -1026,6 +1053,7 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
+        <WidgetPrompt.Provider value={onWidgetPrompt}>
         <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
@@ -1034,6 +1062,7 @@ export function Transcript({
           return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
         })}
         </LiveTools.Provider>
+        </WidgetPrompt.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">
