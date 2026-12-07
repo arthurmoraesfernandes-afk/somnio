@@ -3,7 +3,7 @@ import { CircleDollarSign, ListTree, Trophy, type LucideIcon } from "lucide-reac
 
 import type { AgentProfile, ModelPickerSettings, ModelSort } from "@somnio/protocol";
 
-import { arrange, cleanLabel, labsOf, providersOf, refKey, shortCost, withGroups } from "../modelList";
+import { arrange, cleanLabel, labsOf, providersOf, railHides, refKey, shortCost, withGroups } from "../modelList";
 import { rpc } from "../rpc";
 import { getState, useStore } from "../store";
 import { VENDORS, vendorOf, type ModelRow } from "../vendors";
@@ -16,6 +16,7 @@ const SORTS: [ModelSort, LucideIcon, string][] = [
 ];
 
 const EMPTY: ModelPickerSettings = {};
+const NONE: ReadonlySet<string> = new Set();
 
 /** Saves the picker's settings, merged over what the app has now. */
 export function saveModelSettings(patch: Partial<ModelPickerSettings>): void {
@@ -64,18 +65,20 @@ export function ModelPicker({
   const [listId, setListId] = useState(ms.list ?? "");
   const [hi, setHi] = useState(0);
   const hiddenM = useMemo(() => new Set((ms.hidden?.models ?? []).map((m) => refKey(m.agent, m.model))), [ms.hidden?.models]);
-  const list = (ms.lists ?? []).find((l) => l.id === listId);
   const providers = useMemo(() => providersOf(rows), [rows]);
   const labs = useMemo(() => labsOf(rows), [rows]);
+  // Only what the rail shows can be hidden, so a hidden default never empties a one-provider list for good.
+  const { providers: offP, labs: offL } = useMemo(() => railHides(rows, hiddenP, hiddenL), [rows, hiddenP, hiddenL]);
+  const vendorOfRef = (r: { agent: string; model: string }) => vendorOf({ id: r.model, label: r.model }, r.agent);
+  // A saved list with nothing this picker can run (another agent's session) stands aside.
+  const saved = (ms.lists ?? []).find((l) => l.id === listId);
+  const list = saved && arrange(rows, { hiddenProviders: NONE, hiddenLabs: NONE, hiddenModels: NONE, list: saved, text: "", sort: "default" }, vendorOfRef).length ? saved : undefined;
   const text = q.trim();
-  const arranged = useMemo(
-    () => arrange(rows, { hiddenProviders: hiddenP, hiddenLabs: hiddenL, hiddenModels: hiddenM, list, text, sort }, (r) => vendorOf({ id: r.model, label: r.model }, r.agent)),
-    [rows, hiddenP, hiddenL, hiddenM, list, text, sort]
-  );
+  const arranged = useMemo(() => arrange(rows, { hiddenProviders: offP, hiddenLabs: offL, hiddenModels: hiddenM, list, text, sort }, vendorOfRef), [rows, offP, offL, hiddenM, list, text, sort]);
   // The CLI's own default comes first.
   const shown = useMemo(
-    () => (text || list || noDefault || hiddenP.has(agentId) ? arranged : [{ agentId, model: { id: "", label: "—" }, vendor: "" }, ...arranged]),
-    [arranged, text, list, noDefault, hiddenP, agentId]
+    () => (text || list || noDefault || offP.has(agentId) ? arranged : [{ agentId, model: { id: "", label: "—" }, vendor: "" }, ...arranged]),
+    [arranged, text, list, noDefault, offP, agentId]
   );
   const lines = useMemo(() => (sort === "default" && !list ? withGroups(shown, rows) : shown.map((row) => ({ kind: "row" as const, row }))), [shown, rows, sort, list]);
   // A typed id is offered unless the list on screen already holds it for this agent.
@@ -195,11 +198,11 @@ export function ModelPicker({
                 key={l.id}
                 type="button"
                 role="radio"
-                aria-checked={listId === l.id}
-                className={`chip ${listId === l.id ? "on" : ""}`}
+                aria-checked={list?.id === l.id}
+                className={`chip ${list?.id === l.id ? "on" : ""}`}
                 onMouseDown={keepFocus}
                 onClick={() => {
-                  const next = listId === l.id ? "" : l.id;
+                  const next = list?.id === l.id ? "" : l.id;
                   setListId(next);
                   saveModelSettings({ list: next });
                   setHi(0);

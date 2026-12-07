@@ -45,6 +45,13 @@ export function labsOf(rows: ModelRow[]): string[] {
   return [...new Set(rows.map((r) => r.vendor).filter(Boolean))].sort((a, b) => labRank(a) - labRank(b));
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
+/** Hides that apply: only for what the rail shows (two or more providers, two or more labs), so a hidden default never empties a one-provider picker for good. */
+export function railHides(rows: ModelRow[], providers: ReadonlySet<string>, labs: ReadonlySet<string>): { providers: ReadonlySet<string>; labs: ReadonlySet<string> } {
+  return { providers: providersOf(rows).length > 1 ? providers : NONE, labs: labsOf(rows).length > 1 ? labs : NONE };
+}
+
 /** A list's members as rows: the loaded row when there is one, else the id as it was saved (for a provider the picker shows). */
 function listRows(list: ModelList, rows: ModelRow[], vendorOf: (ref: ModelRef) => string): ModelRow[] {
   const byKey = new Map(rows.map((r) => [refKey(r.agentId, r.model.id), r]));

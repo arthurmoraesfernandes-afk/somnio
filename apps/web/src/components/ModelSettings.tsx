@@ -5,7 +5,7 @@ import type { AppSettings, ChoiceOption, ModelList, ModelPickerSettings, ModelRe
 
 import { cleanLabel, labsOf, refKey } from "../modelList";
 import { rpc } from "../rpc";
-import { act, useStore } from "../store";
+import { act, getState, useStore } from "../store";
 import { prettyModel, VENDORS, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
 import { Choice, Field, Section } from "./SettingsKit";
@@ -42,13 +42,15 @@ export function ModelSettingsPanel({ settings }: { settings: AppSettings }) {
   const agents = useStore((s) => s.agents);
   const ms: ModelPickerSettings = settings.models ?? {};
   const all = useAllModels();
-  const save = (patch: Partial<ModelPickerSettings>) => act(rpc.call("settings.save", { models: { ...ms, ...patch } }));
+  // Merged over the store's latest value at click time, so quick toggles don't undo each other.
+  const latest = (): ModelPickerSettings => getState().settings?.models ?? {};
+  const save = (patch: Partial<ModelPickerSettings>) => act(rpc.call("settings.save", { models: { ...latest(), ...patch } }));
   const hidden = ms.hidden ?? {};
-  const setHidden = (patch: Partial<NonNullable<ModelPickerSettings["hidden"]>>) => save({ hidden: { ...hidden, ...patch } });
+  const setHidden = (patch: Partial<NonNullable<ModelPickerSettings["hidden"]>>) => save({ hidden: { ...latest().hidden, ...patch } });
   const toggleIn = (list: string[] | undefined, id: string) => (list?.includes(id) ? list.filter((x) => x !== id) : [...(list ?? []), id]);
   const labs = useMemo(() => [...new Set([...labsOf(all), ...(hidden.labs ?? [])])], [all, hidden.labs]);
   const lists = ms.lists ?? [];
-  const setList = (id: string, patch: Partial<ModelList>) => save({ lists: lists.map((l) => (l.id === id ? { ...l, ...patch } : l)) });
+  const setList = (id: string, patch: Partial<ModelList>) => save({ lists: (latest().lists ?? []).map((l) => (l.id === id ? { ...l, ...patch } : l)) });
 
   return (
     <div className="panel">
@@ -59,7 +61,7 @@ export function ModelSettingsPanel({ settings }: { settings: AppSettings }) {
         <Row label="Hidden providers" hint="Providers the picker opens with hidden. Click one in the picker's rail to show it again.">
           <div className="ms-marks">
             {agents.map((a) => (
-              <button key={a.id} type="button" className={`mp-vendor ${hidden.providers?.includes(a.id) ? "off" : ""}`} aria-pressed={!!hidden.providers?.includes(a.id)} title={a.name} aria-label={a.name} onClick={() => setHidden({ providers: toggleIn(hidden.providers, a.id) })}>
+              <button key={a.id} type="button" className={`mp-vendor ${hidden.providers?.includes(a.id) ? "off" : ""}`} aria-pressed={!!hidden.providers?.includes(a.id)} title={a.name} aria-label={a.name} onClick={() => setHidden({ providers: toggleIn(latest().hidden?.providers, a.id) })}>
                 <AgentMark agent={a} size={18} />
               </button>
             ))}
@@ -68,7 +70,7 @@ export function ModelSettingsPanel({ settings }: { settings: AppSettings }) {
         <Row label="Hidden labs" hint="Model makers the picker opens with hidden.">
           <div className="ms-marks">
             {labs.map((l) => (
-              <button key={l} type="button" className={`mp-vendor lab ${hidden.labs?.includes(l) ? "off" : ""}`} aria-pressed={!!hidden.labs?.includes(l)} title={VENDORS[l]?.name ?? l} aria-label={VENDORS[l]?.name ?? l} onClick={() => setHidden({ labs: toggleIn(hidden.labs, l) })}>
+              <button key={l} type="button" className={`mp-vendor lab ${hidden.labs?.includes(l) ? "off" : ""}`} aria-pressed={!!hidden.labs?.includes(l)} title={VENDORS[l]?.name ?? l} aria-label={VENDORS[l]?.name ?? l} onClick={() => setHidden({ labs: toggleIn(latest().hidden?.labs, l) })}>
                 <VendorLogo vendor={l} size={16} />
               </button>
             ))}
@@ -83,12 +85,12 @@ export function ModelSettingsPanel({ settings }: { settings: AppSettings }) {
           <div key={l.id} className="ms-list">
             <div className="ms-list-head">
               <input className="ms-list-name" defaultValue={l.name} aria-label="List name" onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== l.name && setList(l.id, { name: e.target.value.trim() })} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
-              <IconButton icon={Trash2} label="Delete list" onClick={() => save({ lists: lists.filter((x) => x.id !== l.id), ...(ms.list === l.id ? { list: "" } : {}) })} />
+              <IconButton icon={Trash2} label="Delete list" onClick={() => save({ lists: (latest().lists ?? []).filter((x) => x.id !== l.id), ...(latest().list === l.id ? { list: "" } : {}) })} />
             </div>
             <Members refs={l.models} all={all} onChange={(models) => setList(l.id, { models })} />
           </div>
         ))}
-        <button type="button" className="text-btn ms-new" onClick={() => save({ lists: [...lists, { id: `l${Date.now().toString(36)}`, name: `List ${lists.length + 1}`, models: [] }] })} title="New list" aria-label="New list">
+        <button type="button" className="text-btn ms-new" onClick={() => save({ lists: [...(latest().lists ?? []), { id: `l${Date.now().toString(36)}`, name: `List ${lists.length + 1}`, models: [] }] })} title="New list" aria-label="New list">
           <Plus size={14} />
         </button>
       </Section>

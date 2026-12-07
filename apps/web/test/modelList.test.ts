@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChoiceOption } from "@somnio/protocol";
 
-import { arrange, cleanLabel, refKey, withGroups, type Filters } from "../src/modelList";
+import { arrange, cleanLabel, railHides, refKey, withGroups, type Filters } from "../src/modelList";
 import type { ModelRow } from "../src/vendors";
 
 const row = (agentId: string, id: string, vendor: string, extra: Partial<ChoiceOption> = {}): ModelRow => ({ agentId, model: { id, label: id, ...extra }, vendor });
@@ -39,6 +39,13 @@ describe("model picker list", () => {
     expect(ids(arrange(rows, f({ hiddenModels }), vendorOf))).not.toContain("codex:gpt-6.2-sol");
     const list = { id: "l", name: "Mine", models: [{ agent: "codex", model: "gpt-6.2-sol" }, { agent: "claude", model: "claude-haiku-5-5" }, { agent: "kimi", model: "k3" }] };
     expect(ids(arrange(rows, f({ hiddenModels, list }), vendorOf))).toEqual(["codex:gpt-6.2-sol", "claude:claude-haiku-5-5"]);
+  });
+
+  it("never lets a hidden default empty a one-provider picker", () => {
+    const codex = [row("codex", "gpt-6.2-sol", "openai"), row("codex", "gpt-6-luna", "openai")];
+    const h = railHides(codex, new Set(["codex"]), new Set(["openai"]));
+    expect(ids(arrange(codex, f({ hiddenProviders: h.providers, hiddenLabs: h.labs }), vendorOf))).toHaveLength(2);
+    expect(railHides(rows, new Set(["codex"]), none).providers.has("codex")).toBe(true);
   });
 
   it("drops what the row already shows from a name", () => {
