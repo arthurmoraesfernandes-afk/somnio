@@ -2048,6 +2048,32 @@ select {
 }
 
 /* Desktop shell: keep header controls clear of native window buttons. */
+/* The window buttons (Windows, Linux) cover the top-right (or top-left) of the window. Every view
+   starts below them, with the strip above it dragging the window, unless the view marks itself
+   .owns-titlebar: then its header row sits beside the buttons and pads itself with --wco-left /
+   --wco-right. scripts/ux/wco.mjs fails when any control ends up under the buttons. */
+:root[data-platform="win32"],
+:root[data-platform="linux"] {
+  --wco-h: env(titlebar-area-height, 40px);
+  --wco-left: env(titlebar-area-x, 0px);
+  --wco-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)));
+}
+:root[data-platform="win32"] .main > :not(.owns-titlebar),
+:root[data-platform="linux"] .main > :not(.owns-titlebar) {
+  padding-top: var(--wco-h);
+  -webkit-app-region: drag;
+}
+:root[data-platform="win32"] .main > :not(.owns-titlebar) > *,
+:root[data-platform="linux"] .main > :not(.owns-titlebar) > * {
+  -webkit-app-region: no-drag;
+}
+/* Side navs run to the top edge (their border stays whole); their items still start below the buttons. */
+:root[data-platform="win32"] .main > :not(.owns-titlebar) > .settings-nav,
+:root[data-platform="linux"] .main > :not(.owns-titlebar) > .settings-nav {
+  margin-top: calc(-1 * var(--wco-h));
+  padding-top: calc(14px + var(--wco-h));
+}
+
 /* Window controls may sit on either side (Linux follows the desktop's layout): the overlay's
    titlebar area says where the free space is. Without it, assume controls on the right. */
 :root[data-platform="win32"] .session-head,
@@ -5248,15 +5274,6 @@ kbd {
 }
 /* The artifact view runs to the window's top edge: its buttons sit below the native window
    buttons, and the strip above them drags the window. */
-:root[data-platform="win32"] .artifacts-body,
-:root[data-platform="linux"] .artifacts-body {
-  padding-top: env(titlebar-area-height, 40px);
-  -webkit-app-region: drag;
-}
-:root[data-platform="win32"] .artifacts-body > *,
-:root[data-platform="linux"] .artifacts-body > * {
-  -webkit-app-region: no-drag;
-}
 :root[data-platform="win32"] .artifact-bar,
 :root[data-platform="linux"] .artifact-bar {
   border-top: 1px solid var(--line);
