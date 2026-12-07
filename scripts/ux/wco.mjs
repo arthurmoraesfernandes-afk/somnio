@@ -14,9 +14,9 @@ await s.rpc("settings.save", { ...(await s.rpc("settings.get")), showAll: true }
 
 async function go(v) {
   await page.keyboard.press("Escape");
+  await sidebar(true); // views are opened from the sidebar
   if (v === "tasks") await page.click("[title='Scheduled tasks']");
-  else if (await page.locator(".sb-nav-item").count()) await page.locator(".sb-nav-item").getByText(v === "new" ? "New" : v[0].toUpperCase() + v.slice(1), { exact: true }).click();
-  else await page.keyboard.press(v === "settings" ? "Control+," : "Control+n");
+  else await page.locator(".sb-nav-item").getByText(v === "new" ? "New" : v[0].toUpperCase() + v.slice(1), { exact: true }).click();
   await page.waitForTimeout(700);
 }
 
@@ -85,7 +85,12 @@ for (const [w, h] of sizes) {
   await sidebar(true);
   const tag = `${w}x${h}`;
   for (const v of views) {
-    await go(v).catch(() => undefined);
+    try {
+      await go(v);
+    } catch (e) {
+      found.push(`${tag} ${v}: could not open (${String(e).split("\n")[0]})`);
+      continue;
+    }
     await both(`${tag} ${v}`);
     if (v === "settings") {
       // Every Settings page: General, Profile, Review, each agent...
