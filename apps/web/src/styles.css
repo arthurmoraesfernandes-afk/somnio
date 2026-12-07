@@ -2884,6 +2884,86 @@ select {
   background: var(--accent-soft);
   opacity: 1;
 }
+.mp-vendor.off {
+  opacity: 0.28;
+  filter: grayscale(1);
+}
+.mp-vendor.off:hover {
+  opacity: 0.5;
+}
+.mp-vendor.lab {
+  width: 30px;
+  height: 28px;
+}
+.mp-rail-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+  flex: none;
+}
+.mp-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mp-head .picker-search {
+  flex: 1;
+  min-width: 0;
+}
+.mp-sorts {
+  display: flex;
+  gap: 1px;
+  margin-bottom: 4px;
+}
+.mp-sort {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.mp-sort:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mp-sort.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mp-lists {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.mp-lists .chip {
+  height: 24px;
+  border: 1px solid var(--line);
+}
+.mp-lists .chip.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+.mp-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 3px;
+  opacity: 0.7;
+  flex: none;
+}
+.mp-group::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.mp-group.lab {
+  padding: 3px 10px 3px 34px;
+  opacity: 0.5;
+}
 .mp-main {
   flex: 1;
   min-width: 0;
@@ -7427,4 +7507,82 @@ select.choice:focus {
 .automation-text:focus {
   outline: none;
   border-color: var(--line-2);
+}
+
+/* Settings > Models */
+.ms-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-content: flex-end;
+}
+.ms-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.ms-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 4px 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+  max-width: 240px;
+}
+.ms-member > span:not(.agent-mark) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-member button,
+.ms-add {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.ms-add {
+  width: 26px;
+  height: 26px;
+  border: 1px dashed var(--line);
+}
+.ms-member button:hover,
+.ms-add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ms-list {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ms-list .ms-members {
+  justify-content: flex-start;
+}
+.ms-list-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ms-list-name {
+  flex: 1;
+  font-weight: 550;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 6px;
+}
+.ms-list-name:hover,
+.ms-list-name:focus {
+  border-color: var(--line);
+}
+.ms-new {
+  margin-top: 8px;
 }

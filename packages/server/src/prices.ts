@@ -31,6 +31,9 @@ const num = (v: unknown): number | undefined => {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 };
 
+/** One number for a model's price: three input tokens for every output token, as Artificial Analysis blends it. */
+export const blended = (inputPerM: number, outputPerM: number): number => (3 * inputPerM + outputPerM) / 4;
+
 /** Input/output per million tokens ("$3/$15"). Zero is "free" only for a ":free" model: elsewhere it means the price varies (routers). */
 export function tokenPrice(pricing: unknown, free = false): string | undefined {
   const p = pricing as Record<string, unknown> | undefined;
@@ -203,6 +206,15 @@ export class PriceIndex {
     const p = e.pricing;
     const r = { input: num(p.prompt), output: num(p.completion), cacheRead: num(p.input_cache_read), cacheWrite: num(p.input_cache_write), reasoning: num(p.internal_reasoning) || undefined };
     return r.input === undefined && r.output === undefined ? undefined : r;
+  }
+
+  /** A chat model's list price in USD per million tokens, blended 3:1 input:output (0 for ":free" models). */
+  cost(id: string): number | undefined {
+    const r = this.rates(id);
+    if (r?.input === undefined || r.output === undefined) return undefined;
+    // Routers report 0: the price depends on the model they route to.
+    if (r.input === 0 && r.output === 0 && !this.find(id)?.id.endsWith(":free")) return undefined;
+    return blended(r.input * 1e6, r.output * 1e6);
   }
 
   /** A chat model's "$in/$out" price, when the catalog knows it. */

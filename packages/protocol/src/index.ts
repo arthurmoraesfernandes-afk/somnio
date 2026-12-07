@@ -646,6 +646,36 @@ export interface ChoiceOption {
   resolved?: string;
   /** Short list price ("$3/$15" per million tokens in/out, "free", or "plan" on a subscription). Only sent while Settings > prices for chat models is on. */
   price?: string;
+  /** Artificial Analysis Intelligence Index (higher ranks first). Only sent while the model picker sorts by ranking or cost. */
+  rank?: number;
+  /** List price in USD per million tokens, blended 3:1 input:output. Only sent while the model picker sorts by ranking or cost. */
+  cost?: number;
+}
+
+/** A model as the picker knows it: the agent (provider) that runs it and its id there. */
+export interface ModelRef {
+  agent: string;
+  model: string;
+}
+
+/** A named list of models the user keeps, shown as a filter in the model picker. */
+export interface ModelList {
+  id: string;
+  name: string;
+  models: ModelRef[];
+}
+
+export type ModelSort = "default" | "rank" | "cost";
+
+/** The model picker: how it sorts, what it hides until shown, and the user's own lists. */
+export interface ModelPickerSettings {
+  /** default: grouped by provider, then by lab inside aggregators; rank: Artificial Analysis Intelligence Index; cost: cheapest first. */
+  sort?: ModelSort;
+  /** Hidden until the picker's rail shows them again: providers are agent ids, labs are model makers (vendors.ts ids). */
+  hidden?: { providers?: string[]; labs?: string[]; models?: ModelRef[] };
+  lists?: ModelList[];
+  /** The list the picker opens on; empty shows every model. */
+  list?: string;
 }
 
 /** A vendor CLI's settings as Somnio reads them (see VENDOR_SETTINGS). */
@@ -880,6 +910,8 @@ export interface AppSettings {
   council?: CouncilSettings;
   /** Show list prices in model pickers: chat models (session pickers) and media models (Art). Both off by default. */
   prices?: { chat?: boolean; media?: boolean };
+  /** Model picker sorting, default visibility and custom lists. */
+  models?: ModelPickerSettings;
   /** The New page: greeting name and news headlines. */
   home?: HomeSettings;
   /** "somnio" (default): sessions run with Somnio's own system prompt (built from Harness sections); "native": each CLI's own. */

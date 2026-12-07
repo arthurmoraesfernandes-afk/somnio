@@ -30,7 +30,8 @@ import { readImage } from "./files.js";
 import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
 import * as automations from "./helper-automations.js";
-import { onPlan, PriceIndex } from "./prices.js";
+import { blended, onPlan, PriceIndex } from "./prices.js";
+import { RankIndex } from "./rankings.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { SessionManager } from "./sessions.js";
@@ -156,6 +157,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const manager = new SessionManager(store);
   /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
   const prices = new PriceIndex();
+  const ranks = new RankIndex();
   async function agentModels(id: string, folder: unknown) {
     const agent = store.agent(id);
     if (!agent) throw new Error("Unknown agent");
@@ -168,8 +170,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
       source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
     ]);
-    const models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
-    if (!store.settings().prices?.chat) return models;
+    let models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    const settings = store.settings();
+    const sort = settings.models?.sort;
+    // Ranking and cost come from public catalogs, fetched only while the picker sorts by them.
+    if (sort === "rank" || sort === "cost") {
+      await Promise.all([prices.ready(), ranks.ready()]);
+      models = models.map((m) => {
+        if (!m.id) return m;
+        const id = m.resolved || m.id;
+        const r = ranks.find(id, m.label);
+        const cost = prices.cost(id) ?? (r?.input !== undefined && r.output !== undefined ? blended(r.input, r.output) : undefined);
+        return { ...m, ...(r?.index !== undefined ? { rank: r.index } : {}), ...(cost !== undefined ? { cost } : {}) };
+      });
+    }
+    if (!settings.prices?.chat) return models;
     if (onPlan(agent, env)) return models.map((m) => ({ ...m, price: "plan" }));
     await prices.ready();
     return models.map((m) => {
