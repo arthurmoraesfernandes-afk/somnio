@@ -1101,12 +1101,16 @@ export interface HelperSettings {
   titleStyle?: "claude" | "codex";
   /** Run automations on the session's own vendor plan first (Claude Code's Haiku, Codex's Luna) when "auto". Default on. */
   preferPlan?: boolean;
+  /** Under "auto", try the free OpenRouter models that passed each task first (needs OPENROUTER_API_KEY). Default on. */
+  free?: boolean;
 }
 
 export interface MemorySettings {
   enabled?: boolean;
   /** Model that distills finished turns into memories: "auto" (default), "openrouter:<id>", "claude:<model>", "codex:<model>", "gemini:<model>". */
   distill?: string;
+  /** Under "auto", distill on the free OpenRouter models that passed the benchmark first (needs OPENROUTER_API_KEY). Default on. */
+  free?: boolean;
   /** Model that consolidates a folder's memories into durable facts: "auto" (default) or a route like distill. */
   consolidate?: string;
   /** Add relevant memories to the first prompt a session's agent receives. Default on. */

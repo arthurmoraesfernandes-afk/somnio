@@ -1,4 +1,4 @@
-import { BadgeCheck, Ban, Brain, Coins, Combine, Download, Eye, FolderMinus, Gauge, Hourglass, Layers, Lightbulb, Search, Trash2, Timer, X } from "lucide-react";
+import { BadgeCheck, Ban, Brain, Coins, Combine, Download, Eye, FolderMinus, Gauge, Gift, Hourglass, Layers, Lightbulb, Search, Trash2, Timer, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import type { AppSettings, MemoryHit, MemorySettings, MemoryStatus } from "@somnio/protocol";
@@ -9,6 +9,7 @@ import { Field, Toggle } from "./Settings";
 import { IconButton } from "./ui";
 
 const DISTILL = [
+  ["openrouter:nvidia/nemotron-3.5-super-vl:free", "Nemotron 3.5 Super (free)"],
   ["openrouter:z-ai/glm-5.3-flash", "GLM 5.3 Flash"],
   ["claude:claude-haiku-5-5", "Haiku 5.5"],
   ["codex:gpt-6-luna", "GPT 6 Luna"],
@@ -128,6 +129,9 @@ export function MemoryPanel({ settings }: { settings: AppSettings }) {
         <>
           <Field icon={Lightbulb} label="Distill model">
             <RouteInput value={m.distill && m.distill !== "auto" ? m.distill : ""} options={DISTILL} auto={status?.distill.join(" › ") ?? ""} onCommit={(v) => save({ distill: v || undefined })} />
+          </Field>
+          <Field icon={Gift} label="Free models first">
+            <Toggle on={m.free !== false} onChange={(v) => save({ free: v })} label="Free models first" />
           </Field>
           <Field icon={Combine} label="Consolidation model">
             <RouteInput value={m.consolidate && m.consolidate !== "auto" ? m.consolidate : ""} options={CONSOLIDATE} auto={status?.consolidate.join(" › ") ?? ""} onCommit={(v) => save({ consolidate: v || undefined })} />

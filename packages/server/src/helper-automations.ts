@@ -48,7 +48,7 @@ function lastReply(items: TranscriptItem[]): string {
 
 /** Away recap (Claude Code's away_summary): goal, where it stands, the next action. */
 export async function recap(h: Helpers, items: TranscriptItem[], prefer?: Prefer): Promise<string> {
-  const { text } = await h.ask(h.prompt("recap"), conversationText(items, 10_000), 160, prefer);
+  const { text } = await h.ask(h.prompt("recap"), conversationText(items, 10_000), 160, prefer, "recap");
   return clip(oneLine(text), 400);
 }
 
@@ -73,7 +73,7 @@ export function usableSuggestion(raw: string): string | null {
 
 /** Next prompt suggestion (Claude Code's prompt_suggestion): what the user would type next, or null. */
 export async function suggestion(h: Helpers, items: TranscriptItem[], prefer?: Prefer): Promise<string | null> {
-  const { text } = await h.ask(h.prompt("suggestion"), conversationText(items, 8000), 40, prefer).catch((e: unknown) => {
+  const { text } = await h.ask(h.prompt("suggestion"), conversationText(items, 8000), 40, prefer, "suggestion").catch((e: unknown) => {
     // "Or nothing": an empty reply is a valid answer.
     if (e instanceof Error && /returned nothing/.test(e.message)) return { text: "" };
     throw e;
@@ -94,7 +94,7 @@ export async function turnState(h: Helpers, items: TranscriptItem[], prev: TurnS
   ]
     .filter(Boolean)
     .join("\n\n");
-  const { text } = await h.ask(h.prompt("status"), input, 300, prefer);
+  const { text } = await h.ask(h.prompt("status"), input, 300, prefer, "status");
   const j = parseJson(text);
   const state = j?.state;
   if (state !== "done" && state !== "working" && state !== "blocked" && state !== "failed") return null;
@@ -120,13 +120,13 @@ export async function progress(h: Helpers, items: TranscriptItem[], task: string
   ]
     .filter(Boolean)
     .join("\n");
-  const { text } = await h.ask(h.prompt("progress"), notes, 30, prefer);
+  const { text } = await h.ask(h.prompt("progress"), notes, 30, prefer, "progress");
   return clip(oneLine(text.split(/\r?\n/)[0]!).replace(/^["'`*\s]+|["'`*.\s]+$/g, ""), 60);
 }
 
 /** Retitle on a new topic (Claude Code's terminal_update_title): a new 2-3 word title, or null when the topic is the same. */
 export async function retitle(h: Helpers, prompt: string, prefer?: Prefer): Promise<string | null> {
-  const { text } = await h.ask(h.prompt("retitle"), prompt.slice(0, 4000), 60, prefer);
+  const { text } = await h.ask(h.prompt("retitle"), prompt.slice(0, 4000), 60, prefer, "retitle");
   const j = parseJson(text);
   if (j?.isNewTopic !== true || typeof j.title !== "string") return null;
   return clip(j.title.replace(/^["'`*#\s]+|["'`*.\s]+$/g, ""), 80) || null;
@@ -135,7 +135,7 @@ export async function retitle(h: Helpers, prompt: string, prefer?: Prefer): Prom
 /** Pull request / commit texts (Claude Code's ship_pr_texts): a title under 70 characters and a Summary + Test plan body. */
 export async function prTexts(h: Helpers, files: string[], conversation: string, kind: "commit" | "prTexts" = "prTexts", prefer?: Prefer): Promise<{ title: string; body: string }> {
   const input = `<files>\n${files.slice(0, 200).join("\n")}\n</files>\n\n<conversation>\n${conversation || "(none)"}\n</conversation>`;
-  const { text } = await h.ask(h.prompt(kind), input, 700, prefer);
+  const { text } = await h.ask(h.prompt(kind), input, 700, prefer, kind);
   const j = parseJson(text);
   const title = typeof j?.title === "string" ? oneLine(j.title).replace(/\.$/, "").slice(0, 100) : "";
   const body = typeof j?.body === "string" ? j.body.trim() : "";
@@ -145,7 +145,7 @@ export async function prTexts(h: Helpers, files: string[], conversation: string,
 
 /** A git branch name for a worktree (Claude Code's teleport_generate_title), always under somnio/. */
 export async function branchName(h: Helpers, description: string, prefer?: Prefer): Promise<string | null> {
-  const { text } = await h.ask(h.prompt("branch"), `<description>${description.slice(0, 2000)}</description>`, 80, prefer);
+  const { text } = await h.ask(h.prompt("branch"), `<description>${description.slice(0, 2000)}</description>`, 80, prefer, "branch");
   const raw = parseJson(text)?.branch;
   return typeof raw === "string" ? safeBranch(raw) : null;
 }

@@ -48,6 +48,8 @@ export interface Route {
  */
 export const DISTILL_REMOTE = "z-ai/glm-5.3-flash";
 export const DISTILL_CLAUDE = "claude-haiku-5-5";
+/** Free distillers: the free OpenRouter models that passed distill in the helper benchmark (docs/helper-models-benchmark.md). */
+export const DISTILL_FREE = ["nvidia/nemotron-3.5-super-vl:free"];
 export const DISTILL_CODEX = "gpt-6-luna";
 export const CONSOLIDATE_REMOTE = "openai/gpt-6.1-terra";
 export const CONSOLIDATE_CLAUDE = "claude-sonnet-5-5";
@@ -56,6 +58,7 @@ const GEMINI_DISTILL = "gemini-flash-lite-latest";
 
 /** Choices offered in Settings > Memory; the fields take any route too. */
 export const DISTILL_OPTIONS = [
+  `openrouter:${DISTILL_FREE[0]}`,
   `openrouter:${DISTILL_REMOTE}`,
   `claude:${DISTILL_CLAUDE}`,
   `codex:${DISTILL_CODEX}`,
@@ -86,7 +89,7 @@ export function parseRoute(spec: string): Route | null {
 }
 
 export const routeLabel = (r: Route) => `${r.via}:${r.model}`;
-const paid = (r: Route) => r.via === "openrouter" || r.via === "gemini";
+const paid = (r: Route) => r.via === "gemini" || (r.via === "openrouter" && !r.model.split(",").every((m) => m.trim().endsWith(":free")));
 const geminiKey = (env: Env) => env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
 
 /**
@@ -94,13 +97,15 @@ const geminiKey = (env: Env) => env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
  * under budget, then the user's own CLIs on their plans. Over budget, paid routes drop out, a
  * named one included.
  */
-export function memoryRoutes(job: "distill" | "consolidate", setting: string | undefined, env: Env, overBudget: boolean): Route[] {
+export function memoryRoutes(job: "distill" | "consolidate", setting: string | undefined, env: Env, overBudget: boolean, free = true): Route[] {
   const want = (setting ?? "auto").trim() || "auto";
   let out: Route[] = [];
   if (want !== "auto") {
     const r = parseRoute(want);
     out = r ? [r] : [];
   } else if (job === "distill") {
+    // Free first: it costs nothing, so it also keeps distilling once the week's budget is spent.
+    if (env.OPENROUTER_API_KEY && free) out.push({ via: "openrouter", model: DISTILL_FREE.join(",") });
     if (env.OPENROUTER_API_KEY) out.push({ via: "openrouter", model: DISTILL_REMOTE });
     if (resolveCommand("claude", env)) out.push({ via: "claude", model: DISTILL_CLAUDE });
     if (resolveCommand("codex", env)) out.push({ via: "codex", model: DISTILL_CODEX });
@@ -358,20 +363,30 @@ export async function callModel(r: Route, prompt: string, opts: { maxTokens: num
   };
   switch (r.via) {
     case "openrouter": {
-      const res = await post(
-        "https://openrouter.ai/api/v1/chat/completions",
-        { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" },
-        {
-          model: r.model,
-          max_tokens: opts.maxTokens + (opts.thorough ? 8000 : 1000),
-          temperature: 0.2,
-          // Distillers keep reasoning minimal (GLM 5.3 Flash can't turn it off); consolidation thinks.
-          reasoning: { effort: opts.thorough ? "medium" : "minimal", exclude: true },
-          usage: { include: true },
-          messages: [{ role: "user", content: prompt }],
-        }
-      );
-      return { text: String(res.choices?.[0]?.message?.content ?? ""), costUsd: Number(res.usage?.cost) || 0, ms: Date.now() - t0, inTokens: res.usage?.prompt_tokens, outTokens: res.usage?.completion_tokens };
+      const ask = (effort: string) =>
+        post(
+          "https://openrouter.ai/api/v1/chat/completions",
+          { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" },
+          {
+            // A comma list is OpenRouter's own fallback list.
+            ...(r.model.includes(",") ? { models: r.model.split(",").map((m) => m.trim()) } : { model: r.model }),
+            max_tokens: opts.maxTokens + (opts.thorough ? 8000 : 1000),
+            temperature: 0.2,
+            reasoning: { effort, exclude: true },
+            usage: { include: true },
+            messages: [{ role: "user", content: prompt }],
+          }
+        );
+      // Consolidation thinks. Distillers turn reasoning off first (reasoning models such as Nemotron
+      // spend every token thinking at "minimal"); models that can't (GLM 5.3 Flash) refuse or come
+      // back empty, and the retry keeps it minimal.
+      let res = opts.thorough ? await ask("medium") : await ask("none").catch(() => null);
+      let cost = Number(res?.usage?.cost) || 0;
+      if (!opts.thorough && !String(res?.choices?.[0]?.message?.content ?? "").trim()) {
+        res = await ask("minimal");
+        cost += Number(res.usage?.cost) || 0;
+      }
+      return { text: String(res.choices?.[0]?.message?.content ?? ""), costUsd: cost, ms: Date.now() - t0, inTokens: res.usage?.prompt_tokens, outTokens: res.usage?.completion_tokens };
     }
     case "gemini": {
       const res = await post(`https://generativelanguage.googleapis.com/v1beta/models/${r.model}:generateContent`, { "x-goog-api-key": geminiKey(env) ?? "" }, {
@@ -623,7 +638,7 @@ export class PassiveMemory {
     const distills = week.filter((c) => c.job === "distill" && c.ok);
     return {
       enabled: cfg.enabled === true,
-      distill: memoryRoutes("distill", cfg.distill, env, over).map(routeLabel),
+      distill: memoryRoutes("distill", cfg.distill, env, over, cfg.free !== false).map(routeLabel),
       consolidate: memoryRoutes("consolidate", cfg.consolidate, env, over).map(routeLabel),
       observations,
       facts,
@@ -759,7 +774,7 @@ export class PassiveMemory {
   private async ask(job: "distill" | "consolidate", prompt: string, maxTokens: number): Promise<{ reply: any; engine: string }> {
     const cfg = this.cfg();
     const env = this.deps.env();
-    const routes = memoryRoutes(job, job === "distill" ? cfg.distill : cfg.consolidate, env, this.overBudget());
+    const routes = memoryRoutes(job, job === "distill" ? cfg.distill : cfg.consolidate, env, this.overBudget(), cfg.free !== false);
     if (!routes.length) throw new NoRouteError(this.overBudget() ? "Memory's weekly budget is spent and no local model (claude, codex) is installed" : "No memory model: add OPENROUTER_API_KEY, or install claude or codex");
     let last: unknown;
     for (const r of routes) {

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Helpers, OPENROUTER_FAST, classifierRoute, llmRoutes, type Fetch, type Run } from "../src/helper-models.js";
+import { FREE_MODELS, FREE_SUPER, Helpers, OPENROUTER_FAST, classifierRoute, llmRoutes, type Fetch, type Run } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -45,7 +45,7 @@ describe("helper models", () => {
 
   it("asks OpenRouter with its fallback list and the task in the user turn", async () => {
     const net = fakeFetch([[/openrouter/, () => ({ json: { choices: [{ message: { content: "<think>hm</think>\n Fix Safari export button\n" } }] } })]]);
-    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "or-key" }), net.fetch);
+    const h = new Helpers(() => ({ enabled: true, free: false }), () => ({ ...noPath, OPENROUTER_API_KEY: "or-key" }), net.fetch);
     expect(await h.title("the export button does nothing on safari")).toBe("Fix Safari export button");
     const c = net.calls[0]!;
     expect(c.headers.Authorization).toBe("Bearer or-key");
@@ -86,8 +86,42 @@ describe("helper models", () => {
       [/decisions/, () => ({ status: 503, json: {} })],
       [/openrouter/, () => ({ json: { choices: [{ message: { content: "Feature." } }] } })],
     ]);
-    const f = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }), down.fetch);
+    const f = new Helpers(() => ({ enabled: true, free: false }), () => ({ ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }), down.fetch);
     expect(await f.classify("Kind?", "add it", options)).toEqual({ choice: "feature", engine: "openrouter:deepseek/deepseek-v4.1-flash" });
+  });
+
+  it("tries the free models that passed a task first, then the usual chain", async () => {
+    const env = { ...noPath, OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "g" };
+    expect(llmRoutes("auto", env, undefined, FREE_MODELS.status).map((r) => r.model)).toEqual([FREE_MODELS.status!.join(","), OPENROUTER_FAST.join(","), "gemini-flash-lite-latest"]);
+    // A named model, or no OpenRouter key, leaves free models out.
+    expect(llmRoutes("claude:haiku", env, undefined, FREE_MODELS.status)).toEqual([{ via: "claude", model: "haiku" }]);
+    expect(llmRoutes("auto", { ...noPath, GEMINI_API_KEY: "g" }, undefined, FREE_MODELS.status).map((r) => r.via)).toEqual(["gemini"]);
+    // No free model passed recaps.
+    expect(FREE_MODELS.recap).toBeUndefined();
+
+    const net = fakeFetch([[/openrouter/, (body) => ({ json: { choices: [{ message: { content: /Answer with exactly one/.test(body.messages[0].content) ? "bugfix" : '{"title":"Safari export button"}' } }] } })]]);
+    const h = new Helpers(() => ({ enabled: true }), () => env, net.fetch);
+    expect(await h.title("the export button does nothing on safari")).toBe("Safari export button");
+    expect(net.calls[0]!.body.model).toBe(FREE_SUPER);
+    // Work tags: the free models go ahead of the paid Decisions API.
+    expect((await h.classify("Kind?", "fix it", { bugfix: "", feature: "" }, "topic")).engine).toBe(`openrouter:${FREE_SUPER}`);
+    expect(net.calls[1]!.body.models).toEqual(FREE_MODELS.topic);
+    expect(net.calls.some((c) => /decisions/.test(c.url))).toBe(false);
+    expect(h.status().llm[0]).toBe(`openrouter:${FREE_SUPER}`);
+    expect(h.status().classifier).toBe(`openrouter:${FREE_MODELS.topic![0]}`);
+
+    // Turned off, the usual chain runs.
+    const off = fakeFetch([[/openrouter/, () => ({ json: { choices: [{ message: { content: '{"title":"Paid title"}' } }] } })]]);
+    const o = new Helpers(() => ({ enabled: true, free: false }), () => env, off.fetch);
+    expect(await o.title("x")).toBe("Paid title");
+    expect(off.calls[0]!.body.models).toEqual(OPENROUTER_FAST);
+  });
+
+  it("falls back from a rate-limited free model to the next route", async () => {
+    const net = fakeFetch([[/openrouter/, (body) => (body.model === FREE_SUPER ? { status: 429, json: { error: "rate-limited" } } : { json: { choices: [{ message: { content: '{"title":"Paid title"}' } }] } })]]);
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    expect(await h.title("x")).toBe("Paid title");
+    expect(net.calls.map((c) => c.body.model ?? "fallback")).toEqual([FREE_SUPER, FREE_SUPER, "fallback"]);
   });
 
   it("reports the routes it would use", () => {
@@ -107,7 +141,7 @@ describe("session titles and tags", () => {
   function setup(enabled: boolean) {
     const store = tempStore();
     store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
-    store.saveSettings({ helpers: { enabled } });
+    store.saveSettings({ helpers: { enabled, free: false } });
     const net = fakeFetch([
       [/openrouter/, (body) => ({ json: { choices: [{ message: { content: /what these tool calls accomplished/.test(body.messages[0].content) ? "Wrote hello.txt." : "Fix Safari export" } }] } })],
       [/decisions/, () => ({ json: { answers: { q: { type: "choice", choice: "bugfix" } } } })],
