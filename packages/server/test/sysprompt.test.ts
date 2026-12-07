@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -160,7 +161,9 @@ describe("system prompt sections", () => {
     store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
     mgr = new SessionManager(store);
-    const s = await mgr.create({ agentId: "fake", cwd: process.cwd() });
+    // A folder without instruction files: those get a section of their own (project-context.test.ts).
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-sp-"));
+    const s = await mgr.create({ agentId: "fake", cwd });
     await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
     await mgr.send(s.id, "one");
     const reply = await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "assistant") as { text: string } | undefined);
@@ -177,7 +180,7 @@ describe("system prompt sections", () => {
     await mgr.send(s.id, "three");
     expect((await waitFor(async () => ((await replies()).length >= 3 ? await replies() : undefined)))[2]).toBe("You said: three");
 
-    const c = await mgr.create({ agentId: "codex", cwd: process.cwd() });
+    const c = await mgr.create({ agentId: "codex", cwd });
     await waitFor(async () => (await mgr!.open(c.id)).summary.status === "idle");
     await mgr.send(c.id, "instructions");
     const got = await waitFor(async () => (await mgr!.open(c.id)).items.find((i) => i.type === "assistant") as { text: string } | undefined);
@@ -189,6 +192,11 @@ describe("system prompt sections", () => {
     const preview = mgr.previewPrompt({ agentId: "codex", model: "gpt-6-luna", kind: "nested" });
     expect(preview.ids).toEqual(expect.arrayContaining(["model.fast", "model.gpt", "role.nested"]));
     expect(preview.text).toContain("Your model id in this session is `gpt-6-luna`.");
+    // A project written for Claude Code reaches Codex too.
+    fs.writeFileSync(path.join(cwd, "CLAUDE.md"), "Run the checks before pushing.\n");
+    const withDocs = mgr.previewPrompt({ agentId: "codex", cwd });
+    expect(withDocs.ids).toContain("project.instructions");
+    expect(withDocs.text).toContain('<file path="CLAUDE.md">\nRun the checks before pushing.\n</file>');
     store.saveSettings({ systemPrompt: "native" });
     expect(mgr.previewPrompt({ agentId: "codex" })).toMatchObject({ delivery: "native", text: "" });
   });

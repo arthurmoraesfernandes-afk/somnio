@@ -7,3 +7,4 @@ release/
 .somnio-dev/
 coverage/
 catalog-out/
+context-probe-out/

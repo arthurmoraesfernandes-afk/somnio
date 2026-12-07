@@ -162,8 +162,8 @@ export type PromptDelivery = "replace" | "append";
 /** What a session is: one the person started, one an agent nested under itself, or a side chat. */
 export type PromptKind = "top" | "nested" | "side";
 /** Somnio features a section can depend on. */
-export type PromptFeature = "sessions" | "browser" | "artifacts" | "skills" | "memory" | "review" | "swarm" | "council" | "mcp";
-export const PROMPT_FEATURES: readonly PromptFeature[] = ["sessions", "browser", "artifacts", "skills", "memory", "review", "swarm", "council", "mcp"];
+export type PromptFeature = "sessions" | "browser" | "artifacts" | "skills" | "memory" | "review" | "swarm" | "council" | "mcp" | "instructions";
+export const PROMPT_FEATURES: readonly PromptFeature[] = ["sessions", "browser", "artifacts", "skills", "memory", "review", "swarm", "council", "mcp", "instructions"];
 export const PROMPT_FAMILIES = ["claude", "codex", "gemini", "other"] as const;
 export const PROMPT_KINDS: readonly PromptKind[] = ["top", "nested", "side"];
 export const PROMPT_ROLES = ["none", "reviewer", "judge", "worker", "synthesizer", "planner"] as const;
@@ -199,7 +199,7 @@ export function promptArea(id: string): PromptArea {
 }
 
 /** Variables a section body can use as {{name}}. */
-export const PROMPT_VARS = ["agent", "family", "model", "modelName", "maker", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role", "mcp"] as const;
+export const PROMPT_VARS = ["agent", "family", "model", "modelName", "maker", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role", "mcp", "instructions"] as const;
 
 /** A section as Harness shows it. */
 export interface PromptSectionView extends PromptSection {
