@@ -162,8 +162,8 @@ export type PromptDelivery = "replace" | "append";
 /** What a session is: one the person started, one an agent nested under itself, or a side chat. */
 export type PromptKind = "top" | "nested" | "side";
 /** Somnio features a section can depend on. */
-export type PromptFeature = "sessions" | "browser" | "artifacts" | "skills" | "memory" | "review" | "swarm" | "council";
-export const PROMPT_FEATURES: readonly PromptFeature[] = ["sessions", "browser", "artifacts", "skills", "memory", "review", "swarm", "council"];
+export type PromptFeature = "sessions" | "browser" | "artifacts" | "skills" | "memory" | "review" | "swarm" | "council" | "mcp";
+export const PROMPT_FEATURES: readonly PromptFeature[] = ["sessions", "browser", "artifacts", "skills", "memory", "review", "swarm", "council", "mcp"];
 export const PROMPT_FAMILIES = ["claude", "codex", "gemini", "other"] as const;
 export const PROMPT_KINDS: readonly PromptKind[] = ["top", "nested", "side"];
 export const PROMPT_ROLES = ["none", "reviewer", "judge", "worker", "synthesizer", "planner"] as const;
@@ -199,7 +199,7 @@ export function promptArea(id: string): PromptArea {
 }
 
 /** Variables a section body can use as {{name}}. */
-export const PROMPT_VARS = ["agent", "family", "model", "modelName", "maker", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
+export const PROMPT_VARS = ["agent", "family", "model", "modelName", "maker", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role", "mcp"] as const;
 
 /** A section as Harness shows it. */
 export interface PromptSectionView extends PromptSection {
@@ -736,9 +736,13 @@ export type TranscriptItem =
       childSessionId?: string;
       locations?: string[];
       diff?: { path: string; oldText?: string; newText: string }[];
+      /**
+       * A one-line, past-tense label for this call and the calls it ran with ("Read the release
+       * fields"), from the agent's own CLI (Claude Code's tool use summaries) or a helper model.
+       * Every call one label covers carries it.
+       */
+      summary?: string;
       at?: number;
-      /** A helper's label for the run of tool calls this one starts (Claude Code's tool use summary). */
-      label?: string;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
   | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number }
@@ -850,6 +854,12 @@ export interface AppSettings {
   helpers?: HelperSettings;
   /** Passive Memory: Somnio distills what sessions learn and hands it to later sessions in the same folder. Off by default. */
   memory?: MemorySettings;
+  /**
+   * One-line labels for tool calls in the transcript (default on): Claude Code's own summaries
+   * (CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES), and for other agents a helper model while helper
+   * models are on (the user's plan first: Claude Haiku, Codex Luna; then a cheap OpenRouter model).
+   */
+  toolSummaries?: boolean;
   /** How much of each turn the transcript opens: "normal" (default) folds thinking and tools, "thinking" opens thinking, "verbose" opens everything. */
   transcriptView?: "normal" | "thinking" | "verbose";
   /** Coding view (default on): diff counts, inline diffs, the changes pane and branch/worktree controls. Off hides them, on top of any transcript view. */

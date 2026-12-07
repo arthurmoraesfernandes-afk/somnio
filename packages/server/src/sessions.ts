@@ -72,7 +72,7 @@ import type { Store } from "./store.js";
 import { harnessLaunch } from "./prompts.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
-import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, toolLabel, toolRuns, turnState } from "./helper-automations.js";
+import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
 
@@ -251,8 +251,6 @@ const HISTORY_CACHE_VERSION = 5;
 const SUBAGENT_CAP = 200;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
 const RECAP_AFTER_MS = 120_000;
-/** Most runs of tool calls labelled per turn. */
-const TOOL_LABEL_RUNS = 8;
 /** A running subagent's progress label is refreshed at most this often. */
 const PROGRESS_EVERY_MS = 20_000;
 /** How long a new worktree waits for a generated branch name before using the prompt's slug. */
@@ -804,6 +802,7 @@ export class SessionManager extends EventEmitter {
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle") this.noteTurnEnd(s, s.summary.status);
     if (s.summary.status === "idle" && before.status !== "idle") {
+      this.labelCalls(s);
       if (before.status === "running" || before.status === "awaiting") this.afterTurn(s);
       if (this.memory && !s.ephemeral && (before.status === "running" || before.status === "awaiting")) {
         try {
@@ -838,6 +837,7 @@ export class SessionManager extends EventEmitter {
     } else if (i === undefined) {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
+      if (item.type === "assistant") this.labelCalls(s);
     } else s.items[i] = item;
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
@@ -868,7 +868,7 @@ export class SessionManager extends EventEmitter {
     return d === "claude" || d === "codex" ? d : undefined;
   }
 
-  /** A turn of a top-level session ended: state, next-prompt suggestion, tool labels and (after a long turn) a recap. */
+  /** A turn of a top-level session ended: state, next-prompt suggestion and (after a long turn) a recap. */
   private afterTurn(s: Session): void {
     const h = this.helpers;
     if (!h || !this.automated(s) || s.summary.kind !== "top") return;
@@ -892,20 +892,6 @@ export class SessionManager extends EventEmitter {
       recap(h, s.items, prefer).then((text) => {
         if (text && still()) this.patch(s, { recap: { text, at: Date.now() } }, false);
       }, fail("recap"));
-    if (h.automation("toolLabels")) {
-      const intent = (() => {
-        for (const it of turn) if (it.type === "assistant" && it.text.trim()) return it.text;
-        return "";
-      })();
-      for (const run of toolRuns(turn).slice(-TOOL_LABEL_RUNS)) {
-        if (run[0]!.label) continue;
-        toolLabel(h, run, intent, prefer).then((label) => {
-          const i = s.index.get(run[0]!.id);
-          const cur = i === undefined ? undefined : s.items[i];
-          if (label && cur?.type === "tool" && this.current(s)) this.upsertItem(s, { ...cur, label });
-        }, fail("tool label"));
-      }
-    }
   }
 
   /** A later prompt in a session whose title a helper wrote: rename it when the topic changed. */
@@ -956,6 +942,59 @@ export class SessionManager extends EventEmitter {
     return conversationText(s.items, max);
   }
 
+  /** Helper-model labels waiting or running, and the calls they cover. */
+  private labelling = new Set<string>();
+  private labelQueue: Promise<void> = Promise.resolve();
+  private labelsWaiting = 0;
+
+  /**
+   * With helper models on, the calls an agent made since its last message get a one-line label
+   * ("Ran failing tests"), the way Claude Code labels its own (its driver asks the CLI for those).
+   * One at a time, in the background; a call still running waits for the next message.
+   */
+  private labelCalls(s: Session): void {
+    const h = this.helpers;
+    const settings = this.store.settings();
+    if (!h || !h.automation("toolLabels") || settings.toolSummaries === false || s.ephemeral) return;
+    if (this.store.agent(s.summary.agentId)?.driver === "claude") return;
+    let i = s.items.length - 1;
+    while (i >= 0 && (s.items[i]!.type === "assistant" || s.items[i]!.type === "result")) i--;
+    const batch: Extract<TranscriptItem, { type: "tool" }>[] = [];
+    for (; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.type === "assistant" || (it.type === "user" && !it.from)) break;
+      if (it.type !== "tool") continue;
+      if (it.summary || this.labelling.has(it.id)) break;
+      if (it.status === "running" || it.status === "pending") return;
+      batch.unshift(it);
+    }
+    if (!batch.length || this.labelsWaiting >= 8) return;
+    const ids = batch.map((t) => t.id);
+    for (const id of ids) this.labelling.add(id);
+    const calls = batch.map((t) => {
+      const input = t.input === undefined ? "" : JSON.stringify(t.input);
+      return `- ${t.title}${t.status === "error" ? " (failed)" : ""}${input ? `: ${input.slice(0, 300)}` : ""}`;
+    });
+    this.labelsWaiting++;
+    this.labelQueue = this.labelQueue
+      .then(() => h.toolSummary(calls, this.planOf(s.summary.agentId)))
+      .then(
+        (summary) => {
+          if (!summary || !this.current(s)) return;
+          for (const id of ids) {
+            const at = s.index.get(id);
+            const cur = at === undefined ? undefined : s.items[at];
+            if (cur?.type === "tool" && !cur.summary) this.upsertItem(s, { ...cur, summary });
+          }
+        },
+        (e) => console.warn(`[somnio] helper tool label failed: ${errorText(e)}`)
+      )
+      .finally(() => {
+        this.labelsWaiting--;
+        for (const id of ids) this.labelling.delete(id);
+      });
+  }
+
   /**
    * With helper models on, a Somnio session's first prompt gets a short generated title and a task
    * tag, in the background. A title the user set meanwhile is kept.
@@ -983,6 +1022,7 @@ export class SessionManager extends EventEmitter {
       const item: TranscriptItem = { type: kind, id: itemId, text, at: Date.now(), parentToolId };
       s.index.set(itemId, s.items.length);
       s.items.push(item);
+      if (kind === "assistant") this.labelCalls(s);
       this.emitEvent("session.item", { sessionId: s.summary.id, item });
     } else {
       const cur = s.items[i]!;
@@ -1122,6 +1162,9 @@ export class SessionManager extends EventEmitter {
       Object.assign(env, launch.env);
       const source = catalogSource(profile, env);
       if (profile.driver !== "claude" && !resolveCommand(profile.command, env)) throw Object.assign(new Error(`${profile.command || profile.name} is not installed or not on PATH`), { bare: true });
+      // Claude Code labels each batch of tool calls ("Read the release fields") when asked; the
+      // transcript shows those labels. The user's own value for the variable wins.
+      if (profile.driver === "claude" && this.store.settings().toolSummaries !== false && env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES === undefined) env.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES = "1";
       const sink = this.makeSink(s, s, gen);
       const mgr = this;
       // Somnio's session tools, with a token that names this session for this run only.
@@ -1602,6 +1645,9 @@ export class SessionManager extends EventEmitter {
   private systemPrompt(s: Session, profile: AgentProfile, env: Record<string, string>, library: LaunchLibrary | undefined, sections?: PromptSection[]) {
     const x = s.summary;
     const kind: PromptKind = x.side ? "side" : x.nestedUnder && !x.role ? "nested" : "top";
+    const mcp = [...new Set([...(this.mcp ? ["somnio"] : []), ...(library?.servers.map((m) => m.name) ?? []), ...this.store.profile.ownMcp(profile, env)])];
+    const features = this.features(library);
+    if (mcp.length) features.add("mcp");
     return sessionHarness(profile, this.store.settings().systemPrompt, sections ?? this.prompts.sections(), {
       agentId: profile.id,
       agentName: profile.name,
@@ -1613,11 +1659,12 @@ export class SessionManager extends EventEmitter {
       role: x.role,
       parent: x.nestedUnder,
       session: x.id,
-      features: this.features(library),
+      features,
       os: osName(),
       shell: shellName(env),
       git: inGit(x.cwd),
       date: localDate(),
+      mcp,
     });
   }
 

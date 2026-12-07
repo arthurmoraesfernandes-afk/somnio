@@ -60,6 +60,19 @@ describe("Claude mapper", () => {
     expect(sessions.get("root")!.summary.status).toBe("idle");
   });
 
+  it("labels the calls a tool_use_summary covers, keeping their results", () => {
+    const { ctx, sessions } = fakeCtx();
+    const m = new ClaudeMapper(ctx as any);
+    m.handle({ type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "tool_use", id: "a", name: "Read", input: { file_path: "/p/a.txt" } }, { type: "tool_use", id: "b", name: "Read", input: { file_path: "/p/b.txt" } }] } });
+    m.handle({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "1" }, { type: "tool_result", tool_use_id: "b", content: "2" }] } });
+    m.handle({ type: "tool_use_summary", summary: " Read a.txt and\nb.txt ", preceding_tool_use_ids: ["a", "b", "unknown"] });
+    const tools = sessions.get("root")!.items.filter((i) => i.type === "tool") as any[];
+    expect(tools.map((t) => [t.summary, t.status, t.output])).toEqual([
+      ["Read a.txt and b.txt", "done", "1"],
+      ["Read a.txt and b.txt", "done", "2"],
+    ]);
+  });
+
   it("prices each turn as the change in the SDK's running total", () => {
     const { ctx, sessions } = fakeCtx();
     const m = new ClaudeMapper(ctx as any);

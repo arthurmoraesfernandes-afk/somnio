@@ -25,7 +25,7 @@ Sources, read on 2026-12-07:
 | Away recap | Claude Code `away_summary` | end of a turn of 2 min or more | on | Claude Code recaps when the terminal was left; a long turn stands in for "away". Shown above the composer until the next prompt. |
 | Next prompt suggestion | Claude Code `prompt_suggestion` | end of turn | on | Shown in the empty composer, Tab takes it. Claude Code's filters (no agent voice, no questions, at most 12 words) are kept. |
 | Turn state | Claude Code `agent_classifier` (`CLASSIFIER_SYSTEM_PROMPT`) | end of turn | on | done / working / blocked / failed + one-line detail. Blocked and failed show an icon on the sidebar row. |
-| Tool group labels | Claude Code `tool_use_summary_generation` | end of turn | on | One label per run of 2+ tool calls between replies, shown on the folded group. |
+| Tool group labels | Claude Code `tool_use_summary_generation` | each batch of calls, when the next reply starts | on | Labels the calls since the last reply, shown on the folded group. Claude sessions get Claude Code's own labels (`CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES`); Settings > "Tool call labels" turns both off. |
 | Subagent progress | Claude Code `agent_summary` | while a subagent or nested session runs, every 20 s at most | on | 3-5 word "-ing" label in the subagents pane. |
 | Commit messages | Claude Code `ship_pr_texts` (/ship) | on demand (sparkles in the changes pane) | on | Title + Summary/Test plan body from changed files and the session. |
 | Pull request texts | Claude Code `ship_pr_texts` | creating a PR from the changes pane | on | Replaces `gh pr create --fill`; falls back to it on failure. |

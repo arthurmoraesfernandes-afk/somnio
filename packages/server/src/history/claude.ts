@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
+import { isNarrationSignature } from "../drivers/narration.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { cleanTitle, lastRecordTime, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
@@ -204,7 +205,8 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
       content.forEach((block, i) => {
         const id = `${r.uuid}:${i}`;
         if (block.type === "text" && block.text) items.push({ type: "assistant", id, text: block.text, at });
-        else if (block.type === "thinking" && block.thinking) items.push({ type: "thinking", id, text: block.thinking, at });
+        // A progress update between tool calls is a thinking block the server tags as narration: reply text.
+        else if (block.type === "thinking" && block.thinking) items.push({ type: isNarrationSignature(block.signature) ? "assistant" : "thinking", id, text: block.thinking, at });
         else if (block.type === "tool_use") {
           const { title, kind } = describeTool(block.name, block.input);
           const tool: Extract<TranscriptItem, { type: "tool" }> = { type: "tool", id: block.id, name: block.name, title, kind, input: block.input, status: "running", at };

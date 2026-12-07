@@ -7,12 +7,10 @@ import { parseJson, type Helpers } from "./helper-models.js";
  * Each takes the transcript Somnio already holds, so it works the same for every vendor's session.
  */
 
-type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 type Prefer = string | undefined;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
-const asText = (v: unknown) => (typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v));
 
 /** The items of the latest turn: everything after the last prompt the user typed. */
 export function lastTurn(items: TranscriptItem[]): TranscriptItem[] {
@@ -103,34 +101,6 @@ export async function turnState(h: Helpers, items: TranscriptItem[], prev: TurnS
   const detail = clip(oneLine(String(j.detail ?? "")), 120);
   const needs = state === "blocked" && typeof j.needs === "string" && j.needs.trim() ? clip(oneLine(j.needs), 200) : undefined;
   return { state, detail, ...(needs ? { needs } : {}), at: Date.now() };
-}
-
-/** Runs of tool calls in a turn, split by replies and prompts (Claude Code labels each batch). Thinking and notices don't split a run. */
-export function toolRuns(turn: TranscriptItem[], min = 2): ToolItem[][] {
-  const runs: ToolItem[][] = [];
-  let run: ToolItem[] = [];
-  const flush = () => {
-    if (run.length >= min) runs.push(run);
-    run = [];
-  };
-  for (const it of turn) {
-    if (it.type === "tool") {
-      if (!it.parentToolId) run.push(it);
-    } else if (it.type === "assistant" || it.type === "user") flush();
-  }
-  flush();
-  return runs;
-}
-
-/** Tool group label (Claude Code's tool_use_summary_generation): a git-subject-like line for a run of calls. */
-export async function toolLabel(h: Helpers, tools: ToolItem[], intent: string, prefer?: Prefer): Promise<string> {
-  const calls = tools
-    .slice(0, 30)
-    .map((t) => `Tool: ${t.name}\nInput: ${clip(oneLine(asText(t.input) || t.title), 300)}\nOutput: ${clip(oneLine(t.output ?? ""), 300)}`)
-    .join("\n\n");
-  const input = `${intent ? `User's intent (from assistant's last message): ${intent.slice(0, 200)}\n\n` : ""}Tools completed:\n\n${calls}\n\nLabel:`;
-  const { text } = await h.ask(h.prompt("toolLabels"), input, 30, prefer);
-  return clip(oneLine(text.split(/\r?\n/)[0]!).replace(/^["'`*-\s]+|["'`*.\s]+$/g, ""), 60);
 }
 
 /** Subagent progress (Claude Code's agent_summary): what it is doing, 3-5 words, -ing. */

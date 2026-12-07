@@ -109,7 +109,7 @@ describe("session titles and tags", () => {
     store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     store.saveSettings({ helpers: { enabled } });
     const net = fakeFetch([
-      [/openrouter/, () => ({ json: { choices: [{ message: { content: "Fix Safari export" } }] } })],
+      [/openrouter/, (body) => ({ json: { choices: [{ message: { content: /what these tool calls accomplished/.test(body.messages[0].content) ? "Wrote hello.txt." : "Fix Safari export" } }] } })],
       [/decisions/, () => ({ json: { answers: { q: { type: "choice", choice: "bugfix" } } } })],
     ]);
     mgr = new SessionManager(store);
@@ -126,6 +126,27 @@ describe("session titles and tags", () => {
       return x.topic && x.title === "Fix Safari export" ? x : null;
     });
     expect(o.topic).toBe("bugfix");
+  });
+
+  it("labels the calls a turn made, once, and not while summaries are off", async () => {
+    const { m, net } = setup(true);
+    const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "use a tool", mode: "yolo" });
+    const tool = await waitFor(async () => {
+      const t = (await m.open(s.id)).items.find((i) => i.type === "tool");
+      return t?.type === "tool" && t.summary ? t : null;
+    });
+    expect(tool.summary).toBe("Wrote hello.txt");
+    const asks = net.calls.filter((c) => /what these tool calls accomplished/.test(c.body.messages?.[0]?.content ?? ""));
+    expect(asks).toHaveLength(1);
+    expect(asks[0]!.body.messages[0].content).toContain("Write hello.txt");
+    await m.shutdown();
+
+    const off = setup(true);
+    off.m["store"].saveSettings({ toolSummaries: false });
+    const t = await off.m.create({ agentId: "fake", cwd: process.cwd(), prompt: "use a tool", mode: "yolo" });
+    await waitFor(async () => ((await off.m.open(t.id)).summary.status === "idle" ? true : null));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(off.net.calls.some((c) => /what these tool calls accomplished/.test(c.body.messages?.[0]?.content ?? ""))).toBe(false);
   });
 
   it("keeps a title the user set and does nothing while off", async () => {

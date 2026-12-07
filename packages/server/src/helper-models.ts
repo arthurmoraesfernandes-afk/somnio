@@ -296,12 +296,23 @@ export class Helpers {
     return title.replace(/^["'`*#\s]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
 
+  /**
+   * A transcript label for a batch of tool calls, the way Claude Code labels them for its apps.
+   * With the prompt Claude Code uses (tool_use_summary_generation). Plan models come first unless
+   * the settings turn that off; a fast LLM named in the settings is used instead.
+   */
+  async toolSummary(calls: string[], prefer?: string): Promise<string> {
+    const { text } = await this.ask(this.prompt("toolLabels"), `Tools completed:\n\n${calls.join("\n").slice(0, 6000)}\n\nLabel:`, 30, prefer);
+    return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
+  }
+
   /** The kind of work a session's first prompt asks for (one of TOPICS). */
   async topic(prompt: string): Promise<string> {
     return (await this.classify(this.prompt("topic"), prompt.slice(0, 8000), TOPICS)).choice;
   }
 }
 
+/** Modeled on the label Claude Code writes for each batch of tool calls (tool use summaries). */
 /** Task kinds a session can be tagged with, for filtering and grouping. */
 export const TOPICS: Record<string, string> = {
   bugfix: "fix a bug, error, failing test or broken behaviour",

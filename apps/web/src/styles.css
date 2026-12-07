@@ -3427,14 +3427,6 @@ select {
 .tool-count.err {
   color: var(--err);
 }
-.tool-group-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 2px 0 4px 10px;
-  padding-left: 10px;
-  border-left: 2px solid var(--line);
-}
 .tool-group:hover .tool-caret,
 .tool-group.open .tool-caret {
   opacity: 1;
@@ -4911,45 +4903,63 @@ kbd {
   place-items: center;
   color: var(--muted);
 }
+/* Justified rows: every card's width follows its media's shape (--ar = width / height),
+   so a row shares one height and nothing stretches or leaves a gap under the media. */
 .art-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  --row: 240px;
+  display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   max-width: 1400px;
   margin: 0 auto;
+}
+.art-grid::after {
+  content: "";
+  flex: 1e6 1 0;
 }
 .art-card {
   margin: 0;
   display: flex;
   flex-direction: column;
+  flex: var(--ar, 1) 1 calc(var(--ar, 1) * var(--row));
+  min-width: 0;
+  max-width: 100%;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
   overflow: hidden;
-  min-height: 140px;
+}
+.art-media {
+  width: 100%;
+  aspect-ratio: var(--ar, 1);
+  max-height: 70vh;
 }
 .art-images img,
 .art-card video {
   display: block;
   width: 100%;
-  height: auto;
-  max-height: 420px;
+  height: 100%;
   object-fit: contain;
   background: var(--hover);
 }
 .art-thumb {
   display: block;
+  flex: 1 1 0;
+  min-width: 0;
   padding: 0;
   cursor: zoom-in;
 }
 .art-images {
-  display: grid;
+  display: flex;
   gap: 2px;
+}
+@media (max-width: 700px) {
+  .art-grid {
+    --row: 160px;
+  }
 }
 .art-pending,
 .art-failed {
-  flex: 1;
-  min-height: 180px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4975,8 +4985,6 @@ kbd {
   color: var(--text-2);
 }
 .art-audio {
-  flex: 1;
-  min-height: 140px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4988,18 +4996,48 @@ kbd {
 .art-audio audio {
   width: 100%;
 }
+/* The bar floats over the top of the media so every card is exactly its media's shape
+   (video controls keep the bottom edge). */
+.art-card {
+  position: relative;
+}
 .art-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 4px 6px 4px 10px;
-  border-top: 1px solid var(--line);
-  opacity: 0.55;
+  gap: 4px 6px;
+  padding: 4px 6px 14px 8px;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.55), transparent);
+  color: #fff;
+  opacity: 0;
   transition: opacity 0.12s;
+  pointer-events: none;
+}
+.art-bar > * {
+  pointer-events: auto;
+}
+.art-bar .icon-btn {
+  color: inherit;
 }
 .art-card:hover .art-bar,
-.art-card:focus-within .art-bar {
+.art-card:focus-within .art-bar,
+.art-card.failed .art-bar,
+.art-card.running .art-bar,
+.art-card.audio .art-bar {
   opacity: 1;
+}
+.art-card.failed .art-bar,
+.art-card.running .art-bar,
+.art-card.audio .art-bar {
+  background: none;
+  color: inherit;
+}
+@media (hover: none) {
+  .art-bar {
+    opacity: 1;
+  }
 }
 .art-dock {
   padding: 8px 24px 18px;
@@ -5716,17 +5754,6 @@ kbd {
   margin-left: 24px;
   border-top: 1px solid var(--line);
   padding-top: 6px;
-}
-
-/* Groups inside a group: one kind of call, folded again. */
-.tool-group.nested .tool-title {
-  color: var(--muted);
-  flex: 1 1 auto;
-}
-.tool-group-body > .thinking,
-.tool-group-body > .notice,
-.tool-group-body > .perm {
-  margin: 2px 0;
 }
 
 /* The session header's actions, behind one icon. */
@@ -7204,7 +7231,105 @@ select.choice:focus {
   max-height: none;
 }
 
-/* Helper automations: recap, turn state, tool labels, subagent progress, commit message. */
+/* Tool calls the way Claude's apps show them: a muted one-line label per group or call
+   ("Read 3 files, edited a file +24 −21 ›"), opening onto a framed list or the call's details. */
+.row-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.row-verb {
+  color: var(--muted);
+}
+.row-target {
+  margin-left: 0.4em;
+  color: var(--text);
+}
+.tool-head:hover .row-verb,
+.thinking-head:hover .row-verb {
+  color: var(--text-2);
+}
+.tool.error .row-verb,
+.tool.error .row-target {
+  color: var(--err);
+}
+.tool-caret {
+  opacity: 0.8;
+}
+.tool-group > .tool-head,
+.tool > .tool-head,
+.thinking-head {
+  gap: 7px;
+}
+.tool-group-body {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.tool-group-body > * {
+  margin: 0 !important;
+  border-radius: 0;
+}
+.tool-group-body > * + * {
+  border-top: 1px solid var(--line);
+}
+.tool-group-body > .tool > .tool-head,
+.tool-group-body > .thinking > .thinking-head,
+.tool-group-body > .tool-group > .tool-head {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 0;
+}
+.tool-group-body > .notice,
+.tool-group-body > .msg.peer,
+.tool-group-body > .perm,
+.tool-group-body > .spawn-card {
+  padding: 8px 12px;
+}
+.tool-group-body > .tool > .tool-open {
+  top: 6px;
+  right: 6px;
+}
+.tool-group-body .tool-body,
+.tool-group-body .thinking-body {
+  margin: 0 12px 10px;
+}
+.tool-body {
+  position: relative;
+  margin: 4px 0 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.tool-group-body .tool-body {
+  border-color: var(--line);
+  background: var(--bg-2);
+}
+.tool-name {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.tool-body .tool-raw {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.tool-body .tool-cmd::before {
+  content: "$ ";
+  color: var(--muted);
+}
+.thinking-body {
+  margin: 2px 0 8px;
+}
+
+/* Helper automations: recap, turn state, subagent progress, commit message. */
 .recap {
   display: flex;
   align-items: flex-start;
@@ -7250,10 +7375,6 @@ select.choice:focus {
 }
 .sb-turn.failed {
   color: var(--err);
-}
-.tool-label {
-  font-family: inherit;
-  color: var(--text-2);
 }
 .sa-progress {
   margin: 4px 0 0 22px;

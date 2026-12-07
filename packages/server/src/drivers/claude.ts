@@ -3,9 +3,10 @@ import path from "node:path";
 
 import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
-import { resolveCommand } from "../proc.js";
+import { probeVersion, resolveCommand } from "../proc.js";
 import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { narrationIndexes } from "./narration.js";
 import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
 
 /** Claude Code's own permission modes (as of the CLI the user has installed; free text is accepted too). */
@@ -101,6 +102,8 @@ export class ClaudeMapper {
         return this.onUser(msg);
       case "result":
         return this.onResult(msg);
+      case "tool_use_summary":
+        return this.onToolSummary(msg);
       case "tool_progress":
         return;
       default:
@@ -146,6 +149,22 @@ export class ClaudeMapper {
     }
     if (status) child.patchSummary({ status, live: false });
     if (status && status !== "running") this.taskTools.delete(msg.task_id);
+  }
+
+  /** Claude Code's one-line label for the calls before it (CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES). */
+  private onToolSummary(msg: any): void {
+    const summary = typeof msg.summary === "string" ? msg.summary.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+    if (!summary || !Array.isArray(msg.preceding_tool_use_ids)) return;
+    for (const id of msg.preceding_tool_use_ids) {
+      const tool = typeof id === "string" ? this.tools.get(id) : undefined;
+      if (!tool) continue;
+      // The call's latest state, which a result may have changed since this map was filled.
+      const sink = this.toolSink.get(id) ?? this.ctx;
+      const cur = sink.getItem(id);
+      const updated = { ...(cur?.type === "tool" ? cur : tool), summary };
+      this.tools.set(id, updated);
+      sink.upsert(updated);
+    }
   }
 
   private onStream(msg: any): void {
@@ -213,6 +232,8 @@ export class ClaudeMapper {
       if (!own) seen.extra.set(key, (own = `${fallback.slice(0, fallback.lastIndexOf(":"))}:final:${seen.extra.size}`));
       return own;
     };
+    // Progress updates between tool calls arrive as thinking blocks; they are reply text.
+    const narration = narrationIndexes(content, msg.narration_block_indexes);
     content.forEach((block, index) => {
       const id = `${m.id ?? msg.uuid}:${index}`;
       if (block.type === "text") {
@@ -221,7 +242,10 @@ export class ClaudeMapper {
         if (block.text && parent) this.childText.set(parent, block.text);
       } else if (block.type === "thinking" || block.type === "redacted_thinking") {
         const sid = match("thinking", block.thinking ?? "", id);
-        if (block.thinking) sink.upsert({ type: "thinking", id: sid, text: block.thinking, at: Date.now() });
+        if (block.thinking && narration.has(index)) {
+          sink.upsert({ type: "assistant", id: sid, text: block.thinking, at: Date.now() });
+          if (parent) this.childText.set(parent, block.thinking);
+        } else if (block.thinking) sink.upsert({ type: "thinking", id: sid, text: block.thinking, at: Date.now() });
       } else if (block.type === "tool_use" || block.type === "server_tool_use" || block.type === "mcp_tool_use") {
         const { title, kind } = describeTool(block.name, block.input);
         const item: Extract<TranscriptItem, { type: "tool" }> = {
@@ -309,6 +333,49 @@ export class ClaudeMapper {
   }
 }
 
+/**
+ * The CLI flags from the agent's args, plus summarized thinking display unless the args pick one.
+ * Newer models default to "omitted", which returns every thinking block empty: the reasoning and
+ * the progress updates written between tool calls alike. Only the display is set, so the CLI's
+ * own config still decides whether and how much the model thinks.
+ */
+export function claudeExtraArgs(args: string[], displaySupported = true): Record<string, string | null> {
+  const flags = argsToFlagMap(args);
+  if (displaySupported && !("thinking-display" in flags) && flags.thinking !== "disabled") flags["thinking-display"] = "summarized";
+  return flags;
+}
+
+/** Claude Code added --thinking-display in 2.1.94; older CLIs refuse to start with an unknown flag. */
+const THINKING_DISPLAY_SINCE = [2, 1, 94];
+const displayProbe = new Map<string, Promise<boolean>>();
+
+/** Whether a version string ("2.1.337 (Claude Code)") is at least THINKING_DISPLAY_SINCE. */
+export function versionHasThinkingDisplay(version: string): boolean {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const v = m.slice(1, 4).map(Number);
+  for (let i = 0; i < 3; i++) if (v[i] !== THINKING_DISPLAY_SINCE[i]) return v[i]! > THINKING_DISPLAY_SINCE[i]!;
+  return true;
+}
+
+/** The SDK's bundled CLI always has the flag; the user's own CLI is asked for its version once per path and mtime. */
+async function thinkingDisplaySupported(executable: string | undefined, env: Record<string, string>): Promise<boolean> {
+  if (!executable) return true;
+  let key = executable;
+  try {
+    key += `:${fs.statSync(executable).mtimeMs}`;
+  } catch {
+    // Unreadable: probe anyway; the probe's own failure answers no.
+  }
+  let p = displayProbe.get(key);
+  if (!p) {
+    const js = /\.(c?js|mjs)$/i.test(executable);
+    p = probeVersion(js ? process.execPath : executable, env, js ? [executable, "--version"] : ["--version"]).then(versionHasThinkingDisplay, () => false);
+    displayProbe.set(key, p);
+  }
+  return p;
+}
+
 /** The SDK system prompt for a harness: Claude Code's own, with the harness text appended, or the harness text alone. */
 export function claudeSystemPrompt(h: AgentHarness | undefined): string | { type: "preset"; preset: "claude_code"; append?: string } {
   const text = h?.systemPrompt?.trim();
@@ -342,7 +409,7 @@ class ClaudeSession implements DriverSession {
       systemPrompt: claudeSystemPrompt(ctx.profile.harness),
       canUseTool: (toolName: string, input: Record<string, unknown>, opts: any) => this.canUseTool(toolName, input, opts),
       stderr: (data: string) => ctx.log(data.trimEnd()),
-      extraArgs: argsToFlagMap(ctx.profile.args ?? []),
+      extraArgs: claudeExtraArgs(ctx.profile.args ?? [], await thinkingDisplaySupported(executable, ctx.env)),
     };
     const h = ctx.profile.harness;
     const allow = (h?.allowTools ?? []).map((t) => t.trim()).filter(Boolean);

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HELPER_AUTOMATIONS, HELPER_PROMPTS, helperAutomationOn, type TranscriptItem } from "@somnio/protocol";
 
-import { conversationText, lastTurn, prTexts, safeBranch, toolRuns, turnState, usableSuggestion } from "../src/helper-automations.js";
+import { conversationText, lastTurn, prTexts, safeBranch, turnState, usableSuggestion } from "../src/helper-automations.js";
 import { Helpers, llmRoutes, type Fetch } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -82,7 +82,7 @@ describe("helper automation pieces", () => {
     expect(usableSuggestion("")).toBeNull();
   });
 
-  it("splits a turn into runs of tool calls at replies", () => {
+  it("finds the latest turn and writes a bounded conversation tail", () => {
     const items: TranscriptItem[] = [
       { type: "user", id: "u0", text: "old" },
       tool("x"),
@@ -97,8 +97,6 @@ describe("helper automation pieces", () => {
     ];
     const turn = lastTurn(items);
     expect(turn[0]!.id).toBe("u1");
-    expect(toolRuns(turn).map((r) => r.map((t) => t.id))).toEqual([["a", "b"]]);
-    expect(toolRuns(turn, 1)).toHaveLength(2);
     expect(conversationText(items)).toContain("User: fix it");
     expect(conversationText(items, 20).length).toBeLessThanOrEqual(20);
   });
