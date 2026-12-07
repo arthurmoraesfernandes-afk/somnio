@@ -215,7 +215,7 @@ const CLAUDE: VendorSettingsSpec = {
       { key: "CLAUDE_CODE_DISABLE_FILE_MENTIONS", env: true, label: "Don't expand @ mentions", help: "Give Claude the mentioned paths to read itself instead of pasting the files in.", options: ENV_ON, default: "Off" },
       { key: "CLAUDE_CODE_DISABLE_ATTACHMENTS", env: true, label: "Turn off attachments", help: "Send @ mentions as plain text, without file content.", options: ENV_ON, default: "Off" },
       { key: "SLASH_COMMAND_TOOL_CHAR_BUDGET", env: true, label: "Skill list size", help: "Characters kept for the list of skills Claude can call.", options: nums([4000, 8000, 16000, 32000], "chars", true), default: "1% of the context window" },
-      { key: "CLAUDE_CODE_SKIP_PROMPT_HISTORY", env: true, label: "Don't save transcripts", help: "Write no prompt history or transcript; such sessions can't be resumed.", options: ENV_ON, default: "Off" },
+      { key: "CLAUDE_CODE_SKIP_PROMPT_HISTORY", env: true, label: "Don't save transcripts", help: "Write no prompt history or transcript; such sessions can't be resumed or shown in history.", options: ENV_ON, default: "Off" },
     ]),
     ...group("Shell and files", true, [
       { key: "BASH_DEFAULT_TIMEOUT_MS", env: true, label: "Command timeout", help: "How long a shell command may run before it is stopped, unless Claude asks for longer.", options: ms([60, 120, 300, 600, 1800]), default: "2 min" },
