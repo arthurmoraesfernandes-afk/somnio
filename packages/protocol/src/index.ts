@@ -676,6 +676,8 @@ export interface ModelPickerSettings {
   lists?: ModelList[];
   /** The list the picker opens on; empty shows every model. */
   list?: string;
+  /** One row per model, wherever several providers serve it (batch and regional twins too): the lab's own CLI first, then OpenCode, then OpenRouter. */
+  dedupe?: boolean;
 }
 
 /** A vendor CLI's settings as Somnio reads them (see VENDOR_SETTINGS). */

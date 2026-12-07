@@ -55,3 +55,35 @@ describe("model picker list", () => {
     expect(cleanLabel("GPT-6.2 Sol")).toBe("GPT-6.2 Sol");
   });
 });
+
+describe("duplicate models", () => {
+  it("keeps the direct CLI, then OpenCode, then OpenRouter, and drops batch and regional twins", async () => {
+    const { dedupe, modelKey } = await import("../src/modelList");
+    expect(modelKey({ id: "openrouter/anthropic/claude-fable-5.2:batch" })).toBe("claude-fable-5-2");
+    expect(modelKey({ id: "amazon-bedrock/global.anthropic.claude-fable-5-2" })).toBe("claude-fable-5-2");
+    expect(modelKey({ id: "amazon-bedrock/ca.anthropic.claude-sonnet-5-5" })).toBe("claude-sonnet-5-5");
+    expect(modelKey({ id: "gpt-6.2-sol" })).toBe("gpt-6-2-sol");
+    expect(modelKey({ id: "deepseek/deepseek-v3" })).not.toBe(modelKey({ id: "deepseek/deepseek-v4" }));
+    expect(modelKey({ id: "amazon-bedrock/us.anthropic.claude-fable-5-2-v1:0" })).toBe("claude-fable-5-2");
+    expect(modelKey({ id: "fable", resolved: "claude-fable-5-2" })).toBe("claude-fable-5-2");
+    expect(modelKey({ id: "claude-haiku-4-5-20251001" })).toBe(modelKey({ id: "anthropic/claude-haiku-4.5" }));
+    expect(modelKey({ id: "qwen/qwen3-coder:free" })).not.toBe(modelKey({ id: "qwen/qwen3-coder" }));
+    const all = [
+      row("claude", "default", "anthropic", { resolved: "claude-opus-5-5" }),
+      row("claude", "opus", "anthropic", { resolved: "claude-opus-5-5" }),
+      row("claude", "fable", "anthropic", { resolved: "claude-fable-5-2" }),
+      row("opencode", "openrouter/anthropic/claude-fable-5.2", "anthropic"),
+      row("opencode", "amazon-bedrock/us.anthropic.claude-fable-5-2", "anthropic"),
+      row("opencode", "google/gemini-4-neon", "google"),
+      row("opencode", "openrouter/google/gemini-4-neon", "google"),
+      row("openrouter", "openrouter/google/gemini-4-neon", "google"),
+      row("openrouter", "openrouter/google/gemini-4-neon:batch", "google"),
+      row("openrouter", "openrouter/x-ai/grok-4.7", "xai"),
+      row("openrouter", "openrouter/x-ai/grok-4.7:batch", "xai"),
+      row("opencode", "amazon-bedrock/global.xai.grok-4.7", "xai"),
+    ];
+    expect(ids(dedupe(all))).toEqual(["claude:default", "claude:opus", "claude:fable", "opencode:google/gemini-4-neon", "opencode:amazon-bedrock/global.xai.grok-4.7"]);
+    // With Claude Code hidden, OpenCode's copy shows.
+    expect(ids(arrange(all, f({ dedupe: true, hiddenProviders: new Set(["claude", "opencode"]) }), vendorOf))).toEqual(["openrouter:openrouter/google/gemini-4-neon", "openrouter:openrouter/x-ai/grok-4.7"]);
+  });
+});
