@@ -95,6 +95,9 @@ function shows(sec: PromptSection, s: Scope, agents: AgentProfile[]): boolean {
   const kind = s.kind === "top" || s.kind === "nested" || s.kind === "side" ? s.kind : null;
   const role = s.kind === "role" ? s.role : null;
   if (w.family && !(family && w.family.includes(family))) return false;
+  // Other CLIs keep their own prompt: sections that only replace a CLI's prompt never reach them,
+  // and sections only added to a kept prompt never reach the CLIs whose prompt Somnio replaces.
+  if (family && w.delivery?.length === 1 && (w.delivery[0] === "replace") !== (family !== "other")) return false;
   if (w.agent && !(family && w.agent.some((id) => famOf(agents.find((a) => a.id === id)) === family))) return false;
   if (w.model && !(model && re(w.model)?.test(model))) return false;
   if (w.notModel && model && re(w.notModel)?.test(model)) return false;
@@ -238,6 +241,7 @@ export function Harness() {
   const byId = useMemo(() => new Map(views.map((v) => [v.id, v])), [views]);
   const label = scopeLabel(scope);
   const when = scopeWhen(scope, agents);
+  useEffect(() => setFocus(null), [scope]);
   const blocks = useMemo(() => sorted(draft.filter((s) => !s.off && (s.body.trim() || s.id === focus) && shows(s, scope, agents))), [draft, scope, agents, focus]);
   const scopeAgent = scope.kind === "model" ? scope.agentId : scope.kind === "vendor" ? agents.find((a) => famOf(a) === scope.family)?.id ?? defaultAgent : defaultAgent;
 

@@ -125,7 +125,7 @@ export function modelName(model: string | undefined, family: PromptContext["fami
     else words.push(UPPER.has(t.toLowerCase()) ? t.toUpperCase() : /^\d/.test(t) ? t : t[0]!.toUpperCase() + t.slice(1));
   }
   // Claude Code's aliases (opus, sonnet, haiku) name the family too.
-  if (family === "claude" && !/^claude$/i.test(words[0] ?? "")) words.unshift("Claude");
+  if (family === "claude" && /^(opus|sonnet|haiku|fable)$/i.test(words[0] ?? "")) words.unshift("Claude");
   return words.join(" ") || fallback;
 }
 

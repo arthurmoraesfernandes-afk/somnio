@@ -57,6 +57,7 @@ describe("system prompt sections", () => {
   it("names the model and its maker for the identity line", () => {
     expect(modelName("claude-opus-5-5", "claude", "x")).toBe("Claude Opus 5.5");
     expect(modelName("opus", "claude", "x")).toBe("Claude Opus");
+    expect(modelName("kimi-k3", "claude", "x")).toBe("Kimi K3");
     expect(modelName("claude-haiku-4-5-20251001", "claude", "x")).toBe("Claude Haiku 4.5");
     expect(modelName("gpt-6-luna", "codex", "x")).toBe("GPT 6 Luna");
     expect(modelName(undefined, "codex", "x")).toBe("GPT");
