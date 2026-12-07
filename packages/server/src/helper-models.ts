@@ -146,9 +146,8 @@ export class Helpers {
   }
 
   /** One short completion from the first fast LLM that answers. `task` says what to do with `input`. */
-  async ask(task: string, input: string, maxTokens = 200): Promise<{ text: string; engine: string }> {
+  async ask(task: string, input: string, maxTokens = 200, routes = llmRoutes(this.settings()?.llm, this.env())): Promise<{ text: string; engine: string }> {
     const env = this.env();
-    const routes = llmRoutes(this.settings()?.llm, env);
     if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
@@ -258,11 +257,30 @@ export class Helpers {
     return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
 
+  /**
+   * A transcript label for a batch of tool calls, the way Claude Code labels them for its apps.
+   * The user's plan comes first (Claude Code's Haiku, Codex's Luna), then a cheap OpenRouter model;
+   * a fast LLM named in the settings is used instead.
+   */
+  async toolSummary(calls: string[]): Promise<string> {
+    const env = this.env();
+    const named = (this.settings()?.llm ?? "auto").trim();
+    const routes = named && named !== "auto" ? llmRoutes(named, env) : [...localRoutes(env), ...(env.OPENROUTER_API_KEY ? [{ via: "openrouter" as const, model: OPENROUTER_FAST.join(",") }] : [])];
+    const { text } = await this.ask(TOOL_SUMMARY_TASK, calls.join("\n").slice(0, 6000), 30, routes);
+    return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
+  }
+
   /** The kind of work a session's first prompt asks for (one of TOPICS). */
   async topic(prompt: string): Promise<string> {
     return (await this.classify("What kind of work does this message ask a coding agent to do?", prompt.slice(0, 8000), TOPICS)).choice;
   }
 }
+
+/** Modeled on the label Claude Code writes for each batch of tool calls (tool use summaries). */
+export const TOOL_SUMMARY_TASK =
+  "Write a short label describing what these tool calls by a coding agent accomplished. It appears as a single collapsed row in a transcript and truncates around 40 characters, so think git commit subject, not sentence. " +
+  "Use the past tense and keep the most distinctive noun; drop articles, connectors and long paths first. " +
+  "Examples: Searched in auth/, Fixed NPE in UserService, Created signup endpoint, Read config.json, Ran failing tests, Inspected pending DECISIONS diff. Reply with the label only.";
 
 /** Task kinds a session can be tagged with, for filtering and grouping. */
 export const TOPICS: Record<string, string> = {

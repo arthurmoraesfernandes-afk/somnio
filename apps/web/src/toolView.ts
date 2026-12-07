@@ -178,7 +178,200 @@ export function inputView(item: ToolItem, hasDiff: boolean): { command?: string;
     if (command !== undefined) {
       delete i.command;
       delete i.cmd;
+      // The row's label already reads the description.
+      if (typeof i.description === "string") delete i.description;
     }
   }
   return { command, rest: Object.keys(i).length ? i : undefined };
+}
+
+// ---------------------------------------------------------------------------
+// One-line labels, the way Claude's apps show tool calls: "Edited model-steering.md",
+// "Read 3 files, edited a file, ran a command".
+// ---------------------------------------------------------------------------
+
+/** A row's label: a muted verb phrase and, where it names one, a brighter target (a file name). */
+export interface Label {
+  verb: string;
+  target?: string;
+}
+
+const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+const oneLine = (s: string, max = 120) => {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+};
+
+/** Files a call reads or writes, from its input or its diffs. */
+export function callFiles(item: ToolItem): string[] {
+  const i = obj(item.input);
+  const named = [i.file_path, i.path, i.filePath, i.notebook_path, i.absolute_path].find((v): v is string => typeof v === "string" && !!v);
+  const fromDiff = (item.diff ?? []).map((d) => d.path).filter(Boolean);
+  const list = Array.isArray(i.paths) ? i.paths.filter((p): p is string => typeof p === "string") : [];
+  return [...new Set([...(named ? [named] : []), ...fromDiff, ...list])];
+}
+
+/** An edit that writes a new file: a Write/create tool, or every diff without old text. */
+function creates(item: ToolItem): boolean {
+  if (/^(write|write_file|create_file|create)$/i.test(toolBaseName(item))) return true;
+  return !!item.diff?.length && item.diff.every((d) => d.oldText == null || d.oldText === "");
+}
+
+type Act = "read" | "edit" | "create" | "command" | "search" | "fetch" | "web" | "agent" | "plan" | "tool";
+
+function actOf(item: ToolItem): Act {
+  const n = toolBaseName(item);
+  switch (item.kind) {
+    case "read":
+      return "read";
+    case "edit":
+    case "delete":
+    case "move":
+      return creates(item) ? "create" : "edit";
+    case "execute":
+      return "command";
+    case "search":
+      return "search";
+    case "fetch":
+      return /search/.test(n) ? "web" : "fetch";
+    case "agent":
+      return "agent";
+    case "think":
+    case "switch_mode":
+      return "plan";
+    default:
+      return "tool";
+  }
+}
+
+/** The label of one call inside a group (or on its own, before any summary). */
+export function callLabel(item: ToolItem, cwd?: string): Label {
+  const i = obj(item.input);
+  const files = callFiles(item);
+  const file = files.length === 1 ? baseName(files[0]!) : undefined;
+  const many = files.length > 1 ? `${files.length} files` : undefined;
+  const desc = str(i.description);
+  switch (actOf(item)) {
+    case "read":
+      return file ? { verb: "Read", target: file } : many ? { verb: `Read ${many}` } : { verb: "Read a file" };
+    case "create":
+      return file ? { verb: "Created", target: file } : { verb: many ? `Created ${many}` : "Created a file" };
+    case "edit":
+      return file ? { verb: item.kind === "delete" ? "Deleted" : item.kind === "move" ? "Moved" : "Edited", target: file } : { verb: many ? `Edited ${many}` : "Edited files" };
+    case "command": {
+      // Claude's and Gemini's shell tools carry a description the model wrote for the user.
+      if (desc) return { verb: oneLine(desc) };
+      const c = i.command ?? i.cmd;
+      const cmd = Array.isArray(c) ? c.join(" ") : str(c) ?? item.title;
+      return { verb: "Ran", target: oneLine(cwd ? cmd.split(cwd + "/").join("") : cmd, 90) };
+    }
+    case "search": {
+      const pattern = str(i.pattern) ?? str(i.query) ?? str(i.glob);
+      if (/^(ls|list_directory|list_dir)$/.test(toolBaseName(item))) return { verb: "Listed", target: baseName(str(i.path) ?? str(i.dir_path) ?? ".") };
+      if (/glob|find/.test(toolBaseName(item))) return pattern ? { verb: "Found files", target: oneLine(pattern, 80) } : { verb: "Found files" };
+      return pattern ? { verb: "Searched for", target: oneLine(pattern, 80) } : { verb: desc ? oneLine(desc) : "Searched the code" };
+    }
+    case "web": {
+      const q = str(i.query);
+      return q ? { verb: "Searched the web for", target: oneLine(q, 80) } : { verb: "Searched the web" };
+    }
+    case "fetch": {
+      const url = str(i.url);
+      let host: string | undefined;
+      try {
+        host = url ? new URL(url).host : undefined;
+      } catch {
+        host = url;
+      }
+      return host ? { verb: "Fetched", target: host } : { verb: "Fetched a page" };
+    }
+    case "agent": {
+      const title = str(i.description) ?? str(i.title) ?? str(i.name);
+      return title ? { verb: oneLine(title) } : { verb: "Ran an agent" };
+    }
+    case "plan":
+      return { verb: /todo|plan/i.test(toolBaseName(item)) ? "Updated the plan" : oneLine(item.title) };
+    default: {
+      const mcp = mcpTitle(item.title);
+      return { verb: mcp ? mcp.tool : desc ? oneLine(desc) : toolPhrase(toolBaseName(item) || item.title) };
+    }
+  }
+}
+
+/** A thinking block as a row: its first line (summarized thinking opens with a short heading). */
+export function thinkingLabel(text: string): string {
+  const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  return oneLine(line.replace(/^#+\s*/, "").replace(/\*\*|__/g, ""), 110) || "Thought";
+}
+
+const count = (n: number, one: string, many: string) => (n === 1 ? one : many.replace("#", String(n)));
+
+const PHRASES: Record<Act, [string, string]> = {
+  read: ["read a file", "read # files"],
+  edit: ["edited a file", "edited # files"],
+  create: ["created a file", "created # files"],
+  command: ["ran a command", "ran # commands"],
+  search: ["searched the code", "ran # searches"],
+  fetch: ["fetched a page", "fetched # pages"],
+  web: ["searched the web", "searched the web # times"],
+  agent: ["ran an agent", "ran # agents"],
+  plan: ["updated the plan", "updated the plan"],
+  tool: ["used a tool", "used # tools"],
+};
+
+type Row = TranscriptItem;
+
+/**
+ * A group's header: "Read 3 files, edited a file, ran a command", in the order each kind first
+ * appears. A group that only reads and writes one file names it: "Read and edited roster.md".
+ * Thinking, notices and other rows count only when nothing else is there.
+ */
+export function groupLabel(items: Row[]): Label {
+  const tools = items.filter((t): t is ToolItem => t.type === "tool");
+  const acts: Act[] = [];
+  const files = new Map<Act, Set<string>>();
+  const calls = new Map<Act, number>();
+  const toolNames = new Set<string>();
+  for (const t of tools) {
+    const a = actOf(t);
+    if (!acts.includes(a)) acts.push(a);
+    calls.set(a, (calls.get(a) ?? 0) + 1);
+    const set = files.get(a) ?? new Set<string>();
+    for (const f of callFiles(t)) set.add(f);
+    files.set(a, set);
+    if (a === "tool") toolNames.add(toolBaseName(t));
+  }
+  const fileActs = acts.filter((a) => a === "read" || a === "edit" || a === "create");
+  const allFiles = new Set(fileActs.flatMap((a) => [...(files.get(a) ?? [])]));
+  if (tools.length && fileActs.length === acts.length && allFiles.size === 1) {
+    const verbs = fileActs.map((a) => (a === "read" ? "read" : a === "edit" ? "edited" : "created"));
+    const v = verbs.length > 1 ? `${verbs.slice(0, -1).join(", ")} and ${verbs[verbs.length - 1]}` : verbs[0]!;
+    return { verb: v.charAt(0).toUpperCase() + v.slice(1), target: baseName([...allFiles][0]!) };
+  }
+  const parts = acts.map((a) => {
+    const fileCount = files.get(a)?.size ?? 0;
+    const n = a === "read" || a === "edit" || a === "create" ? fileCount || calls.get(a)! : a === "tool" ? toolNames.size : calls.get(a)!;
+    if (a === "tool" && toolNames.size === 1) {
+      const t = tools.find((x) => actOf(x) === "tool")!;
+      return `used ${(mcpTitle(t.title)?.tool ?? toolPhrase(toolBaseName(t))).toLowerCase()}`;
+    }
+    return count(n, ...PHRASES[a]);
+  });
+  if (!parts.length) {
+    const peers = items.filter((t) => t.type === "user" && t.from).length;
+    const answered = items.filter((t) => t.type === "permission" || t.type === "question").length;
+    if (peers) parts.push(count(peers, "got a message", "got # messages"));
+    if (answered) parts.push(count(answered, "answered a prompt", "answered # prompts"));
+    if (!parts.length) parts.push(items.some((t) => t.type === "thinking") ? "thought" : "worked");
+  }
+  const text = parts.join(", ");
+  return { verb: text.charAt(0).toUpperCase() + text.slice(1) };
+}
+
+/** Labels from the agent's CLI or a helper model for a group's calls, in order, each once. */
+export function groupSummary(items: Row[]): string | undefined {
+  const tools = items.filter((t): t is ToolItem => t.type === "tool");
+  if (!tools.length || tools.some((t) => !t.summary)) return undefined;
+  const seen = [...new Set(tools.map((t) => t.summary!))];
+  return seen.map((s, k) => (k && /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s)).join(", ");
 }

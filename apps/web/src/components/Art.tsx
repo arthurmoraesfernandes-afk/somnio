@@ -28,13 +28,14 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import type { AgentProfile, ArtItem, ArtKind, ArtModel, ArtProvider, ImageAttachment } from "@somnio/protocol";
 
 import { mediaUrl, rpc } from "../rpc";
 import { act, setView, toast, toggleSidebar, useStore } from "../store";
 import { groupByVendor, modelVendor, type ModelRow } from "../vendors";
+import { clampRatio, guessRatio } from "../artLayout";
 import { ModelPicker } from "./ModelPicker";
 import { useFitBar } from "./Composer";
 import { AgentMark, IconButton, Picker, Popover, VendorLogo } from "./ui";
@@ -422,31 +423,41 @@ function ArtCard({ item, agents, onZoom, onAgain, onReference }: { item: ArtItem
   const file = item.files[0];
   const src = file ? mediaUrl(`/art/${file}`) : "";
   const title = `${item.prompt}\n${item.model}`;
+  // Measured width/height per media file; the card's flex share follows the media's real shape.
+  const [ratios, setRatios] = useState<Record<string, number>>({});
+  const measure = (f: string, w: number, h: number) => {
+    if (w > 0 && h > 0) setRatios((r) => (r[f] === clampRatio(w / h) ? r : { ...r, [f]: clampRatio(w / h) }));
+  };
+  const guess = guessRatio(item);
+  const visual = item.status === "done" && (item.kind === "image" || item.kind === "video");
+  const ratio = visual ? (item.kind === "image" ? item.files : item.files.slice(0, 1)).reduce((sum, f) => sum + (ratios[f] ?? guess), 0) || guess : guess;
   return (
-    <figure className={`art-card ${item.kind} ${item.status}`} title={title}>
+    <figure className={`art-card ${item.kind} ${item.status}`} title={title} style={{ "--ar": ratio } as CSSProperties}>
       {item.status === "running" && (
-        <div className="art-pending">
+        <div className="art-pending art-media">
           <Loader2 size={20} className="spin" />
         </div>
       )}
       {item.status === "failed" && (
-        <div className="art-failed">
+        <div className="art-failed art-media">
           <AlertTriangle size={18} />
           <span>{item.error}</span>
         </div>
       )}
       {item.status === "done" && item.kind === "image" && (
-        <div className="art-images">
+        <div className="art-images art-media">
           {item.files.map((f) => (
-            <button key={f} type="button" className="art-thumb" aria-label="Zoom" onClick={() => onZoom(f)}>
-              <img src={mediaUrl(`/art/${f}`)} alt={item.prompt} loading="lazy" />
+            <button key={f} type="button" className="art-thumb" aria-label="Zoom" style={{ flexGrow: Math.round((ratios[f] ?? guess) * 1000) }} onClick={() => onZoom(f)}>
+              <img src={mediaUrl(`/art/${f}`)} alt={item.prompt} loading="lazy" onLoad={(e) => measure(f, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} />
             </button>
           ))}
         </div>
       )}
-      {item.status === "done" && item.kind === "video" && <video src={src} controls preload="metadata" playsInline loop />}
+      {item.status === "done" && item.kind === "video" && (
+        <video className="art-media" src={src} controls preload="metadata" playsInline loop onLoadedMetadata={(e) => file && measure(file, e.currentTarget.videoWidth, e.currentTarget.videoHeight)} />
+      )}
       {item.status === "done" && item.kind === "audio" && (
-        <div className="art-audio">
+        <div className="art-audio art-media">
           <AudioLines size={26} strokeWidth={1.4} />
           <audio src={src} controls preload="metadata" />
         </div>
