@@ -21,27 +21,11 @@ export const BUILTIN_SECTIONS: PromptSection[] = [
   // Who you are (replace only: other CLIs keep their own identity)
   // -------------------------------------------------------------------------
   {
-    id: "identity.claude",
-    title: "Identity: Claude",
+    id: "identity",
+    title: "Identity",
     order: 10,
-    when: { ...REPLACE, family: ["claude"] },
-    body: `You are Claude, an AI model made by Anthropic, running in Claude Code inside Somnio.
-Your model id in this session is \`{{model}}\`.`,
-  },
-  {
-    id: "identity.codex",
-    title: "Identity: Codex",
-    order: 10,
-    when: { ...REPLACE, family: ["codex"] },
-    body: `You are a GPT model made by OpenAI, running in the Codex CLI inside Somnio.
-Your model id in this session is \`{{model}}\`.`,
-  },
-  {
-    id: "identity.gemini",
-    title: "Identity: Gemini",
-    order: 10,
-    when: { ...REPLACE, family: ["gemini"] },
-    body: `You are Gemini, an AI model made by Google, running in Gemini CLI inside Somnio.
+    when: REPLACE,
+    body: `You are {{modelName}}, an AI model made by {{maker}}, running inside the Somnio Desktop App.
 Your model id in this session is \`{{model}}\`.`,
   },
   {

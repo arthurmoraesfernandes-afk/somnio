@@ -197,7 +197,7 @@ export function promptArea(id: string): PromptArea {
 }
 
 /** Variables a section body can use as {{name}}. */
-export const PROMPT_VARS = ["agent", "family", "model", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
+export const PROMPT_VARS = ["agent", "family", "model", "modelName", "maker", "effort", "mode", "cwd", "git", "os", "shell", "date", "session", "parent", "role"] as const;
 
 /** A section as Harness shows it. */
 export interface PromptSectionView extends PromptSection {
