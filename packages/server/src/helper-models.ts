@@ -265,7 +265,7 @@ export class Helpers {
   async toolSummary(calls: string[]): Promise<string> {
     const env = this.env();
     const named = (this.settings()?.llm ?? "auto").trim();
-    const routes = named && named !== "auto" ? llmRoutes(named, env) : [...localRoutes(env), ...(env.OPENROUTER_API_KEY ? [{ via: "openrouter" as const, model: OPENROUTER_FAST.join(",") }] : [])];
+    const routes = named && named !== "auto" ? llmRoutes(named, env) : [...localRoutes(env), ...(env.OPENROUTER_API_KEY ? [{ via: "openrouter" as const, model: OPENROUTER_FAST.join(",") }] : []), ...(geminiKey(env) ? [{ via: "gemini" as const, model: GEMINI_FAST }] : [])];
     const { text } = await this.ask(TOOL_SUMMARY_TASK, calls.join("\n").slice(0, 6000), 30, routes);
     return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
