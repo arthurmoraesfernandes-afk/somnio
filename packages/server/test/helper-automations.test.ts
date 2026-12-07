@@ -157,6 +157,7 @@ describe("helper automations in sessions", () => {
     expect(done.suggestion).toBe("run the tests");
     expect(done.titleBy).toBe("helper");
     await m.send(s.id, "now the deploy");
+    await waitFor(async () => !(await m.open(s.id)).summary.suggestion);
     const after = await waitFor(async () => {
       const x = (await m.open(s.id)).summary;
       return x.title === "Deploy steps" ? x : null;

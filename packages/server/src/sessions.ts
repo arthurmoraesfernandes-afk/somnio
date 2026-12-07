@@ -800,6 +800,7 @@ export class SessionManager extends EventEmitter {
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";
+    if (!working(s.summary.status)) this.progressAt.delete(s.summary.id);
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle") this.noteTurnEnd(s, s.summary.status);
     if (s.summary.status === "idle" && before.status !== "idle") {
@@ -843,8 +844,9 @@ export class SessionManager extends EventEmitter {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
       if (item.text) this.autoName(s, item.text);
     } else if (item.type === "user" && !item.from && i === undefined) {
-      // A new prompt: last turn's suggestion and recap no longer apply.
-      if (s.summary.suggestion || s.summary.recap) this.patch(s, { suggestion: undefined, recap: undefined }, false);
+      // A new prompt: last turn's suggestion, recap and state no longer apply (the state stays as the classifier's "previous").
+      if (s.summary.turnState) this.lastTurnState.set(s.summary.id, s.summary.turnState);
+      if (s.summary.suggestion || s.summary.recap || s.summary.turnState) this.patch(s, { suggestion: undefined, recap: undefined, turnState: undefined }, false);
       else this.persist(s);
       this.maybeRetitle(s, item.text);
     } else this.persist(s);
@@ -878,7 +880,7 @@ export class SessionManager extends EventEmitter {
     // A result is dropped when another turn started meanwhile.
     const still = () => this.current(s) && lastTurn(s.items)[0]?.at === turnAt && s.summary.status === "idle";
     if (h.automation("status"))
-      turnState(h, s.items, s.summary.turnState, prefer).then((st) => {
+      turnState(h, s.items, s.summary.turnState ?? this.lastTurnState.get(s.summary.id), prefer).then((st) => {
         if (st && still()) this.patch(s, { turnState: st }, false);
       }, fail("turn state"));
     if (h.automation("suggestion"))
@@ -2034,8 +2036,10 @@ export class SessionManager extends EventEmitter {
 
   /** Per child: the stats last computed, keyed by what they were computed from. */
   private subagentMemo = new Map<string, { key: string; info: SubagentInfo }>();
-  /** When each subagent's progress label was last asked for. */
+  /** When each running subagent's progress label was last asked for. */
   private progressAt = new Map<string, number>();
+  /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
+  private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {
