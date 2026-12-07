@@ -10,6 +10,8 @@ import { resolveCommand } from "./proc.js";
  * tags, quick classifications), never for the user's own sessions. Off unless settings.helpers.enabled.
  *
  * Fast LLM ("llm" setting, "auto" by default), first one set up wins:
+ *   0. With OPENROUTER_API_KEY, the free OpenRouter models that passed that task in the benchmark
+ *      (FREE_MODELS; settings.helpers.free false skips them).
  *   1. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
  *      (the session's own vendor first). With settings.helpers.preferPlan false these go last.
  *   2. OpenRouter (OPENROUTER_API_KEY): DeepSeek V4.1 Flash, then GLM 5.3 Flash, then Hy4 Flash (OpenRouter's own fallback list).
@@ -25,6 +27,27 @@ type Env = Record<string, string | undefined>;
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 /** Runs a local command with the prompt on stdin and returns stdout. */
 export type Run = (command: string, args: string[], input: string, env: Env, timeoutMs?: number) => Promise<string>;
+
+/**
+ * Free OpenRouter models per task, best first: only the ones that passed that task in Somnio's
+ * benchmark (docs/helper-models-benchmark.md, 2026-12-07; rerun with scripts/helper-bench). Tasks
+ * no free model passed (recap) have none. OpenRouter falls back down each list on its own.
+ */
+export const FREE_SUPER = "nvidia/nemotron-3.5-super-vl:free";
+export const FREE_ULTRA = "nvidia/nemotron-3-ultra-550b-a55b:free";
+export const FREE_LIGHTNING = "nvidia/nemotron-3.5-lightning:free";
+export const FREE_MODELS: Partial<Record<HelperAutomationId, string[]>> = {
+  title: [FREE_SUPER],
+  topic: [FREE_SUPER, FREE_LIGHTNING, FREE_ULTRA],
+  retitle: [FREE_SUPER, FREE_LIGHTNING, FREE_ULTRA],
+  suggestion: [FREE_ULTRA],
+  status: [FREE_SUPER, FREE_LIGHTNING, FREE_ULTRA],
+  toolLabels: [FREE_SUPER, FREE_ULTRA],
+  progress: [FREE_SUPER, FREE_ULTRA, FREE_LIGHTNING],
+  commit: [FREE_SUPER, FREE_ULTRA],
+  prTexts: [FREE_SUPER, FREE_ULTRA],
+  branch: [FREE_SUPER, FREE_ULTRA, FREE_LIGHTNING],
+};
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
 export const GEMINI_FAST = "gemini-flash-lite-latest";
@@ -85,16 +108,22 @@ function parseRoute(spec: string): Route | null {
 }
 
 /**
- * The routes "auto" tries, in order, given what this machine has. With `plan` the small models on
- * the user's own plans (Claude Code, Codex) go first, `prefer`'s vendor ahead of the other; paid
- * API keys (OpenRouter, Gemini) follow.
+ * The routes "auto" tries, in order, given what this machine has. `free` models (on OpenRouter)
+ * go first: they cost nothing, answer in about half a second and spend no plan quota. With `plan`
+ * the small models on the user's own plans (Claude Code, Codex) come next, `prefer`'s vendor ahead
+ * of the other; paid API keys (OpenRouter, Gemini) follow.
  */
-export function llmRoutes(setting: string | undefined, env: Env, plan?: { prefer?: string }): Route[] {
+export function llmRoutes(setting: string | undefined, env: Env, plan?: { prefer?: string }, free?: string[]): Route[] {
   const want = (setting ?? "auto").trim() || "auto";
   if (want !== "auto") {
     const r = parseRoute(want);
     return r ? [r] : [];
   }
+  const head: Route[] = free?.length && env.OPENROUTER_API_KEY ? [{ via: "openrouter", model: free.join(",") }] : [];
+  return [...head, ...planAndKeyed(env, plan)];
+}
+
+function planAndKeyed(env: Env, plan?: { prefer?: string }): Route[] {
   const keyed: Route[] = [];
   if (env.OPENROUTER_API_KEY) keyed.push({ via: "openrouter", model: OPENROUTER_FAST.join(",") });
   if (geminiKey(env)) keyed.push({ via: "gemini", model: GEMINI_FAST });
@@ -157,27 +186,43 @@ export class Helpers {
     return HELPER_PROMPTS[HELPER_PROMPT_OF[id]];
   }
 
-  private routes(env: Env, prefer?: string): Route[] {
+  private routes(env: Env, prefer?: string, id?: HelperAutomationId): Route[] {
     const s = this.settings() ?? {};
-    return llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer });
+    return llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id));
+  }
+
+  /** The free models that passed task `id`, unless the settings turn free models off. */
+  private free(id?: HelperAutomationId): string[] | undefined {
+    return id && this.settings()?.free !== false ? FREE_MODELS[id] : undefined;
   }
 
   status(): HelperStatus {
     const s = this.settings() ?? {};
     const env = this.env();
-    const llm = this.routes(env);
-    const cls = classifierRoute(s.classifier, env, llm);
+    // As session titles see it: free models first where one passed.
+    const llm = this.routes(env, undefined, "title");
+    // As work tags see it.
+    const tags = this.routes(env, undefined, "topic");
+    const cls = this.classifierFor(tags, "topic");
     return {
       enabled: s.enabled === true,
       llm: llm.map(label),
-      classifier: cls === "gemini" ? `gemini:${GEMINI_DECISION}` : cls === "jev" ? `jev:${JEV}` : cls === "llm" && llm[0] ? label(llm[0]) : null,
+      classifier: cls === "gemini" ? `gemini:${GEMINI_DECISION}` : cls === "jev" ? `jev:${JEV}` : cls === "llm" && tags[0] ? label(tags[0]) : null,
     };
   }
 
+  /** The classifier "auto" picks: a free model that passed this classification goes ahead of the paid ones. */
+  private classifierFor(llm: Route[], id?: HelperAutomationId): ReturnType<typeof classifierRoute> {
+    const s = this.settings() ?? {};
+    const free = this.free(id);
+    const freeFirst = (s.classifier ?? "auto").trim() === "auto" && !!free && llm[0]?.model === free.join(",");
+    return freeFirst ? "llm" : classifierRoute(s.classifier, this.env(), llm);
+  }
+
   /** One short completion from the first fast LLM that answers. `task` says what to do with `input`. */
-  async ask(task: string, input: string, maxTokens = 200, prefer?: string): Promise<{ text: string; engine: string }> {
+  async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string }> {
     const env = this.env();
-    const routes = this.routes(env, prefer);
+    const routes = this.routes(env, prefer, id);
     if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
@@ -256,13 +301,13 @@ export class Helpers {
   }
 
   /** Pick one of `options` (id -> description, "" when the id says it) for `input`. */
-  async classify(question: string, input: string, options: Record<string, string>): Promise<Classification> {
+  async classify(question: string, input: string, options: Record<string, string>, id?: HelperAutomationId): Promise<Classification> {
     const ids = Object.keys(options);
     if (ids.length < 2) throw new Error("A classification needs at least two options");
     const env = this.env();
     const s = this.settings() ?? {};
-    const llm = this.routes(env);
-    const route = classifierRoute(s.classifier, env, llm);
+    const llm = this.routes(env, undefined, id);
+    const route = this.classifierFor(llm, id);
     const text = input.slice(0, 20_000);
     if (route === "gemini" || route === "jev") {
       try {
@@ -280,7 +325,7 @@ export class Helpers {
     }
     if (!llm.length) throw new Error("No classifier: add GEMINI_API_KEY, TYPESAFE_API_KEY or OPENROUTER_API_KEY to the environment");
     const menu = ids.map((k) => (options[k] ? `${k}: ${options[k]}` : k)).join("\n");
-    const { text: reply, engine } = await this.ask(`${question}\nAnswer with exactly one of these ids and nothing else:\n${menu}`, text, 20);
+    const { text: reply, engine } = await this.ask(`${question}\nAnswer with exactly one of these ids and nothing else:\n${menu}`, text, 20, undefined, id);
     const lower = reply.toLowerCase();
     const choice = ids.find((k) => lower === k.toLowerCase()) ?? ids.find((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(lower));
     if (!choice) throw new Error(`${engine} answered "${reply.slice(0, 60)}"`);
@@ -290,7 +335,7 @@ export class Helpers {
   /** A short title for a session from its first prompt, in the vendor style the settings pick. */
   async title(prompt: string, prefer?: string): Promise<string> {
     const lang = "Write the title in the predominant language of the session \u2014 a stray word or code token in another language doesn't change it, and neither does the English of these instructions.";
-    const { text } = await this.ask(`${this.prompt("title")}\n\n${lang}`, prompt.slice(0, 4000), 60, prefer);
+    const { text } = await this.ask(`${this.prompt("title")}\n\n${lang}`, prompt.slice(0, 4000), 60, prefer, "title");
     const json = parseJson(text);
     const title = typeof json?.title === "string" ? json.title : text.split(/\r?\n/)[0]!;
     return title.replace(/^["'`*#\s]+|["'`*.\s]+$/g, "").slice(0, 80);
@@ -302,13 +347,13 @@ export class Helpers {
    * the settings turn that off; a fast LLM named in the settings is used instead.
    */
   async toolSummary(calls: string[], prefer?: string): Promise<string> {
-    const { text } = await this.ask(this.prompt("toolLabels"), `Tools completed:\n\n${calls.join("\n").slice(0, 6000)}\n\nLabel:`, 30, prefer);
+    const { text } = await this.ask(this.prompt("toolLabels"), `Tools completed:\n\n${calls.join("\n").slice(0, 6000)}\n\nLabel:`, 30, prefer, "toolLabels");
     return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
   }
 
   /** The kind of work a session's first prompt asks for (one of TOPICS). */
   async topic(prompt: string): Promise<string> {
-    return (await this.classify(this.prompt("topic"), prompt.slice(0, 8000), TOPICS)).choice;
+    return (await this.classify(this.prompt("topic"), prompt.slice(0, 8000), TOPICS, "topic")).choice;
   }
 }
 

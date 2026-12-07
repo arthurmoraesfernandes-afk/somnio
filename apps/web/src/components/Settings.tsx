@@ -345,6 +345,8 @@ const LLM_OPTIONS: ChoiceOption[] = [
   "tencent/hy4-flash",
   "anthropic/claude-haiku-5.5",
   "openai/gpt-6-luna",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "nvidia/nemotron-3-ultra-550b-a55b:free",
   "gemini:gemini-flash-lite-latest",
   "claude:haiku",
   "codex:gpt-6-luna",
@@ -433,6 +435,9 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
           </Field>
           <Field label="Plan models first" hint="Runs helpers on the small model of the session's own plan (Claude Code's Haiku, Codex's Luna) before paid API keys, when the fast model is automatic.">
             <Toggle on={h.preferPlan !== false} onChange={(v) => set({ preferPlan: v })} label="Plan models first" />
+          </Field>
+          <Field label="Free models first" hint="With an OpenRouter key and the fast model automatic, each automation first tries the free OpenRouter models that passed it in Somnio's benchmark. Free providers may log prompts.">
+            <Toggle on={h.free !== false} onChange={(v) => set({ free: v })} label="Free models first" />
           </Field>
           <Field label="Title style" hint="Claude Code names a session with a short noun phrase; Codex starts its title with a verb.">
             <Choice value={h.titleStyle === "codex" ? "codex" : undefined} options={TITLE_STYLES} onChange={(v) => set({ titleStyle: v === "codex" ? "codex" : undefined })} empty="Claude Code" label="Title style" />

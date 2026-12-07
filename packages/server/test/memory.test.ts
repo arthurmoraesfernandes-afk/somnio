@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { MemoryRecord, MemorySettings, SessionSummary, TranscriptItem } from "@somnio/protocol";
 
 import type { Fetch } from "../src/helper-models.js";
-import { excerpt, folderKey, memoryRoutes, MemoryStore, MemoryTools, parseJsonReply, PassiveMemory, redact } from "../src/memory.js";
+import { callModel, DISTILL_FREE, DISTILL_REMOTE, excerpt, folderKey, memoryRoutes, routeLabel, MemoryStore, MemoryTools, parseJsonReply, PassiveMemory, redact } from "../src/memory.js";
 import { frontMatter, importMemctl, noteToRecord } from "../src/memory-import.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -38,7 +38,8 @@ const turn = (n: number, text = "decided to use pnpm"): TranscriptItem[] => [
 
 function engine(settings: MemorySettings, fetcher: Fetch, now = { t: 1_800_000_000_000 }) {
   const dir = tmp();
-  const s = { ...settings };
+  // Most tests count calls on one paid route; the free distiller has its own test.
+  const s = { free: false, ...settings };
   const mem = new PassiveMemory(dir, { settings: () => s, env: () => ENV, fetch: fetcher, now: () => now.t });
   return { mem, dir, s, now };
 }
@@ -81,11 +82,30 @@ describe("passive memory: pieces", () => {
   });
 
   it("picks routes: off-machine first under budget, local only past it", () => {
-    expect(memoryRoutes("distill", undefined, ENV, false).map((r) => r.via)).toEqual(["openrouter"]);
-    expect(memoryRoutes("distill", undefined, ENV, true)).toEqual([]);
+    expect(memoryRoutes("distill", undefined, ENV, false).map(routeLabel)).toEqual([`openrouter:${DISTILL_FREE.join(",")}`, `openrouter:${DISTILL_REMOTE}`]);
+    // Free models cost nothing, so they keep distilling past the budget.
+    expect(memoryRoutes("distill", undefined, ENV, true).map(routeLabel)).toEqual([`openrouter:${DISTILL_FREE.join(",")}`]);
+    expect(memoryRoutes("distill", undefined, ENV, true, false)).toEqual([]);
+    expect(memoryRoutes("distill", undefined, ENV, false, false).map(routeLabel)).toEqual([`openrouter:${DISTILL_REMOTE}`]);
     expect(memoryRoutes("distill", "codex:gpt-6-luna", ENV, true)).toEqual([{ via: "codex", model: "gpt-6-luna" }]);
     expect(memoryRoutes("consolidate", "openai/gpt-6.1-terra", ENV, false)).toEqual([{ via: "openrouter", model: "openai/gpt-6.1-terra" }]);
     expect(folderKey("C:\\Users\\Me\\App\\")).toBe("c:/users/me/app");
+  });
+
+  it("distills with reasoning off first, and retries minimal when a model answers empty", async () => {
+    const bodies: any[] = [];
+    const fetcher: Fetch = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      const content = body.reasoning.effort === "none" ? "" : '{"memories":[]}';
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content } }], usage: { cost: 0 } }) };
+    };
+    const res = await callModel({ via: "openrouter", model: DISTILL_FREE.join(",") }, "p", { maxTokens: 100 }, ENV, fetcher);
+    expect(res.text).toBe('{"memories":[]}');
+    expect(bodies.map((b) => b.reasoning.effort)).toEqual(["none", "minimal"]);
+    expect(bodies[0].model ?? bodies[0].models).toEqual(DISTILL_FREE.length > 1 ? DISTILL_FREE : DISTILL_FREE[0]);
+    await callModel({ via: "openrouter", model: "a/x:free, b/y:free" }, "p", { maxTokens: 100, thorough: true }, ENV, fetcher);
+    expect(bodies[2]).toMatchObject({ models: ["a/x:free", "b/y:free"], reasoning: { effort: "medium" } });
   });
 
   it("keeps records on disk and compacts superseded lines", () => {
