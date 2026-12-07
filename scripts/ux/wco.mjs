@@ -93,9 +93,17 @@ for (const [w, h] of sizes) {
       for (let i = 0; i < n; i++) {
         const item = page.locator(".settings-nav .snav").nth(i);
         const label = ((await item.getAttribute("title")) || (await item.textContent()) || String(i)).trim().slice(0, 20);
-        await item.click().catch(() => undefined);
+        // A narrow window's open sidebar covers the view: close it to reach the tab.
+        if (w <= 760) await sidebar(false);
+        try {
+          await item.click();
+        } catch (e) {
+          found.push(`${tag} settings/${label}: could not open (${String(e).split("\n")[0]})`);
+          continue;
+        }
         await page.waitForTimeout(400);
-        await both(`${tag} settings/${label}`);
+        if (w <= 760) await check(`${tag} settings/${label}`);
+        else await both(`${tag} settings/${label}`);
       }
     }
   }
