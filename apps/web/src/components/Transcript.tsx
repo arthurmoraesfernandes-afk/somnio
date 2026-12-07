@@ -1,6 +1,5 @@
 import {
   ArrowDown,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,18 +10,13 @@ import {
   CircleDot,
   CircleCheck,
   Copy,
-  FileText,
-  Globe,
   Info,
   KeyRound,
   ListTodo,
   Loader2,
   CircleSlash,
   Pencil,
-  Search,
-  SquareTerminal,
   TriangleAlert,
-  Wrench,
   X,
   OctagonAlert,
   PanelRight,
@@ -45,7 +39,7 @@ import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
-import { inputView, mcpTitle, parseJson, spawnOf } from "../toolView";
+import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
@@ -60,19 +54,6 @@ export const SessionCwd = createContext<string | undefined>(undefined);
  */
 const LiveTools = createContext<Set<string> | null | undefined>(undefined);
 
-const KIND_ICON: Record<string, LucideIcon> = {
-  read: FileText,
-  edit: Pencil,
-  delete: Pencil,
-  move: Pencil,
-  execute: SquareTerminal,
-  search: Search,
-  fetch: Globe,
-  agent: Bot,
-  think: ListTodo,
-  switch_mode: ListTodo,
-  other: Wrench,
-};
 
 /** Code blocks larger than this stay plain: highlighting runs on the render thread. */
 const MAX_HIGHLIGHT = 20_000;
@@ -395,18 +376,24 @@ function ToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }
   return <PlainToolRow item={item} cwd={cwd} />;
 }
 
-/** A tool title as one line of text: an MCP call reads as its phrase ("List agents"). */
-const plainTitle = (title: string, cwd?: string) => mcpTitle(title)?.tool ?? relativeTo(title, cwd);
+/** Rows inside an open group label each call on its own; a lone row may use its batch's summary. */
+const InGroup = createContext(false);
 
-function ToolTitle({ title, cwd }: { title: string; cwd?: string }) {
-  const mcp = mcpTitle(title);
-  if (!mcp) return <span className="tool-title" title={title}>{relativeTo(title, cwd)}</span>;
+/** A row label like Claude's: a muted verb phrase and a brighter target ("Edited roster.md"). */
+function RowLabel({ label, title }: { label: Label; title?: string }) {
   return (
-    <span className="tool-title" title={title}>
-      <span className="tool-server">{mcp.server}</span>
-      {mcp.tool}
+    <span className="row-label" title={title}>
+      <span className="row-verb">{label.verb}</span>
+      {label.target && <span className="row-target">{label.target}</span>}
     </span>
   );
+}
+
+/** The tool's own name, over its details: "Bash", "Read", an MCP call's server and phrase. */
+function toolName(item: Extract<TranscriptItem, { type: "tool" }>): string {
+  const mcp = mcpTitle(item.title);
+  if (mcp) return `${mcp.server} · ${mcp.tool}`;
+  return /^[A-Z]/.test(item.name) ? item.name : toolPhrase(toolBaseName(item) || item.name || item.title);
 }
 
 /** An edit's +added −removed: clicking it opens the changes in full. Inside a row's button, so a span. */
@@ -439,19 +426,25 @@ function StatLink({ stat, onOpen }: { stat: { add: number; del: number }; onOpen
 function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; cwd?: string }) {
   const [open, toggleOpen, ref] = useFold("verbose");
   const [raw, setRaw] = useState(false);
-  const Icon = KIND_ICON[item.kind ?? "other"] ?? Wrench;
+  const inGroup = useContext(InGroup);
   const diffs = item.diff?.length ? item.diff : item.kind === "edit" ? inputDiffs(item.input) : [];
   const stat = diffs.length ? diffStat(diffs) : null;
   const links = useFileLinks();
   const file = (item.kind === "read" || item.kind === "edit") && links ? toolFile(item.input) ?? diffs[0]?.path : undefined;
   const art = artifactRef(item);
+  // On its own, a call reads as the label its CLI (or a helper model) wrote for it, unless the model
+  // described the command itself (Claude's and Gemini's shell tools), as Claude's apps show it.
+  const label = useMemo<Label>(() => {
+    const own = callLabel(item, cwd);
+    const described = item.kind === "execute" && !own.target;
+    return !inGroup && item.summary && !described ? { verb: item.summary } : own;
+  }, [item, cwd, inGroup]);
   return (
     <div ref={ref} className={`tool ${item.status} ${open ? "open" : ""}`}>
-      <button className="tool-head" onClick={toggleOpen}>
-        <Icon size={14} strokeWidth={1.8} className="tool-icon" />
-        <ToolTitle title={item.title} cwd={cwd} />
+      <button className="tool-head" onClick={toggleOpen} aria-expanded={open}>
+        <RowLabel label={label} title={relativeTo(item.title, cwd)} />
         {stat && <StatLink stat={stat} onOpen={() => openDiff({ diffs, cwd, open: links?.open })} />}
-        <StatusIcon status={item.status} id={item.id} />
+        {item.status !== "done" && <StatusIcon status={item.status} id={item.id} />}
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
       {item.childSessionId && (
@@ -466,6 +459,7 @@ function PlainToolRow({ item, cwd }: { item: Extract<TranscriptItem, { type: "to
       )}
       {open && (
         <div className="tool-body">
+          <div className="tool-name">{toolName(item)}</div>
           {(item.input != null || item.output) && (
             <button className={`icon-btn tool-raw ${raw ? "active" : ""}`} aria-label={raw ? "Readable" : "Raw"} title={raw ? "Readable" : "Raw"} onClick={() => setRaw(!raw)}>
               {raw ? <Eye size={13} /> : <Code2 size={13} />}
@@ -548,12 +542,16 @@ function Diff({ path, oldText, newText }: { path: string; oldText?: string; newT
 function Thinking({ text, live }: { text: string; live: boolean }) {
   const [open, toggleOpen, ref] = useFold("thinking");
   return (
-    <div ref={ref} className={`thinking ${open ? "open" : ""}`}>
+    <div ref={ref} className={`thinking ${open ? "open" : ""} ${live ? "live" : ""}`}>
       <button className="thinking-head" onClick={toggleOpen} aria-label="Thinking" aria-expanded={open}>
-        <Sparkles size={13} className={live ? "pulse" : ""} />
-        {!open && (
+        {live && <Sparkles size={13} className="pulse" />}
+        {live && !open ? (
           <span className="thinking-peek">
             <bdi>{text.slice(-600).replace(/\s+/g, " ").slice(-140)}</bdi>
+          </span>
+        ) : (
+          <span className="row-label">
+            <span className="row-verb">{thinkingLabel(text)}</span>
           </span>
         )}
         <ChevronRight size={12} className={`tool-caret ${open ? "open" : ""}`} />
@@ -887,68 +885,46 @@ function endsTurn(items: TranscriptItem[], i: number): boolean {
 }
 
 /** Groups are rebuilt on every streamed delta; skip the render when their rows are the same objects. */
-const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.nested === b.nested && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
+const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
 
-const ROW_ICON: Partial<Record<TranscriptItem["type"], LucideIcon>> = { thinking: Sparkles, notice: Info, permission: CircleCheck, question: CircleCheck, signin: KeyRound };
-const iconOf = (it: TranscriptItem): LucideIcon => (it.type === "tool" ? (KIND_ICON[it.kind ?? "other"] ?? Wrench) : it.type === "user" && it.from ? CornerDownLeft : (ROW_ICON[it.type] ?? Wrench));
 const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "error") || (it.type === "signin" && it.state !== "done") || (it.type === "notice" && it.level === "warning");
 
-/** A run of tool calls of one kind, inside an open group, folds again when it is this long. */
-const SUBGROUP_MIN = 2;
-
-function ToolGroupView({ items, cwd, sessionId, nested = false }: { items: TranscriptItem[]; cwd?: string; sessionId: string; nested?: boolean }) {
+/**
+ * Rows between two messages, as Claude's apps show them: one line ("Read 3 files, edited a file
+ * +24 −21") that opens onto a framed list with a row per call, thinking included.
+ */
+function ToolGroupView({ items, cwd, sessionId }: { items: TranscriptItem[]; cwd?: string; sessionId: string }) {
   // A group holding thinking opens with the "thinking" view, like thinking rows on their own.
-  const [open, toggleOpen, ref] = useFold(!nested && items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
-  const counts = new Map<LucideIcon, number>();
-  for (const t of items) counts.set(iconOf(t), (counts.get(iconOf(t)) ?? 0) + 1);
+  const [open, toggleOpen, ref] = useFold(items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
   const errors = items.filter(failed).length;
   const groupDiffs = tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : []));
   const stat = diffStat(groupDiffs);
   const links = useFileLinks();
-  const titles = items.map((t) => (t.type === "tool" ? plainTitle(t.title, cwd) : t.type === "thinking" ? t.text.slice(0, 80).replace(/\s+/g, " ") : t.type === "notice" ? t.text.slice(0, 80) : t.type === "user" && t.from ? t.from.title || t.text.slice(0, 80) : t.type)).join("\n");
-  // Inside an open group, consecutive calls of one kind fold into their own line.
-  const body = useMemo(() => {
-    if (!open) return [];
-    const out: { run: TranscriptItem[] }[] = [];
-    for (const it of items) {
-      const prev = out[out.length - 1]?.run;
-      if (!nested && prev && it.type === "tool" && prev[0]!.type === "tool" && iconOf(prev[0]!) === iconOf(it)) prev.push(it);
-      else out.push({ run: [it] });
-    }
-    // A group of one kind only would open onto one folded line: show its calls instead.
-    return out.length === 1 ? items.map((it) => ({ run: [it] })) : out;
-  }, [open, items, nested]);
+  const label = useMemo<Label>(() => {
+    const summary = groupSummary(items);
+    return summary ? { verb: summary } : groupLabel(items);
+  }, [items]);
   return (
-    <div ref={ref} className={`tool-group ${nested ? "nested" : ""} ${open ? "open" : ""}`}>
-      <button className="tool-head" onClick={() => toggleOpen()} aria-expanded={open} aria-label={`${items.length}`} title={titles}>
-        {[...counts].map(([Icon, n], k) => (
-          <span key={k} className="tool-count">
-            <Icon size={14} strokeWidth={1.8} className="tool-icon" />
-            {n > 1 && <span>{n}</span>}
-          </span>
-        ))}
-        {nested && <span className="tool-title">{titles.split("\n").join(" · ")}</span>}
+    <div ref={ref} className={`tool-group ${open ? "open" : ""}`}>
+      <button className="tool-head" onClick={() => toggleOpen()} aria-expanded={open}>
+        <RowLabel label={label} />
         {(stat.add > 0 || stat.del > 0) && <StatLink stat={stat} onOpen={() => openDiff({ diffs: groupDiffs, cwd, open: links?.open })} />}
-        {errors > 0 ? (
+        {errors > 0 && (
           <span className="tool-count err">
             <X size={13} />
             {errors > 1 && <span>{errors}</span>}
           </span>
-        ) : (
-          <Check size={13} className="ok" />
         )}
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </button>
       {open && (
         <div className="tool-group-body">
-          {body.map(({ run }) =>
-            run.length >= SUBGROUP_MIN ? (
-              <ToolGroup key={run[0]!.id} items={run} cwd={cwd} sessionId={sessionId} nested />
-            ) : (
-              <Item key={run[0]!.id} item={run[0]!} sessionId={sessionId} cwd={cwd} live={false} streaming={false} />
-            ),
-          )}
+          <InGroup.Provider value={true}>
+            {items.map((it) => (
+              <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={false} streaming={false} />
+            ))}
+          </InGroup.Provider>
         </div>
       )}
     </div>

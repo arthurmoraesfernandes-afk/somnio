@@ -221,6 +221,9 @@ function General({ settings }: { settings: AppSettings }) {
         <Field label="Coding view" hint="Diff counts, inline diffs, the live changes chip and pane, and branch and worktree controls. Works with any transcript view.">
           <Choice value={settings.codingView === false ? "off" : "on"} options={[{ id: "on", label: "On" }, { id: "off", label: "Off" }]} onChange={(v) => v && save({ codingView: v === "on" })} label="Coding view" />
         </Field>
+        <Field label="Tool call labels" hint="One-line labels for tool calls: Claude Code writes its own; other agents get one from a helper model while helper models are on (your Claude or ChatGPT plan first, then a cheap OpenRouter model).">
+          <Choice value={settings.toolSummaries === false ? "off" : "on"} options={[{ id: "on", label: "On" }, { id: "off", label: "Off" }]} onChange={(v) => v && save({ toolSummaries: v === "on" })} label="Tool call labels" />
+        </Field>
         <Field label="Transcript width" hint="How wide the conversation column gets on large windows.">
           <Choice value={String(settings.transcriptWidth ?? 780)} options={WIDTHS.map(([w, label]) => ({ id: String(w), label }))} onChange={(v) => save({ transcriptWidth: Number(v ?? 780) })} label="Transcript width" />
         </Field>

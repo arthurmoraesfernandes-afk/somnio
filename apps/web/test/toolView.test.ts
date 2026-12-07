@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
-import { inputView, mcpTitle, shapeOf, spawnOf, toolBaseName } from "../src/toolView";
+import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, shapeOf, spawnOf, thinkingLabel, toolBaseName } from "../src/toolView";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 const tool = (t: Partial<ToolItem>): ToolItem => ({ type: "tool", id: "t", name: "x", title: "x", status: "done", ...t });
@@ -46,7 +46,8 @@ describe("readable values", () => {
   });
 
   it("splits shell commands out and leaves out what a diff already shows", () => {
-    expect(inputView(tool({ kind: "execute", input: { command: "ls -la", description: "List" } }), false)).toEqual({ command: "ls -la", rest: { description: "List" } });
+    // The description is the row's label, so the details leave it out.
+    expect(inputView(tool({ kind: "execute", input: { command: "ls -la", description: "List", timeout: 5 } }), false)).toEqual({ command: "ls -la", rest: { timeout: 5 } });
     expect(inputView(tool({ kind: "edit", input: { file_path: "a", old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
     expect(inputView(tool({ kind: "read", title: "Read src/a.ts", input: { file_path: "/p/src/a.ts", limit: 20 } }), false)).toEqual({ rest: { limit: 20 } });
     expect(inputView(tool({ kind: "read", title: "Read", input: { file_path: "/p/src/a.ts" } }), false)).toEqual({ rest: { file_path: "/p/src/a.ts" } });
@@ -55,5 +56,41 @@ describe("readable values", () => {
     expect(inputView(tool({ kind: "edit", title: "Edit a.ts", input: { file_path: "a.ts", replace_all: false, old_string: "x", new_string: "y" } }), true)).toEqual({ rest: undefined });
     expect(mcpTitle("somnio · list_agents")).toEqual({ server: "somnio", tool: "List agents" });
     expect(mcpTitle("Read src/a.ts")).toBeNull();
+  });
+});
+
+describe("Claude-style labels", () => {
+  const tool = (over: Record<string, unknown>) => ({ type: "tool", id: String(Math.random()), name: "x", title: "x", status: "done", ...over }) as any;
+  const read = (p: string) => tool({ name: "Read", kind: "read", title: `Read ${p}`, input: { file_path: p } });
+  const edit = (p: string) => tool({ name: "Edit", kind: "edit", title: `Edit ${p}`, input: { file_path: p, old_string: "a", new_string: "b" } });
+  const bash = (command: string, description?: string) => tool({ name: "Bash", kind: "execute", title: command, input: { command, description } });
+
+  it("labels one call by what it did", () => {
+    expect(callLabel(edit("/r/docs/model-steering.md"))).toEqual({ verb: "Edited", target: "model-steering.md" });
+    expect(callLabel(tool({ name: "Write", kind: "edit", input: { file_path: "/r/a.sh", content: "x" } }))).toEqual({ verb: "Created", target: "a.sh" });
+    expect(callLabel(bash("rg -n foo", "Checked for steering-name guards"))).toEqual({ verb: "Checked for steering-name guards" });
+    expect(callLabel(bash("/r/x/run.sh --fast"), "/r/x")).toEqual({ verb: "Ran", target: "run.sh --fast" });
+    expect(callLabel(tool({ name: "WebFetch", kind: "fetch", input: { url: "https://docs.example.com/a" } }))).toEqual({ verb: "Fetched", target: "docs.example.com" });
+    expect(callLabel(tool({ name: "mcp__somnio__list_agents", kind: "other", title: "somnio · list_agents" }))).toEqual({ verb: "List agents" });
+  });
+
+  it("sums a group up the way Claude's app does", () => {
+    expect(groupLabel([read("/a"), read("/b"), read("/c"), edit("/d"), bash("ls")]).verb).toBe("Read 3 files, edited a file, ran a command");
+    expect(groupLabel([edit("/a"), edit("/b"), bash("x"), bash("y")]).verb).toBe("Edited 2 files, ran 2 commands");
+    expect(groupLabel([read("/r/openai-roster.md"), edit("/r/openai-roster.md")])).toEqual({ verb: "Read and edited", target: "openai-roster.md" });
+    expect(groupLabel([{ type: "thinking", id: "t", text: "hm" } as any, { type: "notice", id: "n", level: "info", text: "x" } as any]).verb).toBe("Thought");
+  });
+
+  it("joins the CLI's own summaries once each, and only when every call has one", () => {
+    const a = { ...read("/a"), summary: "Read a.txt and b.txt" };
+    const b = { ...bash("ls"), summary: "Listed directory files" };
+    expect(groupSummary([a, { ...a, id: "z" }, b])).toBe("Read a.txt and b.txt, listed directory files");
+    expect(groupSummary([a, bash("ls")])).toBeUndefined();
+    expect(groupSummary([{ ...a, summary: "Read x" }, { ...b, summary: "NPE fixed" }])).toBe("Read x, NPE fixed");
+  });
+
+  it("titles thinking by its opening line", () => {
+    expect(thinkingLabel("**Planning the release**\n\nFirst I will...")).toBe("Planning the release");
+    expect(thinkingLabel("")).toBe("Thought");
   });
 });

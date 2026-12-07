@@ -102,6 +102,8 @@ export class ClaudeMapper {
         return this.onUser(msg);
       case "result":
         return this.onResult(msg);
+      case "tool_use_summary":
+        return this.onToolSummary(msg);
       case "tool_progress":
         return;
       default:
@@ -147,6 +149,22 @@ export class ClaudeMapper {
     }
     if (status) child.patchSummary({ status, live: false });
     if (status && status !== "running") this.taskTools.delete(msg.task_id);
+  }
+
+  /** Claude Code's one-line label for the calls before it (CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES). */
+  private onToolSummary(msg: any): void {
+    const summary = typeof msg.summary === "string" ? msg.summary.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+    if (!summary || !Array.isArray(msg.preceding_tool_use_ids)) return;
+    for (const id of msg.preceding_tool_use_ids) {
+      const tool = typeof id === "string" ? this.tools.get(id) : undefined;
+      if (!tool) continue;
+      // The call's latest state, which a result may have changed since this map was filled.
+      const sink = this.toolSink.get(id) ?? this.ctx;
+      const cur = sink.getItem(id);
+      const updated = { ...(cur?.type === "tool" ? cur : tool), summary };
+      this.tools.set(id, updated);
+      sink.upsert(updated);
+    }
   }
 
   private onStream(msg: any): void {
