@@ -97,15 +97,17 @@ describe("folder trust", () => {
     const file = path.join(home, "trusted_folders.toml");
     folderTrust(grok, cwd, {}, undefined);
     expect(fs.existsSync(file)).toBe(false);
-    fs.writeFileSync(file, '[folders."/other"]\ntrusted = false\ndecided_at = 1\n');
+    const untrusted = tmp();
+    const before = `[folders.${JSON.stringify(untrusted)}]\ntrusted = false\ndecided_at = 1\n`;
+    fs.writeFileSync(file, before);
     folderTrust(grok, cwd, {}, home);
-    expect(fs.readFileSync(file, "utf8")).toBe(`[folders."/other"]\ntrusted = false\ndecided_at = 1\n\n[folders.${JSON.stringify(cwd)}]\ntrusted = true\ndecided_at = 1700000000\n`.replace("1700000000", fs.readFileSync(file, "utf8").match(/decided_at = (\d+)\n$/)![1]!));
+    expect(fs.readFileSync(file, "utf8")).toBe(`${before}\n[folders.${JSON.stringify(cwd)}]\ntrusted = true\ndecided_at = 1700000000\n`.replace("1700000000", fs.readFileSync(file, "utf8").match(/decided_at = (\d+)\n$/)![1]!));
     expect(trustGrokFolder(file, cwd)).toBe(false);
     // The same folder written with a literal-string key counts too.
     const other = path.join(home, "single.toml");
     fs.writeFileSync(other, `[folders.'${cwd}']\ntrusted = true\n`);
     expect(trustGrokFolder(other, cwd)).toBe(false);
     // A folder the user marked untrusted stays untrusted.
-    expect(trustGrokFolder(file, "/other")).toBe(false);
+    expect(trustGrokFolder(file, untrusted)).toBe(false);
   });
 });
