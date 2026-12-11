@@ -8,7 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
-import { vendorSettingsFor } from "@somnio/protocol";
+import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, councilTools, sessionSeats } from "./council.js";
@@ -34,6 +34,8 @@ import { blended, onPlan, PriceIndex } from "./prices.js";
 import { RankIndex } from "./rankings.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
+import { GH_LOGIN, githubStatus } from "./github.js";
+import { cloudArgs } from "./drivers/cloud.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
@@ -252,6 +254,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       loginTerms.delete(data.id);
     }
   });
+  manager.terminals = terminals;
   // First run: each CLI that is set up on this machine gets its Somnio home, with its settings copied.
   for (const agent of store.agents()) {
     try {
@@ -622,6 +625,32 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       const s = owner ? manager.summaryOf(owner) : undefined;
       const agent = s ? store.agent(s.agentId) : undefined;
       return terminals.create({ owner: s?.id, cwd: s?.cwd || cwd || store.settings().defaultCwd, cols, rows, env: agent ? store.profile.env(agent, s?.env, true) : buildEnv(store.settings().env, s?.env) });
+    },
+    "sessions.teleport": async ({ id, cols, rows }) => {
+      const s = manager.summaryOf(String(id ?? ""));
+      const agent = s ? store.agent(s.agentId) : undefined;
+      if (!s || !agent) throw new Error("Unknown session");
+      if (!s.cloud || !s.nativeId || cloudKind(agent) !== "claude") throw new Error("Only a Claude Code cloud session can be pulled down");
+      // Claude Code checks the folder is a checkout of the session's repository and loads the conversation there.
+      return terminals.create({ owner: s.id, cwd: s.cwd || store.settings().defaultCwd, cols, rows, env: store.profile.env(agent, s.env), run: { command: agent.command, args: ["--teleport", s.nativeId] } });
+    },
+    "github.status": () => githubStatus(buildEnv(store.settings().env)),
+    "github.login": async ({ cols, rows } = {}) => {
+      const env = buildEnv(store.settings().env);
+      if (!resolveCommand("gh", env)) throw new Error("GitHub CLI (gh) is not installed");
+      const t = await terminals.create({ cwd: store.settings().defaultCwd, cols, rows, env, run: { command: "gh", args: GH_LOGIN } });
+      loginTerms.set(t.id, "github");
+      return t;
+    },
+    "github.connect": async ({ agentId, cols, rows }) => {
+      const agent = store.agent(String(agentId ?? ""));
+      if (!agent) throw new Error("Unknown agent");
+      // Claude Code's /web-setup hands gh's token to the user's Claude account for its cloud sessions;
+      // a CLI whose cloud mode has its own screen connects repositories there (Antigravity's /projects).
+      const kind = cloudKind(agent);
+      const args = kind === "claude" ? ["/web-setup"] : kind === "terminal" ? cloudArgs(agent.cloud ?? [], "", undefined) : undefined;
+      if (!args) throw new Error(`${agent.name} connects GitHub on its own site`);
+      return terminals.create({ cwd: store.settings().defaultCwd, cols, rows, env: store.profile.env(agent, undefined, true), run: { command: agent.command, args } });
     },
     "profile.homes": () => store.profile.homes(store.agents()),
     "profile.login": async ({ agentId, cols, rows }) => {

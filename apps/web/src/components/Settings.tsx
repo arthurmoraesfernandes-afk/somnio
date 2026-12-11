@@ -20,6 +20,7 @@ import {
   KeyRound,
   Landmark,
   Check,
+  Cloud,
   Cpu,
   FolderOpen,
   Gauge,
@@ -457,8 +458,15 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
 function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () => void }) {
   const [draft, setDraft] = useState<AgentProfile>(agent);
   const [argsText, setArgsText] = useState(joinArgs(agent.args));
+  const [cloudText, setCloudText] = useState(joinArgs(agent.cloud ?? []));
   const [probe, setProbe] = useState<AgentProbe | null>(null);
-  const dirty = JSON.stringify({ ...draft, args: parseArgs(argsText) }) !== JSON.stringify(agent);
+  const withArgs = (d: AgentProfile): AgentProfile => {
+    const cloud = parseArgs(cloudText);
+    const next = { ...d, args: parseArgs(argsText), cloud: cloud.length ? cloud : undefined };
+    if (!next.cloud && agent.cloud === undefined) delete next.cloud;
+    return next;
+  };
+  const dirty = JSON.stringify(withArgs(draft)) !== JSON.stringify(agent);
 
   const runProbe = () => {
     setProbe(null);
@@ -479,8 +487,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
   }, [agent.id, agent.command, agent.modelsUrl]);
 
   const save = async () => {
-    const next = { ...draft, args: parseArgs(argsText) };
-    const res = await act(rpc.call("agents.save", next));
+    const res = await act(rpc.call("agents.save", withArgs(draft)));
     if (res) runProbe();
   };
   const set = (p: Partial<AgentProfile>) => setDraft({ ...draft, ...p });
@@ -560,6 +567,12 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
               <input className="mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="…" spellCheck={false} />
             </div>
           </Field>
+          {/* Claude Code and Codex start cloud sessions themselves; other CLIs name how their cloud mode starts ({prompt}, {env}). */}
+          {draft.driver === "acp" && (
+            <Field icon={Cloud} label="Cloud session arguments">
+              <input className="mono" value={cloudText} onChange={(e) => setCloudText(e.target.value)} placeholder="—" spellCheck={false} />
+            </Field>
+          )}
           <Field icon={Cpu} label="Default model">
             <Suggest value={draft.defaultModel ?? ""} options={models} onChange={(v) => set({ defaultModel: v || undefined })} />
           </Field>
@@ -607,7 +620,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
             </button>
             <div className="grow" />
             {dirty && (
-              <button className="btn ghost" onClick={() => (setDraft(agent), setArgsText(joinArgs(agent.args)))}>
+              <button className="btn ghost" onClick={() => (setDraft(agent), setArgsText(joinArgs(agent.args)), setCloudText(joinArgs(agent.cloud ?? [])))}>
                 Revert
               </button>
             )}

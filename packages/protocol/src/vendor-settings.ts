@@ -955,6 +955,32 @@ const GOOSE: VendorSettingsSpec = {
   ],
 };
 
+// ---------------------------------------------------------------------------------------------
+// Antigravity CLI: ~/.gemini/antigravity-cli/settings.json (antigravity.google/docs/cli/settings).
+
+const ANTIGRAVITY: VendorSettingsSpec = {
+  vendor: "antigravity",
+  file: "settings.json",
+  format: "json",
+  settings: [
+    ...group("Model", false, [
+      { key: "model", label: "Default model", help: "The model new sessions use.", options: [], source: "models", default: "Chosen by Antigravity" },
+    ]),
+    ...group("Permissions", false, [
+      { key: "agentMode", label: "Agent mode", help: "Auto lets the agent decide when to plan; Plan only plans until you approve; Accept edits applies file edits without asking.", options: pick(["auto", "Auto"], ["", "Default"], ["accept-edits", "Accept edits"], ["plan", "Plan"]), default: "Auto" },
+      { key: "toolPermission", label: "Tool permission", help: "When tools run without asking: never, inside the sandbox, only strictly safe ones, or always.", options: pick(["request-review", "Ask"], ["proceed-in-sandbox", "Proceed in sandbox"], ["strict", "Strict"], ["always-proceed", "Always proceed"]), default: "Ask" },
+      { key: "artifactReviewPolicy", label: "Plan and artifact review", help: "Whether plans and other artifacts wait for your review.", options: pick(["asks-for-review", "Ask"], ["agent-decides", "Agent decides"], ["always-proceed", "Always proceed"]), default: "Ask" },
+      { key: "enableTerminalSandbox", label: "Terminal sandbox", help: "Run terminal commands in a sandbox.", options: ON_OFF, default: "Chosen by Antigravity" },
+      { key: "allowNonWorkspaceAccess", label: "Files outside the folder", help: "Let the agent read and write outside the workspace.", options: ON_OFF, default: "Off" },
+    ]),
+    ...group("Sessions", false, [
+      { key: "queuedMessages", label: "Messages sent while busy", help: "Queue them for the next turn, or send them at once.", options: pick(["queue", "Queue"], ["send-immediately", "Send at once"]), default: "Queue" },
+      { key: "notifications", label: "Notifications", help: "Notify when a turn needs you or ends.", options: ON_OFF, default: "Off" },
+      { key: "verbosity", label: "Verbosity", help: "How much the agent writes as it works.", options: pick("high", "medium", "low"), default: "Medium" },
+    ]),
+  ],
+};
+
 export const VENDOR_SETTINGS: Record<string, VendorSettingsSpec> = {
   claude: CLAUDE,
   codex: CODEX,
@@ -967,9 +993,10 @@ export const VENDOR_SETTINGS: Record<string, VendorSettingsSpec> = {
   cursor: CURSOR,
   kiro: KIRO,
   goose: GOOSE,
+  antigravity: ANTIGRAVITY,
 };
 
-const CLI_ALIASES: Record<string, string> = { "cursor-agent": "cursor", "kiro-cli": "kiro" };
+const CLI_ALIASES: Record<string, string> = { "cursor-agent": "cursor", "kiro-cli": "kiro", agy: "antigravity" };
 
 /** Which vendor's settings apply to a profile: by driver, then by the command's name. */
 export function vendorSettingsKey(p: { driver: string; command: string }): string | undefined {

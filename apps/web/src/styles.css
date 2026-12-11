@@ -7590,3 +7590,13 @@ select.choice:focus {
 .ms-new {
   margin-top: 8px;
 }
+
+/* Cloud sessions: the environment field in the folder menu. */
+.cloud-env {
+  width: 100%;
+  box-sizing: border-box;
+}
+.session-head .cloud-mark {
+  color: var(--text-3);
+  flex: none;
+}

@@ -470,7 +470,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
           </span>
         )}
         <span className="sb-meta">
-          {s.origin !== "somnio" && <OriginIcon origin={s.origin} detail={s.originDetail} size={12} />}
+          {s.origin !== "somnio" ? <OriginIcon origin={s.origin} detail={s.originDetail} size={12} /> : s.cloud && <OriginIcon origin="cloud" size={12} />}
           <span className="sb-time">{relTime(s.updatedAt)}</span>
         </span>
         <span className="sb-actions" onClick={(e) => e.stopPropagation()}>

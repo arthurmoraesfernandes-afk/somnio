@@ -1,7 +1,7 @@
-import { Braces, Check, ChevronLeft, ChevronRight, CornerDownRight, FolderOpen, FolderSearch, GitBranch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
+import { Braces, Check, ChevronLeft, ChevronRight, Cloud, CornerDownRight, FolderOpen, FolderSearch, GitBranch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type GitBranches } from "@somnio/protocol";
+import { cloudKind, EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type GitBranches } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { desktop } from "../desktop";
@@ -52,6 +52,9 @@ export function NewSession({ under }: { under?: string } = {}) {
   const [cwd, setCwd] = useState<string>("");
   // Like Claude Code: a session works in the folder's own checkout unless a worktree is asked for.
   const [worktree, setWorktree] = useState(false);
+  // Run on the vendor's cloud instead of this machine, in a cloud environment or project if one is named.
+  const [cloudOn, setCloudOn] = useState(false);
+  const [cloudEnv, setCloudEnv] = useState("");
   const coding = useCodingView();
   const [repo] = useGitStatus(cwd || undefined, 0);
   const [values, setValues] = useState<ComposerValues>({});
@@ -229,10 +232,15 @@ export function NewSession({ under }: { under?: string } = {}) {
                     <AgentMark agent={hostAgent} id={host.agentId} size={14} />
                   </button>
                 )}
+                {cloudKind(agent) && (
+                  <button className={`chip cloud-chip ${cloudOn ? "on" : ""}`} aria-pressed={cloudOn} aria-label="Cloud" title={cloudEnv || "Cloud"} onClick={() => setCloudOn(!cloudOn)}>
+                    <Cloud size={14} />
+                  </button>
+                )}
                 <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
                   <FolderOpen size={14} />
                   <span>{baseName(cwd) || "/"}</span>
-                  {repo && worktree && coding && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
+                  {repo && worktree && coding && !(cloudOn && cloudKind(agent)) && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
                   {envCount > 0 && <span className="count" aria-label="Environment">{envCount}</span>}
                 </button>
               </>
@@ -240,7 +248,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             onSend={async (text, images) => {
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, worktree: worktree && coding && !!repo });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, ...(cloudOn && cloudKind(agent) ? { cloud: { env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
@@ -315,6 +323,12 @@ export function NewSession({ under }: { under?: string } = {}) {
               <span className="grow">New worktree for this session</span>
               <span className={`toggle ${worktree ? "on" : ""}`} aria-hidden />
             </button>
+          </div>
+        )}
+        {cloudOn && cloudKind(agent) && (
+          <div className="pick-section">
+            <div className="pick-title">Cloud environment</div>
+            <input className="mono cloud-env" value={cloudEnv} onChange={(e) => setCloudEnv(e.target.value)} placeholder={cloudKind(agent) === "terminal" ? "project" : cloudKind(agent) === "claude" ? "ccpool_…" : "env id"} spellCheck={false} aria-label="Cloud environment" />
           </div>
         )}
         <div className="pick-section">

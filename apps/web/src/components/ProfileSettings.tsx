@@ -1,9 +1,9 @@
-import { Brain, Plug, Puzzle, Sparkles, type LucideIcon } from "lucide-react";
+import { Brain, Github, Plug, Puzzle, Sparkles, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import type { AgentProfile, AppSettings, ImportKind, ImportOption, VendorHome } from "@somnio/protocol";
+import { cloudKind, type AgentProfile, type AppSettings, type ImportKind, type ImportOption, type VendorHome } from "@somnio/protocol";
 
-import { loadHomes, startLogin, useProfile } from "../profile";
+import { loadGithub, loadHomes, openSignInTerminal, startLogin, useProfile } from "../profile";
 import { rpc } from "../rpc";
 import { act, toast, useStore } from "../store";
 import { Toggle } from "./Settings";
@@ -39,11 +39,37 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
   }, [refresh]);
   const agentOf = (h: VendorHome) => agents.find((a) => a.id === h.agentIds[0]);
   const on = settings.profile !== "shared";
+  const github = useProfile((s) => s.github);
+  useEffect(loadGithub, []);
+  // Cloud sessions clone and push with the vendor's own GitHub connection.
+  const clouds = agents.filter((a) => a.enabled && cloudKind(a));
 
   return (
     <div className="panel">
       <Field label="Somnio profile" hint="Each CLI runs from its own home folder inside Somnio, so Somnio's settings, sign-ins and plugins don't touch your usual CLI setup. Off: CLIs use their usual homes.">
         <Toggle on={on} onChange={(v) => act(rpc.call("settings.save", { profile: v ? "somnio" : "shared" }))} label="Somnio profile" />
+      </Field>
+      <Field label="GitHub" hint="Somnio's git features and the CLIs use the GitHub CLI's sign-in. Cloud sessions reach your repositories through each vendor's own GitHub connection.">
+        <div className="homes">
+          <div className="home-row">
+            <Github size={20} />
+            <span className="mono home-path">{github?.login ?? (github?.installed === false ? "gh" : "")}</span>
+            <span className={`home-state ${github?.login ? "ok" : github ? "bad" : ""}`}>{!github ? "" : github.installed === false ? "Not installed" : github.login ? "Signed in" : "Not signed in"}</span>
+            {github?.installed && <TextButton onClick={() => void openSignInTerminal(rpc.call("github.login", { cols: 100, rows: 28 }), "github")}>Sign in</TextButton>}
+          </div>
+          {clouds.map((a) => (
+            <div className="home-row" key={a.id}>
+              <AgentMark agent={a} id={a.id} size={20} />
+              <span className="mono home-path">{a.name}</span>
+              <span className="home-state" />
+              {cloudKind(a) === "codex" ? (
+                <TextButton onClick={() => window.open("https://chatgpt.com/codex/settings/environments", "_blank", "noreferrer")}>Connect GitHub</TextButton>
+              ) : (
+                <TextButton onClick={() => void openSignInTerminal(rpc.call("github.connect", { agentId: a.id, cols: 100, rows: 28 }), a.id)}>Connect GitHub</TextButton>
+              )}
+            </div>
+          ))}
+        </div>
       </Field>
       <div className="homes">
         {(homes ?? []).map((h) => {

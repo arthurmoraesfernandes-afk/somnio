@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  cloudKind,
   EMPTY_OPTIONS,
   sameFolder,
   HARNESS_TAG,
@@ -49,6 +50,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
+import { cloudDriver } from "./drivers/cloud.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -69,6 +71,7 @@ import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibrarySt
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
+import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
 import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
@@ -275,6 +278,8 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** In-app terminals, for CLIs whose cloud sessions are interactive only. */
+  terminals?: TerminalManager;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -293,6 +298,8 @@ export class SessionManager extends EventEmitter {
     this.prompts = new PromptStore(store.dataDir);
     for (const s of store.loadSessions()) {
       const summary = { ...s.summary };
+      // A cloud session's terminal ended with the run that had it.
+      if (summary.cloud?.terminal) summary.cloud = { ...summary.cloud, terminal: undefined };
       if (summary.live || ["running", "starting", "awaiting", "idle"].includes(summary.status)) {
         summary.live = false;
         summary.status = "closed";
@@ -1159,8 +1166,9 @@ export class SessionManager extends EventEmitter {
       // Harness parts the CLI reads at startup (files, flags, variables).
       const launch = await harnessLaunch(profile, this.store.dataDir);
       if (!this.owns(s, gen)) return false;
-      if (launch.args.length) profile = { ...profile, args: [...profile.args, ...launch.args] };
-      Object.assign(env, launch.env);
+      // A cloud session runs on the vendor's machines, where Somnio's prompt layers don't reach.
+      if (launch.args.length && !s.summary.cloud) profile = { ...profile, args: [...profile.args, ...launch.args] };
+      if (!s.summary.cloud) Object.assign(env, launch.env);
       // The opened folder counts as trusted, so Gemini and Grok load its instructions, MCP servers and skills.
       Object.assign(env, folderTrust(profile, s.summary.cwd, env, this.store.profile.somnioHome(profile, s.summary.env)));
       const source = catalogSource(profile, env);
@@ -1190,6 +1198,13 @@ export class SessionManager extends EventEmitter {
         mcp: issued?.endpoint,
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
+        cloud: s.summary.cloud,
+        terminal: async (run: { command: string; args: string[] }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
+          const terms = mgr.terminals;
+          if (!terms) throw new Error("Terminals are unavailable here");
+          const t = await terms.create({ owner: s.summary.id, cwd: s.summary.cwd, cols: 120, rows: 32, env, run, tap: hooks });
+          return { id: t.id, write: (d: string) => terms.write(t.id, d), close: () => terms.close(t.id) };
+        },
         signInCommand: () => signInCommand(this.store, profile),
         setOptions: (p: Partial<SessionOptions>) => {
           if (!mgr.owns(s, gen)) return;
@@ -1222,7 +1237,7 @@ export class SessionManager extends EventEmitter {
       this.patch(s, { status: "starting", live: true, error: undefined });
       // Library commands show at once; the CLI's own join when it lists them.
       if (library?.commands.length) ctx.setOptions({ commands: s.cliCommands ?? [] });
-      driver = this.driverFor(profile).create(ctx);
+      driver = (s.summary.cloud ? (this.driverOverrides.cloud ?? cloudDriver) : this.driverFor(profile)).create(ctx);
       s.driver = driver;
       if (source) {
         void fetchCatalog(source.url, source.prefix, undefined, source.headers).then(
@@ -1334,7 +1349,9 @@ export class SessionManager extends EventEmitter {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
-    const wt = params.worktree ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
+    if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
+    // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
+    const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const s = record({
@@ -1343,6 +1360,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
+      cloud: params.cloud ? { env: params.cloud.env?.trim() || undefined } : undefined,
       task: params.task,
       origin: "somnio",
       kind: "top",
@@ -1726,7 +1744,8 @@ export class SessionManager extends EventEmitter {
     const memGen = s.memoryGen;
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
-    const wire = this.harnessWire(s, extra.wire ?? text);
+    // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
+    const wire = s.summary.cloud ? { text: extra.wire ?? text, context: undefined } : this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
@@ -2590,6 +2609,7 @@ export class SessionManager extends EventEmitter {
     await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
     for (const s of this.sessions.values()) {
       if (s.summary.live) s.summary = { ...s.summary, live: false, status: "closed" };
+      if (s.summary.cloud?.terminal) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, terminal: undefined } };
       this.persist(s);
     }
     this.store.flush();
