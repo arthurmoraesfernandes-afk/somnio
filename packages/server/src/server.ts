@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProbe, AgentProfile, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
 import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
@@ -200,6 +200,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     });
   }
   manager.modelsFor = (id, cwd) => agentModels(id, cwd);
+  manager.readiness = () => readiness();
   const helpers = new Helpers(() => store.settings().helpers, () => buildEnv(store.settings().env));
   manager.helpers = helpers;
   const reviews = new Reviews(manager, store);
@@ -383,17 +384,40 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return t;
   };
 
+  /**
+   * Whether each agent's CLI is installed and, where the CLI can tell, signed in. Re-read every 2
+   * minutes; a sign-in check slower than 5 s counts as unknown.
+   */
+  let readinessMemo: { at: number; map: Promise<Map<string, AgentReadiness>> } | null = null;
+  const readiness = (): Promise<Map<string, AgentReadiness>> => {
+    if (readinessMemo && Date.now() - readinessMemo.at < 120_000) return readinessMemo.map;
+    const map = (async () => {
+      const agents = store.agents();
+      const out = new Map<string, AgentReadiness>();
+      // The same test a startup makes: Claude Code runs from the SDK's own copy, any other CLI must be found.
+      for (const a of agents) out.set(a.id, { installed: a.driver === "claude" || !!resolveCommand(a.command, store.profile.env(a)) });
+      let timer: NodeJS.Timeout | undefined;
+      const homes = await Promise.race([store.profile.homes(agents).catch(() => []), new Promise<[]>((r) => (timer = setTimeout(() => r([]), 5_000)))]);
+      clearTimeout(timer);
+      for (const h of homes) if (h.signedIn !== undefined) for (const id of h.agentIds) if (out.get(id)?.installed) out.get(id)!.signedIn = h.signedIn;
+      return out;
+    })();
+    readinessMemo = { at: Date.now(), map };
+    return map;
+  };
+
   const probe = async (id: string): Promise<AgentProbe> => {
     const agent = store.agent(id);
     if (!agent) return { agentId: id, ok: false, error: "Unknown agent" };
     const env = store.profile.env(agent);
     const resolved = resolveCommand(agent.command, env);
     if (!resolved) return { agentId: id, ok: false, error: `${agent.command} not found on PATH` };
+    const signedIn = (await readiness().catch(() => undefined))?.get(id)?.signedIn;
     try {
       const version = await probeVersion(resolved, env);
-      return { agentId: id, ok: true, resolvedPath: resolved, version };
+      return { agentId: id, ok: true, resolvedPath: resolved, version, signedIn };
     } catch (e: any) {
-      return { agentId: id, ok: true, resolvedPath: resolved, error: e?.message };
+      return { agentId: id, ok: true, resolvedPath: resolved, error: e?.message, signedIn };
     }
   };
 
