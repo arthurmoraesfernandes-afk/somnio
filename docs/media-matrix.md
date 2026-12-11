@@ -35,10 +35,11 @@ nothing is hard-coded per vendor. Kinds it doesn't take go through T, F or P.
 | Claude Code (`--cloud`) | N (image blocks via the session events API, PR #174) else R | T + R | F (frames as image blocks) + R | R | tests with fakes; #174 |
 | Codex cloud (`exec --cloud -i`) | N (`-i`) | T + R | frames via `-i` + T + R | R | tests with fakes |
 | Antigravity remote agent, any typed-into cloud screen | R | T + R | T + R | R | tests with fakes |
+| Any ACP agent in a Claude cloud container (relay, #181) | R | T + R | T + R | R | same route as above; the relayed agent fetches the ref in its container |
 
 The cloud has no access to this computer's files, so a cloud driver places files itself (R). The
-text fallbacks (transcripts, frames) run here first. Vendors running in a Claude cloud container through
-the relay (in progress elsewhere) go through the same `media()` contract.
+text fallbacks (transcripts, frames) run here first. Agents relayed into a Claude cloud container (#181) take the same route: the
+relay passes text, so their attachments go through the repository.
 
 ## Dictation
 
