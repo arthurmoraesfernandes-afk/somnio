@@ -126,7 +126,7 @@ export function Settings() {
   const setSel = (id: string) => {
     setSelRaw(id);
     setQuery("");
-    setJump(null);
+    if (id !== sel) setJump(null);
   };
   const searching = query.trim().length > 0;
 
@@ -198,7 +198,7 @@ export function Settings() {
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "models" && settings && <ModelSettingsPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
-        {agents.find((a) => a.id === sel) && <AgentEditor key={`${sel}:${jump?.tab ?? ""}:${jump?.q ?? ""}`} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} jump={jump} />}
+        {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} jump={jump} />}
         </>}
       </div>
     </div>
@@ -242,32 +242,60 @@ function SettingsSearch({ query, settings, agents, onAgent }: { query: string; s
     const has = (el: Element | null) => !!el && `${el.textContent ?? ""} ${el.getAttribute("data-hint") ?? ""}`.toLowerCase().includes(needle);
     const apply = () => {
       let any = vendorHits.length > 0;
+      for (const el of root.querySelectorAll<HTMLElement>("[data-search-hidden]")) {
+        el.style.display = "";
+        el.removeAttribute("data-search-hidden");
+      }
       for (const panel of root.querySelectorAll<HTMLElement>(":scope > .search-panel")) {
-        const panelHit = has(panel.querySelector(":scope > .search-panel-title"));
-        let shown = 0;
-        for (const sec of panel.querySelectorAll<HTMLElement>(".set-section")) {
-          const secHit = panelHit || has(sec.querySelector(":scope > .set-section-title"));
-          let rows = 0;
-          for (const child of sec.children) {
-            if (!(child instanceof HTMLElement) || child.classList.contains("set-section-title")) continue;
-            const hit = secHit || (child.matches(".field") && has(child.querySelector(".field-label")));
-            child.style.display = hit ? "" : "none";
-            if (hit) rows++;
-          }
-          sec.style.display = rows ? "" : "none";
-          shown += rows;
+        if (has(panel.querySelector(":scope > .search-panel-title"))) {
+          any = true;
+          continue;
         }
-        panel.style.display = shown || panelHit ? "" : "none";
-        if (shown || panelHit) any = true;
+        // Rows that match (or sit in a section whose title matches) stay, with the path up to the
+        // panel; a section whose title matches stays whole. Everything else on that path is hidden.
+        const whole = new Set<Element>();
+        const keep = new Set<Element>();
+        const mark = (el: Element) => {
+          for (let e: Element | null = el; e && e !== panel; e = e.parentElement) keep.add(e);
+        };
+        for (const sec of panel.querySelectorAll(".set-section")) {
+          if (has(sec.querySelector(":scope > .set-section-title"))) {
+            whole.add(sec);
+            mark(sec);
+          }
+        }
+        for (const f of panel.querySelectorAll(".field")) {
+          if (has(f.querySelector(".field-label"))) {
+            whole.add(f);
+            mark(f);
+          }
+        }
+        const prune = (el: Element) => {
+          for (const child of el.children) {
+            if (!(child instanceof HTMLElement) || whole.has(child) || child.classList.contains("search-panel-title") || child.classList.contains("set-section-title")) continue;
+            if (keep.has(child)) prune(child);
+            else {
+              child.style.display = "none";
+              child.setAttribute("data-search-hidden", "");
+            }
+          }
+        };
+        if (keep.size) {
+          prune(panel);
+          any = true;
+        } else {
+          panel.style.display = "none";
+          panel.setAttribute("data-search-hidden", "");
+        }
       }
       setEmpty(!any);
     };
     apply();
     const mo = new MutationObserver((list) => {
       // Only content arriving, not the display toggles made here.
-      if (list.some((m) => m.type === "childList")) apply();
+      if (list.some((m) => m.type !== "attributes")) apply();
     });
-    mo.observe(root, { childList: true, subtree: true });
+    mo.observe(root, { childList: true, characterData: true, subtree: true });
     return () => mo.disconnect();
   }, [needle, vendorHits]);
 
@@ -661,6 +689,9 @@ function AgentEditor({ agent, onDeleted, jump }: { agent: AgentProfile; onDelete
   useEffect(() => setDraft((d) => ({ ...d, env: agent.env })), [agent.env]);
   const hasVendorSettings = !!vendorSettingsFor(agent);
   const [tab, setTab] = useState<"agent" | "settings" | "advanced" | "prompt" | "files">(jump && hasVendorSettings ? jump.tab : "agent");
+  useEffect(() => {
+    if (jump && hasVendorSettings) setTab(jump.tab);
+  }, [jump, hasVendorSettings]);
 
   return (
     <div className="panel">
@@ -702,7 +733,7 @@ function AgentEditor({ agent, onDeleted, jump }: { agent: AgentProfile; onDelete
           ))}
         </div>
       )}
-      {(tab === "settings" || tab === "advanced") && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} initialQuery={jump?.tab === tab ? jump.q : undefined} />}
+      {(tab === "settings" || tab === "advanced") && <VendorSettingsPanel key={jump?.tab === tab ? jump.q : ""} agent={agent} advanced={tab === "advanced"} models={models} initialQuery={jump?.tab === tab ? jump.q : undefined} />}
       {tab === "prompt" && (
         <div className="agent-layer">
           <HarnessPrompts key={agent.id} agent={agent} />
