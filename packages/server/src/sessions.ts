@@ -56,7 +56,8 @@ import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
-import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
+import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -321,7 +322,7 @@ export class SessionManager extends EventEmitter {
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
   cloudPreflight?: (profile: AgentProfile, repo: boolean) => Promise<CloudNeed | undefined>;
   /** Makes a cloud session's own checkout of its repository (tests replace it). */
-  cloudClone: (dataDir: string, repo: string, env: Record<string, string>) => Promise<string> = cloudCheckout;
+  cloudClone: (dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal) => Promise<string> = cloudCheckout;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -361,6 +362,15 @@ export class SessionManager extends EventEmitter {
       // Rewrite files that still hold sign-in output from before it was kept off disk.
       if (scrubbed) this.persist(this.sessions.get(summary.id)!);
     }
+    // Cloud checkouts no session uses (a crash, an older Somnio) go, off the startup path.
+    const sweep = setTimeout(() => {
+      try {
+        sweepCloudCheckouts(store.dataDir, [...this.sessions.values()].map((x) => x.summary.cwd).filter(Boolean));
+      } catch (e) {
+        console.warn(`[somnio] could not sweep cloud checkouts: ${errorText(e)}`);
+      }
+    }, 5_000);
+    sweep.unref?.();
     for (const s of this.sessions.values()) {
       if (s.summary.parentId) {
         const parent = this.sessions.get(s.summary.parentId);
@@ -1424,6 +1434,19 @@ export class SessionManager extends EventEmitter {
       if (overrides.model !== undefined) s.summary.model = overrides.model || undefined;
       if (overrides.mode !== undefined) s.summary.mode = overrides.mode || undefined;
       if (overrides.env !== undefined) s.summary.env = overrides.env;
+      // Reopening a session in a Somnio worktree (a resume, a fork) counts against the cap too.
+      if (s.summary.worktree && !s.summary.live) {
+        const max = diskLimits(this.store.settings().disk).maxWorktrees;
+        const others = this.worktreeSessions(s) + this.worktreesHeld;
+        if (others >= max) throw Object.assign(new Error(`${others} sessions already run in Somnio worktrees (at most ${max} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
+        // Held through the start, so reopening several at once can't all pass; the session counts by its status after.
+        this.worktreeStarting.add(s);
+        try {
+          return await this.startDriver(s, this.startOpts(s));
+        } finally {
+          this.worktreeStarting.delete(s);
+        }
+      }
       return this.startDriver(s, this.startOpts(s));
     }).finally(() => {
       if (s.starting === p) s.starting = undefined;
@@ -1462,7 +1485,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1482,10 +1505,39 @@ export class SessionManager extends EventEmitter {
       const need = await this.cloudPreflight(profile, !!repo);
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
     }
-    // The CLIs take the repository from the folder's remote: Somnio's own checkout of it.
-    if (repo) params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
-    // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
-    const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
+    const disk = diskLimits(this.store.settings().disk);
+    // The CLIs take the repository from the folder's remote: Somnio's own (minimal) checkout of it.
+    if (repo) {
+      await guardFreeSpace(this.store.dataDir, disk, `a checkout of ${repo}`);
+      params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile), internal.signal) };
+      // Stopped while the checkout was made (a review that was stopped): the checkout goes, nothing starts.
+      if (internal.signal?.aborted) {
+        removeCloudCheckout(this.store.dataDir, params.cwd);
+        throw new Error("Stopped");
+      }
+    }
+    // A worktree slot is held from the count until the session is registered, so parallel starts can't all pass the cap.
+    let heldWorktree = false;
+    const releaseWorktree = () => {
+      if (heldWorktree) this.worktreesHeld--;
+      heldWorktree = false;
+    };
+    let wt: Awaited<ReturnType<typeof createWorktree>> | undefined;
+    try {
+      if (params.worktree && !params.cloud) {
+        const running = this.worktreeSessions() + this.worktreesHeld;
+        if (running >= disk.maxWorktrees) throw Object.assign(new Error(`${running} sessions already run in Somnio worktrees (at most ${disk.maxWorktrees} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
+        this.worktreesHeld++;
+        heldWorktree = true;
+        await guardFreeSpace(this.store.dataDir, disk, "a new worktree");
+      }
+      // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
+      wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
+      if (internal.signal?.aborted) throw new Error("Stopped");
+    } catch (e) {
+      releaseWorktree();
+      throw e;
+    }
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const s = record({
@@ -1521,6 +1573,8 @@ export class SessionManager extends EventEmitter {
     // The first prompt is held as a draft until it is dispatched, and handed back if it never is.
     if (hasPrompt) s.draft = { id: `d_${randomUUID().slice(0, 8)}`, text: params.prompt ?? "", images: params.images?.length ? params.images : undefined, wire: internal.wire, from: internal.from };
     this.sessions.set(id, s);
+    // Registered: it counts by its own status now.
+    releaseWorktree();
     // An acknowledged first prompt is on disk before anything else happens; if it can't be, nothing happens.
     if (s.draft) {
       try {
@@ -2174,6 +2228,8 @@ export class SessionManager extends EventEmitter {
   async close(id: string): Promise<void> {
     const s = this.get(id);
     s.life++;
+    // A closed session holds no worktree slot, even while its start is still unwinding.
+    this.worktreeStarting.delete(s);
     // Messages still waiting are dropped with the run; senders can ask read_session what happened.
     for (const m of s.inbox ?? []) m.dropped = true;
     s.inbox = undefined;
@@ -2275,7 +2331,7 @@ export class SessionManager extends EventEmitter {
           });
         for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
         // So does a cloud session's checkout of its repository, unless a fork still works in it.
-        for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => y.summary.cwd === x.summary.cwd)) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
+        for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => !!y.summary.cwd && within(x.summary.cwd, y.summary.cwd))) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
       }
       this.emitEvent("session.removed", { id });
@@ -2972,10 +3028,146 @@ export class SessionManager extends EventEmitter {
    * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
    * turn-end reports; the caller waits with waitTurn), else a standalone session.
    */
-  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string }): Promise<SessionSummary> {
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string; signal?: AbortSignal }): Promise<SessionSummary> {
     const parent = p.parentId ? this.get(p.parentId) : undefined;
+    const agent = this.findAgent(p.agentId);
+    const route = this.seatRoute(agent.id, parent?.summary, p.role);
+    const base = { agentId: agent.id, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id };
+    const internal = { role: p.role, council: p.council, swarm: p.swarm };
+    if (route.where === "none") throw Object.assign(new Error(route.why), { bare: true });
+    // Cloud work is reviewed in the cloud: the seat is a cloud session on the same repository, reading the pushed branch.
+    if (route.where === "cloud") return this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: route.repo } }, { ...internal, signal: p.signal });
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
-    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council, swarm: p.swarm });
+    const release = await this.localSeatSlot(p.signal);
+    try {
+      // Stopped while it waited for its slot: nothing starts.
+      if (p.signal?.aborted) throw new Error("Stopped");
+      // The settings may have changed during the wait: a seat of cloud work starts here only while it still may.
+      const now = this.seatRoute(agent.id, parent?.summary, p.role);
+      if (now.where === "none") throw Object.assign(new Error(now.why), { bare: true });
+      if (now.where === "cloud") {
+        release();
+        return await this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: now.repo } }, { ...internal, signal: p.signal });
+      }
+      return await this.create({ ...base, cwd }, { ...internal, signal: p.signal });
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Where a seat of this agent runs. Reviewer and judge seats of cloud work (the parent is a cloud
+   * session on a repository) run in the cloud when the agent has a cloud route; an agent without one
+   * sits out, unless the person allows local seats (Settings, Disk). Everything else runs here.
+   */
+  seatRoute(agentId: string, parent: SessionSummary | undefined, role: SeatRole): { where: "cloud"; repo: string } | { where: "local" } | { where: "none"; why: string } {
+    const repo = parent?.cloud?.repo;
+    if (!repo || (role !== "reviewer" && role !== "judge")) return { where: "local" };
+    const agent = this.findAgent(agentId);
+    const kind = cloudKind(agent);
+    // A relay seat runs in a Claude Code cloud container: an enabled Claude Code agent carries it.
+    if (kind && (kind !== "relay" || this.store.agents().some((a) => a.driver === "claude" && a.enabled))) return { where: "cloud", repo };
+    if (diskLimits(this.store.settings().disk).localSeats) return { where: "local" };
+    return { where: "none", why: `${agent.name} has no cloud route for ${repo}: seats of cloud work run in the cloud (local seats are off in Settings, Disk)` };
+  }
+
+  /**
+   * A slot for a local seat's next turn (a delta round, a council pass); a cloud seat or a session
+   * that is not a seat needs none. Release once the turn is sent.
+   */
+  async seatTurnSlot(seatId: string, signal?: AbortSignal): Promise<() => void> {
+    const x = this.sessions.get(seatId);
+    if (!x?.summary.role || x.summary.cloud) return () => undefined;
+    const release = await this.localSeatSlot(signal);
+    // A local seat of cloud work takes another turn only while local seats are still allowed.
+    const parent = x.summary.nestedUnder ? this.sessions.get(x.summary.nestedUnder)?.summary : undefined;
+    const route = this.seatRoute(x.summary.agentId, parent, x.summary.role);
+    if (route.where !== "local") {
+      release();
+      throw Object.assign(new Error(route.where === "none" ? route.why : "This seat now runs in the cloud"), { bare: true });
+    }
+    if (signal?.aborted) {
+      release();
+      throw new Error("Stopped");
+    }
+    return release;
+  }
+
+  /** Local seats working now (starting, running or waiting on a prompt), plus slots handed out but not yet started. */
+  private localSeatsWorking(): number {
+    let n = this.seatSlotsHeld;
+    for (const x of this.sessions.values()) {
+      if (x.removed || !x.summary.role || x.summary.cloud) continue;
+      // Idle between its start and its first prompt still counts: the brief is on its way.
+      if (["starting", "running", "awaiting"].includes(x.summary.status) || (x.draft && !x.draft.returned)) n++;
+    }
+    return n;
+  }
+
+  private seatSlotsHeld = 0;
+
+  /**
+   * Wait until fewer local seats work than the limit (Settings, Disk), then hold a slot until the seat
+   * exists. Gives up after 30 minutes, or when `signal` aborts.
+   */
+  private localSeatSlot(signal?: AbortSignal): Promise<() => void> {
+    const take = () => {
+      this.seatSlotsHeld++;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        this.seatSlotsHeld--;
+        // The seat now counts by its status; a waiter may still fit (its create failed).
+        this.emit("seat-slot");
+      };
+    };
+    const max = () => diskLimits(this.store.settings().disk).maxLocalSeats;
+    if (this.localSeatsWorking() < max()) return Promise.resolve(take());
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (this.localSeatsWorking() >= max()) return;
+        finish();
+        resolve(take());
+      };
+      const onEvent = (event: string) => {
+        if (event === "session.summary" || event === "session.removed") check();
+      };
+      const onAbort = () => {
+        finish();
+        reject(new Error("Stopped"));
+      };
+      const timer = setTimeout(() => {
+        finish();
+        reject(Object.assign(new Error(`${max()} local seats were busy for 30 minutes (Settings, Disk)`), { bare: true }));
+      }, Number(process.env.SOMNIO_SEAT_SLOT_MS) || 30 * 60_000);
+      timer.unref?.();
+      const finish = () => {
+        clearTimeout(timer);
+        this.off("event", onEvent);
+        this.off("seat-slot", check);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      if (signal?.aborted) return onAbort();
+      this.on("event", onEvent);
+      this.on("seat-slot", check);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private worktreesHeld = 0;
+  /** Worktree sessions whose start is under way: they count before their status says so. */
+  private worktreeStarting = new Set<Session>();
+
+  /** Sessions running in a Somnio worktree now (live, or starting or working). */
+  private worktreeSessions(except?: Session): number {
+    let n = 0;
+    for (const x of this.sessions.values()) {
+      if (x === except || x.removed || x.ephemeral || !x.summary.worktree) continue;
+      // A reopen under way counts from its reservation, before its status says so (close and a failed start drop it).
+      if (this.worktreeStarting.has(x) || x.summary.live || ["starting", "running", "awaiting"].includes(x.summary.status)) n++;
+    }
+    return n;
   }
 
   /**
@@ -3154,7 +3346,7 @@ const clip = (t: string, n = 2000) => (t.length > n ? `${t.slice(0, n)}…` : t)
 function renderItem(it: TranscriptItem): string {
   switch (it.type) {
     case "user":
-      if (it.from?.kind === "event") return `[nested sessions report]\n${clip(it.text)}`;
+      if (it.from?.kind === "event") return it.from.title?.startsWith("Review") ? `[review findings from ${it.from.title} (${it.from.sessionId})]\n${clip(it.text)}` : `[nested sessions report]\n${clip(it.text)}`;
       return it.from ? `[message from ${it.from.title} (${it.from.sessionId})]\n${clip(it.text)}` : `[user]\n${clip(it.text)}`;
     case "assistant":
       return `[assistant]\n${clip(it.text, 4000)}`;

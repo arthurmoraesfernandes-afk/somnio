@@ -107,6 +107,34 @@ export function codexExecItem(raw: Record<string, any>, id: string, done: boolea
 }
 
 /** The first https link to the vendor's page for this run, anywhere in an event. */
+/** The last pull request of `repo` a cloud output links, and a branch it names in a branch field. */
+export function pushedIn(text: string, repo: string): { pr?: number; branch?: string } {
+  const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const link = `https://github\\.com/${esc}/pull/(\\d+)`;
+  let pr: number | undefined;
+  // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
+  // "Created"/"opened" (not "open the existing PR"), gh pr create's output, or a field naming the PR made.
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
+  let branch: string | undefined;
+  const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
+  const pats = [
+    // A branch field in the event stream (JSON, possibly escaped inside another string).
+    new RegExp(`\\\\?"(?:branch|branch_name|head_branch|git_branch|head_ref)\\\\?"\\s*:\\s*\\\\?"${name}\\\\?"`, "g"),
+    // A push command: git push [-u] origin [src:]name (the destination of a refspec).
+    new RegExp(`\\bgit push\\b(?:\\s+-[-\\w]+)*\\s+origin\\s+(?:[^\\s:]+:)?(?:refs/heads/)?${name}`, "g"),
+    // git's own report of a pushed branch: " * [new branch]      a -> a".
+    new RegExp(`\\[new branch\\]\\s+\\S+\\s+->\\s+${name}`, "g"),
+    // Prose: "pushed to branch `name`", "on branch name".
+    new RegExp(`\\bpushed\\b[^\\n]{0,40}?\\bbranch\\s+[\\x60'"*]*${name}`, "gi"),
+  ];
+  let at = -1;
+  for (const re of pats) for (const m of text.matchAll(re)) if (m.index! >= at && m[1] !== "HEAD" && !m[1]!.includes("..")) {
+    at = m.index!;
+    branch = m[1];
+  }
+  return { pr, branch };
+}
+
 function findUrl(v: unknown, depth = 0): string | undefined {
   if (depth > 4 || v === null || v === undefined) return undefined;
   if (typeof v === "string") return /^https:\/\/\S+$/.test(v) ? v : undefined;
@@ -673,12 +701,14 @@ class CloudSession implements DriverSession {
         return;
       }
       if (!records || this.closed) return;
+      // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
+      this.notePush(JSON.stringify(cloudRecords(records)));
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
       }
-      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
-      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
@@ -802,6 +832,22 @@ class CloudSession implements DriverSession {
     });
   }
 
+  private warnedResume = false;
+  private startedModel: string | undefined;
+  private startedEffort: string | undefined;
+
+  /** The branch and pull request the cloud session names in its output (Codex reports no branch field): reviews read them from GitHub. */
+  private notePush(text: string): void {
+    const repo = this.cloud.repo;
+    if (!repo || !text) return;
+    const found = pushedIn(text, repo);
+    const patch: Partial<SessionCloud> = {};
+    if (found.pr && found.pr !== this.cloud.pr) patch.pr = found.pr;
+    // Claude Code's records name the branch itself (gitBranch); output only fills it in when nothing did.
+    if (found.branch && found.branch !== this.cloud.branch && (this.kind === "codex" || !this.cloud.branch)) patch.branch = found.branch;
+    if (Object.keys(patch).length) this.setCloud(patch);
+  }
+
   private async codexTurn(text: string, images?: ImageAttachment[]): Promise<void> {
     const run = ++this.runs;
     const args = [...this.ctx.profile.args, "exec"];
@@ -812,9 +858,20 @@ class CloudSession implements DriverSession {
     const files = images?.length ? imageFiles(images) : undefined;
     for (const f of files?.files ?? []) args.push("-i", f);
     args.push("--json");
-    if (this.cloud.env && !this.nativeId) args.push("--env", this.cloud.env);
-    if (this.ctx.model) args.push("-m", this.ctx.model);
-    if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
+    // A cloud thread keeps the environment and model it started with: `exec resume --cloud` refuses
+    // --env, -m and a reasoning effort, so they go only with the first turn.
+    if (!this.nativeId) {
+      if (this.cloud.env) args.push("--env", this.cloud.env);
+      if (this.ctx.model) args.push("-m", this.ctx.model);
+      if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
+    } else if (!this.warnedResume && ((this.ctx.model && this.ctx.model !== this.startedModel) || (this.ctx.effort && this.ctx.effort !== this.startedEffort))) {
+      this.warnedResume = true;
+      this.notice("info", "This cloud thread keeps the model and effort it started with");
+    }
+    if (!this.nativeId) {
+      this.startedModel = this.ctx.model;
+      this.startedEffort = this.ctx.effort;
+    }
     if (this.nativeId) args.push(this.nativeId);
     args.push("-");
     let ended = false;
@@ -830,6 +887,7 @@ class CloudSession implements DriverSession {
       }
       const url = findUrl(ev);
       if (url && url !== this.cloud.url) this.setCloud({ url });
+      this.notePush(line);
       switch (ev.type) {
         case "thread.started":
           if (typeof ev.thread_id === "string" && ev.thread_id !== this.nativeId) {
