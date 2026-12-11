@@ -962,7 +962,6 @@ const FocusTurnView = memo(function FocusTurnView({ turn, cwd, sessionId }: { tu
   const [originals, setOriginals] = useState(false);
   // The stored Final Message was made from several messages; a fallback is the last one, the rest are earlier.
   const others = turn.final ? turn.sources : turn.sources.slice(0, -1);
-  const by = turn.final ? (turn.final.by === "agent" ? "" : turn.final.model ?? "") : "";
   return (
     <div className="focus-turn">
       {turn.folded.length > 0 && <ToolGroup items={turn.folded} cwd={cwd} sessionId={sessionId} closed />}
@@ -972,7 +971,7 @@ const FocusTurnView = memo(function FocusTurnView({ turn, cwd, sessionId }: { tu
           <div className="msg-actions">
             <CopyButton text={turn.text} />
             {others.length > 0 && (
-              <button className="text-action" title={by || undefined} aria-expanded={originals} onClick={() => setOriginals(!originals)}>
+              <button className="text-action" aria-expanded={originals} onClick={() => setOriginals(!originals)}>
                 {originals ? "Hide originals" : `Originals (${turn.sources.length})`}
               </button>
             )}

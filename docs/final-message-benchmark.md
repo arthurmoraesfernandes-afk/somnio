@@ -41,7 +41,7 @@ What failed them, in the judge's words: DeepSeek, Haiku and Gemini (run 2) turne
 - Every Final Message still goes through the automatic checks; one that fails is dropped.
 - With no passing model (no OpenRouter key, helpers off, or the automation off), the session's own agent writes it: sessions shown in Focus are asked, with each prompt, to end the turn with Somnio's `final_message` tool (cloud sessions: a `<somnio-request>` for it, which Somnio records without answering).
 - With neither, Focus shows the turn's last message with the turn's calls folded under it.
-- The model and cost of each helper-written Final Message are stored on it (`model`, `costUsd`); the model shows on its originals button.
+- The model and cost of each helper-written Final Message are stored on it (`model`, `costUsd`); the UI never names the helper model.
 
 ## Caveats
 
