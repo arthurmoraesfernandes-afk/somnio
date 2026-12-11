@@ -86,7 +86,12 @@ if (args.includes("--teleport") && args.includes("-p")) {
   process.stdout.write(`remote ready ${JSON.stringify(args)}\r\n`);
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (d) => {
-    if (d.includes("bye")) process.exit(0);
+    // Antigravity prints how to resume the conversation as its screen closes.
+    if (d.includes("bye")) {
+      process.stdout.write(`\u001b[2mResume this conversation with:\u001b[0m agy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\r\n`);
+      setTimeout(() => process.exit(0), 100);
+      return;
+    }
     process.stdout.write(`got:${d.trim()}\r\n`);
   });
 }

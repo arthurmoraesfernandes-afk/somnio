@@ -22,9 +22,11 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  *   conversation back with `claude -p --teleport <id>` and a hook that blocks the prompt (see sync()).
  * - Codex: `codex exec --cloud --json` (and `codex exec resume --cloud <id>`) streams the cloud
  *   run's events, which become the transcript.
- * - Any other CLI with a cloud mode that is interactive only (Antigravity's --remote-agent): its
- *   profile's `cloud` arguments (instead of its usual ones) run in the session's terminal and
- *   messages are typed into it.
+ * - Any other CLI with a cloud mode that is interactive only (Antigravity's --remote-agent, which
+ *   refuses --print and has no ACP or other scriptable remote route): its profile's `cloud`
+ *   arguments (instead of its usual ones) run in the session's terminal and messages are typed into
+ *   it. The conversation id its screen shows is kept, so a message after the screen closed reopens
+ *   the same conversation (`{id}`), also after Somnio restarts.
  * Claude Code and Codex keep the profile's own arguments in front of the cloud ones.
  */
 
@@ -45,18 +47,33 @@ export function claudeCloudSession(text: string): { id: string; url?: string } |
   return id ? { id: id[1]! } : undefined;
 }
 
-/** A profile's cloud arguments with the first message and environment filled in; a flag whose value is empty goes too. */
-export function cloudArgs(template: string[], prompt: string, env: string | undefined): string[] {
+/**
+ * A profile's cloud arguments with the message, environment and conversation id filled in; a flag
+ * whose value is empty goes too. Reopening a conversation (id) leaves the environment out: the
+ * conversation already has one.
+ */
+export function cloudArgs(template: string[], prompt: string, env: string | undefined, id?: string): string[] {
   const out: string[] = [];
+  if (id) env = undefined;
   for (const a of template) {
-    const empty = (a.includes("{prompt}") && !prompt) || (a.includes("{env}") && !env);
+    const empty = (a.includes("{prompt}") && !prompt) || (a.includes("{env}") && !env) || (a.includes("{id}") && !id);
     if (empty) {
       if (out.length && out[out.length - 1]!.startsWith("-")) out.pop();
       continue;
     }
-    out.push(a.replaceAll("{prompt}", prompt).replaceAll("{env}", env ?? ""));
+    out.push(a.replaceAll("{prompt}", prompt).replaceAll("{env}", env ?? "").replaceAll("{id}", id ?? ""));
   }
   return out;
+}
+
+/**
+ * The conversation id a CLI's cloud screen shows, from its resume hint (Antigravity prints
+ * `agy --remote-agent --conversation=<id>`; the last one shown wins).
+ */
+export function screenConversationId(text: string): string | undefined {
+  let id: string | undefined;
+  for (const m of text.matchAll(/--(?:conversation|resume)[= ]([A-Za-z0-9][A-Za-z0-9_-]{7,})/g)) id = m[1];
+  return id;
 }
 
 /** A Codex `exec --json` item as a transcript item (undefined for kinds the transcript doesn't show). */
@@ -689,9 +706,24 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       return;
     }
-    await this.openTerminal(cloudArgs(this.ctx.profile.cloud ?? [], text, this.cloud.env), undefined, () => {
-      if (!this.closed) this.ctx.patchSummary({ status: "idle" });
-    });
+    // Once the screen has shown its conversation id, a message after it closed reopens that conversation.
+    const template = this.ctx.profile.cloud ?? [];
+    const resumable = template.some((a) => a.includes("{id}"));
+    await this.openTerminal(
+      cloudArgs(template, text, this.cloud.env, resumable ? this.nativeId : undefined),
+      resumable
+        ? (screen) => {
+            const id = screenConversationId(screen);
+            if (id && id !== this.nativeId) {
+              this.nativeId = id;
+              this.ctx.patchSummary({ nativeId: id });
+            }
+          }
+        : undefined,
+      () => {
+        if (!this.closed) this.ctx.patchSummary({ status: "idle" });
+      },
+    );
     this.ctx.patchSummary({ status: "idle" });
   }
 

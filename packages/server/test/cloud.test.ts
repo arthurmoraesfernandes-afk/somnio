@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,6 +11,8 @@ import { McpServer } from "../src/mcp.js";
 import { cloudRequests } from "../src/inbox.js";
 import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
+import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS } from "../src/defaults.js";
+import { Store } from "../src/store.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
 cloudPolling.scale = 0.01;
@@ -51,6 +53,28 @@ describe("cloud sessions", () => {
     expect(cloudArgs(t, "fix it", "web")).toEqual(["--remote-agent", "--project", "web", "-i", "fix it"]);
     expect(cloudArgs(t, "fix it", undefined)).toEqual(["--remote-agent", "-i", "fix it"]);
     expect(cloudArgs(t, "", undefined)).toEqual(["--remote-agent"]);
+    // Reopening a conversation by id leaves the project out.
+    const r = ["--remote-agent", "--project", "{env}", "--conversation", "{id}", "-i", "{prompt}"];
+    expect(cloudArgs(r, "fix it", "web")).toEqual(["--remote-agent", "--project", "web", "-i", "fix it"]);
+    expect(cloudArgs(r, "more", "web", "abc12345")).toEqual(["--remote-agent", "--conversation", "abc12345", "-i", "more"]);
+  });
+
+  it("moves Antigravity's saved cloud arguments to ones that reopen a conversation, unless the user changed them", () => {
+    const agy = BUILTIN_AGENTS.find((a) => a.id === "antigravity")!;
+    expect(agy.cloud).toEqual(ANTIGRAVITY_CLOUD);
+    for (const [saved, want] of [[ANTIGRAVITY_CLOUD_V1, ANTIGRAVITY_CLOUD], [["--remote-agent", "-i", "{prompt}"], ["--remote-agent", "-i", "{prompt}"]]]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-agy-"));
+      fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ version: 1, agents: [{ ...agy, cloud: saved }] }));
+      expect(new Store(dir).agent("antigravity")?.cloud).toEqual(want);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the conversation id off a cloud screen's resume hint", () => {
+    expect(screenConversationId(screenText("Resume with: \u001b[1magy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\u001b[0m\r\n"))).toBe("4fae3a70-409d-42a4-86ea-9de206a49ff4");
+    expect(screenConversationId("agy -r abc agy --resume 055a398f-db14 then --conversation=second-1234")).toBe("second-1234");
+    expect(screenConversationId("--conversation=")).toBeUndefined();
+    expect(screenConversationId("nothing here")).toBeUndefined();
   });
 
   it("keeps free text one literal argument when a Windows shim runs through cmd.exe", () => {
@@ -264,15 +288,21 @@ describe("cloud sessions", () => {
   });
 
   it("types messages into a CLI's own cloud screen", async () => {
-    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: {}, enabled: true });
-    const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: "plan it", cloud: {} });
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "--project", "{env}", "--conversation", "{id}", "-i", "{prompt}"], env: {}, enabled: true });
+    const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: "plan it", cloud: { env: "web" } });
     const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
-    await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "-i", "plan it"])}`));
+    await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web", "-i", "plan it"])}`));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "next step");
     await waitFor(() => terms!.attach(tid).buffer.includes("got:next step"));
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+    // The screen named its conversation as it closed: the next message reopens that one.
+    expect((await m.open(s.id)).summary.nativeId).toBe("4fae3a70-409d-42a4-86ea-9de206a49ff4");
+    expect((await m.open(s.id)).summary.cloud).toBeTruthy();
+    await m.send(s.id, "and then");
+    const again = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+    await waitFor(() => terms!.attach(again).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--conversation", "4fae3a70-409d-42a4-86ea-9de206a49ff4", "-i", "and then"])}`));
   });
 
   it("tells an account sign-in from a token, and keeps tokens out of Claude's cloud runs", () => {
