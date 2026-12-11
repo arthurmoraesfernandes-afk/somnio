@@ -151,6 +151,9 @@ describe("TeamStore", () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-outside-"));
     fs.symlinkSync(outside, path.join(store.dirs("s_abc").memory, "link"));
     expect(() => store.write("s_abc", "memory", "link/new/x.md", "x")).toThrow(/Invalid/);
+    fs.symlinkSync(path.join(outside, "pwn.txt"), path.join(store.dirs("s_abc").memory, "dang.md"));
+    expect(() => store.write("s_abc", "memory", "dang.md", "x")).toThrow(/Invalid/);
+    expect(() => store.remove("s_abc", "memory", "memory.md")).toThrow(/index/);
     expect(fs.readdirSync(outside)).toEqual([]);
     // A broken team.json is kept aside, not overwritten.
     fs.mkdirSync(path.join(root, "teams", "s_bad"), { recursive: true });

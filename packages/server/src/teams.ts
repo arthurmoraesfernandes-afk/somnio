@@ -89,15 +89,14 @@ export function areaPath(root: string, rel: string): string {
     realBase = base;
   }
   if (!real || (real !== realBase && !real.startsWith(realBase + path.sep))) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
-  // The file itself may be a link out of the folder.
+  // The file itself may not be a link: a link (dangling or not) could lead writes out of the folder.
+  let st: fs.Stats | undefined;
   try {
-    if (fs.lstatSync(full).isSymbolicLink()) {
-      const target = fs.realpathSync(full);
-      if (!target.startsWith(realBase + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
-    }
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    st = fs.lstatSync(full);
+  } catch {
+    /* a new file */
   }
+  if (st?.isSymbolicLink()) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
   return full;
 }
 
@@ -263,7 +262,7 @@ export class TeamStore {
     this.get(id);
     const root = this.dirs(id)[checkArea(area)];
     const file = areaPath(root, rel);
-    if (area === "memory" && path.relative(root, file) === INDEX_FILE) throw new Error(`${INDEX_FILE} is the index and stays`);
+    if (area === "memory" && path.relative(root, file).toLowerCase() === INDEX_FILE.toLowerCase()) throw new Error(`${INDEX_FILE} is the index and stays`);
     try {
       fs.unlinkSync(file);
     } catch {
