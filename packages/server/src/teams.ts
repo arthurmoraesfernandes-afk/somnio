@@ -70,15 +70,34 @@ export function areaPath(root: string, rel: string): string {
   const full = path.resolve(root, clean);
   const base = path.resolve(root);
   if (full !== base && !full.startsWith(base + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
-  // A link inside the folder must not lead out of it.
-  let real: string;
-  try {
-    real = fs.realpathSync(path.dirname(full));
-  } catch {
-    return full;
+  // A link inside the folder must not lead out of it: the nearest folder that exists is resolved.
+  let dir = path.dirname(full);
+  let real: string | undefined;
+  for (let i = 0; i < 64 && !real; i++) {
+    try {
+      real = fs.realpathSync(dir);
+    } catch {
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
   }
-  const realBase = fs.realpathSync(base);
-  if (real !== realBase && !real.startsWith(realBase + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+  let realBase: string;
+  try {
+    realBase = fs.realpathSync(base);
+  } catch {
+    realBase = base;
+  }
+  if (!real || (real !== realBase && !real.startsWith(realBase + path.sep))) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+  // The file itself may be a link out of the folder.
+  try {
+    if (fs.lstatSync(full).isSymbolicLink()) {
+      const target = fs.realpathSync(full);
+      if (!target.startsWith(realBase + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
   return full;
 }
 
@@ -158,10 +177,24 @@ export class TeamStore {
   get(id: string): TeamConfig {
     const hit = this.cache.get(id);
     if (hit) return hit;
+    const file = path.join(this.dir(id), "team.json");
     let config: TeamConfig;
+    let text: string;
     try {
-      config = cleanConfig(JSON.parse(fs.readFileSync(path.join(this.dir(id), "team.json"), "utf8")), id);
+      text = fs.readFileSync(file, "utf8");
     } catch {
+      // Never made (or its folder went): a fresh Team.
+      return this.create(id);
+    }
+    try {
+      config = cleanConfig(JSON.parse(text), id);
+    } catch {
+      // Unreadable: kept aside, so nothing the person wrote is lost, and the Team starts over.
+      try {
+        fs.renameSync(file, `${file}.broken-${Date.now()}`);
+      } catch {
+        /* left as it is */
+      }
       return this.create(id);
     }
     this.cache.set(id, config);
@@ -228,8 +261,9 @@ export class TeamStore {
 
   remove(id: string, area: TeamArea, rel: string): void {
     this.get(id);
-    if (checkArea(area) === "memory" && rel.replace(/\\/g, "/") === INDEX_FILE) throw new Error(`${INDEX_FILE} is the index and stays`);
-    const file = areaPath(this.dirs(id)[area], rel);
+    const root = this.dirs(id)[checkArea(area)];
+    const file = areaPath(root, rel);
+    if (area === "memory" && path.relative(root, file) === INDEX_FILE) throw new Error(`${INDEX_FILE} is the index and stays`);
     try {
       fs.unlinkSync(file);
     } catch {

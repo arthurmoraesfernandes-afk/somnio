@@ -1402,7 +1402,7 @@ export class SessionManager extends EventEmitter {
       council: internal.council,
       swarm: internal.swarm,
       // A Team's lead names it; whatever nests under a member joins the same Team.
-      team: params.team ? id : host?.summary.team,
+      team: params.team ? id : internal.role ? undefined : host?.summary.team,
       live: false,
     });
     if (params.team) this.teams!.create(id);
@@ -1773,6 +1773,7 @@ export class SessionManager extends EventEmitter {
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
+    const teamGen = s.teamGen;
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
@@ -1781,6 +1782,7 @@ export class SessionManager extends EventEmitter {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
+      if (s.teamGen === gen && teamGen !== gen) s.teamGen = teamGen;
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
       this.fail(s, e, gen);
@@ -2036,7 +2038,13 @@ export class SessionManager extends EventEmitter {
         }
         // Sessions nested under what was deleted stay, as top-level sessions.
         const goneIds = new Set(gone.map((x) => x.summary.id));
-        for (const x of this.sessions.values()) if (x.summary.nestedUnder && goneIds.has(x.summary.nestedUnder)) this.patch(x, { nestedUnder: undefined, wakeParent: undefined }, false);
+        for (const x of this.sessions.values()) {
+          if (!x.summary.nestedUnder || !goneIds.has(x.summary.nestedUnder)) continue;
+          // Out of the tree, out of the Team, as a detached session is.
+          const leaving = x.summary.team ? this.membersUnder(x.summary.id) : [];
+          this.patch(x, { nestedUnder: undefined, wakeParent: undefined, ...(x.summary.team ? { team: undefined } : {}) }, false);
+          for (const y of leaving) if (y.summary.team) this.patch(y, { team: undefined }, false);
+        }
         // A deleted lead takes its Team along: its former threads go on as plain sessions.
         if (s.summary.team === id) {
           for (const x of this.sessions.values()) if (x.summary.team === id) this.patch(x, { team: undefined }, false);
@@ -2366,24 +2374,42 @@ export class SessionManager extends EventEmitter {
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
   async startNested(fromId: string, params: { agent?: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string }): Promise<SessionSummary> {
     const from = this.get(fromId);
-    // A Team's threads run with its defaults for whatever the caller leaves out.
+    if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
+    const p = this.threadParams(from, params);
+    return this.create(
+      { ...p, prompt: params.prompt, title: params.title, nestedUnder: from.summary.id, worktree: params.worktree },
+      { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false },
+    );
+  }
+
+  /** Agent, model, effort, mode, folder and cloud for a session nested under `from`: a Team's thread defaults fill what isn't given. */
+  private threadParams(from: Session, params: { agent?: string; cwd?: string; model?: string; mode?: string; effort?: string; cloud?: boolean; repo?: string }): Pick<CreateSessionParams, "agentId" | "cwd" | "model" | "mode" | "effort" | "cloud"> {
     const team = from.summary.team && this.teams ? this.teams.get(from.summary.team) : undefined;
     const d = team?.threads ?? {};
     const agent = params.agent || d.agentId;
     if (!agent) throw new Error("agent is required");
-    const profile = this.findAgent(agent);
-    if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
+    let profile: AgentProfile;
+    try {
+      profile = this.findAgent(agent);
+    } catch (e) {
+      if (params.agent) throw e;
+      throw new Error(`The Team's thread agent ${agent} no longer exists: name an agent, or pick another in the Team's settings`);
+    }
     // Team defaults for model/effort/mode belong to the default agent (another agent may not take them).
-    const same = !d.agentId || this.findAgent(d.agentId).id === profile.id;
+    let same = !d.agentId;
+    if (!same) {
+      try {
+        same = this.findAgent(d.agentId!).id === profile.id;
+      } catch {
+        same = false;
+      }
+    }
     const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
     const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || undefined, env: team?.cloudEnv } : undefined;
     if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
-    return this.create(
-      { agentId: profile.id, cwd, prompt: params.prompt, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), title: params.title, nestedUnder: from.summary.id, worktree: params.worktree, cloud },
-      { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false },
-    );
+    return { agentId: profile.id, cwd, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), cloud };
   }
 
   // -------------------------------------------------------------------------
@@ -2461,8 +2487,11 @@ export class SessionManager extends EventEmitter {
 
   /** The person starts a thread from the Team pane: it nests under the lead and reports to it. */
   startTeamThread(id: string, p: { prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }): Promise<SessionSummary> {
-    const team = this.teamOf(id);
-    return this.startNested(team, { agent: p.agentId, prompt: p.prompt, model: p.model, effort: p.effort, mode: p.mode, cloud: p.cloud, wakeWhenDone: true });
+    const lead = this.get(this.teamOf(id));
+    if (!p.prompt?.trim()) throw new Error("A thread needs a prompt");
+    // The person's own words: no agent framing, and the lead hears when its turns end.
+    const t = this.threadParams(lead, { agent: p.agentId, model: p.model, effort: p.effort, mode: p.mode, cloud: p.cloud });
+    return this.create({ ...t, prompt: p.prompt, nestedUnder: lead.summary.id }, { wakeParent: true });
   }
 
   private async teamTool(callerId: string, name: string, a: Record<string, unknown>): Promise<string> {

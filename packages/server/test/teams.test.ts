@@ -96,6 +96,22 @@ describe("Team mode", () => {
     expect(t2).toMatchObject({ nestedUnder: lead.id, team: lead.id, agentId: "alpha" });
     // Other agents don't inherit the default agent's model.
     expect(t2.model).toBeUndefined();
+    // The person's own words: no agent framing.
+    const t2o = await waitFor(async () => {
+      const o = await m.open(t2.id);
+      return lastAssistant(o.items) ? o : undefined;
+    });
+    expect(t2o.items.find((i) => i.type === "user")).toMatchObject({ text: "second" });
+    expect((t2o.items.find((i) => i.type === "user") as any).from).toBeUndefined();
+    expect(lastAssistant(t2o.items)!.text).not.toContain("somnio-session-context");
+
+    // Seats (reviewers, council, swarm) nested under a member don't join the Team.
+    const seat = await m.startSeat({ parentId: t2.id, agentId: "beta", prompt: "review", title: "Review", role: "reviewer" });
+    expect(seat.team).toBeUndefined();
+    // A gone default agent gives a clear error, and naming an agent still works.
+    m.teams!.update(lead.id, { threads: { agentId: "nobody" } });
+    await expect(m.mcpHost.call(lead.id, "start_session", { prompt: "x" })).rejects.toThrow(/no longer exists/);
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "x", agent: "alpha" })).agent).toBe("alpha");
   });
 
   it("leaves the Team when a thread detaches and drops the Team with its lead", async () => {
@@ -107,6 +123,12 @@ describe("Team mode", () => {
     const t2 = await m.startTeamThread(lead.id, { prompt: "y", agentId: "beta" });
     const dir = m.teams!.dirs(lead.id).memory;
     expect(fs.existsSync(dir)).toBe(true);
+    // A deleted thread's own nested sessions leave the Team with it.
+    const t3 = await m.startTeamThread(lead.id, { prompt: "z", agentId: "beta" });
+    const grand = await m.startNested(t3.id, { agent: "alpha", prompt: "g" });
+    expect(grand.team).toBe(lead.id);
+    await m.delete(t3.id);
+    expect((await m.open(grand.id)).summary).toMatchObject({ nestedUnder: undefined, team: undefined });
     await m.delete(lead.id);
     expect(fs.existsSync(dir)).toBe(false);
     expect((await m.open(t2.id)).summary.team).toBeUndefined();
@@ -124,6 +146,17 @@ describe("TeamStore", () => {
     expect(store.read("s_abc", "memory", "MEMORY.md").text).toBe("# T\n");
     store.write("s_abc", "memory", "MEMORY.md", "- a", true);
     expect(store.read("s_abc", "memory", "MEMORY.md").text).toBe("# T\n- a");
+    expect(() => store.remove("s_abc", "memory", "./MEMORY.md")).toThrow(/index/);
+    // A link inside the folder can't lead writes out of it, even into folders not made yet.
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-outside-"));
+    fs.symlinkSync(outside, path.join(store.dirs("s_abc").memory, "link"));
+    expect(() => store.write("s_abc", "memory", "link/new/x.md", "x")).toThrow(/Invalid/);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    // A broken team.json is kept aside, not overwritten.
+    fs.mkdirSync(path.join(root, "teams", "s_bad"), { recursive: true });
+    fs.writeFileSync(path.join(root, "teams", "s_bad", "team.json"), "{");
+    expect(store.get("s_bad").instructions).toBe("");
+    expect(fs.readdirSync(path.join(root, "teams", "s_bad")).some((f) => f.startsWith("team.json.broken-"))).toBe(true);
   });
 
   it("cleans configs", () => {

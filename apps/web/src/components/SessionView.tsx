@@ -84,10 +84,12 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const [sidePane, setSidePane] = useState<SidePane | null>(null);
   // A Team's pane is open the first time its lead is shown, as a Claude project's Overview is.
   const freshTeam = !!summary && summary.team === id && Date.now() - summary.createdAt < 60_000;
+  const teamOpened = useRef<string | null>(null);
   useEffect(() => {
-    if (freshTeam && !secondary) setSidePane("team");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+    if (!freshTeam || secondary || teamOpened.current === id) return;
+    teamOpened.current = id;
+    setSidePane("team");
+  }, [id, freshTeam, secondary]);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
     (v: boolean) => {
