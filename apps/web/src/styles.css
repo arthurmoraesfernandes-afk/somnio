@@ -3134,6 +3134,13 @@ select {
   background: var(--accent);
   color: #fff;
 }
+.session-head .subagents-chip {
+  border: 0;
+  flex: none;
+}
+.session-head.tight .subagents-chip > span:not([class]) {
+  display: none;
+}
 .branch-seg {
   display: flex;
   margin: 0 4px 8px;
