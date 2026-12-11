@@ -10,7 +10,40 @@ const readAll = () =>
     process.stdin.on("end", () => resolve(s));
   });
 
-if (args.includes("exec")) {
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+// Claude: the conversation so far lives in a state file in the config dir, so `-p --teleport` can copy it.
+const conf = process.env.CLAUDE_CONFIG_DIR;
+const stateFile = conf && path.join(conf, "fake-cloud-state.json");
+const state = () => (stateFile && fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { prompts: [] });
+const remember = (text) => {
+  if (!stateFile) return;
+  const s = state();
+  s.prompts.push(text);
+  fs.mkdirSync(conf, { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify(s));
+};
+
+if (args.includes("--teleport") && args.includes("-p")) {
+  if (!args.includes("--settings")) {
+    process.stderr.write("a model turn would run\n");
+    process.exit(3);
+  }
+  const dir = path.join(conf, "projects", path.resolve(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-"));
+  fs.mkdirSync(dir, { recursive: true });
+  const sid = randomUUID();
+  const at = (i) => new Date(Date.now() - 1000 + i).toISOString();
+  const recs = [{ type: "data-flow-incomplete", v: 1, sessionId: sid, codes: [] }];
+  state().prompts.forEach((p, i) => {
+    recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: p } });
+    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: `reply:${p}` }], stop_reason: "end_turn" } });
+  });
+  recs.push({ type: "user", isMeta: true, uuid: randomUUID(), sessionId: sid, timestamp: at(99), message: { role: "user", content: "This session is being continued from another machine." } });
+  fs.writeFileSync(path.join(dir, `${sid}.jsonl`), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  process.stdout.write("UserPromptSubmit operation blocked by hook\n");
+} else if (args.includes("exec")) {
   const input = await readAll();
   const resume = args.includes("resume");
   const id = resume ? args[args.length - 2] : "th_cloud_1";
@@ -28,8 +61,9 @@ if (args.includes("exec")) {
   const input = await readAll();
   const id = args[args.indexOf("--cloud") + 1];
   if (input.includes("FAIL")) out({ ok: false, session_id: id, error: "session archived" });
-  else out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
+  else remember(input.trim()), out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
 } else if (args.some((a) => a.startsWith("--cloud="))) {
+  remember(args.find((a) => a.startsWith("--cloud=")).slice("--cloud=".length));
   process.stdout.write(`\u001b[1mCreating cloud session…\u001b[0m\r\n`);
   setTimeout(() => {
     process.stdout.write(`Session ID: session_01TESTabcdEFGH\r\nView: https://claude.ai/code/session_01TESTabcdEFGH?from=cli\r\n`);

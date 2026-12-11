@@ -67,6 +67,8 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
               ) : (
                 <TextButton onClick={() => void openSignInTerminal(rpc.call("github.connect", { agentId: a.id, cols: 100, rows: 28 }), a.id)}>Connect GitHub</TextButton>
               )}
+              {/* Claude cloud sessions load the plugins on the claude.ai account, not this computer's. */}
+              {cloudKind(a) === "claude" && <TextButton onClick={() => window.open("https://claude.ai/customize/plugins", "_blank", "noreferrer")}>Cloud plugins</TextButton>}
             </div>
           ))}
         </div>

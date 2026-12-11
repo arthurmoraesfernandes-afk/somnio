@@ -53,6 +53,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudNote } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -1204,6 +1205,7 @@ export class SessionManager extends EventEmitter {
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
+        transcript: () => s.items,
         terminal: async (run: { command: string; args: string[] }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
           if (!terms) throw new Error("Terminals are unavailable here");
@@ -1758,7 +1760,7 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    const wire = s.summary.cloud ? { text: extra.wire ?? text, context: undefined } : this.harnessWire(s, extra.wire ?? text);
+    const wire = s.summary.cloud ? { text: this.cloudWire(s, extra.wire ?? text), context: undefined } : this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
@@ -1767,6 +1769,19 @@ export class SessionManager extends EventEmitter {
       extra.onReject?.();
       this.fail(s, e, gen);
     });
+  }
+
+  /**
+   * A Claude Code cloud session's first prompt carries a short note on reaching Somnio from the cloud:
+   * the cloud side can attach this computer's folders (request_computer_folder), and Somnio takes
+   * requests dropped into <dataDir>/inbox (see inbox.ts), so a cloud session can start local or cloud
+   * sessions through Somnio like any local session does with its tools.
+   */
+  private cloudWire(s: Session, text: string): string {
+    if (s.summary.nativeId || !this.mcp) return text;
+    const profile = this.store.agents().find((p) => p.id === s.summary.agentId);
+    if (!profile || cloudKind(profile) !== "claude") return text;
+    return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id)}`;
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
@@ -2332,13 +2347,13 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
-  async startNested(fromId: string, params: { agent: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean }): Promise<SessionSummary> {
+  async startNested(fromId: string, params: { agent: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: { repo: string; env?: string } }): Promise<SessionSummary> {
     const from = this.get(fromId);
     const profile = this.findAgent(params.agent);
     if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
     return this.create(
-      { agentId: profile.id, cwd, prompt: params.prompt, model: params.model, mode: params.mode, effort: params.effort, title: params.title, nestedUnder: from.summary.id, worktree: params.worktree },
+      { agentId: profile.id, cwd, prompt: params.prompt, model: params.model, mode: params.mode, effort: params.effort, title: params.title, nestedUnder: from.summary.id, worktree: params.cloud ? undefined : params.worktree, cloud: params.cloud },
       { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false },
     );
   }
@@ -2419,7 +2434,8 @@ export class SessionManager extends EventEmitter {
         const prompt = str("prompt");
         if (!agent || !prompt) throw new Error("agent and prompt are required");
         const wake = a.wake_when_done !== false && a.wake_when_done !== "false";
-        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true" });
+        const repo = str("cloud_repo");
+        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud: repo ? { repo, env: str("cloud_env") } : undefined });
         return JSON.stringify(
           {
             session_id: created.id,
@@ -2725,6 +2741,8 @@ const SESSION_TOOLS: McpTool[] = [
         mode: { type: "string", description: "Permission/approval mode (default: the CLI's own configuration)." },
         effort: { type: "string", description: "Reasoning effort, where the agent supports it." },
         title: { type: "string", description: "Title shown in Somnio." },
+        cloud_repo: { type: "string", description: "GitHub owner/name: run it as a cloud session on the vendor's cloud (Claude Code, Codex, Antigravity) working on that repository, instead of on this computer." },
+        cloud_env: { type: "string", description: "Cloud environment id for cloud_repo, where the vendor has them (Codex environments, Claude self-hosted ccpool_ ids)." },
       },
       required: ["agent", "prompt"],
     },

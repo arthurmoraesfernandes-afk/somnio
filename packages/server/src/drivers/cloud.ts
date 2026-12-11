@@ -1,18 +1,25 @@
 import type { ChildProcess } from "node:child_process";
 
-import { cloudKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+import { type ChoiceOption, cloudKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
+import { parseClaudeTranscript } from "../history/claude.js";
+import { withoutCloudNote } from "../inbox.js";
+import { trustClaudeFolder } from "../project-context.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
 /**
  * Cloud sessions: the conversation runs on the vendor's own cloud, started and steered through the
  * vendor's CLI, signed in with the user's own account. Somnio adds nothing the CLI doesn't do.
  *
- * - Claude Code: `claude --cloud "<task>"` creates the session (interactive only, so it runs in the
- *   session's terminal, where Somnio reads the session id from the CLI's screen); later messages go
- *   through `claude -p --cloud <id> --output-format json`. Claude Code offers no way to read a cloud
- *   transcript back, so the reply is read on its page (or pulled down with --teleport).
+ * - Claude Code: `claude --cloud "<task>"` creates the session (it needs a terminal, so it runs in a
+ *   hidden one, where Somnio reads the session id off the screen, then exits); later messages go
+ *   through `claude -p --cloud <id> --output-format json`. Neither returns the reply: Somnio reads the
+ *   conversation back with `claude -p --teleport <id>` and a hook that blocks the prompt (see sync()).
  * - Codex: `codex exec --cloud --json` (and `codex exec resume --cloud <id>`) streams the cloud
  *   run's events, which become the transcript.
  * - Any other CLI with a cloud mode that is interactive only (Antigravity's --remote-agent): its
@@ -97,13 +104,140 @@ function findUrl(v: unknown, depth = 0): string | undefined {
   return undefined;
 }
 
+/** The permission modes a Claude Code cloud session offers (bypass and don't-ask aren't available there). */
+export const CLAUDE_CLOUD_MODES: ChoiceOption[] = [
+  { id: "acceptEdits", label: "Accept edits", description: "Auto-approve file edits" },
+  { id: "plan", label: "Plan", description: "Read-only until a plan is approved" },
+  { id: "auto", label: "Auto", description: "A classifier approves or asks" },
+];
+
+/** Where Claude Code keeps the transcripts of a folder: <config>/projects/<cwd with every non-alphanumeric as "-">. */
+export function claudeProjectDir(env: Record<string, string>, cwd: string): string {
+  const root = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  return path.join(root, "projects", path.resolve(cwd).replace(/[^a-zA-Z0-9]/g, "-"));
+}
+
+function listJsonl(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    return [];
+  }
+}
+
+function statTime(file: string): number {
+  try {
+    const st = fs.statSync(file);
+    return Math.max(st.mtimeMs, st.birthtimeMs || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function parseLine(line: string): any {
+  if (!line.trim()) return undefined;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A settings file whose UserPromptSubmit hook blocks every prompt, so `claude -p --teleport` copies the
+ * conversation and stops before a model turn. The hook runs Somnio's own Node (or Electron as Node).
+ */
+function syncSettingsFile(): string {
+  const dir = path.join(os.tmpdir(), "somnio-cloud-sync");
+  const hook = path.join(dir, "block-prompt.cjs");
+  const file = path.join(dir, "settings.json");
+  const command = `"${process.execPath}" "${hook}"`;
+  const settings = JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command }] }] } });
+  const script = 'process.stdout.write(JSON.stringify({ decision: "block", reason: "Somnio: read-only sync of a cloud session" }));\n';
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.readFileSync(hook, { encoding: "utf8", flag: "a+" }) !== script) fs.writeFileSync(hook, script);
+  if (fs.readFileSync(file, { encoding: "utf8", flag: "a+" }) !== settings) fs.writeFileSync(file, settings);
+  return file;
+}
+
+/** The conversation records of a teleported copy: everything before Claude Code's "continued from another machine" note. */
+function cloudRecords(records: any[]): any[] {
+  const out: any[] = [];
+  for (const r of records) {
+    if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
+    if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
+  }
+  return out;
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("\n");
+  return "";
+}
+
+/** True when the cloud conversation's last turn ended after `since` (an assistant message that stopped on its own). */
+export function claudeTurnEnded(records: any[], since: number): boolean {
+  const conv = cloudRecords(records).filter((r) => r.type !== "system");
+  const last = conv[conv.length - 1];
+  if (!last || last.type !== "assistant") return false;
+  const at = last.timestamp ? Date.parse(last.timestamp) : 0;
+  const stop = last.message?.stop_reason;
+  return at >= since - 5_000 && stop !== "tool_use" && stop != null;
+}
+
+/**
+ * Transcript items for a cloud conversation, with ids stable across copies (each copy is a new local
+ * session, so record ids can't be relied on). User turns Somnio already shows (it records what it
+ * sent) are left out, including back-to-back sends the cloud merged into one turn.
+ */
+export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<TranscriptItem[]> {
+  const parsed = await parseClaudeTranscript(cloudRecords(records));
+  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text));
+  let k = 0;
+  const out: TranscriptItem[] = [];
+  let n = 0;
+  for (const it of parsed) {
+    const id = it.type === "tool" ? it.id : `cl-${n++}`;
+    if (it.type === "user") {
+      const t = norm(it.text);
+      // Match this turn against the next unmatched sends, alone or several merged.
+      let joined = "";
+      let j = k;
+      let matched = false;
+      while (j < sent.length && joined.length < t.length) {
+        joined = joined ? `${joined} ${sent[j]}` : sent[j]!;
+        j++;
+        if (joined === t) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) {
+        k = j;
+        continue;
+      }
+    }
+    out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
+  }
+  return out;
+}
+
+function norm(text: string): string {
+  return withoutCloudNote(text).replace(/\s+/g, " ").trim();
+}
+
 const TAIL = 64 * 1024;
+
+/** Scales the cloud transcript polling delays (tests shrink them). */
+export const cloudPolling = { scale: 1 };
 
 class CloudSession implements DriverSession {
   private cloud: SessionCloud;
   private nativeId: string | undefined;
   private term: TerminalHandle | undefined;
   private child: ChildProcess | undefined;
+  private copying: ChildProcess | undefined;
   private screen = "";
   private runs = 0;
   private closed = false;
@@ -119,7 +253,16 @@ class CloudSession implements DriverSession {
   async start(): Promise<void> {
     if (!this.kind) throw Object.assign(new Error(`${this.ctx.profile.name} has no cloud mode`), { bare: true });
     if (!resolveCommand(this.ctx.profile.command, this.ctx.env)) throw Object.assign(new Error(`${this.ctx.profile.command || this.ctx.profile.name} is not installed or not on PATH`), { bare: true });
+    // Somnio cloned this folder for the session: answer Claude Code's folder-trust dialog up front in
+    // Somnio's own Claude home (the user's usual home is never written).
+    if (this.kind === "claude" && this.ctx.env.CLAUDE_CONFIG_DIR) trustClaudeFolder(path.join(this.ctx.env.CLAUDE_CONFIG_DIR, ".claude.json"), this.ctx.cwd);
     this.ctx.patchSummary({ cloud: { ...this.cloud }, status: "idle" });
+    if (this.kind === "claude") {
+      this.ctx.setOptions({ modes: CLAUDE_CLOUD_MODES });
+      if (this.ctx.mode !== this.claudeMode()) this.ctx.patchSummary({ mode: this.claudeMode() });
+      // Reopened: catch up with whatever the cloud session did meanwhile.
+      if (this.nativeId) this.follow(0);
+    }
   }
 
   refuseSend(): string | undefined {
@@ -138,9 +281,12 @@ class CloudSession implements DriverSession {
     this.ctx.upsert({ type: "notice", id: `cloud-${Date.now().toString(36)}-${++this.runs}`, level, text, at: Date.now() });
   }
 
-  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void): Promise<void> {
+  /** Run the CLI in a terminal. show: open it in the session's terminal panel now. */
+  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void, show = true): Promise<void> {
     if (!this.ctx.terminal) throw new Error("Terminals are unavailable here");
     this.screen = "";
+    let mine: TerminalHandle | undefined;
+    let exited = false;
     const term = await this.ctx.terminal(
       { command: this.ctx.profile.command, args },
       {
@@ -149,15 +295,19 @@ class CloudSession implements DriverSession {
           onData?.(this.screen);
         },
         onExit: (code) => {
-          if (this.term !== term) return;
+          exited = true;
+          // A terminal this session has since replaced says nothing.
+          if (mine && this.term !== mine) return;
           this.term = undefined;
-          if (!this.closed) this.setCloud({ terminal: undefined });
+          if (!this.closed && this.cloud.terminal) this.setCloud({ terminal: undefined });
           onExit?.(code);
         },
       },
     );
+    mine = term;
+    if (exited) return;
     this.term = term;
-    this.setCloud({ terminal: term.id });
+    if (show) this.setCloud({ terminal: term.id });
   }
 
   async send(text: string): Promise<void> {
@@ -166,33 +316,69 @@ class CloudSession implements DriverSession {
     return this.terminalSend(text);
   }
 
+  /** The permission mode a Claude cloud session starts in: the chosen one when the cloud offers it, else Auto. */
+  private claudeMode(): string {
+    return CLAUDE_CLOUD_MODES.some((m) => m.id === this.ctx.mode) ? this.ctx.mode! : "auto";
+  }
+
+  private claudeLaunchArgs(): string[] {
+    const args = [...this.ctx.profile.args, "--permission-mode", this.claudeMode()];
+    if (this.ctx.model) args.push("--model", this.ctx.model);
+    if (this.ctx.effort) args.push("--effort", this.ctx.effort);
+    return args;
+  }
+
   private async claudeCreate(text: string): Promise<void> {
     // --cloud's value may also name an existing session; the = form keeps a task that starts with "-" a task.
-    const args = [...this.ctx.profile.args, `--cloud=${text}`];
+    // It prints the new session's id and page, then exits; it needs a terminal, so it runs in a hidden one.
+    const args = [...this.claudeLaunchArgs(), `--cloud=${text}`];
     // --environment takes only self-hosted environments (ccpool_...); Anthropic's own run the default one.
     if (this.cloud.env?.startsWith("ccpool_")) args.push("--environment", this.cloud.env);
-    await this.openTerminal(
-      args,
-      (screen) => {
-        if (this.nativeId) return;
-        const found = claudeCloudSession(screen);
-        if (!found) return;
-        this.nativeId = found.id;
-        this.ctx.patchSummary({ nativeId: found.id, status: "idle" });
-        this.setCloud({ url: found.url ?? `https://claude.ai/code/${found.id}` });
-      },
-      () => {
-        if (this.closed) return;
-        if (!this.nativeId) {
-          const tail = this.screen.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join("\n");
-          this.notice("error", `Claude Code didn't start a cloud session${tail ? `\n${tail}` : ""}`);
-        }
-        this.ctx.patchSummary({ status: "idle" });
-      },
-    );
+    this.ctx.patchSummary({ status: "running" });
+    const sentAt = Date.now();
+    await new Promise<void>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const done = (err?: Error) => {
+        if (timer) clearTimeout(timer);
+        timer = undefined;
+        err ? reject(err) : resolve();
+      };
+      this.openTerminal(
+        args,
+        (screen) => {
+          if (this.nativeId) return;
+          const found = claudeCloudSession(screen);
+          if (found) {
+            this.nativeId = found.id;
+            this.ctx.patchSummary({ nativeId: found.id });
+            this.setCloud({ url: found.url?.replace(/[?#].*$/, "") ?? `https://claude.ai/code/${found.id}` });
+            return;
+          }
+          // A question on the screen (sign-in, a dialog) can't be answered from the composer: show the terminal.
+          if (/\b(trust this folder|Enter to confirm|Press Enter|Select|login)\b/i.test(screen.slice(-2000))) this.setCloud({ terminal: this.term?.id });
+        },
+        (code) => {
+          if (this.closed) return done();
+          if (!this.nativeId) {
+            const tail = this.screen.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join("\n");
+            return done(new Error(`Claude Code didn't start a cloud session${tail ? `\n${tail}` : ""}${code ? ` (exit ${code})` : ""}`));
+          }
+          done();
+        },
+        false,
+      ).catch(done);
+      timer = setTimeout(() => {
+        if (!this.nativeId) this.setCloud({ terminal: this.term?.id });
+      }, 30_000);
+    }).catch((e) => {
+      this.ctx.patchSummary({ status: "idle" });
+      throw e;
+    });
+    this.follow(sentAt);
   }
 
   private async claudeMessage(text: string): Promise<void> {
+    const sentAt = Date.now();
     const out = await this.run([...this.ctx.profile.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
@@ -203,16 +389,114 @@ class CloudSession implements DriverSession {
         // Not the JSON line.
       }
     }
-    this.ctx.patchSummary({ status: "idle" });
-    if (!res?.ok) throw new Error(res?.error || out.stderr.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
+    if (!res?.ok) {
+      this.ctx.patchSummary({ status: "idle" });
+      throw new Error(res?.error || out.stderr.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
+    }
     if (res.url && !this.cloud.url) this.setCloud({ url: res.url.replace(/[?#].*$/, "") });
+    this.follow(sentAt);
+  }
+
+  // --- Reading a Claude cloud transcript back --------------------------------------------------
+  // Claude Code has no live feed of a cloud session; `claude -p --teleport <id>` copies the whole
+  // conversation into a new local transcript. A UserPromptSubmit hook that blocks the prompt stops
+  // it before any model turn, so a copy costs nothing. Somnio reads the copy, deletes it, and polls
+  // that way while the cloud turn runs.
+
+  private following: { since: number; timer?: NodeJS.Timeout; tries: number } | undefined;
+  private syncing: Promise<void> | undefined;
+
+  /** Poll the cloud transcript until a reply newer than `since` has finished. */
+  private follow(since: number): void {
+    if (this.following?.timer) clearTimeout(this.following.timer);
+    this.following = { since, tries: 0 };
+    this.ctx.patchSummary({ status: "running" });
+    this.schedule(6_000);
+  }
+
+  private schedule(ms: number): void {
+    const f = this.following;
+    if (!f || this.closed) return;
+    f.timer = setTimeout(() => void this.poll(), ms * cloudPolling.scale);
+  }
+
+  private async poll(): Promise<void> {
+    const f = this.following;
+    if (!f || this.closed) return;
+    f.tries++;
+    let finished = false;
+    try {
+      finished = await this.sync(f.since);
+    } catch (e) {
+      this.ctx.log(`cloud sync: ${(e as Error).message}`);
+    }
+    if (this.following !== f || this.closed) return;
+    // About 45 minutes of polling at most, slower as it goes.
+    if (finished || f.tries >= 120) {
+      this.following = undefined;
+      this.ctx.patchSummary({ status: "idle" });
+      return;
+    }
+    this.schedule(f.tries < 6 ? 8_000 : f.tries < 20 ? 15_000 : 30_000);
+  }
+
+  /** Refresh the transcript from the cloud once. True when the last turn after `since` has ended. */
+  async sync(since = 0): Promise<boolean> {
+    if (!this.nativeId || this.kind !== "claude") return false;
+    if (this.syncing) {
+      await this.syncing;
+      return false;
+    }
+    let finished = false;
+    const job = (async () => {
+      const records = await this.teleportCopy();
+      if (!records) return;
+      finished = claudeTurnEnded(records, since);
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
+      const items = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
+      for (const it of items) if (!this.closed) this.ctx.upsert(it);
+    })();
+    this.syncing = job;
+    try {
+      await job;
+    } finally {
+      this.syncing = undefined;
+    }
+    return finished;
+  }
+
+  /** Records of a fresh local copy of the cloud conversation (the copy itself is deleted). */
+  private async teleportCopy(): Promise<any[] | undefined> {
+    const dir = claudeProjectDir(this.ctx.env, this.ctx.cwd);
+    const before = new Set(listJsonl(dir));
+    const settings = syncSettingsFile();
+    const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
+    const fresh = listJsonl(dir).filter((f) => !before.has(f));
+    try {
+      if (!fresh.length) {
+        if (out.code !== 0) throw new Error(out.stderr.trim().split(/\r?\n/).pop() || out.stdout.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
+        return undefined;
+      }
+      // The newest copy is ours; one per run.
+      const file = fresh.map((f) => ({ f, t: statTime(path.join(dir, f)) })).sort((a, b) => b.t - a.t)[0]!.f;
+      const text = await fs.promises.readFile(path.join(dir, file), "utf8");
+      return text.split(/\r?\n/).map(parseLine).filter(Boolean);
+    } finally {
+      for (const f of fresh) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => undefined);
+      // Teleport may also leave a sibling folder of the copy's id (subagent transcripts, tool results).
+      for (const f of fresh) await fs.promises.rm(path.join(dir, f.replace(/\.jsonl$/, "")), { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   /** Run the CLI to completion with text on stdin. */
-  private run(args: string[], input: string, onLine?: (line: string) => void): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-      const child = spawnAgent(this.ctx.profile.command, args, { cwd: this.ctx.cwd, env: this.ctx.env });
-      this.child = child;
+      const child = spawnAgent(this.ctx.profile.command, args, { cwd: this.ctx.cwd, env: extraEnv ? { ...this.ctx.env, ...extraEnv } : this.ctx.env });
+      // A background copy of the transcript is not a turn: it neither blocks a send nor is interrupted.
+      const track = !extraEnv;
+      if (track) this.child = child;
+      else this.copying = child;
       let stdout = "";
       let stderr = "";
       let pending = "";
@@ -232,10 +516,12 @@ class CloudSession implements DriverSession {
       });
       child.on("error", (e) => {
         if (this.child === child) this.child = undefined;
+        if (this.copying === child) this.copying = undefined;
         reject(e);
       });
       child.on("close", (code) => {
         if (this.child === child) this.child = undefined;
+        if (this.copying === child) this.copying = undefined;
         if (onLine && pending.trim()) onLine(pending);
         resolve({ code, stdout, stderr });
       });
@@ -313,6 +599,9 @@ class CloudSession implements DriverSession {
   }
 
   async interrupt(): Promise<void> {
+    // A cloud turn can't be stopped from the CLI; Somnio stops waiting for it (its page can stop it).
+    if (this.following?.timer) clearTimeout(this.following.timer);
+    this.following = undefined;
     if (this.child) killTree(this.child);
     else if (this.term) this.term.write("\u0003");
     this.ctx.patchSummary({ status: "idle" });
@@ -325,7 +614,10 @@ class CloudSession implements DriverSession {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.following?.timer) clearTimeout(this.following.timer);
+    this.following = undefined;
     if (this.child) killTree(this.child);
+    if (this.copying) killTree(this.copying);
     // A cloud session that is still starting keeps its terminal: closing it would cancel the start.
     if (this.term && (this.kind !== "claude" || this.nativeId)) this.term.close();
   }

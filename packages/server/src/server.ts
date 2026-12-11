@@ -21,6 +21,7 @@ import * as prOps from "./pr.js";
 import { BrowserTools, type BrowserHost } from "./browser.js";
 import { cleanName, LibraryStore, SkillTools } from "./library.js";
 import { CatalogCache, markInstalled } from "./library-catalog.js";
+import { Inbox } from "./inbox.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { MemoryTools, PassiveMemory } from "./memory.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
@@ -216,6 +217,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
   const mcp = new McpServer(manager.mcpHost, VERSION);
   manager.mcp = mcp;
+  // Requests dropped into <dataDir>/inbox run the same session tools (cloud sessions reach Somnio this way).
+  const inbox = new Inbox(dataDir, (caller, msg) => mcp.handle(caller, msg), (id) => !!manager.summaryOf(id));
+  inbox.start();
   if (opts.browser) mcp.addHost(new BrowserTools(opts.browser));
   const artifacts = new ArtifactStore(path.join(dataDir, "artifacts"));
   mcp.addHost(new ArtifactTools(artifacts, () => mcp.url.replace(/\/mcp$/, ""), (id) => manager.summaryOf(id)?.agentId));
@@ -955,6 +959,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     swarm,
     async close() {
       clearInterval(rescan);
+      inbox.stop();
       scheduler.stop();
       council.shutdown();
       art.close();

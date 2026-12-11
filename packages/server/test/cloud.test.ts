@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudSession, cloudArgs, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,6 +11,7 @@ import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.j
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
+cloudPolling.scale = 0.01;
 
 let mgr: SessionManager | undefined;
 let terms: TerminalManager | undefined;
@@ -91,20 +92,61 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("cloud said no")));
   });
 
-  it("starts a Claude Code cloud session in its terminal, then queues messages into it", async () => {
-    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: {}, enabled: true });
+  it("starts a Claude Code cloud session, queues messages into it and reads its replies back", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: {} });
     const opened = await waitFor(async () => (await m.open(s.id)).summary.nativeId);
     expect(opened).toBe("session_01TESTabcdEFGH");
     const sum = (await m.open(s.id)).summary;
-    expect(sum.cloud?.url).toBe("https://claude.ai/code/session_01TESTabcdEFGH?from=cli");
-    // The CLI's screen closes once it has started the session.
-    await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
-    await m.send(s.id, "and add a test");
+    expect(sum.cloud?.url).toBe("https://claude.ai/code/session_01TESTabcdEFGH");
+    // The CLI's screen stays hidden; only the cloud's modes are offered, Auto when none was picked.
+    expect(sum.cloud?.terminal).toBeUndefined();
+    expect(sum.mode).toBe("auto");
+    expect((await m.open(s.id)).options.modes.map((o) => o.id)).toEqual(["acceptEdits", "plan", "auto"]);
+    // The folder was trusted up front in Claude Code's config.
+    expect(JSON.parse(fs.readFileSync(path.join(conf, ".claude.json"), "utf8")).projects[path.resolve(process.cwd()).replace(/\\/g, "/")].hasTrustDialogAccepted).toBe(true);
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:fix the bug"));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    expect((await items(s.id)).filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["fix the bug", "and add a test"]);
+    await m.send(s.id, "and add a test");
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:and add a test"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const all = await items(s.id);
+    // Somnio's own records of what it sent stay; the cloud copies of them don't repeat.
+    expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["fix the bug", "and add a test"]);
+    expect(all.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text)).toEqual(["reply:fix the bug", "reply:and add a test"]);
+    // Each copy is deleted once read.
+    const dir = path.join(conf, "projects", path.resolve(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-"));
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
+  });
+
+  it("reads a teleported copy of a cloud conversation into stable items", async () => {
+    const recs = [
+      { type: "session-owner", sessionId: "x" },
+      { type: "user", uuid: "a", timestamp: "2026-12-11T07:00:00Z", message: { role: "user", content: "one\ntwo" } },
+      { type: "assistant", uuid: "b", timestamp: "2026-12-11T07:00:05Z", message: { content: [{ type: "thinking", thinking: "hm" }], stop_reason: null } },
+      { type: "assistant", uuid: "c", timestamp: "2026-12-11T07:00:06Z", message: { content: [{ type: "text", text: "PONG" }], stop_reason: "end_turn" } },
+      { type: "user", uuid: "d", timestamp: "2026-12-11T07:01:00Z", message: { role: "user", content: "typed on the web" } },
+      { type: "user", uuid: "e", isMeta: true, timestamp: "2026-12-11T07:02:00Z", message: { role: "user", content: "This session is being continued from another machine." } },
+      { type: "assistant", uuid: "f", timestamp: "2026-12-11T07:02:01Z", message: { content: [{ type: "text", text: "local turn" }], stop_reason: "end_turn" } },
+    ];
+    const local = [
+      { type: "user" as const, id: "u_1", text: "one", at: 0 },
+      { type: "user" as const, id: "u_2", text: "two", at: 0 },
+    ];
+    const got = await claudeCloudItems(recs, local);
+    // Two sends the cloud merged into one turn are already shown; a turn typed elsewhere is new; nothing after the hand-off note.
+    expect(got.map((i) => [i.id, i.type, (i as { text?: string }).text])).toEqual([
+      ["cl-1", "thinking", "hm"],
+      ["cl-2", "assistant", "PONG"],
+      ["cl-3", "user", "typed on the web"],
+    ]);
+    expect(claudeTurnEnded(recs.slice(0, 4), Date.parse("2026-12-11T07:00:00Z"))).toBe(true);
+    expect(claudeTurnEnded(recs.slice(0, 3), 0)).toBe(false);
+    expect(claudeTurnEnded(recs.slice(0, 4), Date.parse("2026-12-11T08:00:00Z"))).toBe(false);
+    expect(claudeTurnEnded(recs, 0)).toBe(false);
   });
 
   it("types messages into a CLI's own cloud screen", async () => {
