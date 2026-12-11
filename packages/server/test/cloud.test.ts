@@ -95,7 +95,10 @@ describe("cloud sessions", () => {
   it("starts a Claude Code cloud session, queues messages into it and reads its replies back", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
-    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: {} });
+    await expect(m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: {} })).rejects.toThrow(/repository/);
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: { repo: "octo/repo" } });
     const opened = await waitFor(async () => (await m.open(s.id)).summary.nativeId);
     expect(opened).toBe("session_01TESTabcdEFGH");
     const sum = (await m.open(s.id)).summary;
@@ -105,7 +108,7 @@ describe("cloud sessions", () => {
     expect(sum.mode).toBe("auto");
     expect((await m.open(s.id)).options.modes.map((o) => o.id)).toEqual(["acceptEdits", "plan", "auto"]);
     // The folder was trusted up front in Claude Code's config.
-    expect(JSON.parse(fs.readFileSync(path.join(conf, ".claude.json"), "utf8")).projects[path.resolve(process.cwd()).replace(/\\/g, "/")].hasTrustDialogAccepted).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(conf, ".claude.json"), "utf8")).projects[path.resolve(clone).replace(/\\/g, "/")].hasTrustDialogAccepted).toBe(true);
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:fix the bug"));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "and add a test");
@@ -116,7 +119,7 @@ describe("cloud sessions", () => {
     expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["fix the bug", "and add a test"]);
     expect(all.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text)).toEqual(["reply:fix the bug", "reply:and add a test"]);
     // Each copy is deleted once read.
-    const dir = path.join(conf, "projects", path.resolve(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-"));
+    const dir = path.join(conf, "projects", path.resolve(clone).replace(/[^a-zA-Z0-9]/g, "-"));
     expect(fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
@@ -136,17 +139,29 @@ describe("cloud sessions", () => {
       { type: "user" as const, id: "u_1", text: "one", at: 0 },
       { type: "user" as const, id: "u_2", text: "two", at: 0 },
     ];
-    const got = await claudeCloudItems(recs, local);
+    const { items: got, unseen } = await claudeCloudItems(recs, local);
+    expect(unseen).toBe(0);
     // Two sends the cloud merged into one turn are already shown; a turn typed elsewhere is new; nothing after the hand-off note.
     expect(got.map((i) => [i.id, i.type, (i as { text?: string }).text])).toEqual([
       ["cl-1", "thinking", "hm"],
       ["cl-2", "assistant", "PONG"],
       ["cl-3", "user", "typed on the web"],
     ]);
-    expect(claudeTurnEnded(recs.slice(0, 4), Date.parse("2026-12-11T07:00:00Z"))).toBe(true);
+    expect(claudeTurnEnded(recs.slice(0, 4), 0)).toBe(true);
+    // A send not in the cloud yet, a turn still thinking, or a user turn last: not ended.
+    expect(claudeTurnEnded(recs.slice(0, 4), 1)).toBe(false);
     expect(claudeTurnEnded(recs.slice(0, 3), 0)).toBe(false);
-    expect(claudeTurnEnded(recs.slice(0, 4), Date.parse("2026-12-11T08:00:00Z"))).toBe(false);
     expect(claudeTurnEnded(recs, 0)).toBe(false);
+    // No stop reason: ended once a copy comes back unchanged.
+    const noStop = [recs[1], { ...recs[3], message: { content: [{ type: "text", text: "PONG" }] } }];
+    expect(claudeTurnEnded(noStop, 0)).toBe(false);
+    expect(claudeTurnEnded(noStop, 0, true)).toBe(true);
+    // Wrapped sends (a nested session's framing, a peer's message) count as Somnio's own.
+    const wrapped = await claudeCloudItems([{ type: "user", uuid: "w", message: { role: "user", content: "<somnio-message from=x>do it</somnio-message>" } }], [{ type: "user", id: "u_3", text: "do it", at: 0 }]);
+    expect(wrapped).toEqual({ items: [], unseen: 0 });
+    // A send the cloud never got doesn't hide the ones after it.
+    const skipped = await claudeCloudItems([{ type: "user", uuid: "s", message: { role: "user", content: "second" } }], [{ type: "user", id: "u_4", text: "first", at: 0 }, { type: "user", id: "u_5", text: "second", at: 0 }]);
+    expect(skipped).toEqual({ items: [], unseen: 0 });
   });
 
   it("types messages into a CLI's own cloud screen", async () => {

@@ -285,6 +285,8 @@ export class SessionManager extends EventEmitter {
   terminals?: TerminalManager;
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
   cloudPreflight?: (profile: AgentProfile, repo: boolean) => Promise<CloudNeed | undefined>;
+  /** Makes a cloud session's own checkout of its repository (tests replace it). */
+  cloudClone: (dataDir: string, repo: string, env: Record<string, string>) => Promise<string> = cloudCheckout;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -1357,6 +1359,9 @@ export class SessionManager extends EventEmitter {
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
+    // Somnio reads a Claude cloud conversation back with --teleport, which checks out the cloud's
+    // branch: that only ever happens in a checkout Somnio made for the session.
+    if (params.cloud && cloudKind(profile) === "claude" && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     if (params.cloud && this.cloudPreflight) {
@@ -1364,7 +1369,7 @@ export class SessionManager extends EventEmitter {
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
     }
     // The CLIs take the repository from the folder's remote: Somnio's own checkout of it.
-    if (repo) params = { ...params, cwd: await cloudCheckout(this.store.dataDir, repo, this.store.profile.env(profile)) };
+    if (repo) params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
     // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
     const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();

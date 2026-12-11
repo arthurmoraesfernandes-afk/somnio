@@ -20,7 +20,7 @@ export function cloudNote(dataDir: string, sessionId: string): string {
   return [
     "<somnio-note>",
     `You were started from Somnio on the user's computer (your Somnio session id: ${sessionId}). Somnio runs coding agents of every vendor there.`,
-    `To start a session on that computer (any agent: claude, codex, gemini...), or another cloud session that Somnio follows, or to message a Somnio session: attach the folder ${dataDir} with request_computer_folder, then write ${path.join(dir, "<unique-name>.json")} containing {"from":"${sessionId}","tool":"<tool>","arguments":{...}}.`,
+    `To start a session on that computer (any agent: claude, codex, gemini...), or another cloud session that Somnio follows, or to message a Somnio session: attach only the folder ${dir} with request_computer_folder (nothing else of Somnio's), then write ${path.join(dir, "<unique-name>.json")} containing {"from":"${sessionId}","tool":"<tool>","arguments":{...}}.`,
     'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd?, cloud_repo? (owner/name: run in the cloud)}, send_message {session_id, message}, read_session {session_id}, list_sessions, or "tools/list" for all. The answer appears as <unique-name>.result.json in the same folder within a few seconds.',
     "</somnio-note>",
   ].join("\n");

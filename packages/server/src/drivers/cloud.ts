@@ -143,21 +143,23 @@ function parseLine(line: string): any {
   }
 }
 
+let syncDir: string | undefined;
+
 /**
  * A settings file whose UserPromptSubmit hook blocks every prompt, so `claude -p --teleport` copies the
  * conversation and stops before a model turn. The hook runs Somnio's own Node (or Electron as Node).
+ * Written once per process into a private folder (mkdtemp makes it 0700).
  */
 function syncSettingsFile(): string {
-  const dir = path.join(os.tmpdir(), "somnio-cloud-sync");
-  const hook = path.join(dir, "block-prompt.cjs");
-  const file = path.join(dir, "settings.json");
-  const command = `"${process.execPath}" "${hook}"`;
-  const settings = JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command }] }] } });
-  const script = 'process.stdout.write(JSON.stringify({ decision: "block", reason: "Somnio: read-only sync of a cloud session" }));\n';
-  fs.mkdirSync(dir, { recursive: true });
-  if (fs.readFileSync(hook, { encoding: "utf8", flag: "a+" }) !== script) fs.writeFileSync(hook, script);
-  if (fs.readFileSync(file, { encoding: "utf8", flag: "a+" }) !== settings) fs.writeFileSync(file, settings);
-  return file;
+  if (!syncDir || !fs.existsSync(path.join(syncDir, "settings.json"))) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cloud-sync-"));
+    const hook = path.join(dir, "block-prompt.cjs");
+    fs.writeFileSync(hook, 'process.stdout.write(JSON.stringify({ decision: "block", reason: "Somnio: read-only sync of a cloud session" }));\n', { mode: 0o600 });
+    const command = `"${process.execPath}" "${hook}"`;
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command }] }] } }), { mode: 0o600 });
+    syncDir = dir;
+  }
+  return path.join(syncDir, "settings.json");
 }
 
 /** The conversation records of a teleported copy: everything before Claude Code's "continued from another machine" note. */
@@ -176,24 +178,33 @@ function contentText(content: unknown): string {
   return "";
 }
 
-/** True when the cloud conversation's last turn ended after `since` (an assistant message that stopped on its own). */
-export function claudeTurnEnded(records: any[], since: number): boolean {
+/**
+ * True when the cloud conversation's last turn has ended: every send Somnio made is in it (unseen 0)
+ * and it ends with an assistant message that isn't waiting on a tool. Without a stop reason on that
+ * message, it counts once the copy came back unchanged (same).
+ */
+export function claudeTurnEnded(records: any[], unseen: number, same = false): boolean {
+  if (unseen > 0) return false;
   const conv = cloudRecords(records).filter((r) => r.type !== "system");
   const last = conv[conv.length - 1];
   if (!last || last.type !== "assistant") return false;
-  const at = last.timestamp ? Date.parse(last.timestamp) : 0;
+  const content: any[] = Array.isArray(last.message?.content) ? last.message.content : [];
+  if (content.some((c) => c?.type === "tool_use")) return false;
   const stop = last.message?.stop_reason;
-  return at >= since - 5_000 && stop !== "tool_use" && stop != null;
+  if (stop === "tool_use") return false;
+  return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same;
 }
 
 /**
  * Transcript items for a cloud conversation, with ids stable across copies (each copy is a new local
  * session, so record ids can't be relied on). User turns Somnio already shows (it records what it
- * sent) are left out, including back-to-back sends the cloud merged into one turn.
+ * sent) are left out: the cloud got them wrapped (a nested session's framing, a message from another
+ * session) or merged with the next send, so a cloud turn that contains the next sends in order is one
+ * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet.
  */
-export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<TranscriptItem[]> {
+export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records));
-  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text));
+  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
@@ -201,26 +212,31 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
     if (it.type === "user") {
       const t = norm(it.text);
-      // Match this turn against the next unmatched sends, alone or several merged.
-      let joined = "";
-      let j = k;
-      let matched = false;
-      while (j < sent.length && joined.length < t.length) {
-        joined = joined ? `${joined} ${sent[j]}` : sent[j]!;
-        j++;
-        if (joined === t) {
-          matched = true;
+      // The first of the remaining sends this turn holds (a send that never arrived is skipped),
+      // then any that follow it in the same turn.
+      let start = -1;
+      for (let j = k; j < sent.length; j++) {
+        if (t.includes(sent[j]!)) {
+          start = j;
           break;
         }
       }
-      if (matched) {
+      if (start >= 0) {
+        let pos = t.indexOf(sent[start]!) + sent[start]!.length;
+        let j = start + 1;
+        while (j < sent.length) {
+          const at = t.indexOf(sent[j]!, pos);
+          if (at < 0) break;
+          pos = at + sent[j]!.length;
+          j++;
+        }
         k = j;
         continue;
       }
     }
     out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
   }
-  return out;
+  return { items: out, unseen: sent.length - k };
 }
 
 function norm(text: string): string {
@@ -261,7 +277,7 @@ class CloudSession implements DriverSession {
       this.ctx.setOptions({ modes: CLAUDE_CLOUD_MODES });
       if (this.ctx.mode !== this.claudeMode()) this.ctx.patchSummary({ mode: this.claudeMode() });
       // Reopened: catch up with whatever the cloud session did meanwhile.
-      if (this.nativeId) this.follow(0);
+      if (this.nativeId) this.follow();
     }
   }
 
@@ -335,10 +351,12 @@ class CloudSession implements DriverSession {
     // --environment takes only self-hosted environments (ccpool_...); Anthropic's own run the default one.
     if (this.cloud.env?.startsWith("ccpool_")) args.push("--environment", this.cloud.env);
     this.ctx.patchSummary({ status: "running" });
-    const sentAt = Date.now();
     await new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
+      let settled = false;
       const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
         if (timer) clearTimeout(timer);
         timer = undefined;
         err ? reject(err) : resolve();
@@ -352,6 +370,8 @@ class CloudSession implements DriverSession {
             this.nativeId = found.id;
             this.ctx.patchSummary({ nativeId: found.id });
             this.setCloud({ url: found.url?.replace(/[?#].*$/, "") ?? `https://claude.ai/code/${found.id}` });
+            // The session exists: follow it now, whether or not the CLI's screen closes on its own.
+            done();
             return;
           }
           // A question on the screen (sign-in, a dialog) can't be answered from the composer: show the terminal.
@@ -374,11 +394,10 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
-    this.follow(sentAt);
+    this.follow();
   }
 
   private async claudeMessage(text: string): Promise<void> {
-    const sentAt = Date.now();
     const out = await this.run([...this.ctx.profile.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
@@ -394,7 +413,7 @@ class CloudSession implements DriverSession {
       throw new Error(res?.error || out.stderr.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
     }
     if (res.url && !this.cloud.url) this.setCloud({ url: res.url.replace(/[?#].*$/, "") });
-    this.follow(sentAt);
+    this.follow();
   }
 
   // --- Reading a Claude cloud transcript back --------------------------------------------------
@@ -403,13 +422,13 @@ class CloudSession implements DriverSession {
   // it before any model turn, so a copy costs nothing. Somnio reads the copy, deletes it, and polls
   // that way while the cloud turn runs.
 
-  private following: { since: number; timer?: NodeJS.Timeout; tries: number } | undefined;
+  private following: { timer?: NodeJS.Timeout; tries: number } | undefined;
   private syncing: Promise<void> | undefined;
 
-  /** Poll the cloud transcript until a reply newer than `since` has finished. */
-  private follow(since: number): void {
+  /** Poll the cloud transcript until its last turn has ended. */
+  private follow(): void {
     if (this.following?.timer) clearTimeout(this.following.timer);
-    this.following = { since, tries: 0 };
+    this.following = { tries: 0 };
     this.ctx.patchSummary({ status: "running" });
     this.schedule(6_000);
   }
@@ -426,7 +445,7 @@ class CloudSession implements DriverSession {
     f.tries++;
     let finished = false;
     try {
-      finished = await this.sync(f.since);
+      finished = await this.sync();
     } catch (e) {
       this.ctx.log(`cloud sync: ${(e as Error).message}`);
     }
@@ -440,8 +459,11 @@ class CloudSession implements DriverSession {
     this.schedule(f.tries < 6 ? 8_000 : f.tries < 20 ? 15_000 : 30_000);
   }
 
-  /** Refresh the transcript from the cloud once. True when the last turn after `since` has ended. */
-  async sync(since = 0): Promise<boolean> {
+  private lastCopy = "";
+  private failures = 0;
+
+  /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
+  async sync(): Promise<boolean> {
     if (!this.nativeId || this.kind !== "claude") return false;
     if (this.syncing) {
       await this.syncing;
@@ -449,12 +471,25 @@ class CloudSession implements DriverSession {
     }
     let finished = false;
     const job = (async () => {
-      const records = await this.teleportCopy();
-      if (!records) return;
-      finished = claudeTurnEnded(records, since);
+      let records: any[] | undefined;
+      try {
+        records = await this.teleportCopy();
+        this.failures = 0;
+      } catch (e) {
+        // A few misses in a row stop the wait and say why.
+        if (++this.failures >= 3) {
+          this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
+          finished = true;
+        }
+        return;
+      }
+      if (!records || this.closed) return;
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
-      const items = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
+      const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
+      const key = JSON.stringify(items);
+      finished = claudeTurnEnded(records, unseen, key === this.lastCopy);
+      this.lastCopy = key;
       for (const it of items) if (!this.closed) this.ctx.upsert(it);
     })();
     this.syncing = job;
@@ -472,20 +507,24 @@ class CloudSession implements DriverSession {
     const before = new Set(listJsonl(dir));
     const settings = syncSettingsFile();
     const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
-    const fresh = listJsonl(dir).filter((f) => !before.has(f));
+    // Only a copy of this cloud session counts: another session in the folder may write meanwhile.
+    const fresh: { f: string; text: string; t: number }[] = [];
+    for (const f of listJsonl(dir).filter((x) => !before.has(x))) {
+      const text = await fs.promises.readFile(path.join(dir, f), "utf8").catch(() => "");
+      if (text.includes(this.nativeId!) || /continued from another machine/i.test(text)) fresh.push({ f, text, t: statTime(path.join(dir, f)) });
+    }
     try {
       if (!fresh.length) {
-        if (out.code !== 0) throw new Error(out.stderr.trim().split(/\r?\n/).pop() || out.stdout.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
-        return undefined;
+        throw new Error(out.stderr.trim().split(/\r?\n/).pop() || out.stdout.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
       }
-      // The newest copy is ours; one per run.
-      const file = fresh.map((f) => ({ f, t: statTime(path.join(dir, f)) })).sort((a, b) => b.t - a.t)[0]!.f;
-      const text = await fs.promises.readFile(path.join(dir, file), "utf8");
-      return text.split(/\r?\n/).map(parseLine).filter(Boolean);
+      const newest = fresh.sort((a, b) => b.t - a.t)[0]!;
+      return newest.text.split(/\r?\n/).map(parseLine).filter(Boolean);
     } finally {
-      for (const f of fresh) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => undefined);
-      // Teleport may also leave a sibling folder of the copy's id (subagent transcripts, tool results).
-      for (const f of fresh) await fs.promises.rm(path.join(dir, f.replace(/\.jsonl$/, "")), { recursive: true, force: true }).catch(() => undefined);
+      for (const { f } of fresh) {
+        await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => undefined);
+        // Teleport may also leave a sibling folder of the copy's id (subagent transcripts, tool results).
+        await fs.promises.rm(path.join(dir, f.replace(/\.jsonl$/, "")), { recursive: true, force: true }).catch(() => undefined);
+      }
     }
   }
 
