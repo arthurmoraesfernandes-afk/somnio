@@ -113,8 +113,19 @@ export const CLAUDE_CLOUD_MODES: ChoiceOption[] = [
 
 /** Where Claude Code keeps the transcripts of a folder: <config>/projects/<cwd with every non-alphanumeric as "-">. */
 export function claudeProjectDir(env: Record<string, string>, cwd: string): string {
+  return claudeProjectDirs(env, cwd)[0]!;
+}
+
+/** The folder as given and with links resolved (macOS's /var is /private/var): the CLI may key either. */
+function claudeProjectDirs(env: Record<string, string>, cwd: string): string[] {
   const root = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  return path.join(root, "projects", path.resolve(cwd).replace(/[^a-zA-Z0-9]/g, "-"));
+  const forms = [path.resolve(cwd)];
+  try {
+    forms.push(fs.realpathSync(cwd));
+  } catch {
+    /* gone */
+  }
+  return [...new Set(forms.map((f) => path.join(root, "projects", f.replace(/[^a-zA-Z0-9]/g, "-"))))];
 }
 
 function listJsonl(dir: string): string[] {
@@ -275,7 +286,17 @@ class CloudSession implements DriverSession {
     if (!resolveCommand(this.ctx.profile.command, this.ctx.env)) throw Object.assign(new Error(`${this.ctx.profile.command || this.ctx.profile.name} is not installed or not on PATH`), { bare: true });
     // Somnio cloned this folder for the session: answer Claude Code's folder-trust dialog up front in
     // Somnio's own Claude home (the user's usual home is never written).
-    if (this.kind === "claude" && this.ctx.env.CLAUDE_CONFIG_DIR) trustClaudeFolder(path.join(this.ctx.env.CLAUDE_CONFIG_DIR, ".claude.json"), this.ctx.cwd);
+    if (this.kind === "claude" && this.ctx.env.CLAUDE_CONFIG_DIR) {
+      const conf = path.join(this.ctx.env.CLAUDE_CONFIG_DIR, ".claude.json");
+      trustClaudeFolder(conf, this.ctx.cwd);
+      // The CLI may key the folder with links resolved (macOS's /var is /private/var).
+      try {
+        const real = fs.realpathSync(this.ctx.cwd);
+        if (real !== path.resolve(this.ctx.cwd)) trustClaudeFolder(conf, real);
+      } catch {
+        /* gone */
+      }
+    }
     this.ctx.patchSummary({ cloud: { ...this.cloud }, status: "idle" });
     if (this.kind === "claude") {
       this.ctx.setOptions({ modes: CLAUDE_CLOUD_MODES });
@@ -520,15 +541,15 @@ class CloudSession implements DriverSession {
 
   /** Records of a fresh local copy of the cloud conversation (the copy itself is deleted). */
   private async teleportCopy(): Promise<any[] | undefined> {
-    const dir = claudeProjectDir(this.ctx.env, this.ctx.cwd);
-    const before = new Set(listJsonl(dir));
+    const dirs = claudeProjectDirs(this.ctx.env, this.ctx.cwd);
+    const before = new Set(dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))));
     const settings = syncSettingsFile();
     const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
     // Only a copy of this cloud session counts: another session in the folder may write meanwhile.
-    const fresh: { f: string; text: string; t: number }[] = [];
-    for (const f of listJsonl(dir).filter((x) => !before.has(x))) {
-      const text = await fs.promises.readFile(path.join(dir, f), "utf8").catch(() => "");
-      if (text.includes(this.nativeId!) || /continued from another machine/i.test(text)) fresh.push({ f, text, t: statTime(path.join(dir, f)) });
+    const fresh: { file: string; text: string; t: number }[] = [];
+    for (const file of dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))).filter((x) => !before.has(x))) {
+      const text = await fs.promises.readFile(file, "utf8").catch(() => "");
+      if (text.includes(this.nativeId!) || /continued from another machine/i.test(text)) fresh.push({ file, text, t: statTime(file) });
     }
     try {
       if (!fresh.length) {
@@ -537,10 +558,10 @@ class CloudSession implements DriverSession {
       const newest = fresh.sort((a, b) => b.t - a.t)[0]!;
       return newest.text.split(/\r?\n/).map(parseLine).filter(Boolean);
     } finally {
-      for (const { f } of fresh) {
-        await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => undefined);
+      for (const { file } of fresh) {
+        await fs.promises.rm(file, { force: true }).catch(() => undefined);
         // Teleport may also leave a sibling folder of the copy's id (subagent transcripts, tool results).
-        await fs.promises.rm(path.join(dir, f.replace(/\.jsonl$/, "")), { recursive: true, force: true }).catch(() => undefined);
+        await fs.promises.rm(file.replace(/\.jsonl$/, ""), { recursive: true, force: true }).catch(() => undefined);
       }
     }
   }

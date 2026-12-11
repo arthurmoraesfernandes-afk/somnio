@@ -96,7 +96,10 @@ describe("cloud sessions", () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
     await expect(m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: {} })).rejects.toThrow(/repository/);
-    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    // Reached through a link, as macOS's /var is /private/var: the CLI may name either form.
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    const clone = `${real}-link`;
+    fs.symlinkSync(real, clone, "junction");
     m.cloudClone = async () => clone;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: { repo: "octo/repo" } });
     const opened = await waitFor(async () => (await m.open(s.id)).summary.nativeId);
@@ -119,8 +122,10 @@ describe("cloud sessions", () => {
     expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["fix the bug", "and add a test"]);
     expect(all.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text)).toEqual(["reply:fix the bug", "reply:and add a test"]);
     // Each copy is deleted once read.
-    const dir = path.join(conf, "projects", path.resolve(clone).replace(/[^a-zA-Z0-9]/g, "-"));
-    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
+    for (const form of new Set([path.resolve(clone), fs.realpathSync(clone)])) {
+      const dir = path.join(conf, "projects", form.replace(/[^a-zA-Z0-9]/g, "-"));
+      if (fs.existsSync(dir)) expect(fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
+    }
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
   });
