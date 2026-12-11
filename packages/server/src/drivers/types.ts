@@ -54,10 +54,15 @@ export interface DriverContext extends Sink {
   readonly hasTranscript?: boolean;
   /** Set for a session that runs on the vendor's cloud (the cloud driver). */
   readonly cloud?: SessionCloud;
+  /**
+   * Relay cloud sessions (agents without a cloud of their own): the Claude Code CLI that carries the
+   * messages to its cloud and reads the conversation back, with its own environment.
+   */
+  readonly relay?: { command: string; args: string[]; env: Record<string, string> };
   /** The session's transcript as it stands (read-only). */
   transcript?(): readonly TranscriptItem[];
   /** A terminal in the session's folder and environment, shown in its terminal panel, running one program. */
-  terminal?(run: { command: string; args: string[] }, hooks: { onData?(data: string): void; onExit?(code: number): void }): Promise<TerminalHandle>;
+  terminal?(run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(data: string): void; onExit?(code: number): void }): Promise<TerminalHandle>;
   /** The CLI's own sign-in command (run in its Somnio home), for agents that ask for sign-in without naming one. */
   signInCommand?(): { command: string; args: string[]; env: Record<string, string> } | undefined;
   setOptions(patch: Partial<SessionOptions>): void;
