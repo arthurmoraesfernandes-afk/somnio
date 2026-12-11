@@ -1,4 +1,4 @@
-import { Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
@@ -22,6 +22,7 @@ import { FilesPane } from "./Files";
 import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
 import { Transcript } from "./Transcript";
+import { TeamPane } from "./Team";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
 
 /** Save the whole conversation as a Markdown file. */
@@ -81,6 +82,14 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
     if (!coding) setChangesOpen(false);
   }, [coding]);
   const [sidePane, setSidePane] = useState<SidePane | null>(null);
+  // A Team's pane is open the first time its lead is shown, as a Claude project's Overview is.
+  const freshTeam = !!summary && summary.team === id && Date.now() - summary.createdAt < 60_000;
+  const teamOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!freshTeam || secondary || teamOpened.current === id) return;
+    teamOpened.current = id;
+    setSidePane("team");
+  }, [id, freshTeam, secondary]);
   const [termOpen, setTermOpenRaw] = useState(() => openTerminals.has(id));
   const setTermOpen = useCallback(
     (v: boolean) => {
@@ -282,6 +291,22 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         </div>
         )}
         {isSub && subagents}
+        {summary.team && (
+          <IconButton
+            icon={Users}
+            label="Team"
+            active={sidePane === "team"}
+            onClick={() => {
+              const next = sidePane === "team" ? null : "team";
+              setSidePane(next);
+              if (next) {
+                setViewingRaw(null);
+                setChangesOpen(false);
+                setFilesOpen(false);
+              }
+            }}
+          />
+        )}
         {summary.cwd && <IconButton icon={FolderTree} label="Files" active={filesOpen} onClick={() => toggleFiles()} />}
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
@@ -345,6 +370,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   onEnv={(env) => act(rpc.call("sessions.setEnv", { id, env }))}
                   loadModels={() => rpc.call("agents.models", { id: summary.agentId, cwd: summary.cwd || undefined })}
                   history={prompts}
+                  team={summary.team === id ? { on: true } : undefined}
                 />
               </div>
             )}
@@ -355,6 +381,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           {sidePane === "subagents" && !changesOpen && !viewing && !filesOpen && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "council" && !changesOpen && !viewing && !filesOpen && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "swarm" && !changesOpen && !viewing && !filesOpen && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
+          {sidePane === "team" && !changesOpen && !viewing && !filesOpen && summary.team && <TeamPane id={id} onClose={() => setSidePane(null)} />}
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
