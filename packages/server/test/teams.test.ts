@@ -71,7 +71,7 @@ describe("Team mode", () => {
     });
     expect(child.summary).toMatchObject({ agentId: "beta", model: "b-large", team: lead.id, nestedUnder: lead.id });
     expect(lastAssistant(child.items)!.text).toContain('You are a thread of the Team "Launch"');
-    expect(lastAssistant(child.items)!.text).toContain("You own this piece through the merge");
+    expect(lastAssistant(child.items)!.text).toContain("You own this piece until it is ready to merge");
     expect(lastAssistant(child.items)!.text).toContain("/docs/spec.md");
 
     // Tools only for members; memory and output land in the Team's folders.
@@ -199,8 +199,8 @@ describe("TeamStore", () => {
     for (const text of [local, cloud]) {
       expect(text).toContain("You never do the work yourself");
       expect(text).toContain("a quick fix included");
-      expect(text).toContain("owns its piece through the merge");
-      expect(text).toContain("merges its own work without asking");
+      expect(text).toContain("owns its piece until it is ready to merge");
+      expect(text).toContain("you merge it");
       expect(text).toContain("never by its session id");
       expect(text).not.toMatch(/quick question|do the work here/);
     }
@@ -213,9 +213,11 @@ describe("TeamStore", () => {
     for (const t of ["start_session", "send_message", "read_session", "list_sessions", "team_resolve_thread"]) expect(cloud).toContain(t);
     // Threads own their piece until merged and reach the lead the same way.
     for (const text of [brief({ id: "s_2", nestedUnder: "s_1" }), brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })]) {
-      expect(text).toContain("You own this piece through the merge");
+      expect(text).toContain("You own this piece until it is ready to merge");
       expect(text).toContain("draft pull request");
-      expect(text).toContain("merge it yourself once CI is green");
+      expect(text).toContain("fix the findings until the review passes");
+      expect(text).toContain("and merges it");
+      expect(text).not.toContain("merge it yourself");
       expect(text).toContain('send_message to "parent"');
     }
     expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
