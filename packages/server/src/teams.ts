@@ -388,8 +388,19 @@ export const TEAM_TOOLS: McpTool[] = [
   },
   {
     name: "team_update",
-    description: "Lead only: change the Team's standing instructions or name when the person asks to.",
-    inputSchema: { type: "object", properties: { instructions: { type: "string" }, name: { type: "string" } } },
+    description: "Lead only: change the Team's standing instructions, name or thread defaults when the person asks to. Thread defaults are what new threads start with; an empty string clears one. Mode \"auto\" means each CLI's own auto-approve mode where it has one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instructions: { type: "string" },
+        name: { type: "string" },
+        agent: { type: "string", description: "Default agent for new threads" },
+        model: { type: "string" },
+        effort: { type: "string" },
+        mode: { type: "string", description: "Default permission mode, e.g. auto" },
+        cloud: { type: "boolean", description: "Start threads on the vendor's cloud" },
+      },
+    },
   },
   {
     name: "team_resolve_thread",

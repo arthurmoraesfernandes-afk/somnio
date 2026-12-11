@@ -173,4 +173,15 @@ describe("TeamStore", () => {
     expect(text).toContain("vendor's cloud");
     expect(text).not.toContain("/m holds");
   });
+
+  it("lets the lead set the thread defaults", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    await m.mcpHost.call(lead.id, "team_update", { agent: "beta", mode: "auto", model: "b-large", cloud: false });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto", model: "b-large" });
+    await m.mcpHost.call(lead.id, "team_update", { model: "" });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto" });
+    expect(m.teams!.get(lead.id).threads.model).toBeUndefined();
+    await expect(m.mcpHost.call(lead.id, "team_update", {})).rejects.toThrow(/Nothing/);
+  });
 });

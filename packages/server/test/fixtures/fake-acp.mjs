@@ -54,7 +54,7 @@ rl.on("line", async (line) => {
       if (params.cwd) sessionCwd = params.cwd;
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
-      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
+      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: process.env.FAKE_ACP_MODES ? JSON.parse(process.env.FAKE_ACP_MODES) : [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
     }
     case "session/fork":
       return send({ id, result: { sessionId: `${params.sessionId}-fork` } });
