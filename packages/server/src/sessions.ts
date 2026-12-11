@@ -24,6 +24,7 @@ import {
   type CreateSessionParams,
   type Draft,
   type ImageAttachment,
+  type MediaSupport,
   type MessageSender,
   type PermissionRequest,
   type PromptFeature,
@@ -75,6 +76,8 @@ import { qwenHistory } from "./history/qwen.js";
 import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibraryStore } from "./library.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
+import { deliverMedia, needsFallback, withNote, type Delivered } from "./media.js";
+import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
@@ -1876,7 +1879,13 @@ export class SessionManager extends EventEmitter {
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
     const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, extra.wire ?? text)) : this.harnessWire(s, extra.wire ?? text);
-    driver.send(wire.text, images, wire.context).catch((e) => {
+    const support = driver.media?.() ?? { image: true };
+    // Attachments the CLI takes as they are go straight out; any other kind first goes through its
+    // fallback (a transcript, frames, a saved file), and the transcript shows how each one went.
+    const sent = images?.length && needsFallback(images, support)
+      ? this.withMedia(s, item, images, support).then((m) => (this.current(s) && s.driver === driver ? driver.send(withNote(wire.text, m.note), m.native, wire.context) : undefined))
+      : driver.send(wire.text, images, wire.context);
+    sent.catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
@@ -1885,6 +1894,24 @@ export class SessionManager extends EventEmitter {
       extra.onReject?.();
       this.fail(s, e, gen);
     });
+  }
+
+  /** Speech to text for voice notes and videos; Somnio's dictation engine unless replaced (tests). */
+  transcribeAudio?: (audioBase64: string) => Promise<string>;
+
+  /** Run the fallbacks for a message's attachments, then mark them on its transcript item. */
+  private async withMedia(s: Session, item: Extract<TranscriptItem, { type: "user" }>, atts: ImageAttachment[], support: MediaSupport): Promise<Delivered> {
+    const settings = this.store.settings();
+    const env = buildEnv(settings.env);
+    const m = await deliverMedia(atts, support, {
+      cwd: s.summary.cwd,
+      env,
+      transcribe: this.transcribeAudio ?? (async (audio) => (await transcribe(audio, settings.dictation, env, undefined, false, vocabulary(settings.dictationWords))).text),
+      log: (msg) => console.warn(`[somnio] ${msg}`),
+    });
+    const now = s.index.has(item.id) ? s.items[s.index.get(item.id)!] : undefined;
+    if (now?.type === "user") this.upsertItem(s, { ...now, images: m.shown });
+    return m;
   }
 
   /**

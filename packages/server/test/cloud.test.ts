@@ -456,6 +456,24 @@ describe("cloud sessions", () => {
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
   });
+  it("gives a cloud screen a voice note's transcript and other files through the repository", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: {}, enabled: true });
+    m.transcribeAudio = async () => "use the staging env";
+    const repo = clonedRepo();
+    const s = await m.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
+    const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const pdf = { mediaType: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64"), name: "spec.pdf" };
+    const note = { mediaType: "audio/webm", data: Buffer.from("not really audio").toString("base64"), name: "note.webm" };
+    await m.send(s.id, "next step", [note, pdf]);
+    const ref = await waitFor(() => repo.refs()[0]);
+    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`Files attached to this message: 1-note.webm, 2-spec.pdf. They are in this repository under the git ref ${ref}.`));
+    expect(Buffer.from(execFileSync("git", ["cat-file", "blob", `${ref}:2-spec.pdf`], { cwd: repo.remote })).toString("base64")).toBe(pdf.data);
+    const user = (await items(s.id)).filter((i) => i.type === "user").at(-1) as { images: { via?: string }[] };
+    expect(user.images.map((a) => a.via)).toEqual([expect.stringMatching(/transcript|file/), "file"]);
+    await m.send(s.id, "bye");
+    await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+  });
   it("sends a Claude cloud message's images as image blocks the cloud agent sees", async () => {
     const conf = signedInHome();
     const { requests } = await cloudApi(conf);

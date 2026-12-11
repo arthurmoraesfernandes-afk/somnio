@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
+import { mediaKind } from "@somnio/protocol";
+import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, MediaSupport, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
 import { probeVersion, resolveCommand } from "../proc.js";
 import { spawnOnThread } from "../thread-spawn.js";
@@ -566,6 +567,11 @@ class ClaudeSession implements DriverSession {
     }
   }
 
+  /** Images and PDFs go as the Messages API's image and document blocks. */
+  media(): MediaSupport {
+    return { image: true, pdf: true };
+  }
+
   async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
     // Taken by the prompt hook, which sees the prompt's text.
     if (context) {
@@ -573,7 +579,7 @@ class ClaudeSession implements DriverSession {
       if (this.reminders.size > 50) this.reminders.delete(this.reminders.keys().next().value!);
     }
     const content: any[] = [];
-    for (const img of images ?? []) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
+    for (const img of images ?? []) content.push(claudeBlock(img));
     content.push({ type: "text", text });
     this.mapper.turnOpen = true;
     this.ctx.patchSummary({ status: "running" });
@@ -698,3 +704,9 @@ export const claudeDriver: Driver = {
     return resolveDefaults(env, cwd, models, profile.args);
   },
 };
+
+/** An attachment as a Messages API content block: an image, or a PDF as a document. */
+export function claudeBlock(att: ImageAttachment): Record<string, unknown> {
+  if (mediaKind(att.mediaType) === "image") return { type: "image", source: { type: "base64", media_type: att.mediaType, data: att.data } };
+  return { type: "document", source: { type: "base64", media_type: "application/pdf", data: att.data }, ...(att.name ? { title: att.name } : {}) };
+}

@@ -4,6 +4,7 @@ import type {
   ChoiceOption,
   ContextUsage,
   ImageAttachment,
+  MediaSupport,
   PermissionRequest,
   QuestionRequest,
   SessionCloud,
@@ -87,6 +88,11 @@ export interface DriverSession {
    * Checked before the user item is recorded, in the same tick as send().
    */
   refuseSend?(): string | undefined;
+  /**
+   * The attachment kinds the CLI takes natively (see media.ts); every other kind reaches send() only
+   * through a fallback. Absent: images only.
+   */
+  media?(): MediaSupport;
   /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
   send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
   interrupt(): Promise<void>;

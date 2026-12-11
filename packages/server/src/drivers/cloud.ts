@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 
-import { type ChoiceOption, cloudKind, type ImageAttachment, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+import { type ChoiceOption, cloudKind, type ImageAttachment, type MediaSupport, mediaKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
 
 import fs from "node:fs";
 import os from "node:os";
@@ -371,7 +371,19 @@ class CloudSession implements DriverSession {
     if (show) this.setCloud({ terminal: term.id });
   }
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  /**
+   * Codex takes images with -i and Claude as image blocks (or through the repository); every cloud
+   * driver places other files itself, in the session's repository, where the cloud can fetch them.
+   */
+  media(): MediaSupport {
+    return { image: this.kind === "codex" || this.kind === "claude", file: true };
+  }
+
+  async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
+    // Files go through the repository for every vendor; images take each cloud's own route below.
+    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || (this.kind !== "codex" && this.kind !== "claude")) ?? [];
+    const images = attachments?.filter((a) => !files.includes(a));
+    if (files.length) text = await this.withImages(text, files);
     if (this.kind === "codex") return this.codexTurn(text, images);
     if (this.kind === "claude" && images?.length) return this.claudeWithImages(text, images);
     if (images?.length) text = await this.withImages(text, images);

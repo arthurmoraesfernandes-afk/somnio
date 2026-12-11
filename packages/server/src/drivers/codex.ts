@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 
-import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, MediaSupport, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
 import { killTree, spawnAgent } from "../proc.js";
@@ -544,6 +544,11 @@ class CodexSession implements DriverSession {
       default:
         throw Object.assign(new Error(`Somnio does not handle ${method}`), { code: -32601 });
     }
+  }
+
+  /** Images go as the app-server's image input; it has no audio, video or file input. */
+  media(): MediaSupport {
+    return { image: true };
   }
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {

@@ -1,8 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
+import { mediaKind } from "@somnio/protocol";
+import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, MediaSupport, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
 import type { ResolvedMcp } from "../library.js";
@@ -699,12 +701,18 @@ class AcpSession implements DriverSession {
     return undefined;
   }
 
+  /** What the agent said it takes in its initialize answer (promptCapabilities); text and resource links always. */
+  media(): MediaSupport {
+    const pc = this.caps?.promptCapabilities ?? {};
+    return { image: pc.image === true, audio: pc.audio === true, embedded: pc.embeddedContext === true };
+  }
+
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
     const refused = this.refuseSend();
     if (refused) throw new Error(refused);
     const peer = this.peer!;
     const prompt: any[] = [];
-    for (const img of images ?? []) prompt.push({ type: "image", data: img.data, mimeType: img.mediaType });
+    for (const att of images ?? []) prompt.push(acpBlock(att, this.ctx.cwd));
     prompt.push({ type: "text", text });
     const started = Date.now();
     let stop: string | undefined;
@@ -902,4 +910,15 @@ export function somnioMcp(mcp: DriverContext["mcp"], caps: any): unknown[] {
   const pairs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
   if (caps?.mcpCapabilities?.http) return [{ type: "http", name: mcp.name, url: mcp.url, headers: pairs(mcp.headers) }];
   return [{ name: mcp.name, command: mcp.stdio.command, args: mcp.stdio.args, env: pairs(mcp.stdio.env) }];
+}
+
+/** An attachment as an ACP content block: image, audio, or an embedded resource (text for a text file, else blob). */
+export function acpBlock(att: ImageAttachment, cwd: string): Record<string, unknown> {
+  const kind = mediaKind(att.mediaType);
+  if (kind === "image" || kind === "audio") return { type: kind, data: att.data, mimeType: att.mediaType };
+  const file = att.placed ? path.resolve(cwd, att.placed) : path.join(cwd, path.basename(att.name || "attachment"));
+  const uri = pathToFileURL(file).href;
+  const textual = /^text\/|^application\/(json|xml|yaml|x-yaml|javascript|typescript|toml|x-sh)/i.test(att.mediaType);
+  if (textual) return { type: "resource", resource: { uri, mimeType: att.mediaType, text: Buffer.from(att.data, "base64").toString("utf8") } };
+  return { type: "resource", resource: { uri, mimeType: att.mediaType, blob: att.data } };
 }
