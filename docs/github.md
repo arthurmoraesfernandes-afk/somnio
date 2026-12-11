@@ -30,7 +30,7 @@ Every session of every vendor gets these MCP tools on Somnio's server while it i
 
 `github_repo`, `github_branches`, `github_prs`, `github_pr`, `github_pr_create`, `github_pr_update` (including draft ⇄ ready), `github_comment`, `github_review`, `github_merge`, `github_checks`, `github_ci_log`, `github_issues`, `github_issue`, `github_issue_create`, `github_issue_update`, `github_push`, `github_commit`, `github_api` (any REST call, under the same rules).
 
-A tool without a `repo` argument uses the session folder's GitHub remote. Each call is written to `<dataDir>/github/audit.jsonl` with the session id, agent, repository, target and outcome. The log is rotated at 2 MB. Settings shows it under the history icon, and `github.audit` returns it.
+A tool without a `repo` argument uses the session folder's GitHub remote. Each call is written to `<dataDir>/github/audit.jsonl` with the session id, agent, repository, target and outcome. The log is rotated at 2 MB. Settings shows it under Activity, and `github.audit` returns it.
 
 ## Rules (`github-rules.ts`, `settings.github.rules`)
 
