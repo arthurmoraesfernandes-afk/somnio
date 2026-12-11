@@ -1,9 +1,8 @@
-import { spawn } from "cross-spawn";
 import os from "node:os";
 
 import { helperAutomationOn, HELPER_PROMPT_OF, HELPER_PROMPTS, type HelperAutomationId, type HelperSettings, type HelperStatus } from "@somnio/protocol";
 
-import { resolveCommand } from "./proc.js";
+import { resolveCommand, spawnPiped } from "./proc.js";
 
 /**
  * Helper models: small, cheap models Somnio itself calls for app features (session titles, task
@@ -74,13 +73,8 @@ const defaultFetch: Fetch = (url, init) => fetch(url, { ...init, signal: AbortSi
 const defaultRun: Run = (command, args, input, env, timeoutMs = TIMEOUT * 2) =>
   new Promise((resolve, reject) => {
     const resolved = resolveCommand(command, env) ?? command;
-    const child = spawn(resolved, args, {
-      env: env as NodeJS.ProcessEnv,
-      cwd: os.tmpdir(),
-      // cross-spawn quotes arguments for .cmd shims on Windows (the empty --tools value included).
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    // cross-spawn quotes arguments for .cmd shims on Windows (the empty --tools value included).
+    const child = spawnPiped(resolved, args, { env, cwd: os.tmpdir() });
     let out = "";
     let err = "";
     const timer = setTimeout(() => child.kill(), timeoutMs);
