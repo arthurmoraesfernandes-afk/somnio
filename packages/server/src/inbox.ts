@@ -27,7 +27,8 @@ export function cloudNote(dataDir: string, sessionId: string): string {
   ].join("\n");
 }
 
-const REQUEST = /<somnio-request>\s*([\s\S]*?)\s*<\/somnio-request>/g;
+// A tag named in prose before a real block opens no block of its own: the match starts at the last opening tag.
+const REQUEST = /<somnio-request>\s*((?:(?!<somnio-request>)[\s\S])*?)\s*<\/somnio-request>/g;
 
 /** The requests at the end of a cloud reply (see the note above), at most `max`. */
 export function cloudRequests(text: string, max = 8): { tool: string; arguments: Record<string, unknown> }[] {

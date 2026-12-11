@@ -1855,6 +1855,10 @@ export class SessionManager extends EventEmitter {
     else
       for (const [i, r] of requests.entries()) {
         const head = `[${i + 1}] ${r.tool || "?"}`;
+        if (!r.tool) {
+          results.push(`${head} (failed)\n${typeof r.arguments.error === "string" ? r.arguments.error : '"tool" is missing'}`);
+          continue;
+        }
         try {
           const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
           results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
