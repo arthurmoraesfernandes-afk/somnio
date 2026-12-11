@@ -306,6 +306,8 @@ export type SessionStatus =
   | "history"; // read from disk, not attached to a live process
 
 export interface SessionCloud {
+  /** The GitHub repository (owner/name) the session works on. */
+  repo?: string;
   env?: string;
   url?: string;
   terminal?: string;
@@ -1348,8 +1350,26 @@ export interface CreateSessionParams {
   worktree?: boolean;
   /** The scheduled task starting it. */
   task?: string;
-  /** Run it on the vendor's cloud (see cloudKind); env names the cloud environment or project. */
-  cloud?: { env?: string };
+  /**
+   * Run it on the vendor's cloud (see cloudKind), on a GitHub repository (owner/name; Somnio keeps a
+   * checkout the CLI starts from, and cwd is ignored); env names the cloud environment or project.
+   */
+  cloud?: { repo?: string; env?: string };
+}
+
+export interface GithubRepo {
+  /** owner/name */
+  name: string;
+  private: boolean;
+  branch?: string;
+  pushedAt?: number;
+  description?: string;
+}
+
+/** Something a cloud session needs first, which the app can fix in a terminal (except unsupported and missing). */
+export interface CloudNeed {
+  kind: "github" | "signin" | "update" | "missing" | "unsupported";
+  text: string;
 }
 
 /** The GitHub sign-in of the `gh` CLI on this machine, which cloud sessions and Somnio's git features use. */
@@ -1773,6 +1793,11 @@ export interface RpcMethods {
   "profile.login": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
+  "github.repos": { params: void; result: GithubRepo[] };
+  /** What a cloud session of this agent needs before it can start (null: ready). repo: it will work on a GitHub repository. */
+  "cloud.need": { params: { agentId: string; repo?: boolean }; result: CloudNeed | null };
+  /** Opens a terminal that fixes a need (GitHub sign-in, the vendor's account sign-in, a CLI update). */
+  "cloud.fix": { params: { agentId: string; need: CloudNeed["kind"]; cols?: number; rows?: number }; result: TerminalInfo };
   /** Opens a terminal that signs gh in to GitHub (its own browser or device-code flow). */
   "github.login": { params: { cols?: number; rows?: number }; result: TerminalInfo };
   /** Opens a terminal that hands gh's GitHub access to a vendor's cloud (Claude Code's /web-setup). */

@@ -7593,10 +7593,16 @@ select.choice:focus {
 
 /* Cloud sessions: the environment field in the folder menu. */
 .cloud-env {
-  width: 100%;
-  box-sizing: border-box;
+  margin-top: 4px;
 }
 .session-head .cloud-mark {
   color: var(--text-3);
   flex: none;
+}
+.cloud-search {
+  margin-bottom: 4px;
+}
+.cloud-repos {
+  max-height: 220px;
+  overflow-y: auto;
 }

@@ -1,0 +1,138 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+import { cloudKind, type AgentProfile, type CloudNeed, type GithubRepo } from "@somnio/protocol";
+
+import { resolveCommand } from "./proc.js";
+
+/**
+ * What a cloud session needs before it can start, and the in-app fixes: a GitHub sign-in for the
+ * repository list and checkout, the vendor's account sign-in (not a token or API key), and a CLI
+ * new enough to start cloud runs from a script.
+ */
+
+const run = (file: string, args: string[], opts: { env: Record<string, string>; cwd?: string; timeout?: number }): Promise<{ code: number; stdout: string; stderr: string }> =>
+  new Promise((resolve) => {
+    const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
+    // A .cmd shim (npm's codex) needs a shell on Windows; only fixed arguments ever take that path.
+    execFile(file, args, { env: opts.env, cwd: opts.cwd, timeout: opts.timeout ?? 20000, windowsHide: true, shell, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+      resolve({ code: err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
+    );
+  });
+
+/** Credentials that would make Claude Code run on a token or key, which can't start cloud sessions. */
+const CLAUDE_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/** The environment a cloud run gets: Claude Code signs in with the account login, not a token. */
+export function cloudEnv(profile: Pick<AgentProfile, "driver" | "cloud">, env: Record<string, string>): Record<string, string> {
+  if (cloudKind(profile) !== "claude") return env;
+  const out = { ...env };
+  for (const k of CLAUDE_KEYS) delete out[k];
+  return out;
+}
+
+/** True when `claude auth status` names an account sign-in (claude.ai), not a token, key or nothing. */
+export function claudeAccountSignedIn(json: string): boolean {
+  try {
+    const s = JSON.parse(json) as { loggedIn?: boolean; authMethod?: string };
+    return !!s.loggedIn && !!s.authMethod && !/none|token|api|key|third|bedrock|vertex/i.test(s.authMethod);
+  } catch {
+    return false;
+  }
+}
+
+const codexCloudFlag = new Map<string, Promise<boolean>>();
+
+/** Whether this Codex has `codex exec --cloud` (0.175+). Asked once per executable. */
+function codexHasCloud(file: string, env: Record<string, string>): Promise<boolean> {
+  let p = codexCloudFlag.get(file);
+  if (!p) {
+    p = run(file, ["exec", "--help"], { env }).then((r) => /--cloud\b/.test(r.stdout + r.stderr));
+    codexCloudFlag.set(file, p);
+    // A failed or negative answer is asked again next time (the user may have just updated).
+    void p.then((ok) => ok || codexCloudFlag.delete(file));
+  }
+  return p;
+}
+
+export function githubSignedIn(env: Record<string, string>): Promise<boolean> {
+  const gh = resolveCommand("gh", env);
+  if (!gh) return Promise.resolve(false);
+  return run(gh, ["auth", "status", "--hostname", "github.com"], { env }).then((r) => r.code === 0);
+}
+
+/** What stops a cloud session of this agent from starting now, if anything. */
+export async function cloudNeed(profile: AgentProfile, env: Record<string, string>, repo: boolean): Promise<CloudNeed | undefined> {
+  const kind = cloudKind(profile);
+  if (!kind) return { kind: "unsupported", text: `${profile.name} has no cloud mode` };
+  if (repo && !(await githubSignedIn(env))) return { kind: "github", text: "Sign in to GitHub" };
+  const file = resolveCommand(profile.command, env);
+  if (!file) return { kind: "missing", text: `${profile.command} is not installed` };
+  if (kind === "claude") {
+    const r = await run(file, ["auth", "status", "--json"], { env: cloudEnv(profile, env) });
+    if (!claudeAccountSignedIn(r.stdout)) return { kind: "signin", text: `Sign in to ${profile.name} with your Claude account` };
+  }
+  if (kind === "codex") {
+    if (!(await codexHasCloud(file, env))) return { kind: "update", text: `Update ${profile.name}` };
+    const r = await run(file, ["login", "status"], { env });
+    if (!/chatgpt/i.test(r.stdout + r.stderr)) return { kind: "signin", text: `Sign in to ${profile.name} with ChatGPT` };
+  }
+  return undefined;
+}
+
+/** The command that fixes a need, run in a terminal in the app. */
+export function cloudFix(profile: AgentProfile, need: CloudNeed["kind"], env: Record<string, string>): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  if (need === "github") return { command: "gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], env };
+  const kind = cloudKind(profile);
+  if (need === "signin" && kind === "claude") return { command: profile.command, args: ["auth", "login", "--claudeai"], env: cloudEnv(profile, env) };
+  if (need === "signin" && kind === "codex") return { command: profile.command, args: ["login"], env };
+  if (need === "update" && kind === "codex") return { command: profile.command, args: ["update"], env };
+  return undefined;
+}
+
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export function validRepo(repo: string): boolean {
+  return REPO.test(repo) && !repo.split("/").some((p) => p === "." || p === "..");
+}
+
+/** The user's GitHub repositories (most recently pushed first), through gh's own sign-in. */
+export async function githubRepos(env: Record<string, string>): Promise<GithubRepo[]> {
+  const gh = resolveCommand("gh", env);
+  if (!gh) throw new Error("GitHub CLI (gh) is not installed");
+  const r = await run(gh, ["api", "user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member"], { env, timeout: 30000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/).pop() || "Couldn't list your GitHub repositories");
+  const list = JSON.parse(r.stdout) as { full_name: string; private: boolean; default_branch?: string; pushed_at?: string; description?: string | null }[];
+  return list.map((x) => ({ name: x.full_name, private: x.private, branch: x.default_branch, pushedAt: x.pushed_at ? Date.parse(x.pushed_at) : undefined, description: x.description || undefined }));
+}
+
+/**
+ * A checkout of the repository for the CLI to start its cloud session from (the CLIs take the
+ * repository from the folder's git remote). Somnio keeps its own shallow clones under
+ * <dataDir>/cloud and brings them up to date with the remote's default branch each time.
+ */
+export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>): Promise<string> {
+  if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  const [owner, name] = repo.split("/") as [string, string];
+  const dir = path.join(dataDir, "cloud", owner, name);
+  const git = resolveCommand("git", env);
+  if (!git) throw new Error("git is not installed");
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
+  if (fs.existsSync(path.join(dir, ".git"))) {
+    const f = await run(git, ["fetch", "--depth", "1", "origin", "HEAD"], { env: gitEnv, cwd: dir, timeout: 120000 });
+    if (f.code === 0) {
+      const r = await run(git, ["reset", "--hard", "FETCH_HEAD"], { env: gitEnv, cwd: dir });
+      if (r.code === 0) return dir;
+    }
+    // A clone that can't be brought up to date is made again.
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const gh = resolveCommand("gh", env);
+  const c = gh
+    ? await run(gh, ["repo", "clone", repo, dir, "--", "--depth", "1"], { env: gitEnv, timeout: 300000 })
+    : await run(git, ["clone", "--depth", "1", `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
+  if (c.code !== 0) throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
+  return dir;
+}

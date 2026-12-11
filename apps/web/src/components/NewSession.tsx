@@ -13,6 +13,7 @@ import { Composer, EnvEditor, type ComposerValues } from "./Composer";
 import { rankedSort } from "../modelList";
 import { Greeting, Headlines, RecentFolders, useHomeInfo } from "./HomeExtras";
 import { SignInChip } from "./Profile";
+import { CloudNeedChip, CloudRepos, fixCloudNeed, useCloudNeed } from "./CloudPicker";
 import { AgentMark, IconButton, Logo, Popover, baseName, shortPath, whileDialog } from "./ui";
 
 /** Probe answers keyed by the profile and global environment they answered for, so an edit probes again and a late answer for an older setup never stands in for the current one. */
@@ -52,8 +53,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   const [cwd, setCwd] = useState<string>("");
   // Like Claude Code: a session works in the folder's own checkout unless a worktree is asked for.
   const [worktree, setWorktree] = useState(false);
-  // Run on the vendor's cloud instead of this machine, in a cloud environment or project if one is named.
-  const [cloudOn, setCloudOn] = useState(false);
+  // Run on the vendor's cloud instead of this machine: on a GitHub repository, in a cloud environment or project if one is named.
+  const [cloudRepo, setCloudRepo] = useState("");
   const [cloudEnv, setCloudEnv] = useState("");
   const coding = useCodingView();
   const [repo] = useGitStatus(cwd || undefined, 0);
@@ -78,6 +79,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   const pendingModel = useRef<string | undefined>(undefined);
 
   const agent = agents.find((a) => a.id === agentId) ?? agents.find((a) => a.id === settings?.defaultAgentId) ?? agents[0];
+  const cloudOn = !!cloudRepo && !!agent && !!cloudKind(agent);
+  const cloudNeed = useCloudNeed(agent, cloudOn);
 
   /** Picks are saved as they're made, so the next new session (after a restart too) starts from them. */
   const remember = (id: string, p: { model?: string; mode?: string; effort?: string }) =>
@@ -227,23 +230,24 @@ export function NewSession({ under }: { under?: string } = {}) {
                     <AgentMark agent={hostAgent} id={host.agentId} size={14} />
                   </button>
                 )}
-                {cloudKind(agent) && (
-                  <button className={`chip cloud-chip ${cloudOn ? "on" : ""}`} aria-pressed={cloudOn} aria-label="Cloud" title={cloudEnv || "Cloud"} onClick={() => setCloudOn(!cloudOn)}>
-                    <Cloud size={14} />
-                  </button>
-                )}
-                <button ref={folderRef} className="chip" title={cwd} onClick={() => setFolderOpen(!folderOpen)}>
-                  <FolderOpen size={14} />
-                  <span>{baseName(cwd) || "/"}</span>
-                  {repo && worktree && coding && !(cloudOn && cloudKind(agent)) && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
+                {cloudOn && <CloudNeedChip agent={agent} need={cloudNeed} />}
+                <button ref={folderRef} className={`chip ${cloudOn ? "on" : ""}`} title={cloudOn ? cloudRepo : cwd} onClick={() => setFolderOpen(!folderOpen)}>
+                  {cloudOn ? <Cloud size={14} /> : <FolderOpen size={14} />}
+                  <span>{cloudOn ? cloudRepo.split("/")[1] : baseName(cwd) || "/"}</span>
+                  {repo && worktree && coding && !cloudOn && <GitBranchPlus size={13} className="wt-on" aria-label="Worktree" />}
                   {envCount > 0 && <span className="count" aria-label="Environment">{envCount}</span>}
                 </button>
               </>
             }
             onSend={async (text, images) => {
+              // A cloud session that needs a sign-in or an update first opens that fix; the text stays.
+              if (cloudOn && cloudNeed) {
+                fixCloudNeed(agent, cloudNeed);
+                throw new Error(cloudNeed.text);
+              }
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, ...(cloudOn && cloudKind(agent) ? { cloud: { env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, ...(cloudOn ? { cloud: { repo: cloudRepo, env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
@@ -286,13 +290,14 @@ export function NewSession({ under }: { under?: string } = {}) {
             home={home}
             onPick={(p) => {
               setCwd(p);
+              setCloudRepo("");
               setFolderOpen(false);
               const recent = settings && [p, ...settings.recentCwds.filter((c) => !sameFolder(c, p))].slice(0, 12);
               if (recent && JSON.stringify(recent) !== JSON.stringify(settings.recentCwds)) void rpc.call("settings.save", { recentCwds: recent }).catch(() => undefined);
             }}
           />
         </div>
-        {repo && coding && (
+        {repo && coding && !cloudOn && (
           <div className="pick-section">
             <div className="pick-title">Branch and worktree</div>
             {(branches?.worktrees.length ? branches.worktrees : [{ path: repo.root, branch: repo.branch }]).map((w) => {
@@ -320,10 +325,13 @@ export function NewSession({ under }: { under?: string } = {}) {
             </button>
           </div>
         )}
-        {cloudOn && cloudKind(agent) && (
+        {agent && cloudKind(agent) && (
           <div className="pick-section">
-            <div className="pick-title">Cloud environment</div>
-            <input className="mono cloud-env" value={cloudEnv} onChange={(e) => setCloudEnv(e.target.value)} placeholder={cloudKind(agent) === "terminal" ? "project" : cloudKind(agent) === "claude" ? "ccpool_…" : "env id"} spellCheck={false} aria-label="Cloud environment" />
+            <div className="pick-title">Cloud</div>
+            {folderOpen && <CloudRepos agent={agent} value={cloudRepo} onPick={(r) => (setCloudRepo(r === cloudRepo ? "" : r), r !== cloudRepo && setFolderOpen(false))} />}
+            {cloudOn && cloudKind(agent) !== "claude" && (
+              <input className="fp-typed mono cloud-env" value={cloudEnv} onChange={(e) => setCloudEnv(e.target.value)} placeholder={cloudKind(agent) === "terminal" ? "project" : "environment id"} spellCheck={false} aria-label="Cloud environment" />
+            )}
           </div>
         )}
         <div className="pick-section">
