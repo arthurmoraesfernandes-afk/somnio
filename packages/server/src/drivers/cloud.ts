@@ -562,7 +562,9 @@ class CloudSession implements DriverSession {
     const dirs = claudeProjectDirs(this.ctx.env, this.ctx.cwd);
     const before = new Set(dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))));
     const settings = syncSettingsFile();
-    const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
+    // --strict-mcp-config: a copy needs no MCP servers, and the user's (plugins' uvx/python servers) open
+    // terminal windows on Windows on every poll.
+    const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--strict-mcp-config", "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
     // Only a copy of this cloud session counts: another session in the folder may write meanwhile.
     const fresh: { file: string; text: string; t: number }[] = [];
     for (const file of dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))).filter((x) => !before.has(x))) {

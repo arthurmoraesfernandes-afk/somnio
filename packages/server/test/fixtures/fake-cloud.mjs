@@ -27,6 +27,11 @@ const remember = (text) => {
 };
 
 if (args.includes("--teleport") && args.includes("-p")) {
+  // The copy must not start the user's MCP servers (on Windows some open terminal windows).
+  if (!args.includes("--strict-mcp-config")) {
+    process.stderr.write("MCP servers would start\n");
+    process.exit(4);
+  }
   if (!args.includes("--settings")) {
     process.stderr.write("a model turn would run\n");
     process.exit(3);

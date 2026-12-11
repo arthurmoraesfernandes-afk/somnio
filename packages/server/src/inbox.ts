@@ -27,7 +27,8 @@ export function cloudNote(dataDir: string, sessionId: string): string {
   ].join("\n");
 }
 
-const REQUEST = /<somnio-request>\s*([\s\S]*?)\s*<\/somnio-request>/g;
+// A block can't span another opening tag, so a reply that names the tag in prose keeps its real requests.
+const REQUEST = /<somnio-request>\s*((?:(?!<somnio-request>)[\s\S])*?)\s*<\/somnio-request>/g;
 
 /** The requests at the end of a cloud reply (see the note above), at most `max`. */
 export function cloudRequests(text: string, max = 8): { tool: string; arguments: Record<string, unknown> }[] {
@@ -55,7 +56,7 @@ export type Handle = (callerId: string, msg: unknown) => Promise<unknown>;
 
 /** Runs one Somnio session tool for a caller ("tools/list" lists them). */
 export async function callTool(handle: Handle, from: string, tool: string, args: unknown): Promise<{ ok: boolean; text: string }> {
-  if (!tool) throw new Error('"tool" is missing');
+  if (!tool) throw new Error(args && typeof (args as any).error === "string" ? (args as any).error : '"tool" is missing');
   const msg =
     tool === "tools/list"
       ? { jsonrpc: "2.0", id: 1, method: "tools/list" }
