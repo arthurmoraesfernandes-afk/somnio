@@ -132,10 +132,12 @@ function MicButton({ draftKey, textarea, hide }: { draftKey: string; textarea: (
     const { before, after } = around.current;
     const pad = t && before && !/\s$/.test(before) ? " " : "";
     const text = before + pad + t + after;
+    const ta = textarea();
+    // The caret follows the dictation only while it sits at the dictation's end, not while typing elsewhere.
+    const follow = !!ta && document.activeElement === ta && ta.selectionStart === ta.selectionEnd && ta.selectionStart === before.length + wrote.current.piece.length;
     wrote.current = { draft: text, piece: pad + t };
     setDraft(draftKey, { text, images: cur?.images ?? NO_IMAGES });
-    const ta = textarea();
-    if (ta && document.activeElement === ta) {
+    if (ta && follow) {
       const at = (before + pad + t).length;
       ta.setSelectionRange(at, at);
     }
