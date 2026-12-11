@@ -1838,23 +1838,39 @@ export class SessionManager extends EventEmitter {
     if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
-    if (!requests.length) return;
-    const results: string[] = [];
-    for (const [i, r] of requests.entries()) {
-      const head = `[${i + 1}] ${r.tool || "?"}`;
-      try {
-        const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
-        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
-      } catch (e) {
-        results.push(`${head} (failed)\n${errorText(e)}`);
-      }
+    // Recorded before anything runs, so a crash can't run them twice.
+    try {
+      this.persistNow(s);
+    } catch (e) {
+      console.warn(`[somnio] ${errorText(e)}`);
     }
-    if (!this.current(s) || s.summary.status !== "idle") return;
-    await this.send(s.summary.id, `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`).catch((e) => console.warn(`[somnio] cloud request results not sent: ${errorText(e)}`));
+    // A reply that only quotes the syntax gets no answer; and requests answered without a person in
+    // between are capped, so two replies can't keep each other going.
+    if (!requests.some((r) => r.tool)) return;
+    const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
+    this.cloudRounds.set(s.summary.id, rounds);
+    const results: string[] = [];
+    if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+    else
+      for (const [i, r] of requests.entries()) {
+        const head = `[${i + 1}] ${r.tool || "?"}`;
+        try {
+          const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
+          results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+        } catch (e) {
+          results.push(`${head} (failed)\n${errorText(e)}`);
+        }
+      }
+    if (!this.current(s)) return;
+    // Queued like a message from another session: it goes now, or after whatever started meanwhile.
+    const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), kind: "event" } });
+    this.drain(s);
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
     const s = this.get(id);
+    this.cloudRounds.delete(id);
     const itemId = clientId ? `u_c${clientId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}` : `u_${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
     // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded.
     if (clientId) {
@@ -2230,6 +2246,8 @@ export class SessionManager extends EventEmitter {
   /** When each running subagent's progress label was last asked for. */
   private progressAt = new Map<string, number>();
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
+  /** Rounds of cloud requests answered since a person last sent to that session. */
+  private cloudRounds = new Map<string, number>();
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
@@ -3075,6 +3093,9 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
 
 /** cloud.handled of an imported cloud session until its conversation is first read. */
 const IMPORTED = -2;
+
+/** Rounds of cloud requests Somnio answers in a row before a person sends something. */
+const CLOUD_ROUNDS = 20;
 
 /** The position of a cloud transcript item ("cl-N"), or -1. */
 function cloudIndex(id: string): number {
