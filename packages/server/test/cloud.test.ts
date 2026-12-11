@@ -90,7 +90,7 @@ describe("cloud sessions", () => {
     await m.send(s.id, "again");
     await waitFor(async () => (await items(s.id)).filter((i) => i.type === "assistant").length === 2);
     const second = (await items(s.id)).filter((i) => i.type === "assistant")[1] as { text: string };
-    expect(second.text).toBe(`echo:again|${JSON.stringify(["exec", "resume", "--cloud", "--json", "-m", "gpt-x", "th_cloud_1", "-"])}`);
+    expect(second.text).toBe(`echo:again|${JSON.stringify(["exec", "resume", "--cloud", "--json", "th_cloud_1", "-"])}`);
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("cloud said no")));
