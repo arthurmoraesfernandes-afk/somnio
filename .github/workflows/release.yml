@@ -74,19 +74,25 @@ jobs:
 
   # GitHub's hosted macOS runners are often short: a job no runner picks up is cancelled after about
   # 15 minutes ("not acquired by Runner"), which left v0.1.36 a draft. The unsigned macOS build does
-  # not update itself, so a release publishes once the Windows and Linux updater files are in.
+  # not update itself, so a release publishes once the Windows and Linux builds passed.
   publish:
     needs: [prepare, release-build]
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # The Windows and Linux builds, packaging and verification included, must have passed.
+          for os in windows-latest ubuntu-latest; do
+            ok=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" --jq "[.jobs[] | select(.name | contains(\"build ($os\")) | .conclusion] | (length > 0 and all(. == \"success\"))")
+            [ "$ok" = "true" ] || { echo "::error::the $os build did not succeed"; exit 1; }
+          done
           assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
           for f in latest.yml latest-linux.yml; do
             echo "$assets" | grep -qx "$f" || { echo "::error::$f is missing: the Windows or Linux build failed"; exit 1; }
