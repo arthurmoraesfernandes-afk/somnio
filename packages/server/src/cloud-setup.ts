@@ -124,10 +124,15 @@ export async function githubRepos(env: Record<string, string>): Promise<GithubRe
 
 /**
  * A checkout of the repository for the CLI to start its cloud session from (the CLIs take the
- * repository from the folder's git remote): a fresh shallow clone per session under
+ * repository from the folder's git remote): a fresh clone per session under
  * <dataDir>/cloud/<owner>/<name>/, so work pulled down into one session's folder is never touched
- * by another. removeCloudCheckout takes it away with its session.
+ * by another. The work happens on the vendor's machines, so the clone is as small as git makes it:
+ * one commit deep, no file contents until something reads them (blobless) and only the files at the
+ * top of the repository checked out (sparse). removeCloudCheckout takes it away with its session.
  */
+/** One commit deep, blobless, sparse (top-level files only): a few kilobytes of a large repository. */
+export const CLONE_FLAGS = ["--depth", "1", "--filter=blob:none", "--sparse"];
+
 export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>): Promise<string> {
   if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
   const [owner, name] = repo.split("/") as [string, string];
@@ -138,8 +143,8 @@ export async function cloudCheckout(dataDir: string, repo: string, env: Record<s
   const git = resolveCommand("git", env);
   if (!gh && !git) throw new Error("git is not installed");
   const c = gh
-    ? await run(gh, ["repo", "clone", repo, dir, "--", "--depth", "1"], { env: gitEnv, timeout: 300000 })
-    : await run(git!, ["clone", "--depth", "1", `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
+    ? await run(gh, ["repo", "clone", repo, dir, "--", ...CLONE_FLAGS], { env: gitEnv, timeout: 300000 })
+    : await run(git!, ["clone", ...CLONE_FLAGS, `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
   if (c.code !== 0) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
@@ -147,10 +152,96 @@ export async function cloudCheckout(dataDir: string, repo: string, env: Record<s
   return dir;
 }
 
+/** Whether `cwd` is one of Somnio's per-session cloud checkouts (<dataDir>/cloud/<owner>/<name>/<id>). */
+export function isCloudCheckout(dataDir: string, cwd: string): boolean {
+  const rel = path.relative(path.join(dataDir, "cloud"), cwd);
+  return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(/[\\/]/).length === 3;
+}
+
 /** Remove a session's checkout, if it is one of Somnio's cloud checkouts. */
 export function removeCloudCheckout(dataDir: string, cwd: string): void {
-  const root = path.join(dataDir, "cloud");
-  const rel = path.relative(root, cwd);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.split(/[\\/]/).length !== 3) return;
+  if (!isCloudCheckout(dataDir, cwd)) return;
   fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }, () => undefined);
+}
+
+/**
+ * Remove the cloud checkouts no session uses any more (left by a crash, or by an older Somnio that
+ * did not clean up). `inUse` holds the folders of every session Somnio knows. Folders younger than
+ * `graceMs` stay: a session may be starting in one. Returns the folders removed.
+ */
+export function sweepCloudCheckouts(dataDir: string, inUse: Iterable<string>, graceMs = 10 * 60_000): string[] {
+  const root = path.join(dataDir, "cloud");
+  const keep = new Set([...inUse].map((c) => path.resolve(c).toLowerCase()));
+  const removed: string[] = [];
+  const list = (dir: string) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory());
+    } catch {
+      return [];
+    }
+  };
+  for (const owner of list(root)) {
+    for (const name of list(path.join(root, owner.name))) {
+      const repoDir = path.join(root, owner.name, name.name);
+      for (const one of list(repoDir)) {
+        const dir = path.join(repoDir, one.name);
+        if (keep.has(path.resolve(dir).toLowerCase())) continue;
+        try {
+          if (Date.now() - fs.statSync(dir).mtimeMs < graceMs) continue;
+          fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+          removed.push(dir);
+        } catch {
+          /* in use (Windows) or gone: next start tries again */
+        }
+      }
+      try {
+        fs.rmdirSync(repoDir);
+      } catch {
+        /* not empty */
+      }
+    }
+  }
+  return removed;
+}
+
+/** What a branch of a GitHub repository changes against the default branch, read from GitHub. */
+export interface RemoteChange {
+  repo: string;
+  branch: string;
+  /** The default branch it is compared with. */
+  base: string;
+  /** The branch's head commit, when GitHub names it. */
+  head?: string;
+  /** The open pull request from the branch, if any. */
+  pr?: number;
+  files: string[];
+  /** The patches GitHub returns, as one unified diff (GitHub leaves out very large files). */
+  diff: string;
+}
+
+const BRANCH = /^[A-Za-z0-9._/-]+$/;
+
+/** Read a pushed branch's change through gh's own sign-in: the compare with the default branch, and its open PR. */
+export async function githubChange(repo: string, branch: string, env: Record<string, string>): Promise<RemoteChange> {
+  if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  if (!BRANCH.test(branch) || branch.includes("..")) throw new Error(`Not a branch name: ${branch}`);
+  const gh = resolveCommand("gh", env);
+  if (!gh) throw new Error("GitHub CLI (gh) is not installed");
+  const api = async (p: string) => {
+    const r = await run(gh, ["api", p], { env, timeout: 30000 });
+    if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/).pop() || `gh api ${p} failed`);
+    return JSON.parse(r.stdout) as unknown;
+  };
+  const info = (await api(`repos/${repo}`)) as { default_branch?: string };
+  const base = info.default_branch || "main";
+  const enc = (b: string) => b.split("/").map(encodeURIComponent).join("/");
+  const cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch)}`)) as { commits?: { sha?: string }[]; files?: { filename?: string; previous_filename?: string; status?: string; patch?: string }[] };
+  const files = (cmp.files ?? []).map((f) => f.filename).filter((f): f is string => !!f);
+  const diff = (cmp.files ?? [])
+    .filter((f) => f.filename)
+    .map((f) => `diff --git a/${f.previous_filename ?? f.filename} b/${f.filename}\n${f.status ? `# ${f.status}\n` : ""}${f.patch ?? "(no patch from GitHub: binary or too large; read the file)"}`)
+    .join("\n");
+  const [owner] = repo.split("/");
+  const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
+  return { repo, branch, base, head: cmp.commits?.at(-1)?.sha, pr: pulls[0]?.number, files, diff };
 }

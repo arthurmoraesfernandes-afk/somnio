@@ -55,7 +55,8 @@ import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
-import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
+import { diskLimits, guardFreeSpace } from "./disk.js";
 import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -358,6 +359,15 @@ export class SessionManager extends EventEmitter {
       // Rewrite files that still hold sign-in output from before it was kept off disk.
       if (scrubbed) this.persist(this.sessions.get(summary.id)!);
     }
+    // Cloud checkouts no session uses (a crash, an older Somnio) go, off the startup path.
+    const sweep = setTimeout(() => {
+      try {
+        sweepCloudCheckouts(store.dataDir, [...this.sessions.values()].map((x) => x.summary.cwd).filter(Boolean));
+      } catch (e) {
+        console.warn(`[somnio] could not sweep cloud checkouts: ${errorText(e)}`);
+      }
+    }, 5_000);
+    sweep.unref?.();
     for (const s of this.sessions.values()) {
       if (s.summary.parentId) {
         const parent = this.sessions.get(s.summary.parentId);
@@ -1479,8 +1489,17 @@ export class SessionManager extends EventEmitter {
       const need = await this.cloudPreflight(profile, !!repo);
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
     }
-    // The CLIs take the repository from the folder's remote: Somnio's own checkout of it.
-    if (repo) params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
+    const disk = diskLimits(this.store.settings().disk);
+    // The CLIs take the repository from the folder's remote: Somnio's own (minimal) checkout of it.
+    if (repo) {
+      await guardFreeSpace(this.store.dataDir, disk, `a checkout of ${repo}`);
+      params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
+    }
+    if (params.worktree && !params.cloud) {
+      const running = this.worktreeSessions();
+      if (running >= disk.maxWorktrees) throw Object.assign(new Error(`${running} sessions already run in Somnio worktrees (at most ${disk.maxWorktrees} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
+      await guardFreeSpace(this.store.dataDir, disk, "a new worktree");
+    }
     // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
     const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
@@ -2945,10 +2964,110 @@ export class SessionManager extends EventEmitter {
    * Start a reviewer or judge seat with its brief: nested under `parentId` when given (it sends no
    * turn-end reports; the caller waits with waitTurn), else a standalone session.
    */
-  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string }): Promise<SessionSummary> {
+  async startSeat(p: { parentId?: string; agentId: string; cwd?: string; model?: string; effort?: string; mode?: string; prompt: string; title: string; role: SeatRole; council?: string; swarm?: string; signal?: AbortSignal }): Promise<SessionSummary> {
     const parent = p.parentId ? this.get(p.parentId) : undefined;
+    const agent = this.findAgent(p.agentId);
+    const route = this.seatRoute(agent.id, parent?.summary, p.role);
+    const base = { agentId: agent.id, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id };
+    const internal = { role: p.role, council: p.council, swarm: p.swarm };
+    if (route.where === "none") throw Object.assign(new Error(route.why), { bare: true });
+    // Cloud work is reviewed in the cloud: the seat is a cloud session on the same repository, reading the pushed branch.
+    if (route.where === "cloud") return this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: route.repo } }, internal);
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
-    return this.create({ agentId: this.findAgent(p.agentId).id, cwd, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id }, { role: p.role, council: p.council, swarm: p.swarm });
+    const release = await this.localSeatSlot(p.signal);
+    try {
+      return await this.create({ ...base, cwd }, internal);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Where a seat of this agent runs. Reviewer and judge seats of cloud work (the parent is a cloud
+   * session on a repository) run in the cloud when the agent has a cloud route; an agent without one
+   * sits out, unless the person allows local seats (Settings, Disk). Everything else runs here.
+   */
+  seatRoute(agentId: string, parent: SessionSummary | undefined, role: SeatRole): { where: "cloud"; repo: string } | { where: "local" } | { where: "none"; why: string } {
+    const repo = parent?.cloud?.repo;
+    if (!repo || (role !== "reviewer" && role !== "judge")) return { where: "local" };
+    const agent = this.findAgent(agentId);
+    const kind = cloudKind(agent);
+    // A relay seat runs in a Claude Code cloud container: an enabled Claude Code agent carries it.
+    if (kind && (kind !== "relay" || this.store.agents().some((a) => a.driver === "claude" && a.enabled))) return { where: "cloud", repo };
+    if (diskLimits(this.store.settings().disk).localSeats) return { where: "local" };
+    return { where: "none", why: `${agent.name} has no cloud route for ${repo}: seats of cloud work run in the cloud (local seats are off in Settings, Disk)` };
+  }
+
+  /** Local seats working now (starting, running or waiting on a prompt), plus slots handed out but not yet started. */
+  private localSeatsWorking(): number {
+    let n = this.seatSlotsHeld;
+    for (const x of this.sessions.values()) {
+      if (x.removed || !x.summary.role || x.summary.cloud) continue;
+      // Idle between its start and its first prompt still counts: the brief is on its way.
+      if (["starting", "running", "awaiting"].includes(x.summary.status) || (x.draft && !x.draft.returned)) n++;
+    }
+    return n;
+  }
+
+  private seatSlotsHeld = 0;
+
+  /**
+   * Wait until fewer local seats work than the limit (Settings, Disk), then hold a slot until the seat
+   * exists. Gives up after 30 minutes, or when `signal` aborts.
+   */
+  private localSeatSlot(signal?: AbortSignal): Promise<() => void> {
+    const take = () => {
+      this.seatSlotsHeld++;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        this.seatSlotsHeld--;
+        // The seat now counts by its status; a waiter may still fit (its create failed).
+        this.emit("seat-slot");
+      };
+    };
+    const max = () => diskLimits(this.store.settings().disk).maxLocalSeats;
+    if (this.localSeatsWorking() < max()) return Promise.resolve(take());
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (this.localSeatsWorking() >= max()) return;
+        finish();
+        resolve(take());
+      };
+      const onEvent = (event: string) => {
+        if (event === "session.summary" || event === "session.removed") check();
+      };
+      const onAbort = () => {
+        finish();
+        reject(new Error("Stopped"));
+      };
+      const timer = setTimeout(() => {
+        finish();
+        reject(Object.assign(new Error(`${max()} local seats were busy for 30 minutes (Settings, Disk)`), { bare: true }));
+      }, Number(process.env.SOMNIO_SEAT_SLOT_MS) || 30 * 60_000);
+      timer.unref?.();
+      const finish = () => {
+        clearTimeout(timer);
+        this.off("event", onEvent);
+        this.off("seat-slot", check);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      if (signal?.aborted) return onAbort();
+      this.on("event", onEvent);
+      this.on("seat-slot", check);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  /** Sessions running in a Somnio worktree now (live, or starting or working). */
+  private worktreeSessions(): number {
+    let n = 0;
+    for (const x of this.sessions.values()) {
+      if (x.removed || x.ephemeral || !x.summary.worktree) continue;
+      if (x.summary.live || ["starting", "running", "awaiting"].includes(x.summary.status)) n++;
+    }
+    return n;
   }
 
   /**
