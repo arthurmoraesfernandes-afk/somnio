@@ -29,7 +29,7 @@ async function githubToken(): Promise<string | undefined> {
 async function macDeveloperIdSigned(): Promise<boolean> {
   const bundle = process.execPath.replace(/\/Contents\/MacOS\/[^/]+$/, "");
   return new Promise((resolve) => {
-    execFile("codesign", ["-dv", "--verbose=2", bundle], { timeout: 5000 }, (err, _stdout, stderr) => {
+    execFile("codesign", ["-dv", "--verbose=2", bundle], { timeout: 5000, windowsHide: true }, (err, _stdout, stderr) => {
       resolve(!err && /Authority=Developer ID Application/.test(String(stderr)));
     });
   });

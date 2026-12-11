@@ -24,7 +24,7 @@ const server = await startServer({
 console.log(`Somnio is running at ${server.url}`);
 if (process.argv.includes("--open")) {
   const cmd = process.platform === "win32" ? `start "" "${server.url}"` : process.platform === "darwin" ? `open ${server.url}` : `xdg-open ${server.url}`;
-  exec(cmd, () => undefined);
+  exec(cmd, { windowsHide: true }, () => undefined);
 }
 
 let closing = false;

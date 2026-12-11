@@ -25,7 +25,7 @@ async function adoptShellPath(): Promise<void> {
   const { execFile } = await import("node:child_process");
   const sh = process.env.SHELL || "/bin/zsh";
   await new Promise<void>((resolve) => {
-    execFile(sh, ["-ilc", "printf %s \"$PATH\""], { timeout: 4000 }, (err, stdout) => {
+    execFile(sh, ["-ilc", "printf %s \"$PATH\""], { timeout: 4000, windowsHide: true }, (err, stdout) => {
       if (!err && stdout.trim()) process.env.PATH = stdout.trim();
       resolve();
     });
