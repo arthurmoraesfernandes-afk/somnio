@@ -53,9 +53,9 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver } from "./drivers/cloud.js";
+import { cloudDriver, RELAY_ID, RELAY_MAX, relayTool } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
-import { callTool, cloudNote, cloudRequests } from "./inbox.js";
+import { callTool, cloudNote, cloudResult } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -189,6 +189,8 @@ interface InboxMessage {
   from: MessageSender;
   /** Set when the target closed before the message went out. */
   dropped?: boolean;
+  /** Sent without a message of its own in the transcript (a cloud session's results, shown as tool results). */
+  unseen?: boolean;
 }
 
 /** Reversible, filename-safe encoding of a driver's child key (per UTF-16 unit, so nothing collapses). */
@@ -1833,7 +1835,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; onReject?: () => void } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; onReject?: () => void } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -1867,7 +1869,7 @@ export class SessionManager extends EventEmitter {
       s.items.pop();
       s.index.delete(item.id);
     }
-    this.upsertItem(s, item);
+    if (!extra.unseen) this.upsertItem(s, item);
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
@@ -1901,20 +1903,21 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Runs the <somnio-request> blocks of a cloud session's newest replies here and sends the results back
-   * as its next message. Requests run once: cloud.handled keeps the last reply whose requests ran.
+   * Runs the requests of a cloud session's newest replies here (the cloud driver shows each
+   * <somnio-request> block as a tool call) and sends the results back as its next message, which the
+   * transcript carries as those calls' results. Requests run once: cloud.handled keeps the last reply
+   * whose requests ran.
    */
   private async runCloudRequests(s: Session): Promise<void> {
     const mcp = this.mcp;
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
-    const turn = lastTurn(s.items);
-    const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
-    if (!replies.length) return;
-    const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
+    const turn = lastTurn(s.items).filter((it) => (it.type === "assistant" || it.type === "tool") && cloudIndex(it.id) > done);
+    if (!turn.length) return;
+    const newest = Math.max(...turn.map((it) => cloudIndex(it.id)));
     // An imported conversation's past requests were someone else's to run.
     if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
-    const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
+    const calls = turn.filter((it): it is Extract<TranscriptItem, { type: "tool" }> => it.type === "tool" && RELAY_ID.test(it.id) && it.status === "pending").slice(0, RELAY_MAX);
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     // Recorded before anything runs, so a crash can't run them twice.
     try {
@@ -1922,28 +1925,38 @@ export class SessionManager extends EventEmitter {
     } catch (e) {
       console.warn(`[somnio] ${errorText(e)}`);
     }
-    // A reply that only quotes the syntax gets no answer; and requests answered without a person in
-    // between are capped, so two replies can't keep each other going.
-    if (!requests.some((r) => r.tool)) return;
+    // Requests answered without a person in between are capped, so two replies can't keep each other going.
+    if (!calls.length) return;
     const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
     this.cloudRounds.set(s.summary.id, rounds);
     if (rounds > CLOUD_ROUNDS + 1) return;
-    const results: string[] = [];
-    if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
-    else
-      for (const [i, r] of requests.entries()) {
-        const head = `[${i + 1}] ${r.tool || "?"}`;
+    const results: Parameters<typeof cloudResult>[0] = [];
+    const record = (call: (typeof calls)[number], patch: { status: "running" | "done" | "error"; output?: string }) => {
+      const at = s.index.get(call.id);
+      const now = at === undefined ? undefined : s.items[at];
+      if (this.current(s) && now?.type === "tool") this.upsertItem(s, { ...now, ...patch });
+    };
+    if (rounds > CLOUD_ROUNDS) {
+      results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+      for (const call of calls) record(call, { status: "error", output: results[0] as string });
+    } else
+      for (const call of calls) {
+        const tool = relayTool(call);
+        record(call, { status: "running" });
+        let res: { ok: boolean; text: string };
         try {
-          const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
-          results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+          res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, tool, call.input);
         } catch (e) {
-          results.push(`${head} (failed)\n${errorText(e)}`);
+          res = { ok: false, text: errorText(e) };
         }
+        results.push({ tool, ...res });
+        record(call, { status: res.ok ? "done" : "error", output: res.text });
       }
     if (!this.current(s)) return;
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
-    const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" } });
+    // The transcript already carries it, as the calls' results.
+    const text = cloudResult(results);
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true });
     this.drain(s);
   }
 
@@ -2524,7 +2537,7 @@ export class SessionManager extends EventEmitter {
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
     s.inbox!.shift();
     try {
-      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true });
+      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, unseen: next.unseen });
     } catch {
       s.inbox!.unshift(next);
       return false;
@@ -3177,8 +3190,8 @@ const IMPORTED = -2;
 /** Rounds of cloud requests Somnio answers in a row before a person sends something. */
 const CLOUD_ROUNDS = 20;
 
-/** The position of a cloud transcript item ("cl-N"), or -1. */
+/** The position of a cloud transcript item ("cl-N", or a request in that reply: "cl-N-q0"), or -1. */
 function cloudIndex(id: string): number {
-  const m = /^cl-(\d+)$/.exec(id);
+  const m = /^cl-(\d+)(?:-q\d+)?$/.exec(id);
   return m ? Number(m[1]) : -1;
 }

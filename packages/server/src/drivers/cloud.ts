@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { parseClaudeTranscript } from "../history/claude.js";
-import { withoutCloudNote } from "../inbox.js";
+import { cloudReply, cloudResults, withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
@@ -221,13 +221,55 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
  */
 export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records));
-  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
+  // (A result Somnio once recorded as a message is no send to look for: results are read off the cloud copy.)
+  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-") && !it.text.startsWith("<somnio-result>")).map((it) => norm(it.text)).filter(Boolean);
+  const known = new Map(local.map((it) => [it.id, it]));
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
+  // Somnio's relay (see inbox.ts): the request blocks of the replies since the last user turn become
+  // tool calls, and the result message that answers them becomes their results.
+  let replies: number[] = [];
+  let asked: ToolItem[] = [];
+  let answered = true;
+  const requests = () => {
+    const at = replies;
+    replies = [];
+    const taken = at.map((i) => cloudReply((out[i] as Extract<TranscriptItem, { type: "assistant" }>).text));
+    // Replies that only quote the syntax stay as they were written.
+    if (!taken.some((r) => r.requests.some((q) => q.tool))) return;
+    const calls: ToolItem[] = [];
+    const add: [number, ToolItem[]][] = [];
+    for (const [j, i] of at.entries()) {
+      const reply = out[i] as Extract<TranscriptItem, { type: "assistant" }>;
+      const mine = taken[j]!.requests.map((q, x): ToolItem => {
+        const name = q.tool || "somnio-request";
+        return { type: "tool", id: `${reply.id}-q${x}`, name: `mcp__somnio__${name}`, title: `somnio · ${name}`, kind: "other", input: q.arguments, status: "pending", at: reply.at };
+      });
+      out[i] = { ...reply, text: taken[j]!.text };
+      calls.push(...mine);
+      add.push([i, mine]);
+    }
+    // Last first, so the positions before it hold.
+    for (const [i, mine] of add.reverse()) {
+      // A reply that was only requests leaves no text behind.
+      const kept = (out[i] as { text: string }).text ? 1 : 0;
+      out.splice(i + kept, 1 - kept, ...mine);
+    }
+    asked = calls.slice(0, RELAY_MAX);
+    answered = false;
+  };
   for (const it of parsed) {
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
     if (it.type === "user") {
+      requests();
+      const results = it.text.trimStart().startsWith("<somnio-result>") ? cloudResults(withoutCloudNote(it.text), asked.map(relayTool)) : undefined;
+      if (results) {
+        for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]!.ok ? "done" : "error", output: results[x]!.text });
+        asked = [];
+        answered = true;
+        continue;
+      }
       const t = norm(it.text);
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
@@ -254,9 +296,34 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
         continue;
       }
     }
+    if (it.type === "assistant" && !it.parentToolId) replies.push(out.length);
     out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
   }
-  return { items: out, unseen: sent.length - k };
+  requests();
+  // What Somnio answered here stands until the cloud copy shows the result message itself.
+  let waiting = 0;
+  for (const it of out) {
+    if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
+    const mine = known.get(it.id);
+    if (mine?.type !== "tool" || (mine.status !== "done" && mine.status !== "error")) continue;
+    Object.assign(it, { status: mine.status, output: mine.output });
+    if (!answered && it === asked[0]) waiting = 1;
+  }
+  return { items: out, unseen: sent.length - k + waiting };
+}
+
+type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
+
+/** Requests Somnio runs for one round of replies. */
+export const RELAY_MAX = 8;
+
+/** A relay call's item id: its reply's id and the block's position in it ("cl-4-q0"). */
+export const RELAY_ID = /^cl-(\d+)-q\d+$/;
+
+/** The Somnio tool a relay call asked for ("" for a block that couldn't be read). */
+export function relayTool(item: Pick<ToolItem, "name">): string {
+  const name = item.name.replace(/^mcp__somnio__/, "");
+  return name === "somnio-request" ? "" : name;
 }
 
 function norm(text: string): string {

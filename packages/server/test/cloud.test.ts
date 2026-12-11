@@ -8,7 +8,9 @@ import os from "node:os";
 import { claudeAccountSignedIn, cloudEnv, cloudFix, removeCloudCheckout, validRepo } from "../src/cloud-setup.js";
 import { SessionManager } from "../src/sessions.js";
 import { McpServer } from "../src/mcp.js";
-import { cloudRequests } from "../src/inbox.js";
+import type { TranscriptItem } from "@somnio/protocol";
+
+import { cloudReply, cloudRequests, cloudResult, cloudResults } from "../src/inbox.js";
 import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -160,14 +162,20 @@ describe("cloud sessions", () => {
     const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
     await waitFor(() => state().length >= 1);
     expect(state()[0]).toContain("<somnio-note>");
-    const result = await waitFor(async () => (await items(s.id)).find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")));
-    expect((result as { text: string }).text).toContain("[1] list_agents\n");
-    expect((result as { text: string }).text).toContain("claude");
+    // The request shows as a call of Somnio's tool with its result, not as text or a message.
+    const call = await waitFor(async () => (await items(s.id)).find((i) => i.type === "tool" && i.status === "done"));
+    expect(call).toMatchObject({ id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", input: {} });
+    expect((call as { output: string }).output).toContain("claude");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text.startsWith("reply:<somnio-result>")));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
+    // The cloud got the same message as before; here it is the call's result (the same after re-reading the conversation).
+    expect(state()[1]).toBe(`<somnio-result>\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
+    const all = await items(s.id);
+    expect(all.map((i) => i.type)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(all[1]).toMatchObject({ text: "On it." });
+    expect(all[2]).toEqual({ ...call, at: all[2]!.at });
     // Ran once: re-reading the conversation doesn't repeat it.
-    expect((await items(s.id)).filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"))).toHaveLength(1);
     expect(state()).toHaveLength(2);
   });
 
@@ -178,13 +186,102 @@ describe("cloud sessions", () => {
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     m.cloudClone = async () => clone;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
-    const results = async () => (await items(s.id)).filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"));
-    await waitFor(async () => (await results()).some((i) => (i as { text: string }).text.includes("Not run")), 30_000);
+    const results = async () => (await items(s.id)).filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool" && i.status !== "pending");
+    await waitFor(async () => (await results()).some((i) => i.status === "error" && i.output!.includes("Not run")), 30_000);
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 500));
-    // 20 answered rounds, one notice, then nothing more.
+    // 20 answered rounds, one notice, then nothing more: the last request stays unanswered.
     expect(await results()).toHaveLength(21);
+    expect((await items(s.id)).filter((i) => i.type === "tool" && i.status === "pending")).toHaveLength(1);
+    expect((await items(s.id)).some((i) => i.type === "user" && i.text.includes("<somnio-result>"))).toBe(false);
   }, 40_000);
+
+  it("reads requests whose JSON mentions the tag", () => {
+    const ask = (prompt: string) => `<somnio-request>${JSON.stringify({ tool: "start_session", arguments: { agent: "claude", prompt } })}</somnio-request>`;
+    // The opening tag alone, a whole example block, a closing tag, and braces and quotes inside the string.
+    for (const prompt of [
+      "Reach Somnio by ending a reply with <somnio-request> blocks.",
+      'End with <somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request> and stop.',
+      "the closing tag is </somnio-request>, then } and \" and \\",
+    ]) {
+      expect(cloudRequests(`Starting it.\n${ask(prompt)}`)).toEqual([{ tool: "start_session", arguments: { agent: "claude", prompt } }]);
+      expect(cloudReply(`Starting it.\n\n${ask(prompt)}\n`)).toEqual({ text: "Starting it.", requests: [{ tool: "start_session", arguments: { agent: "claude", prompt } }] });
+    }
+    // Two such requests in a row, the second fenced.
+    expect(cloudRequests(`${ask("say <somnio-request>")}\n<somnio-request>\n\`\`\`json\n{"tool":"list_agents"}\n\`\`\`\n</somnio-request>`).map((r) => r.tool)).toEqual(["start_session", "list_agents"]);
+    // Prose that names the tag is no request, with or without a closing tag after it.
+    expect(cloudRequests("I would end with <somnio-request> and then </somnio-request>, per the note: <somnio-request>")).toEqual([{ tool: "", arguments: { error: "not valid JSON" } }]);
+    expect(cloudRequests("The <somnio-request> tag starts a block.")).toEqual([]);
+    expect(cloudReply("The <somnio-request> tag starts a block.")).toEqual({ text: "The <somnio-request> tag starts a block.", requests: [] });
+    // JSON that never closes can't run.
+    expect(cloudRequests('<somnio-request>{"tool":"x","arguments":{"a":"</somnio-request>')).toEqual([{ tool: "", arguments: { error: "not valid JSON" } }]);
+  });
+
+  it("reads a result message back into its sections", () => {
+    const text = cloudResult([
+      { tool: "list_agents", ok: true, text: "[]\n\n[2] other\nnot a section" },
+      { tool: "send_message", ok: false, text: "No session s_1" },
+      { tool: "", ok: false, text: "not valid JSON" },
+      { tool: "list_sessions", ok: true, text: "" },
+    ]);
+    expect(text).toBe("<somnio-result>\n[1] list_agents\n[]\n\n[2] other\nnot a section\n\n[2] send_message (failed)\nNo session s_1\n\n[3] ? (failed)\nnot valid JSON\n\n[4] list_sessions\n\n</somnio-result>");
+    const back = cloudResults(text, ["list_agents", "send_message", "", "list_sessions"])!;
+    expect(back).toEqual([
+      { ok: true, text: "[]\n\n[2] other\nnot a section" },
+      { ok: false, text: "No session s_1" },
+      { ok: false, text: "not valid JSON" },
+      { ok: true, text: "" },
+    ]);
+    expect(cloudResults("<somnio-result>\nNot run: 20 rounds.\n</somnio-result>", ["a", "b"])).toEqual([
+      { ok: false, text: "Not run: 20 rounds." },
+      { ok: false, text: "Not run: 20 rounds." },
+    ]);
+    expect(cloudResults("please read <somnio-result>", ["a"])).toBeUndefined();
+  });
+
+  it("shows a cloud conversation's requests and results as tool calls", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const start = { tool: "start_session", arguments: { agent: "codex", prompt: 'End with <somnio-request>{"tool":"x"}</somnio-request>.' } };
+    const started = JSON.stringify({ session_id: "s_new", agent: "codex", title: "t" }, null, 1);
+    const recs = [
+      user("u1", "go"),
+      reply("a1", `Two things.\n\n<somnio-request>${JSON.stringify(start)}</somnio-request>\n<somnio-request>{"tool":"send_message","arguments":{"session_id":"s_0","message":"hi"}}</somnio-request>`),
+      user("u2", cloudResult([{ tool: "start_session", ok: true, text: started }, { tool: "send_message", ok: false, text: "No session s_0" }])),
+      reply("a2", "Started. The syntax is `<somnio-request>`."),
+      user("u3", "more"),
+      reply("a3", '<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>'),
+    ];
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }, { type: "user", id: "u_2", text: "more", at: 0 }];
+    const { items: got, unseen } = await claudeCloudItems(recs, mine);
+    expect(unseen).toBe(0);
+    expect(got.map((i) => [i.type, i.id])).toEqual([
+      ["assistant", "cl-1"],
+      ["tool", "cl-1-q0"],
+      ["tool", "cl-1-q1"],
+      ["assistant", "cl-3"],
+      ["tool", "cl-5-q0"],
+    ]);
+    expect(got[0]).toMatchObject({ text: "Two things." });
+    expect(got[1]).toMatchObject({ name: "mcp__somnio__start_session", title: "somnio · start_session", kind: "other", input: start.arguments, status: "done", output: started });
+    expect(got[2]).toMatchObject({ name: "mcp__somnio__send_message", input: { session_id: "s_0", message: "hi" }, status: "error", output: "No session s_0" });
+    expect(got[3]).toMatchObject({ text: "Started. The syntax is `<somnio-request>`." });
+    // Not answered yet: it waits. Once Somnio ran it, its result stands and the result message counts as on its way.
+    expect(got[4]).toMatchObject({ name: "mcp__somnio__list_agents", status: "pending" });
+    const ran = await claudeCloudItems(recs, [...mine, ...got.slice(0, 4), { ...(got[4] as Extract<TranscriptItem, { type: "tool" }>), status: "done", output: "[]" }]);
+    expect(ran.items[4]).toMatchObject({ status: "done", output: "[]" });
+    expect(ran.unseen).toBe(1);
+    // The cloud copy then shows the message: the same view, nothing waited for.
+    const shown = await claudeCloudItems([...recs, user("u4", cloudResult([{ tool: "list_agents", ok: true, text: "[]" }])), reply("a4", "None.")], [...mine, ...ran.items]);
+    expect(shown.unseen).toBe(0);
+    expect(shown.items.slice(4).map((i) => [i.type, i.id, (i as { status?: string }).status])).toEqual([
+      ["tool", "cl-5-q0", "done"],
+      ["assistant", "cl-7", undefined],
+    ]);
+    // A reply that only quotes a block that can't run stays as written.
+    const quoted = await claudeCloudItems([reply("q", "Like <somnio-request>...</somnio-request>.")], []);
+    expect(quoted.items).toMatchObject([{ type: "assistant", text: "Like <somnio-request>...</somnio-request>." }]);
+  });
 
   it("reads Somnio requests out of a reply", () => {
     expect(cloudRequests('a <somnio-request>{"tool":"x","arguments":{"a":1}}</somnio-request> b <somnio-request>\n```json\n{"tool":"y"}\n```\n</somnio-request>')).toEqual([

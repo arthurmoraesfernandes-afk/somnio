@@ -319,7 +319,10 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
-  /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
+  /**
+   * The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. The transcript carries
+   * each block as a tool item ("cl-N-q0", named mcp__somnio__<tool>) and its result as that item's output.
+   */
   handled?: number;
 }
 
