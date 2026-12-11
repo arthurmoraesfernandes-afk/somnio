@@ -54,6 +54,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudNote } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -288,6 +289,8 @@ export class SessionManager extends EventEmitter {
   terminals?: TerminalManager;
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
   cloudPreflight?: (profile: AgentProfile, repo: boolean) => Promise<CloudNeed | undefined>;
+  /** Makes a cloud session's own checkout of its repository (tests replace it). */
+  cloudClone: (dataDir: string, repo: string, env: Record<string, string>) => Promise<string> = cloudCheckout;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -1213,6 +1216,7 @@ export class SessionManager extends EventEmitter {
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
+        transcript: () => s.items,
         terminal: async (run: { command: string; args: string[] }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
           if (!terms) throw new Error("Terminals are unavailable here");
@@ -1367,6 +1371,9 @@ export class SessionManager extends EventEmitter {
     if (params.team && (params.nestedUnder || internal.role)) throw new Error("A Team is always a top-level session");
     if (params.team && !this.teams) throw new Error("Teams are unavailable here");
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
+    // Somnio reads a Claude cloud conversation back with --teleport, which checks out the cloud's
+    // branch: that only ever happens in a checkout Somnio made for the session.
+    if (params.cloud && cloudKind(profile) === "claude" && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     if (params.cloud && this.cloudPreflight) {
@@ -1374,7 +1381,7 @@ export class SessionManager extends EventEmitter {
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
     }
     // The CLIs take the repository from the folder's remote: Somnio's own checkout of it.
-    if (repo) params = { ...params, cwd: await cloudCheckout(this.store.dataDir, repo, this.store.profile.env(profile)) };
+    if (repo) params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
     // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
     const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
@@ -1777,7 +1784,7 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    const wire = s.summary.cloud ? this.cloudWire(s, extra.wire ?? text) : this.harnessWire(s, extra.wire ?? text);
+    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, extra.wire ?? text)) : this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
@@ -1787,6 +1794,19 @@ export class SessionManager extends EventEmitter {
       extra.onReject?.();
       this.fail(s, e, gen);
     });
+  }
+
+  /**
+   * A Claude Code cloud session's first prompt carries a short note on reaching Somnio from the cloud:
+   * the cloud side can attach this computer's folders (request_computer_folder), and Somnio takes
+   * requests dropped into <dataDir>/inbox (see inbox.ts), so a cloud session can start local or cloud
+   * sessions through Somnio like any local session does with its tools.
+   */
+  private withCloudNote(s: Session, text: string): string {
+    if (s.summary.nativeId || !this.mcp) return text;
+    const profile = this.store.agents().find((p) => p.id === s.summary.agentId);
+    if (!profile || cloudKind(profile) !== "claude") return text;
+    return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id)}`;
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {

@@ -311,6 +311,8 @@ export interface SessionCloud {
   env?: string;
   url?: string;
   terminal?: string;
+  /** The branch the cloud session works on (where it pushes). */
+  branch?: string;
 }
 
 export interface SessionSummary {

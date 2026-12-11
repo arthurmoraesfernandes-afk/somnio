@@ -178,3 +178,37 @@ export function trustGrokFolder(file: string, cwd: string, now = Date.now()): bo
     return false;
   }
 }
+
+/**
+ * Marks cwd trusted in Claude Code's config file (`<configDir>/.claude.json`, or `~/.claude.json`
+ * without a config dir), the answer its "Do you trust the files in this folder?" dialog stores.
+ * Used for the folders Somnio cloned itself for cloud sessions, where Claude Code runs in a terminal.
+ * Claude Code keys folders with forward slashes on every OS.
+ */
+export function trustClaudeFolder(file: string, cwd: string): boolean {
+  const key = path.resolve(cwd).replace(/\\/g, "/");
+  let data: Record<string, any> = {};
+  const current = readFile(file);
+  if (current) {
+    try {
+      data = JSON.parse(current);
+    } catch {
+      return false; // never rewrite a file we can't read
+    }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const projects = data.projects && typeof data.projects === "object" ? data.projects : (data.projects = {});
+  const entry = projects[key] && typeof projects[key] === "object" ? projects[key] : (projects[key] = {});
+  if (entry.hasTrustDialogAccepted === true) return false;
+  entry.hasTrustDialogAccepted = true;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.somnio-${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    console.warn(`[somnio] could not trust ${key} for Claude Code: ${(e as Error).message}`);
+    return false;
+  }
+}

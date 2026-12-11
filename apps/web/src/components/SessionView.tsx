@@ -237,7 +237,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           </h1>
         )}
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
-        {summary.cloud && (summary.cloud.url ? <IconButton icon={Cloud} label={summary.cloud.env ? `Open in the cloud (${summary.cloud.env})` : "Open in the cloud"} size={14} onClick={() => window.open(summary.cloud!.url, "_blank", "noreferrer")} /> : <Cloud size={14} className="cloud-mark" aria-label="Cloud" />)}
+        {summary.cloud && (summary.cloud.url ? <IconButton icon={Cloud} label={["Open in the cloud", summary.cloud.branch, summary.cloud.env].filter(Boolean).join(" · ")} size={14} onClick={() => window.open(summary.cloud!.url, "_blank", "noreferrer")} /> : <Cloud size={14} className="cloud-mark" aria-label="Cloud" />)}
         {summary.cwd && (
           <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
             <FolderOpen size={13} />
