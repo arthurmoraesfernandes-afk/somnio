@@ -149,7 +149,7 @@ describe("nested sessions and messaging", () => {
 
     const ghost = await m.create({ agentId: "ghost", cwd: process.cwd(), nestedUnder: a.id, prompt: "probe", title: "Ghost probe" }, { wakeParent: true });
     const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
-    expect((event as any).text).toContain(`The session "Ghost probe" (${ghost.id}, Ghost) you started could not start (somnio-no-such-cli is not installed`);
+    expect((event as any).text).toContain(`The session "Ghost probe" (${ghost.id}, Ghost, link [Ghost probe](somnio://session/${ghost.id})) you started could not start (somnio-no-such-cli is not installed`);
     const wire = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("<somnio-session-event>") && lastAssistant((await m.open(a.id)).items)!.text);
     expect(wire).toContain("1 of the sessions you started is still working");
     expect((await m.open(busy.id)).summary.status).toBe("running");
@@ -163,8 +163,8 @@ describe("nested sessions and messaging", () => {
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
     const href = (id: string) => `somnio://session/${id}`;
     await m.send(a.id, `mcp start_session {"agent":"beta","prompt":"hello child","title":"Child"}`);
-    const reply = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("session_id") && lastAssistant((await m.open(a.id)).items)!.text);
-    const started = JSON.parse(reply);
+    const reply = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "assistant" && i.text.startsWith("{") && i.text.includes("session_id")));
+    const started = JSON.parse((reply as { text: string }).text);
     expect(started.link).toBe(`[Child](${href(started.session_id)})`);
     expect(started.nested_under_link).toBe(`[Lead \\[x\\]](${href(a.id)})`);
 
