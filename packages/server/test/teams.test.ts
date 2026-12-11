@@ -3,11 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import type { GitPullRequest, SessionSummary, TranscriptItem } from "@somnio/protocol";
 
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
-import { areaPath, cleanConfig, TeamStore, teamBrief } from "../src/teams.js";
+import { areaPath, cleanConfig, TeamStore, teamBrief, ThreadPrs } from "../src/teams.js";
 import { fixtures, waitFor } from "./helpers.js";
 
 let server: RunningServer | undefined;
@@ -16,14 +16,28 @@ afterEach(async () => {
   server = undefined;
 });
 
+/** Pull requests by branch or folder, in place of the `gh` CLI. */
+const prs = new Map<string, GitPullRequest | null>();
+const prLookups: string[] = [];
+
 async function setup() {
+  prs.clear();
+  prLookups.length = 0;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-team-"));
   const store = new Store(dataDir);
   store.saveSettings({ scanHistory: false, systemPrompt: "native" });
   store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.flush();
-  server = await startServer({ dataDir, port: 0 });
+  server = await startServer({
+    dataDir,
+    port: 0,
+    prLookup: async (t) => {
+      const key = "cwd" in t ? t.cwd : `${t.repo}#${t.branch}`;
+      prLookups.push(key);
+      return { pr: prs.get(key) ?? null };
+    },
+  });
   return { m: server.manager, dataDir };
 }
 
@@ -172,5 +186,71 @@ describe("TeamStore", () => {
     const text = teamBrief({ config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n });
     expect(text).toContain("vendor's cloud");
     expect(text).not.toContain("/m holds");
+  });
+});
+
+describe("Team thread pull requests", () => {
+  const pr = (p: Partial<GitPullRequest> = {}): GitPullRequest => ({ number: 7, title: "Fix", url: "https://github.com/o/r/pull/7", state: "open", checks: [], summary: "pass", ...p });
+
+  it("reads each thread's pull request and tells the lead where threads stand", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-thread-"));
+    const t = await m.create({ agentId: "beta", cwd: dir, nestedUnder: lead.id, title: "Own folder" });
+    expect(t.team).toBe(lead.id);
+    expect(await m.teamPrs(lead.id)).toEqual({});
+    prs.set(t.cwd, pr());
+    // Cached: no second lookup, so the pull request shows only once the cache is stale.
+    expect(await m.teamPrs(t.id)).toEqual({});
+    expect(prLookups).toEqual([t.cwd]);
+    m.threadPrs = new ThreadPrs(async () => ({ pr: pr({ autoMerge: true, review: "approved" }) }));
+    expect(await m.teamPrs(lead.id)).toMatchObject({ [t.id]: { number: 7 } });
+    await waitFor(async () => (await m.open(t.id)).summary.status === "idle" || undefined);
+    const info = JSON.parse(await m.mcpHost.call(lead.id, "team_info", {}));
+    expect(info.threads[0]).toMatchObject({ id: t.id, state: "landing", pr: { number: 7, state: "open", checks: "pass", review: "approved" } });
+    // Resolved threads are not looked up.
+    await m.mcpHost.call(lead.id, "team_resolve_thread", { session_id: t.id });
+    expect(await m.teamPrs(lead.id)).toEqual({});
+  });
+
+  it("caches lookups, shares one per branch and bounds them", async () => {
+    let now = 1_000_000;
+    const calls: string[] = [];
+    const answers = new Map<string, GitPullRequest | null>([["o/r#a", pr()]]);
+    const cache = new ThreadPrs(async (t) => {
+      const key = "cwd" in t ? t.cwd : `${t.repo}#${t.branch}`;
+      calls.push(key);
+      if (key === "/gone") return null;
+      if (key === "/throws") throw new Error("gh broke");
+      return { pr: answers.get(key) ?? null };
+    }, () => now);
+    const thread = (id: string, p: Partial<SessionSummary>): SessionSummary => ({ id, agentId: "alpha", title: id, cwd: "", origin: "somnio", kind: "top", createdAt: 0, updatedAt: 0, status: "idle", live: false, ...p });
+    const a = thread("a", { cloud: { repo: "o/r", branch: "a" } });
+    const a2 = thread("a2", { cloud: { repo: "o/r", branch: "a" } });
+    const gone = thread("gone", { cwd: "/gone" });
+    const throws = thread("throws", { cwd: "/throws" });
+    const all = [a, a2, gone, throws];
+    expect(cache.peek(all)).toEqual({});
+    const [one, two] = await Promise.all([cache.get(all), cache.get(all)]);
+    expect(one).toEqual(two);
+    expect(Object.keys(one).sort()).toEqual(["a", "a2"]);
+    expect(calls.sort()).toEqual(["/gone", "/throws", "o/r#a"]);
+    expect(cache.peek(all)).toEqual(one);
+    // Open pull requests are read again after a short while; failed lookups wait longer.
+    now += 50_000;
+    answers.set("o/r#a", pr({ state: "merged" }));
+    expect((await cache.get(all)).a.state).toBe("merged");
+    expect(calls.length).toBe(4);
+    // Merged ones stay put.
+    now += 5 * 60_000;
+    await cache.get([a]);
+    expect(calls.length).toBe(4);
+    // Never more than 40 lookups a call, newest threads first.
+    calls.length = 0;
+    const many = Array.from({ length: 60 }, (_, i) => thread(`m${i}`, { cloud: { repo: "o/r", branch: `b${i}` }, updatedAt: i }));
+    await cache.get(many);
+    expect(calls.length).toBe(40);
+    expect(calls).toContain("o/r#b59");
+    expect(calls).not.toContain("o/r#b0");
   });
 });

@@ -18,11 +18,13 @@ import {
   listedUnder,
   originAllowed,
   sessionMatches,
+  teamThreadState,
   type AgentProfile,
   type ContextUsage,
   type HistoryFormat,
   type CreateSessionParams,
   type Draft,
+  type GitPullRequest,
   type ImageAttachment,
   type MessageSender,
   type PermissionRequest,
@@ -84,7 +86,7 @@ import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
-import { TEAM_TOOLS, teamBrief, threadState, type TeamStore } from "./teams.js";
+import { TEAM_TOOLS, teamBrief, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
 const storeKeys = new Map<string, string>();
@@ -319,6 +321,8 @@ export class SessionManager extends EventEmitter {
   memory?: PassiveMemory;
   /** Team mode: each Team's standing context, memory and output files. */
   teams?: TeamStore;
+  /** Pull requests of Teams' threads (set by the server; absent, threads show none). */
+  threadPrs?: ThreadPrs;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
   /** Somnio's system prompt sections, as edited in Harness. */
@@ -2646,6 +2650,21 @@ export class SessionManager extends EventEmitter {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  /** The pull requests of a Team's open threads, by thread id. */
+  async teamPrs(id: string): Promise<Record<string, GitPullRequest>> {
+    return (await this.threadPrs?.get(this.teamThreads(id))) ?? {};
+  }
+
+  /** The threads as the lead reads them: each with where it stands and its pull request. */
+  private async teamThreadsInfo(team: string) {
+    const threads = this.teamThreads(team);
+    const prs = (await this.threadPrs?.get(threads)) ?? {};
+    return threads.map((t) => {
+      const pr = prs[t.id];
+      return { ...briefSummary(t, this.agentName(t.agentId)), state: teamThreadState(t, pr), ...(pr ? { pr: { number: pr.number, url: pr.url, state: pr.state, draft: pr.draft, review: pr.review, checks: pr.summary } } : {}) };
+    });
+  }
+
   /** The person starts a thread from the Team pane: it nests under the lead and reports to it. */
   startTeamThread(id: string, p: { prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }): Promise<SessionSummary> {
     const lead = this.get(this.teamOf(id));
@@ -2669,7 +2688,7 @@ export class SessionManager extends EventEmitter {
             team: { name: v.config.name || this.sessions.get(team)?.summary.title || "Team", lead: team, you: callerId, instructions: v.config.instructions, context: v.config.context, threadDefaults: v.config.threads, env: Object.keys(v.config.env), repos: v.config.repos, cloudEnv: v.config.cloudEnv },
             memory: { dir: v.dirs.memory, files: v.memory.map((f) => f.path) },
             outputs: { dir: v.dirs.outputs, files: v.outputs.map((f) => f.path) },
-            threads: this.teamThreads(team).map((t) => ({ ...briefSummary(t, this.agentName(t.agentId)), state: threadState(t) })),
+            threads: await this.teamThreadsInfo(team),
           },
           null,
           1,

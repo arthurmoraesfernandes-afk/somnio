@@ -18,6 +18,8 @@ describe("pull request status", () => {
     const pass = parsePr(JSON.stringify({ ...base, statusCheckRollup: [{ __typename: "CheckRun", name: "a", status: "COMPLETED", conclusion: "SUCCESS" }] }));
     expect(pass).toMatchObject({ number: 7, state: "open", review: "approved", summary: "pass" });
     expect(pass.draft).toBeUndefined();
+    expect(pass.autoMerge).toBeUndefined();
+    expect(parsePr(JSON.stringify({ ...base, autoMergeRequest: { mergeMethod: "SQUASH" }, statusCheckRollup: [] })).autoMerge).toBe(true);
     const mixed = parsePr(
       JSON.stringify({
         ...base,

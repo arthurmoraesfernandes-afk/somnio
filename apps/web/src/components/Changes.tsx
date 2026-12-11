@@ -85,7 +85,7 @@ function usePr(cwd: string, key: string): [{ pr: GitPullRequest | null } | null 
   return [res, load];
 }
 
-function CheckIcon({ state, size = 13 }: { state: GitCheck["state"] | "none"; size?: number }) {
+export function CheckIcon({ state, size = 13 }: { state: GitCheck["state"] | "none"; size?: number }) {
   if (state === "pass") return <CircleCheck size={size} className="ck-pass" />;
   if (state === "fail") return <CircleX size={size} className="ck-fail" />;
   if (state === "pending") return <LoaderCircle size={size} className="ck-pending spin" />;

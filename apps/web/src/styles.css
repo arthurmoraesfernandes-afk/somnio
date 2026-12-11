@@ -7840,35 +7840,132 @@ select.choice:focus {
   width: 28px;
   height: 28px;
 }
+.team-group-head {
+  width: 100%;
+  font: 12px var(--mono);
+}
+.team-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.sa-st.s-ok {
+  color: var(--ok);
+}
+.sa-st.s-merged {
+  color: var(--accent);
+}
 .team-thread {
+  padding: 6px 6px 7px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.team-thread:hover,
+.team-thread:focus-within {
+  background: var(--hover);
+}
+.team-thread.t-resolved .sa-card-title {
+  color: var(--text-2);
+  font-weight: 450;
+}
+.team-thread-head {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 6px;
-  border-radius: 8px;
-  cursor: pointer;
   min-width: 0;
+  cursor: pointer;
+  border-radius: 6px;
 }
-.team-thread:hover {
-  background: var(--hover);
+.team-st,
+.team-where,
+.team-ck {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
 }
-.team-thread .icon-btn {
+.team-where {
+  color: var(--muted);
+}
+.team-acts {
+  display: none;
+  align-items: center;
+  flex: none;
+}
+.team-acts .icon-btn {
   width: 22px;
   height: 22px;
-  opacity: 0;
 }
-.team-thread:hover .icon-btn,
-.team-thread .icon-btn:focus-visible {
-  opacity: 1;
+.team-thread:hover .team-acts,
+.team-thread:focus-within .team-acts {
+  display: inline-flex;
 }
-.team-model {
+.team-thread:hover .team-acts ~ .sa-card-time,
+.team-thread:focus-within .team-acts ~ .sa-card-time {
+  display: none;
+}
+.team-latest {
+  margin: 2px 0 0 21px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.team-latest.needs {
+  color: var(--text);
+}
+.team-thread-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0 0 21px;
+  min-width: 0;
+}
+.team-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
   font: 11px var(--mono);
   color: var(--muted);
-  max-width: 120px;
+}
+.team-branch span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: none;
+}
+.team-reply {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 6px 0 0 21px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.team-reply textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 22px;
+  field-sizing: content;
+  max-height: 120px;
+}
+.team-reply .send {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  margin: 0;
 }
 .team-form .field {
   grid-template-columns: minmax(90px, 120px) 1fr;
