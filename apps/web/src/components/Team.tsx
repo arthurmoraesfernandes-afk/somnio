@@ -1,4 +1,4 @@
-import { ArrowUp, Check, CheckCheck, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDot, Cloud, FileText, FolderPlus, GitBranch, GitMerge, GitPullRequest as PrIcon, GitPullRequestClosed, GitPullRequestDraft, Laptop, Loader2, Plus, Reply, RotateCcw, Square, Trash2, UserCheck, UserX, Users, X, type LucideIcon } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Cloud, FileText, FolderPlus, GitBranch, GitMerge, GitPullRequest as PrIcon, GitPullRequestClosed, GitPullRequestDraft, Laptop, Loader2, Plus, Reply, RotateCcw, Square, Trash2, UserCheck, UserX, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamThreadState, type TeamView } from "@somnio/protocol";
@@ -6,11 +6,13 @@ import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamAre
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { act, deleteSession, openSession, sendMessage, toast, useStore } from "../store";
+import { useTeamPrs, threadSig } from "../teamPrs";
 import { groupThreads, type ThreadRow } from "../teamThreads";
 import { displayTitle } from "../tools";
 import { CheckIcon } from "./Changes";
 import { EnvEditor } from "./Composer";
 import { OpenIn } from "./OpenIn";
+import { THREAD_STATE, ThreadMark } from "./ThreadMark";
 import { AgentSelect, Choice, EffortSelect, Field, ModeSelect, ModelSelect, Section } from "./SettingsKit";
 import { Toggle } from "./Settings";
 import { AgentMark, IconButton, relTime, whileDialog } from "./ui";
@@ -30,16 +32,6 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "memory", label: "Memory" },
   { key: "output", label: "Output" },
 ];
-
-/** Each state's mark and name: the name is only ever a tooltip. */
-const STATE: Record<TeamThreadState, { icon: LucideIcon; label: string; tone: string }> = {
-  review: { icon: PrIcon, label: "Ready for review", tone: "s-ok" },
-  waiting: { icon: CircleDot, label: "Waiting on you", tone: "s-awaiting" },
-  working: { icon: Loader2, label: "Working", tone: "s-running" },
-  landing: { icon: GitMerge, label: "Landing", tone: "s-running" },
-  idle: { icon: CircleCheck, label: "Idle", tone: "s-done" },
-  resolved: { icon: CheckCheck, label: "Resolved", tone: "s-done" },
-};
 
 /** The Team's config and files, fetched again whenever the server says they changed. */
 function useTeam(team: string): [TeamView | null, (v: TeamView) => void] {
@@ -94,36 +86,13 @@ function useThreads(team: string): SessionSummary[] {
   return useMemo(() => [...list].sort((a, b) => b.updatedAt - a.updatedAt), [list]);
 }
 
-/** The threads' pull requests: read when the tab opens, when a thread's turn starts or ends, and every minute while visible. */
-function useThreadPrs(team: string, threads: SessionSummary[]): Record<string, GitPullRequest> {
-  const [prs, setPrs] = useState<Record<string, GitPullRequest>>({});
-  const connected = useStore((s) => s.connected);
-  const sig = threads.map((t) => `${t.id}:${t.status}:${t.archived ? 1 : 0}:${t.cloud?.branch ?? ""}:${t.cwd}`).join("|");
-  useEffect(() => {
-    if (!connected) return;
-    let live = true;
-    const load = () => {
-      if (document.visibilityState === "hidden") return;
-      void rpc.call("team.prs", { id: team }).then((r) => live && setPrs(r), () => undefined);
-    };
-    const first = setTimeout(load, 300);
-    const every = setInterval(load, 60_000);
-    return () => {
-      live = false;
-      clearTimeout(first);
-      clearInterval(every);
-    };
-  }, [team, connected, sig]);
-  return prs;
-}
-
 export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
   const team = useStore((s) => s.sessions[id]?.team) ?? id;
   const leadTitle = useStore((s) => s.sessions[team]?.title);
   const [tab, setTab] = useState<Tab>("threads");
   const [view, setView] = useTeam(team);
   const threads = useThreads(team);
-  const prs = useThreadPrs(team, threads);
+  const prs = useTeamPrs({ [team]: threads.map(threadSig).join("|") });
   const waiting = threads.filter((t) => teamThreadState(t, prs[t.id]) === "waiting").length;
   const save = useCallback(async (patch: TeamPatch) => {
     const config = await act(rpc.call("team.update", { id: team, patch }));
@@ -170,23 +139,6 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
 // ---------------------------------------------------------------------------
 // Threads
 // ---------------------------------------------------------------------------
-
-/** Where a thread stands, as one mark: its state, or its pull request once it has one. */
-function ThreadIcon({ row }: { row: ThreadRow }) {
-  const { s, state, pr } = row;
-  const label = STATE[state].label;
-  const mark = (Icon: LucideIcon, tone: string, spin = false) => (
-    <span className="team-st" title={label} aria-label={label}>
-      <Icon size={14} className={`sa-st ${tone}${spin ? " spin" : ""}`} />
-    </span>
-  );
-  if (state === "waiting") return s.status === "error" || s.turnState?.state === "failed" ? mark(CircleAlert, "s-error") : mark(CircleDot, "s-awaiting");
-  if (state === "working") return mark(Loader2, "s-running", true);
-  if (state === "review") return mark(pr?.draft ? GitPullRequestDraft : PrIcon, pr?.draft ? "s-done" : "s-ok");
-  if (state === "landing") return mark(GitMerge, "s-running");
-  if (state === "resolved") return mark(pr?.state === "merged" ? GitMerge : pr?.state === "closed" ? GitPullRequestClosed : CheckCheck, pr?.state === "merged" ? "s-merged" : "s-done");
-  return mark(CircleCheck, "s-done");
-}
 
 /** The thread's pull request: its number (a link), checks and review decision. */
 function ThreadPr({ pr }: { pr: GitPullRequest }) {
@@ -237,7 +189,7 @@ function Thread({ row }: { row: ThreadRow }) {
   return (
     <div className={`team-thread t-${state} ${s.cloud ? "t-cloud" : "t-local"}`} data-state={state}>
       <div className="team-thread-head" role="button" tabIndex={0} onClick={() => void openSession(s.id)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && void openSession(s.id)}>
-        <ThreadIcon row={row} />
+        <ThreadMark s={s} state={state} pr={pr} />
         <span className="sa-card-title" title={s.title}>
           {title}
         </span>
@@ -303,7 +255,7 @@ function Threads({ team, config, list, prs }: { team: string; config: TeamConfig
       <NewThread team={team} config={config} />
       {groups.map(([g, rows]) => {
         const isFolded = folded.has(g);
-        const { icon: Icon, label, tone } = STATE[g];
+        const { icon: Icon, label, tone } = THREAD_STATE[g];
         return (
           <section key={g} className={`sa-group team-group g-${g}`} aria-label={label}>
             <button

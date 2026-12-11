@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { TEAM_RESOLVE_AFTER_MS, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
 
-import { groupThreads, threadLatest } from "../src/teamThreads";
+import { groupThreads, isThread, threadLatest, withoutResolvedThreads } from "../src/teamThreads";
 
 const NOW = 1_800_000_000_000;
 let n = 0;
@@ -71,5 +71,26 @@ describe("Team thread states", () => {
     expect(threadLatest(thread({ turnState: { state: "done", detail: "fixed it", at: NOW }, recap: { text: "long", at: NOW } }))).toBe("fixed it");
     expect(threadLatest(thread({ recap: { text: "recap", at: NOW } }))).toBe("recap");
     expect(threadLatest(thread())).toBe("");
+  });
+
+  it("keeps only open threads nested in the session list", () => {
+    const lead = thread({ id: "s_lead", team: "s_lead", nestedUnder: undefined });
+    const plain = thread({ team: undefined, nestedUnder: undefined, archived: true });
+    const open = thread();
+    const marked = thread({ archived: true });
+    const merged = thread();
+    const quiet = thread({ updatedAt: NOW - TEAM_RESOLVE_AFTER_MS - 1 });
+    const holder = thread({ archived: true });
+    const under = thread({ nestedUnder: holder.id, status: "running" });
+    const sub = thread({ kind: "subagent", parentId: open.id, archived: true });
+    expect([lead, plain, open, sub].map(isThread)).toEqual([false, false, true, false]);
+    const rows = [lead, plain, open, marked, merged, quiet, holder, under, sub];
+    const prs = { [merged.id]: pr({ state: "merged" }) };
+    // Sessions outside a Team, the lead and subagents are not this filter's business.
+    expect(withoutResolvedThreads(rows, prs, NOW).map((s) => s.id)).toEqual([lead, plain, open, holder, under, sub].map((s) => s.id));
+    // The list and the Threads tab agree: what the list drops is what the tab files under resolved.
+    const resolved = groupThreads(rows.filter(isThread), prs, NOW).find(([g]) => g === "resolved")![1].map((r) => r.s.id);
+    expect(resolved.sort()).toEqual([marked, merged, quiet, holder].map((s) => s.id).sort());
+    expect(withoutResolvedThreads([lead, open], {}, NOW)).toHaveLength(2);
   });
 });
