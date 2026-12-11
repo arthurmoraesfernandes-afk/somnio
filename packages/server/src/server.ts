@@ -55,7 +55,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.32";
+export const VERSION = "0.1.33";
 
 export interface ServerOptions {
   port?: number;
