@@ -385,8 +385,8 @@ export interface SessionSummary {
   swarm?: string;
   /** Review before ready: what this session's reviewers are and how the last review went. */
   review?: SessionReview;
-  /** The title came from a helper model (so a later topic change may rename it). */
-  titleBy?: "helper";
+  /** Who named it: a helper model (so a later topic change may rename it), or whoever started or renamed it (so the agent's own title leaves it alone). Unset: taken from the prompt. */
+  titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
   recap?: { text: string; at: number };
   /** Helper automations: what the user would likely type next. Cleared when they send. */

@@ -58,10 +58,22 @@ export function toolOutputText(content: unknown): string {
   return JSON.stringify(content, null, 2);
 }
 
+// Text Somnio itself puts around a prompt (session context, Team brief, cloud note, harness, reports).
+const WRAPPER = /<(somnio-[a-z-]+)\b[^>]*>[\s\S]*?<\/\1>/g;
+// One cut short (by a length limit, or an agent that names a session from the start of its prompt).
+const OPEN_WRAPPER = /<somnio-[a-z-]+\b[\s\S]*$/;
+
+/** A prompt without the text Somnio wrapped around it. */
+export function stripWrappers(text: string): string {
+  if (!text.includes("<somnio-")) return text;
+  // A nested session's task follows its context under this heading (see wireNested).
+  return text.replace(WRAPPER, "\n").replace(OPEN_WRAPPER, "").replace(/^\s*Task \(from the session that started this one\):\s*/, "").trim();
+}
+
 /** A session title from its first prompt: the prompt's first non-blank line, so a pasted log under it stays out. */
 export function promptTitle(text: string, max = 80): string {
   // The title lies near the top; a multi-megabyte paste isn't scanned past that.
-  const line = stripHarness(text.slice(0, 4000)).replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  const line = stripWrappers(text.slice(0, 20000)).slice(0, 4000).replace(/<[^>]+>/g, " ").split(/\r?\n/).find((l) => l.trim()) ?? "";
   return firstLine(line, max);
 }
 
