@@ -119,6 +119,7 @@ const modelInflight = new Map<string, Promise<ChoiceOption[]>>();
 const MODEL_TTL = 6 * 3600_000;
 let modelFile: string | undefined;
 let modelSave: ReturnType<typeof setTimeout> | undefined;
+let modelWrite: Promise<void> = Promise.resolve();
 
 /** Cache keys name the agent's env, secrets included: only their digest is kept, and written. */
 const modelKey = (key: string) => createHash("sha256").update(key).digest("hex");
@@ -146,12 +147,10 @@ function saveModels(): void {
     modelSave = undefined;
     const file = modelFile;
     if (!file) return;
-    const keep = Object.fromEntries([...modelCache].filter(([, v]) => v.models.length));
+    const keep = JSON.stringify(Object.fromEntries([...modelCache].filter(([, v]) => v.models.length)));
     const tmp = `${file}.${process.pid}.tmp`;
-    void fs.promises
-      .writeFile(tmp, JSON.stringify(keep))
-      .then(() => fs.promises.rename(tmp, file))
-      .catch(() => undefined);
+    // One write at a time: two sharing the tmp file could leave it torn.
+    modelWrite = modelWrite.then(() => fs.promises.writeFile(tmp, keep).then(() => fs.promises.rename(tmp, file))).catch(() => undefined);
   }, 2000);
   modelSave.unref?.();
 }

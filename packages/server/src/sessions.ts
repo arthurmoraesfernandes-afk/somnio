@@ -815,14 +815,19 @@ export class SessionManager extends EventEmitter {
     if (publishedPartial) this.emitEvent("sessions.invalidated", { removed: [] });
     const changed: SessionSummary[] = [];
     const removed: string[] = [];
-    const taken = this.nativeTaken();
+    let taken = this.nativeTaken();
     // What clients were last shown, so a change of ownership or of resolved parent is published
     // even when the entry itself did not change.
     const shown = new Map<string, string | undefined>();
-    const owners = this.ownersByNative();
+    let owners = this.ownersByNative();
     let n = 0;
     for (const [id, h] of this.history) {
-      if (++n % 2000 === 0) await yieldLoop();
+      if (++n % 2000 === 0) {
+        await yieldLoop();
+        // A session opened meanwhile now owns its history entry.
+        taken = this.nativeTaken();
+        owners = this.ownersByNative();
+      }
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
       if (!this.listable(h, taken)) continue;
       const summary = this.historySummary(h, owners);
