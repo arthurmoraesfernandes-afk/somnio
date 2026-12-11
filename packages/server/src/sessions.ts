@@ -1849,6 +1849,7 @@ export class SessionManager extends EventEmitter {
     if (!requests.some((r) => r.tool)) return;
     const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
     this.cloudRounds.set(s.summary.id, rounds);
+    if (rounds > CLOUD_ROUNDS + 1) return;
     const results: string[] = [];
     if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
     else
@@ -1864,7 +1865,7 @@ export class SessionManager extends EventEmitter {
     if (!this.current(s)) return;
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), kind: "event" } });
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" } });
     this.drain(s);
   }
 
@@ -2246,9 +2247,9 @@ export class SessionManager extends EventEmitter {
   /** When each running subagent's progress label was last asked for. */
   private progressAt = new Map<string, number>();
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
+  private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
   /** Rounds of cloud requests answered since a person last sent to that session. */
   private cloudRounds = new Map<string, number>();
-  private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {

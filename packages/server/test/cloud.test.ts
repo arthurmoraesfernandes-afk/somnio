@@ -171,6 +171,21 @@ describe("cloud sessions", () => {
     expect(state()).toHaveLength(2);
   });
 
+  it("stops answering a cloud session that keeps asking", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_LOOP: "1" }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
+    const results = async () => (await items(s.id)).filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"));
+    await waitFor(async () => (await results()).some((i) => (i as { text: string }).text.includes("Not run")), 30_000);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 500));
+    // 20 answered rounds, one notice, then nothing more.
+    expect(await results()).toHaveLength(21);
+  }, 40_000);
+
   it("reads Somnio requests out of a reply", () => {
     expect(cloudRequests('a <somnio-request>{"tool":"x","arguments":{"a":1}}</somnio-request> b <somnio-request>\n```json\n{"tool":"y"}\n```\n</somnio-request>')).toEqual([
       { tool: "x", arguments: { a: 1 } },
