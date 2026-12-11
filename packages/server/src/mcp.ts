@@ -182,6 +182,11 @@ export class McpServer {
     };
   }
 
+  /** The session a run token names (Somnio's git gateway uses the same tokens). */
+  callerOf(token: string): string | undefined {
+    return token ? this.tokens.get(token) : undefined;
+  }
+
   revoke(token: string | undefined): void {
     if (token) this.tokens.delete(token);
   }

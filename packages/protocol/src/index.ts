@@ -963,6 +963,8 @@ export interface AppSettings {
   home?: HomeSettings;
   /** "somnio" (default): sessions run with Somnio's own system prompt (built from Harness sections); "native": each CLI's own. */
   systemPrompt?: "somnio" | "native";
+  /** Somnio's own GitHub access, the same for every agent: rules per repository and what local sessions get. */
+  github?: GithubSettings;
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,13 +1451,78 @@ export interface CloudNeed {
   text: string;
 }
 
-/** The GitHub sign-in of the `gh` CLI on this machine, which cloud sessions and Somnio's git features use. */
+/** The GitHub sign-in of the `gh` CLI on this machine, and Somnio's own GitHub account when it holds one. */
 export interface GithubStatus {
   /** gh is installed. */
   installed: boolean;
   /** Signed-in account, when gh reports one. */
   login?: string;
   host?: string;
+  /** The account Somnio signed in itself; every session of every agent gets its access. */
+  somnio?: GithubAccount;
+  /** A GitHub OAuth client is configured, so Somnio can sign in with GitHub's device flow. */
+  deviceFlow?: boolean;
+}
+
+/** What a session may do in a repository through Somnio. Default "write". */
+export type GithubAccess = "none" | "read" | "write";
+
+/** A rule for the repositories it matches: "owner/name", "owner/*" or "*". The most specific match wins. */
+export interface GithubRepoRule {
+  repo: string;
+  access?: GithubAccess;
+  /** Sessions may merge pull requests. Default true. */
+  merge?: boolean;
+  /** Branch patterns ("main", "release/*") sessions may not push to or merge into. */
+  protected?: string[];
+}
+
+export interface GithubSettings {
+  rules?: GithubRepoRule[];
+  /**
+   * Local sessions get Somnio's GitHub access in git (a credential helper and push gateway set
+   * through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
+   */
+  sessions?: boolean;
+  /** Hand GH_TOKEN to sessions. Default on; gh's own calls are then outside Somnio's rules. */
+  ghToken?: boolean;
+  /** OAuth app client id for the device-flow sign-in (overrides the built-in one). */
+  clientId?: string;
+}
+
+/** Somnio's own GitHub sign-in. The token stays in Somnio's protected store. */
+export interface GithubAccount {
+  login: string;
+  /** How it was signed in: GitHub's device flow, the gh CLI's login, or a pasted token. */
+  source: "device" | "gh" | "token";
+  scopes?: string[];
+  /** ms since epoch. */
+  at: number;
+  /** Encrypted at rest with the OS keychain (desktop app); otherwise a file only this user can read. */
+  encrypted: boolean;
+}
+
+/** A device-flow sign-in in progress: the person enters userCode at verificationUri. */
+export interface GithubDeviceCode {
+  userCode: string;
+  verificationUri: string;
+  /** Seconds. */
+  expiresIn: number;
+}
+
+/** One GitHub action a session took through Somnio. */
+export interface GithubAuditEntry {
+  /** ms since epoch. */
+  at: number;
+  sessionId?: string;
+  agentId?: string;
+  /** Tool name, or "git-credential" / "git-push". */
+  action: string;
+  repo?: string;
+  /** PR, issue, branch or ref the action touched. */
+  target?: string;
+  ok: boolean;
+  error?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -1874,6 +1941,15 @@ export interface RpcMethods {
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
   "github.repos": { params: void; result: GithubRepo[] };
+  /** Starts GitHub's device-flow sign-in for Somnio; github.changed follows when it completes. */
+  "github.signIn": { params: void; result: GithubDeviceCode };
+  /** Copies the gh CLI's GitHub login into Somnio's protected store. */
+  "github.importGh": { params: void; result: GithubStatus };
+  /** Signs Somnio in with a personal access token. */
+  "github.useToken": { params: { token: string }; result: GithubStatus };
+  "github.signOut": { params: void; result: GithubStatus };
+  /** The latest GitHub actions sessions took through Somnio, newest first. */
+  "github.audit": { params: { limit?: number; sessionId?: string }; result: GithubAuditEntry[] };
   /** What a cloud session of this agent needs before it can start (null: ready). repo: it will work on a GitHub repository. */
   "cloud.need": { params: { agentId: string; repo?: boolean }; result: CloudNeed | null };
   /** Opens a terminal that fixes a need (GitHub sign-in, the vendor's account sign-in, a CLI update). */
@@ -2031,6 +2107,8 @@ export interface ServerEvents {
   "tasks.changed": ScheduledTask[];
   /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
   "profile.changed": { vendor?: string };
+  /** Somnio's GitHub sign-in changed. */
+  "github.changed": GithubStatus;
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;

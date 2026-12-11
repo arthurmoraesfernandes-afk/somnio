@@ -8021,3 +8021,16 @@ select.choice:focus {
   max-width: none;
   padding: 0;
 }
+.gh-input {
+  flex: 1;
+  min-width: 0;
+}
+.gh-audit {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.gh-when {
+  color: var(--text-3, var(--text-2));
+  font-size: 11.5px;
+  white-space: nowrap;
+}

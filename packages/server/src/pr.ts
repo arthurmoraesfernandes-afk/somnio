@@ -4,13 +4,19 @@ import type { GitCheck, GitPullRequest } from "@somnio/protocol";
 
 import { push, rootOf } from "./git.js";
 
+let ghToken: () => string | undefined = () => undefined;
+/** Somnio's own GitHub sign-in, when it holds one, for Somnio's gh calls. */
+export function setGhToken(get: () => string | undefined): void {
+  ghToken = get;
+}
+
 /** Run the user's own `gh` CLI. Prompts and update checks are off; `missing` when gh isn't installed. */
 function gh(cwd: string, args: string[], timeout = 30_000): Promise<{ code: number | null; stdout: string; stderr: string; missing?: boolean }> {
   return new Promise((resolve) => {
     execFile(
       "gh",
       args,
-      { cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" } },
+      { cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, ...(ghToken() && !process.env.GH_TOKEN ? { GH_TOKEN: ghToken() } : {}), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" } },
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as any).code === "number" ? (err as any).code : null) : 0;
         resolve({ code, stdout: `${stdout}`, stderr: `${stderr}`, missing: (err as any)?.code === "ENOENT" || undefined });

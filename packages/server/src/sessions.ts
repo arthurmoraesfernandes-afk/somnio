@@ -73,6 +73,7 @@ import { gooseHistory } from "./history/goose.js";
 import { kiroHistory } from "./history/kiro.js";
 import { qwenHistory } from "./history/qwen.js";
 import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibraryStore } from "./library.js";
+import type { GithubService } from "./github-service.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
 import type { Store } from "./store.js";
@@ -305,6 +306,8 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** Somnio's GitHub access, handed to every local session the same way. */
+  github?: GithubService;
   /** In-app terminals, for CLIs whose cloud sessions are interactive only. */
   terminals?: TerminalManager;
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
@@ -1282,6 +1285,8 @@ export class SessionManager extends EventEmitter {
       this.mcp?.revoke(s.mcpToken);
       const issued = this.mcp?.issue(s.summary.id);
       s.mcpToken = issued?.token;
+      // Somnio's GitHub sign-in reaches git and gh in the CLI's process (vendor clouds have their own machines).
+      if (!s.summary.cloud && this.mcp) Object.assign(env, this.github?.sessionEnv(env, this.mcp.url.replace(/\/mcp$/, ""), issued?.token) ?? {});
       s.library = library;
       const ctx: DriverContext = Object.assign(Object.create(null), sink, {
         get sessionId() {

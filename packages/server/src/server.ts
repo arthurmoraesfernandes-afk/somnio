@@ -37,6 +37,11 @@ import { RankIndex } from "./rankings.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
+import type { SecretProtector } from "./github-auth.js";
+import { GIT_PATH } from "./github-git.js";
+import { GithubService } from "./github-service.js";
+import { GithubTools } from "./github-tools.js";
+import { setGhToken } from "./pr.js";
 import { cloudArgs } from "./drivers/cloud.js";
 import { cloudEnv, cloudFix, cloudNeed, githubRepos } from "./cloud-setup.js";
 import { SessionManager } from "./sessions.js";
@@ -69,6 +74,10 @@ export interface ServerOptions {
   token?: string;
   /** The desktop app's built-in browser, offered to every session as browser_* tools. */
   browser?: BrowserHost;
+  /** Encrypts Somnio's secrets at rest (the desktop app passes Electron's safeStorage). */
+  secrets?: SecretProtector;
+  /** GitHub endpoints, overridable for tests. */
+  github?: { apiBase?: string; webBase?: string; fetch?: typeof fetch };
 }
 
 export interface RunningServer {
@@ -242,6 +251,20 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
   manager.memory = memory;
   mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
+  // Somnio's one GitHub sign-in, for every agent: tools, git gateway and session credentials.
+  const githubNow = async () => ({ ...(await githubStatus(buildEnv(store.settings().env))), ...github.status() });
+  const github = new GithubService({
+    dataDir,
+    settings: () => store.settings().github,
+    protector: opts.secrets,
+    ...opts.github,
+    onChange: () => void githubNow().then((s) => broadcast("github.changed", s)),
+  });
+  github.callerOf = (t) => mcp.callerOf(t);
+  github.sessionOf = (id) => manager.summaryOf(id);
+  manager.github = github;
+  setGhToken(() => github.auth.token());
+  mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
   const art = new ArtManager(dataDir, {
@@ -660,7 +683,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       // Claude Code checks the folder is a checkout of the session's repository and loads the conversation there.
       return terminals.create({ owner: s.id, cwd: s.cwd || store.settings().defaultCwd, cols, rows, env: cloudEnv(agent, store.profile.env(agent, s.env)), run: { command: agent.command, args: ["--teleport", s.nativeId] } });
     },
-    "github.status": () => githubStatus(buildEnv(store.settings().env)),
+    "github.status": () => githubNow(),
+    "github.signIn": () =>
+      github.auth.startDeviceFlow(github.clientId(), (err) => {
+        if (err) console.warn(`[somnio] GitHub sign-in: ${err.message}`);
+        void githubNow().then((s) => broadcast("github.changed", s));
+      }),
+    "github.importGh": async () => {
+      await github.auth.importGh(buildEnv(store.settings().env));
+      return githubNow();
+    },
+    "github.useToken": async ({ token }) => {
+      await github.auth.useToken(String(token ?? ""), "token");
+      return githubNow();
+    },
+    "github.signOut": () => {
+      github.auth.signOut();
+      return githubNow();
+    },
+    "github.audit": ({ limit, sessionId } = {}) => github.auditLog(Math.min(Math.max(Number(limit) || 200, 1), 2000), typeof sessionId === "string" && sessionId ? sessionId : undefined),
     "github.repos": () => githubRepos(buildEnv(store.settings().env)),
     "cloud.need": async ({ agentId, repo }) => {
       const agent = store.agent(String(agentId ?? ""));
@@ -779,6 +820,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const webDir = opts.webDir && fs.existsSync(path.join(opts.webDir, "index.html")) ? opts.webDir : undefined;
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === GIT_PATH || url.pathname.startsWith(`${GIT_PATH}/`)) {
+      await github.gateway.handle(req, res, url.pathname).catch(() => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+      return;
+    }
     if (url.pathname === MCP_PATH) {
       await mcp.handleHttp(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(500);
@@ -983,6 +1031,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       scheduler.stop();
       council.shutdown();
       art.close();
+      github.dispose();
       terminals.shutdown();
       swarm.shutdown();
       memory.stop();
