@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { parseClaudeTranscript } from "../history/claude.js";
+import { isCopyPlaceholder } from "../toolinfo.js";
 import { withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
@@ -216,6 +217,8 @@ function contentText(content: unknown): string {
  * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), a cloud that is
  * still starting up (minutes, sometimes) is waited for: it takes six unchanged copies and ten minutes
  * (waited, in ms), so a send that never arrived (or arrived rewritten) doesn't keep the wait going forever.
+ * A call whose result the copy doesn't have yet (Claude Code fills it with a placeholder) keeps the turn
+ * open too, until the copy has stopped changing: that call never ran, or its result was never recorded.
  */
 export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited = Infinity): boolean {
   const conv = cloudRecords(records).filter((r) => r.type !== "system");
@@ -226,7 +229,22 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
   const stop = last.message?.stop_reason;
   if (stop === "tool_use") return false;
   if (unseen > 0) return same >= 6 && waited >= CLOUD_STARTUP_MS;
+  if (awaitingResults(conv)) return same >= 2;
   return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same >= 2;
+}
+
+/** True when a tool call in the copy has only Claude Code's "result not in this copy" placeholder for a result. */
+function awaitingResults(conv: any[]): boolean {
+  const open = new Set<string>();
+  for (const r of conv) {
+    if (r.type !== "user" || !Array.isArray(r.message?.content)) continue;
+    for (const b of r.message.content) {
+      if (b?.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
+      if (!isCopyPlaceholder(b)) open.delete(b.tool_use_id);
+      else open.add(b.tool_use_id);
+    }
+  }
+  return open.size > 0;
 }
 
 /**
@@ -234,16 +252,19 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
  * session, so record ids can't be relied on). User turns Somnio already shows (it records what it
  * sent) are left out: the cloud got them wrapped (a nested session's framing, a message from another
  * session) or merged with the next send, so a cloud turn that contains the next sends in order is one
- * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet.
+ * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet. A tool call the
+ * copy has no result for stays running, and one Somnio already has a result for keeps it.
  */
 export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
-  const parsed = await parseClaudeTranscript(cloudRecords(records));
+  const parsed = await parseClaudeTranscript(cloudRecords(records), undefined, true);
+  const settled = new Set(local.filter((it) => it.type === "tool" && (it.status === "done" || it.status === "error")).map((it) => it.id));
   const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
   for (const it of parsed) {
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
+    if (it.type === "tool" && it.status === "running" && settled.has(it.id)) continue;
     if (it.type === "user") {
       const t = norm(it.text);
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
