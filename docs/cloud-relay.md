@@ -1,0 +1,52 @@
+# Cloud sessions for agents without a cloud
+
+Claude Code and Codex have clouds of their own. Every other agent in Somnio (Gemini CLI, OpenCode, OpenRouter,
+Grok, Copilot, Qwen, Cursor, Kimi, Kiro, goose, any ACP agent) runs its cloud sessions inside a **Claude Code cloud
+container**, started and followed from Somnio. In the app it is that agent's session (origin cloud, its own
+transcript, its models and modes), not a Claude session.
+
+## How it works
+
+1. Somnio starts a Claude Code cloud session on the repository (`claude --cloud`) and sends each message with
+   `claude -p --cloud <id>`, as for Claude cloud sessions. Each message starts with a `<somnio-relay>{...}` line:
+   the agent, its ACP command, model, mode, effort and the agent's session id to resume.
+2. In the container, a `UserPromptSubmit` hook (the relay, `~/.somnio/cloud-relay.mjs`) sees that line, runs the
+   agent over ACP in the checkout with the rest of the message, and collects the turn (whole messages, final tool
+   states, plan, usage).
+3. The hook **blocks** the prompt. Claude Code runs no model turn and records the block reason, which holds the
+   agent's turn, in the cloud transcript.
+4. Somnio reads the transcript back with `claude -p --teleport` (as for Claude cloud sessions) and maps the turn
+   through its ACP mapper.
+
+Messages without a relay line pass through untouched, so the hook doesn't change ordinary Claude sessions.
+
+## Setting up the cloud environment
+
+Settings > Profile > relay > **Copy setup script**, then in claude.ai/code edit the cloud environment:
+
+- **Setup script**: paste it. It installs each enabled agent's CLI, writes the relay and adds it as a hook in
+  `~/.claude/settings.json` and in each checkout's `.claude/settings.local.json` (kept out of git through
+  `.git/info/exclude`).
+- **Network**: allow the hosts the toast lists (for example `generativelanguage.googleapis.com` for Gemini,
+  `openrouter.ai` for OpenRouter), or use full network access.
+- **Credentials**: add them as environment variables or network secrets of the environment (`GEMINI_API_KEY`,
+  `OPENROUTER_API_KEY`, ...). They never go into messages or the repository: the relay request carries only the
+  profile's non-secret variables. Without credentials the agent's sign-in fails and the session shows why.
+
+If a repository can't use the setup script (a cached environment, several repositories), committing the hook to the
+repository's `.claude/settings.json` works too:
+
+```json
+{ "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -f ~/.somnio/cloud-relay.mjs ] && node ~/.somnio/cloud-relay.mjs || true", "timeout": 3600 }] }] } }
+```
+
+## Behaviour
+
+- **Permissions**: nobody can answer a prompt in the container. The agent's own mode decides; a permission it still
+  asks for is declined and shown. Pick the agent's mode (for example YOLO) in the session to let it act.
+- **Resume**: the agent's session id comes back with each turn and goes with the next message. A new container
+  (after the old one was reclaimed) doesn't have the agent's session files: the agent starts a new session and says so.
+- **Size**: a turn is cut to about 40 KB (long tool output first) to fit a transcript record.
+- **Images** don't reach cloud sessions.
+- If the environment has no relay, Claude would read the message: the request tells it to answer only
+  `RELAY_MISSING`, and Somnio shows that the setup is missing instead of Claude's answer.
