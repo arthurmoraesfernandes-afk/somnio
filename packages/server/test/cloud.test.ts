@@ -158,8 +158,8 @@ describe("cloud sessions", () => {
     expect(claudeTurnEnded(noStop, 0, 1)).toBe(false);
     expect(claudeTurnEnded(noStop, 0, 2)).toBe(true);
     // A send that never shows up ends the wait only after a longer quiet spell.
-    expect(claudeTurnEnded(recs.slice(0, 4), 1, 3)).toBe(false);
-    expect(claudeTurnEnded(recs.slice(0, 4), 1, 4)).toBe(true);
+    expect(claudeTurnEnded(recs.slice(0, 4), 1, 5)).toBe(false);
+    expect(claudeTurnEnded(recs.slice(0, 4), 1, 6)).toBe(true);
     // A short send doesn't swallow a longer turn typed elsewhere.
     const short = await claudeCloudItems([{ type: "user", uuid: "o", message: { role: "user", content: "is it ok to ship" } }], [{ type: "user", id: "u_6", text: "ok", at: 0 }]);
     expect(short.unseen).toBe(1);

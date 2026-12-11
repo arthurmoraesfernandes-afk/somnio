@@ -181,7 +181,7 @@ function contentText(content: unknown): string {
 /**
  * True when the cloud conversation's last turn has ended: it ends with an assistant message that isn't
  * waiting on a tool, and either that message has a stop reason or the copy came back unchanged twice in
- * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), it takes four
+ * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), it takes six
  * unchanged copies: a send that never arrived (or arrived rewritten) must not keep the wait going.
  */
 export function claudeTurnEnded(records: any[], unseen: number, same = 0): boolean {
@@ -192,7 +192,7 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0): boole
   if (content.some((c) => c?.type === "tool_use")) return false;
   const stop = last.message?.stop_reason;
   if (stop === "tool_use") return false;
-  if (unseen > 0) return same >= 4;
+  if (unseen > 0) return same >= 6;
   return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same >= 2;
 }
 
@@ -434,12 +434,15 @@ class CloudSession implements DriverSession {
     if (this.following?.timer) clearTimeout(this.following.timer);
     // Only Somnio's own checkout of the repository can take a --teleport copy (it checks out branches).
     if (!this.cloud.repo) {
+      if (!this.warnedNoRepo) this.notice("info", "Replies to this cloud session show on its page");
+      this.warnedNoRepo = true;
       this.ctx.patchSummary({ status: "idle" });
       return;
     }
     this.following = { tries: 0 };
     this.failures = 0;
     this.sameCopies = 0;
+    this.lastCopy = "";
     this.ctx.patchSummary({ status: "running" });
     this.schedule(6_000);
   }
@@ -472,6 +475,7 @@ class CloudSession implements DriverSession {
 
   private lastCopy = "";
   private sameCopies = 0;
+  private warnedNoRepo = false;
   private failures = 0;
 
   /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
