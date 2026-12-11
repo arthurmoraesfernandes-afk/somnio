@@ -11,7 +11,7 @@ import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, 
 import { displayTitle } from "../tools";
 import { threadSig, useTeamPrs } from "../teamPrs";
 import { isThread, threadName, withoutResolvedThreads } from "../teamThreads";
-import { ThreadMark } from "./ThreadMark";
+import { ThreadWord } from "./ThreadMark";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -483,7 +483,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         {s.pinned && <Pin size={11} className="sb-pin" />}
         {s.team === s.id && <Users size={11} className="sb-team" aria-label="Team" />}
         {node.thread ? (
-          <ThreadMark s={s} state={node.thread.state} pr={node.thread.pr} size={12} />
+          <ThreadWord s={s} state={node.thread.state} pr={node.thread.pr} />
         ) : s.status === "idle" && (s.turnState?.state === "blocked" || s.turnState?.state === "failed") && (
           <span className={`sb-turn ${s.turnState.state}`} title={s.turnState.needs || s.turnState.detail} aria-label={s.turnState.needs || s.turnState.detail}>
             {s.turnState.state === "blocked" ? <CircleAlert size={12} /> : <CircleX size={12} />}

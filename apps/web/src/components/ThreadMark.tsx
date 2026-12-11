@@ -1,29 +1,32 @@
-import { CheckCheck, CircleAlert, CircleCheck, CircleDot, GitMerge, GitPullRequest as PrIcon, GitPullRequestClosed, GitPullRequestDraft, Loader2, type LucideIcon } from "lucide-react";
-
 import type { GitPullRequest, SessionSummary, TeamThreadState } from "@somnio/protocol";
 
-/** Each state's mark and name: the name is only ever a tooltip. */
-export const THREAD_STATE: Record<TeamThreadState, { icon: LucideIcon; label: string; tone: string }> = {
-  review: { icon: PrIcon, label: "Ready for review", tone: "s-ok" },
-  waiting: { icon: CircleDot, label: "Waiting on you", tone: "s-awaiting" },
-  working: { icon: Loader2, label: "Working", tone: "s-running" },
-  landing: { icon: GitMerge, label: "Landing", tone: "s-running" },
-  idle: { icon: CircleCheck, label: "Idle", tone: "s-done" },
-  resolved: { icon: CheckCheck, label: "Resolved", tone: "s-done" },
+/** Each state's name (a group's heading in the Threads tab) and colour. */
+export const THREAD_STATE: Record<TeamThreadState, { label: string; tone: string }> = {
+  review: { label: "Ready for review", tone: "s-ok" },
+  waiting: { label: "Waiting on you", tone: "s-awaiting" },
+  working: { label: "Working", tone: "s-running" },
+  landing: { label: "Landing", tone: "s-running" },
+  idle: { label: "Idle", tone: "" },
+  resolved: { label: "Resolved", tone: "" },
 };
 
-/** Where a Team's thread stands, as one mark (the Team pane and the session list share it): its state, or its pull request once it has one. */
-export function ThreadMark({ s, state, pr, size = 14 }: { s: SessionSummary; state: TeamThreadState; pr?: GitPullRequest; size?: number }) {
+/** Where a thread stands, as one word and its colour: the state, sharpened by what the session or its pull request says. */
+export function threadWord(s: Pick<SessionSummary, "status" | "turnState">, state: TeamThreadState, pr?: GitPullRequest): [string, string] {
+  if (state === "waiting") return s.status === "error" || s.turnState?.state === "failed" ? ["failed", "s-error"] : ["waiting", "s-awaiting"];
+  if (state === "working") return ["working", "s-running"];
+  if (state === "review") return pr?.draft ? ["draft", ""] : ["review", "s-ok"];
+  if (state === "landing") return ["landing", "s-running"];
+  if (state === "resolved") return pr?.state === "merged" ? ["merged", "s-merged"] : pr?.state === "closed" ? ["closed", ""] : ["resolved", ""];
+  return ["idle", ""];
+}
+
+/** A thread's state word: the Team pane's Threads tab and the session list draw the same one. */
+export function ThreadWord({ s, state, pr }: { s: SessionSummary; state: TeamThreadState; pr?: GitPullRequest }) {
+  const [word, tone] = threadWord(s, state, pr);
   const label = pr ? `${THREAD_STATE[state].label} · #${pr.number}` : THREAD_STATE[state].label;
-  const mark = (Icon: LucideIcon, tone: string, spin = false) => (
-    <span className="team-st" title={label} aria-label={label} data-thread-state={state}>
-      <Icon size={size} className={`sa-st ${tone}${spin ? " spin" : ""}`} />
+  return (
+    <span className={`sa-word team-word ${tone}`} title={label} data-thread-state={state}>
+      {word}
     </span>
   );
-  if (state === "waiting") return s.status === "error" || s.turnState?.state === "failed" ? mark(CircleAlert, "s-error") : mark(CircleDot, "s-awaiting");
-  if (state === "working") return mark(Loader2, "s-running", true);
-  if (state === "review") return mark(pr?.draft ? GitPullRequestDraft : PrIcon, pr?.draft ? "s-done" : "s-ok");
-  if (state === "landing") return mark(GitMerge, "s-running");
-  if (state === "resolved") return mark(pr?.state === "merged" ? GitMerge : pr?.state === "closed" ? GitPullRequestClosed : CheckCheck, pr?.state === "merged" ? "s-merged" : "s-done");
-  return mark(CircleCheck, "s-done");
 }

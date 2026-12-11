@@ -7842,21 +7842,24 @@ select.choice:focus {
 }
 .team-group-head {
   width: 100%;
-  font: 12px var(--mono);
 }
-.team-rule {
+.team-group-head .sa-count {
   flex: 1;
-  height: 1px;
-  background: var(--line);
+  text-align: left;
 }
-.sa-st.s-ok {
+.team-group-name.s-ok,
+.sa-word.s-ok {
   color: var(--ok);
 }
-.sa-st.s-merged {
+.team-group-name.s-awaiting {
+  color: var(--warn);
+}
+.team-group-name.s-running,
+.sa-word.s-merged {
   color: var(--accent);
 }
 .team-thread {
-  padding: 6px 6px 7px;
+  padding: 5px 6px 6px;
   border-radius: 8px;
   min-width: 0;
 }
@@ -7873,35 +7876,9 @@ select.choice:focus {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  min-height: 22px;
   cursor: pointer;
   border-radius: 6px;
-}
-.team-st,
-.team-where,
-.team-ck {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-}
-.team-where {
-  color: var(--muted);
-}
-.team-acts {
-  display: none;
-  align-items: center;
-  flex: none;
-}
-.team-acts .icon-btn {
-  width: 22px;
-  height: 22px;
-}
-.team-thread:hover .team-acts,
-.team-thread:focus-within .team-acts {
-  display: inline-flex;
-}
-.team-thread:hover .team-acts ~ .sa-card-time,
-.team-thread:focus-within .team-acts ~ .sa-card-time {
-  display: none;
 }
 .team-latest {
   margin: 2px 0 0 21px;
@@ -7920,29 +7897,47 @@ select.choice:focus {
 .team-thread-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 5px 0 0 21px;
+  gap: 7px;
+  margin: 4px 0 0 21px;
   min-width: 0;
 }
+.team-pr {
+  padding: 1px 7px;
+  flex: none;
+}
 .team-branch {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
   min-width: 0;
   font: 11px var(--mono);
   color: var(--muted);
-}
-.team-branch span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.team-acts {
+  display: none;
+  align-items: center;
+  flex: none;
+}
+.team-thread:hover .team-acts,
+.team-thread:focus-within .team-acts {
+  display: inline-flex;
+}
+.team-thread:hover .team-thread-head > .sa-word,
+.team-thread:hover .team-thread-head > .sa-card-time,
+.team-thread:focus-within .team-thread-head > .sa-word,
+.team-thread:focus-within .team-thread-head > .sa-card-time {
+  display: none;
+}
+.team-acts .txt-btn {
+  height: 22px;
+  padding: 0 6px;
 }
 .team-reply {
   display: flex;
   align-items: flex-end;
   gap: 4px;
-  margin: 6px 0 0 21px;
-  padding: 4px 4px 4px 8px;
+  margin: 3px 0 5px 21px;
+  padding: 3px 3px 3px 8px;
   border: 1px solid var(--line-2);
   border-radius: 10px;
   background: var(--bg);
@@ -7961,11 +7956,9 @@ select.choice:focus {
   field-sizing: content;
   max-height: 120px;
 }
-.team-reply .send {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  margin: 0;
+.team-reply .txt-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .team-form .field {
   grid-template-columns: minmax(90px, 120px) 1fr;
