@@ -1,11 +1,11 @@
-import { Archive, Blocks, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
+import { Archive, Blocks, Cloud, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { CLOUD_GROUP, compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
+import { CLOUD_GROUP, repoName, compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
@@ -244,9 +244,10 @@ export function Sidebar() {
           return (
             <div key={g.key} className="sb-group">
               {g.key && (
-                <button type="button" className={`sb-group-head ${g.key === PINNED_GROUP ? "pinned" : ""} ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key === PINNED_GROUP ? "Pinned" : g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
+                <button type="button" className={`sb-group-head ${g.key === PINNED_GROUP ? "pinned" : ""} ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key === PINNED_GROUP ? "Pinned" : g.key.startsWith(CLOUD_GROUP) ? g.key.slice(CLOUD_GROUP.length) : g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
                   <ChevronRight size={12} />
-                  <span className="sb-group-name">{g.key === PINNED_GROUP ? "Pinned" : listView.group === "folder" ? (g.key.startsWith(CLOUD_GROUP) ? g.key.slice(CLOUD_GROUP.length) : baseName(g.key) || g.key) : g.key}</span>
+                  <span className="sb-group-name">{g.key === PINNED_GROUP ? "Pinned" : listView.group === "folder" ? (g.key.startsWith(CLOUD_GROUP) ? repoName(g.key.slice(CLOUD_GROUP.length)) : baseName(g.key) || g.key) : g.key}</span>
+                  {listView.group === "folder" && g.key.startsWith(CLOUD_GROUP) && <Cloud size={12} className="sb-group-cloud" aria-label="Cloud" />}
                   <span className="sb-group-count">{g.rows.length}</span>
                 </button>
               )}

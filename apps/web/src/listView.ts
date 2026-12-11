@@ -79,6 +79,11 @@ export const ORIGIN_NAMES: Record<SessionOrigin, string> = {
 /** Prefix of a folder group that is a cloud repository (owner/name follows). */
 export const CLOUD_GROUP = "cloud:";
 
+/** "owner/name" (or a GitHub URL) shown as its bare name: "somnio". */
+export function repoName(repo: string): string {
+  return repo.replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop() || repo;
+}
+
 export function groupOf(s: SessionSummary, group: ListGroup, agentName: (id: string) => string): string {
   switch (group) {
     case "status":
