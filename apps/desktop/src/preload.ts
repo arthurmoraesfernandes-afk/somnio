@@ -21,6 +21,16 @@ contextBridge.exposeInMainWorld("somnioDesktop", {
     return () => ipcRenderer.removeListener("somnio:update-ready", listener);
   },
   installUpdate: (): Promise<void> => ipcRenderer.invoke("somnio:update-install"),
+  /** The running app's version. */
+  appVersion: (): Promise<string> => ipcRenderer.invoke("somnio:app-version"),
+  /** What the updater is doing; checkForUpdates starts a check now and returns the status after it. */
+  updateStatus: (): Promise<unknown> => ipcRenderer.invoke("somnio:update-status"),
+  checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke("somnio:update-check"),
+  onUpdateStatus: (cb: (status: unknown) => void): (() => void) => {
+    const listener = (_e: unknown, status: unknown) => cb(status);
+    ipcRenderer.on("somnio:update-status", listener);
+    return () => ipcRenderer.removeListener("somnio:update-status", listener);
+  },
   /** The built-in browser: its tabs live in the main process, shown where the UI reserves space. */
   browser: {
     state: (): Promise<unknown> => ipcRenderer.invoke("somnio:browser-state"),

@@ -13,6 +13,46 @@ const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 
 let ready: string | null = null;
 
+/** What the updater is doing, for the "Check for Updates" controls (Settings and the tray menu). */
+export interface UpdateStatus {
+  state: "idle" | "checking" | "current" | "downloading" | "ready" | "error" | "unavailable";
+  /** The newer version being downloaded or ready to install. */
+  version?: string;
+  /** Download progress, 0-100. */
+  percent?: number;
+}
+
+let status: UpdateStatus = { state: "idle" };
+let checkNow: () => Promise<void> = async () => {};
+const statusListeners = new Set<(s: UpdateStatus) => void>();
+
+function setStatus(next: UpdateStatus): void {
+  status = next;
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send("somnio:update-status", next);
+  for (const l of statusListeners) l(next);
+}
+
+export function updateStatus(): UpdateStatus {
+  return status;
+}
+
+/** Called on every status change (the tray menu rebuilds its update item). */
+export function onUpdateStatus(cb: (s: UpdateStatus) => void): void {
+  statusListeners.add(cb);
+}
+
+/** A manual check: does nothing while one is running, a download is under way, or an update waits for a restart. */
+export async function checkForUpdatesNow(): Promise<UpdateStatus> {
+  if (status.state !== "checking" && status.state !== "downloading" && status.state !== "ready" && status.state !== "unavailable") await checkNow();
+  return status;
+}
+
+let installer: (() => Promise<void>) | null = null;
+/** Restarts into the downloaded update, when there is one. */
+export async function installUpdate(): Promise<void> {
+  await installer?.();
+}
+
 /** A token for a private release repository: GH_TOKEN/GITHUB_TOKEN, else the GitHub CLI's own sign-in. */
 async function githubToken(): Promise<string | undefined> {
   const fromEnv = process.env.SOMNIO_UPDATE_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
@@ -52,17 +92,23 @@ function broadcast(version: string | null): void {
  * SOMNIO_DISABLE_AUTO_UPDATE=1 turns it off.
  */
 export async function initUpdater(beforeInstall: () => Promise<void>): Promise<void> {
-  ipcMain.handle("somnio:update-state", () => ready);
-  ipcMain.handle("somnio:update-install", async () => {
+  installer = async () => {
     if (!ready) return;
     // Some installers start the new build at once (the Linux AppImage): this one has to be closed first.
     await beforeInstall();
     autoUpdater.quitAndInstall(true, true);
     // The app is already shut down: if the installer couldn't start, exit rather than stay open without a server.
     setTimeout(() => app.quit(), 3000);
-  });
-  if (!app.isPackaged || process.env.SOMNIO_DISABLE_AUTO_UPDATE === "1") return;
-  if (!(await canSelfUpdate())) return;
+  };
+  ipcMain.handle("somnio:update-state", () => ready);
+  ipcMain.handle("somnio:update-install", () => installUpdate());
+  ipcMain.handle("somnio:app-version", () => app.getVersion());
+  ipcMain.handle("somnio:update-status", () => status);
+  ipcMain.handle("somnio:update-check", () => checkForUpdatesNow());
+  if (!app.isPackaged || process.env.SOMNIO_DISABLE_AUTO_UPDATE === "1" || !(await canSelfUpdate())) {
+    setStatus({ state: "unavailable" });
+    return;
+  }
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -80,7 +126,20 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
     if (!pending || !verified || ready) return;
     ready = pending;
     broadcast(pending);
+    setStatus({ state: "ready", version: pending });
   };
+  autoUpdater.on("checking-for-update", () => {
+    if (!ready) setStatus({ state: "checking" });
+  });
+  autoUpdater.on("update-not-available", () => {
+    if (!ready) setStatus({ state: "current" });
+  });
+  autoUpdater.on("update-available", (info) => {
+    if (!ready) setStatus({ state: "downloading", version: info.version, percent: 0 });
+  });
+  autoUpdater.on("download-progress", (p) => {
+    if (!ready && status.state === "downloading") setStatus({ ...status, percent: Math.floor(p.percent) });
+  });
   autoUpdater.on("update-downloaded", (info) => {
     pending = info.version;
     settle();
@@ -95,10 +154,14 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
       verified = false;
       if (ready) broadcast(null);
       ready = null;
+      setStatus({ state: "error" });
     });
   }
   // Network failures or a repository the user can't read: try again at the next interval.
-  autoUpdater.on("error", () => {});
+  autoUpdater.on("error", () => {
+    // The download finished and only macOS's own verification is pending: that path reports itself.
+    if (!ready && !pending) setStatus({ state: "error" });
+  });
 
   let configured = false;
   const check = async () => {
@@ -112,8 +175,10 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
       await autoUpdater.checkForUpdates();
     } catch {
       // Reported through the "error" event; the next interval retries.
+      if (!ready && status.state === "checking") setStatus({ state: "error" });
     }
   };
+  checkNow = check;
   setTimeout(() => void check(), FIRST_CHECK_MS);
   setInterval(() => void check(), CHECK_EVERY_MS).unref();
 }
