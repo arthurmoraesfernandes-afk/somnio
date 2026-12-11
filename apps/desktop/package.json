@@ -1,7 +1,7 @@
 {
   "name": "@somnio/desktop",
   "productName": "Somnio",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "private": true,
   "description": "One desktop app for every coding agent CLI",
   "license": "MIT",
@@ -25,7 +25,7 @@
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {
-    "@somnio/server": "0.1.30",
+    "@somnio/server": "0.1.31",
     "electron": "45.6.1",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.25.10",
