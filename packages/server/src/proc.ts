@@ -110,9 +110,11 @@ function signalGroup(pgid: number, sig: NodeJS.Signals | 0): boolean {
  */
 function spawnNativeQuietly(command: string, args: string[], opts: { cwd?: string; env?: Record<string, string | undefined> }): ChildProcess | undefined {
   if (POSIX) return undefined;
-  const parsed = (crossSpawnModule as unknown as { _parse: (c: string, a: string[], o: object) => { file?: string; options: { windowsVerbatimArguments?: boolean } } })._parse(command, args, {});
+  // Resolved as cross-spawn would for this child: its own PATH and folder (a shebang file puts its
+  // script in front of the arguments).
+  const parsed = (crossSpawnModule as unknown as { _parse: (c: string, a: string[], o: object) => { file?: string; args: string[]; options: { windowsVerbatimArguments?: boolean } } })._parse(command, args, { cwd: opts.cwd, env: opts.env });
   if (!parsed.file || !/\.exe$/i.test(parsed.file) || parsed.options.windowsVerbatimArguments) return undefined;
-  return spawnOnThread(parsed.file, args, opts) as unknown as ChildProcess;
+  return spawnOnThread(parsed.file, parsed.args, opts) as unknown as ChildProcess;
 }
 
 /** A piped child for one-shot CLI runs (helper models, memory): started off the window's thread on Windows. */
@@ -217,6 +219,8 @@ export async function probeVersion(command: string, env: Record<string, string>,
 export function killTree(child: ChildProcess | undefined): void {
   // A child started from a worker thread that hasn't reported its pid yet is stopped there.
   if (child instanceof ThreadChild && !child.pid) {
+    // Once it reports its pid, whatever it started meanwhile goes too.
+    child.once("spawn", () => killTree(child as unknown as ChildProcess));
     child.kill();
     return;
   }
