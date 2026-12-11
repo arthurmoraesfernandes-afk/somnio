@@ -742,7 +742,10 @@ export function useFitBar(ref: React.RefObject<HTMLDivElement | null>): void {
     if (!el) return;
     const ro = new ResizeObserver(fit);
     ro.observe(el);
-    return () => ro.disconnect();
+    // Chips that render on their own (the subagents chip) change width without the composer rendering.
+    const mo = new MutationObserver(fit);
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => (ro.disconnect(), mo.disconnect());
   }, [fit, ref]);
 }
 
