@@ -54,13 +54,18 @@ export interface CachedSummary {
   entries?: HistoryEntry[];
 }
 
-/** Run `fn` over `items` with at most `limit` in flight (avoids EMFILE on huge histories). */
+/**
+ * Run `fn` over `items` with at most `limit` in flight (avoids EMFILE on huge histories). Every few
+ * hundred items it lets the event loop turn, so a scan of tens of thousands of cached files never
+ * holds it (the desktop app's window shares it).
+ */
 export async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
       const i = next++;
+      if (i > 0 && i % 256 === 0) await new Promise<void>((r) => setImmediate(r));
       out[i] = await fn(items[i]!);
     }
   };

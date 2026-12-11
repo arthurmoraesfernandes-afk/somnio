@@ -21,16 +21,34 @@ export function buildEnv(...layers: (Record<string, string> | undefined)[]): Rec
 /** Find an executable the way a shell would. Returns null when not found. */
 export function resolveCommand(command: string, env: Record<string, string | undefined> = process.env): string | null {
   if (!command) return null;
+  if (command.includes("/") || command.includes("\\")) return lookupCommand(command, env);
+  // A PATH walk is dozens of stat calls per folder on Windows (every PATHEXT), and probes, pickers and
+  // settings pages ask for every agent at once: answers are kept briefly, a found file re-checked.
+  const key = `${command}\0${env.PATH ?? env.Path ?? ""}\0${env.PATHEXT ?? ""}`;
+  const now = Date.now();
+  const hit = resolveMemo.get(key);
+  if (hit && now - hit.at < (hit.value ? 60_000 : 5_000) && (!hit.value || isFile(hit.value))) return hit.value;
+  const value = lookupCommand(command, env);
+  if (resolveMemo.size > 500) resolveMemo.clear();
+  resolveMemo.set(key, { at: now, value });
+  return value;
+}
+
+const resolveMemo = new Map<string, { at: number; value: string | null }>();
+
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function lookupCommand(command: string, env: Record<string, string | undefined>): string | null {
   const isWin = process.platform === "win32";
-  const exts = isWin ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
-  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e.toLowerCase()), ...exts.map((e) => base + e)] : [base]);
-  const isFile = (p: string) => {
-    try {
-      return fs.statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  };
+  // Windows file names ignore case: each extension is tried once.
+  const exts = isWin ? [...new Set((env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()))] : [""];
+  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e)] : [base]);
   if (command.includes("/") || command.includes("\\")) {
     for (const c of candidates(path.resolve(command))) if (isFile(c)) return c;
     return null;

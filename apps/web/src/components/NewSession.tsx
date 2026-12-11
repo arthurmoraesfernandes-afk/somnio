@@ -33,6 +33,8 @@ const cachedList = (key: string) => {
   return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
 };
 const asking = new Set<string>();
+/** Other agents' lists load one after another: each may start its CLI, and all at once froze the app. */
+let modelQueue: Promise<unknown> = Promise.resolve();
 /** Prices are only sent while their setting is on, so the setting is part of the key. */
 const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean, ranked?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices, !!ranked]);
 
@@ -156,8 +158,14 @@ export function NewSession({ under }: { under?: string } = {}) {
       if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
-      rpc
-        .call("agents.models", { id: a.id, cwd })
+      const ask = () => rpc.call("agents.models", { id: a.id, cwd });
+      let asked: Promise<ChoiceOption[]>;
+      if (a.id === agent?.id) asked = ask();
+      else {
+        asked = modelQueue.then(ask, ask);
+        modelQueue = asked.catch(() => undefined);
+      }
+      asked
         .then(
           (list) => {
             if (list.length) modelCache[key] = { at: Date.now(), list };
