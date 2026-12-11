@@ -529,8 +529,8 @@ describe("cloud sessions", () => {
     expect(m.list()).toEqual([]);
   });
 
-  it("refuses a cloud session for an agent without a cloud mode", async () => {
+  it("runs an agent without a cloud of its own in a Claude cloud session, which needs a repository", async () => {
     const m = setup({ id: "kimi", name: "Kimi Code", driver: "acp", command: process.execPath, args: [], env: {}, enabled: true });
-    await expect(m.create({ agentId: "kimi", cwd: process.cwd(), prompt: "x", cloud: {} })).rejects.toThrow(/no cloud mode/);
+    await expect(m.create({ agentId: "kimi", cwd: process.cwd(), prompt: "x", cloud: {} })).rejects.toThrow(/repository/);
   });
 });

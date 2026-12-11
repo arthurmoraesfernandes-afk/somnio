@@ -55,7 +55,7 @@ import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver, RELAY_ID, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
-import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout } from "./cloud-setup.js";
 import { callTool, cloudNote, cloudResult } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -1315,10 +1315,11 @@ export class SessionManager extends EventEmitter {
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
         transcript: () => s.items,
-        terminal: async (run: { command: string; args: string[] }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
+        relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
+        terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
           if (!terms) throw new Error("Terminals are unavailable here");
-          const t = await terms.create({ owner: s.summary.id, cwd: s.summary.cwd, cols: 120, rows: 32, env, run, tap: hooks });
+          const t = await terms.create({ owner: s.summary.id, cwd: s.summary.cwd, cols: 120, rows: 32, env: run.env ?? env, run: { command: run.command, args: run.args }, tap: hooks });
           return { id: t.id, write: (d: string) => terms.write(t.id, d), close: () => terms.close(t.id) };
         },
         signInCommand: () => signInCommand(this.store, profile),
@@ -1471,7 +1472,7 @@ export class SessionManager extends EventEmitter {
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
     // Somnio reads a Claude cloud conversation back with --teleport, which checks out the cloud's
     // branch: that only ever happens in a checkout Somnio made for the session.
-    if (params.cloud && cloudKind(profile) === "claude" && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
+    if (params.cloud && (cloudKind(profile) === "claude" || cloudKind(profile) === "relay") && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     const imported = params.cloud?.session ? cloudSessionId(params.cloud.session) : undefined;
@@ -2648,6 +2649,17 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  /**
+   * The Claude Code CLI that carries a relay cloud session (an agent without a cloud of its own runs
+   * in a Claude Code cloud container): the first enabled Claude profile, signed in with the account.
+   */
+  relayTransport(): { command: string; args: string[]; env: Record<string, string> } | undefined {
+    const claude = relayClaude(this.store.agents());
+    if (!claude) return undefined;
+    this.store.profile.prepare(claude);
+    return { command: claude.command, args: [...claude.args], env: cloudEnv(claude, this.store.profile.env(claude)) };
+  }
+
   /** A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief goes with the text. */
   private cloudWire(s: Session, wire: string): { text: string; context?: string } {
     const brief = this.teamWire(s);
@@ -2896,6 +2908,25 @@ export class SessionManager extends EventEmitter {
         const target = this.get(id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id);
         await this.interrupt(target.summary.id);
         return `Stopped ${target.summary.id}'s current turn. It stays open; anything already queued there runs next.`;
+      }
+      case "archive_session": {
+        const id = str("session_id");
+        if (!id) throw new Error("session_id is required");
+        const archived = !(a.archived === false || a.archived === "false");
+        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        // The app's own archive: it only hides the session from the main list; nothing is removed.
+        const u = this.update(sid, { archived });
+        return archived ? `Archived ${u.id}. It is hidden from the main list; archive_session with archived=false restores it.` : `Restored ${u.id} to the main list.`;
+      }
+      case "delete_session": {
+        const id = str("session_id");
+        if (!id) throw new Error("session_id is required");
+        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        if (!this.sessions.has(sid) && !this.history.has(sid)) throw new Error(`Unknown session ${sid}`);
+        const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
+        // The app's own delete: stops it, removes it from Somnio (and a cloud checkout), keeps the vendor's history files.
+        await this.delete(sid);
+        return `Deleted ${sid} from Somnio.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
       }
       case "detach_session": {
         const id = str("session_id") ?? "self";
@@ -3200,6 +3231,23 @@ const SESSION_TOOLS: McpTool[] = [
     name: "stop_session",
     description: "Stop a session's current turn (like pressing stop). It stays open.",
     inputSchema: { type: "object", properties: { session_id: { type: "string" } }, required: ["session_id"] },
+  },
+  {
+    name: "archive_session",
+    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Any session, including sessions of other agents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." },
+        archived: { type: "boolean", description: "true (default) archives; false restores it to the main list." },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "delete_session",
+    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Sessions nested under it stay as top-level sessions. Not reversible; use archive_session to keep it restorable.",
+    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." } }, required: ["session_id"] },
   },
   {
     name: "detach_session",

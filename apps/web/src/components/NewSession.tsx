@@ -350,7 +350,7 @@ export function NewSession({ under }: { under?: string } = {}) {
           <div className="pick-section">
             <div className="pick-title">Cloud</div>
             {folderOpen && <CloudRepos agent={agent} value={cloudRepo} onPick={(r) => (setCloudRepo(r === cloudRepo ? "" : r), r !== cloudRepo && setFolderOpen(false))} />}
-            {cloudOn && cloudKind(agent) !== "claude" && (
+            {cloudOn && cloudKind(agent) !== "claude" && cloudKind(agent) !== "relay" && (
               <input className="fp-typed mono cloud-env" value={cloudEnv} onChange={(e) => setCloudEnv(e.target.value)} placeholder={cloudKind(agent) === "terminal" ? "project" : "environment id"} spellCheck={false} aria-label="Cloud environment" />
             )}
           </div>
