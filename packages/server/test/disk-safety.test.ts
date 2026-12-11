@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 
-import { CLONE_FLAGS, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
+import { CLONE_FLAGS, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
 import { Reviews, saysNoChanges } from "../src/reviews.js";
@@ -72,8 +72,17 @@ describe("paths and pushes", () => {
   });
 
   it("find the PR and branch a cloud output names", () => {
-    expect(pushedIn('{"text":"Opened https://github.com/octo/repo/pull/12 and https://github.com/octo/repo/pull/13"}', "octo/repo")).toEqual({ pr: 13, branch: undefined });
+    expect(pushedIn('{"text":"Opened https://github.com/octo/repo/pull/12"}', "octo/repo")).toEqual({ pr: 12, branch: undefined });
     expect(pushedIn('{"head_branch":"codex/fix-it","url":"https://github.com/other/repo/pull/9"}', "octo/repo")).toEqual({ pr: undefined, branch: "codex/fix-it" });
+    // A PR cited as context is not the session's.
+    expect(pushedIn("See https://github.com/octo/repo/pull/5 for background", "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('{"pr_url":"https://github.com/octo/repo/pull/8"}', "octo/repo").pr).toBe(8);
+    // Branches in prose, push commands, git's push report and escaped JSON.
+    expect(pushedIn("I pushed the fix to branch `codex/disk`.", "octo/repo").branch).toBe("codex/disk");
+    expect(pushedIn("$ git push -u origin HEAD:feat/x", "octo/repo").branch).toBe("feat/x");
+    expect(pushedIn(" * [new branch]      work -> work\n", "octo/repo").branch).toBe("work");
+    expect(pushedIn('{"output":"{\\"branch\\": \\"nested/b\\"}"}', "octo/repo").branch).toBe("nested/b");
+    expect(pushedIn("git push origin HEAD", "octo/repo").branch).toBeUndefined();
   });
 });
 
@@ -272,6 +281,12 @@ describe("reviews of cloud work", () => {
     } finally {
       if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
     }
+  });
+
+  it("tell council seats where cloud work is", () => {
+    expect(cloudWorkNote(undefined)).toBe("");
+    expect(cloudWorkNote({ cloud: { repo: "octo/repo" } })).toMatch(/has not reported a pushed branch or pull request/);
+    expect(cloudWorkNote({ cloud: { repo: "octo/repo", branch: "feat", pr: 4 } })).toMatch(/pull request #4.*refs\/pull\/4\/head.*do not judge it/);
   });
 
   it("read a reviewer's 'NO CHANGES' as no pass", () => {

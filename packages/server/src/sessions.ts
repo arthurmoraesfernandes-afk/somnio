@@ -319,7 +319,7 @@ export class SessionManager extends EventEmitter {
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
   cloudPreflight?: (profile: AgentProfile, repo: boolean) => Promise<CloudNeed | undefined>;
   /** Makes a cloud session's own checkout of its repository (tests replace it). */
-  cloudClone: (dataDir: string, repo: string, env: Record<string, string>) => Promise<string> = cloudCheckout;
+  cloudClone: (dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal) => Promise<string> = cloudCheckout;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -1436,6 +1436,13 @@ export class SessionManager extends EventEmitter {
         const max = diskLimits(this.store.settings().disk).maxWorktrees;
         const others = this.worktreeSessions(s) + this.worktreesHeld;
         if (others >= max) throw Object.assign(new Error(`${others} sessions already run in Somnio worktrees (at most ${max} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
+        // Held through the start, so reopening several at once can't all pass; the session counts by its status after.
+        this.worktreeStarting.add(s);
+        try {
+          return await this.startDriver(s, this.startOpts(s));
+        } finally {
+          this.worktreeStarting.delete(s);
+        }
       }
       return this.startDriver(s, this.startOpts(s));
     }).finally(() => {
@@ -1499,7 +1506,7 @@ export class SessionManager extends EventEmitter {
     // The CLIs take the repository from the folder's remote: Somnio's own (minimal) checkout of it.
     if (repo) {
       await guardFreeSpace(this.store.dataDir, disk, `a checkout of ${repo}`);
-      params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
+      params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile), internal.signal) };
       // Stopped while the checkout was made (a review that was stopped): the checkout goes, nothing starts.
       if (internal.signal?.aborted) {
         removeCloudCheckout(this.store.dataDir, params.cwd);
@@ -2194,6 +2201,8 @@ export class SessionManager extends EventEmitter {
   async close(id: string): Promise<void> {
     const s = this.get(id);
     s.life++;
+    // A closed session holds no worktree slot, even while its start is still unwinding.
+    this.worktreeStarting.delete(s);
     // Messages still waiting are dropped with the run; senders can ask read_session what happened.
     for (const m of s.inbox ?? []) m.dropped = true;
     s.inbox = undefined;
@@ -3120,13 +3129,16 @@ export class SessionManager extends EventEmitter {
   }
 
   private worktreesHeld = 0;
+  /** Worktree sessions whose start is under way: they count before their status says so. */
+  private worktreeStarting = new Set<Session>();
 
   /** Sessions running in a Somnio worktree now (live, or starting or working). */
   private worktreeSessions(except?: Session): number {
     let n = 0;
     for (const x of this.sessions.values()) {
       if (x === except || x.removed || x.ephemeral || !x.summary.worktree) continue;
-      if (x.summary.live || ["starting", "running", "awaiting"].includes(x.summary.status)) n++;
+      // A reopen under way counts from its reservation, before its status says so (close and a failed start drop it).
+      if (this.worktreeStarting.has(x) || x.summary.live || ["starting", "running", "awaiting"].includes(x.summary.status)) n++;
     }
     return n;
   }

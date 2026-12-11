@@ -460,7 +460,9 @@ export class Reviews {
         run.agentId = ans.seat.agentId;
         run.model = ans.seat.model;
       }
-      const verdict = ans.text ? parseVerdict(ans.text) : undefined;
+      // NO CHANGES on the first line wins over any verdict word further down.
+      const empty = !!ans.text && saysNoChanges(ans.text);
+      const verdict = ans.text && !empty ? parseVerdict(ans.text) : undefined;
       // A turn that errored counts as not run, whatever it printed first.
       if (ans.error) {
         run.state = "error";
@@ -468,7 +470,7 @@ export class Reviews {
         return;
       }
       // A reviewer that found nothing to read reports it; that is never a pass.
-      if (!verdict && saysNoChanges(ans.text)) {
+      if (empty) {
         run.state = "error";
         run.error = "No changes";
         return;

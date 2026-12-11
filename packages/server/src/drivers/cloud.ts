@@ -101,10 +101,27 @@ export function codexExecItem(raw: Record<string, any>, id: string, done: boolea
 /** The last pull request of `repo` a cloud output links, and a branch it names in a branch field. */
 export function pushedIn(text: string, repo: string): { pr?: number; branch?: string } {
   const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const link = `https://github\\.com/${esc}/pull/(\\d+)`;
   let pr: number | undefined;
-  for (const m of text.matchAll(new RegExp(`github\\.com/${esc}/pull/(\\d+)`, "gi"))) pr = Number(m[1]);
+  // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:open|creat)(?:ed|ing|e)?\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url|pull_request|html_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
   let branch: string | undefined;
-  for (const m of text.matchAll(/"(?:branch|branch_name|head_branch|git_branch|head_ref)"\s*:\s*"([A-Za-z0-9._/-]+)"/g)) branch = m[1];
+  const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
+  const pats = [
+    // A branch field in the event stream (JSON, possibly escaped inside another string).
+    new RegExp(`\\\\?"(?:branch|branch_name|head_branch|git_branch|head_ref)\\\\?"\\s*:\\s*\\\\?"${name}\\\\?"`, "g"),
+    // A push command: git push [-u] origin [HEAD:]name.
+    new RegExp(`\\bgit push\\b(?:\\s+-[-\\w]+)*\\s+origin\\s+(?:HEAD:)?(?:refs/heads/)?${name}`, "g"),
+    // git's own report of a pushed branch: " * [new branch]      a -> a".
+    new RegExp(`\\[new branch\\]\\s+\\S+\\s+->\\s+${name}`, "g"),
+    // Prose: "pushed to branch `name`", "on branch name".
+    new RegExp(`\\bpushed\\b[^\\n]{0,40}?\\bbranch\\s+[\\x60'"*]*${name}`, "gi"),
+  ];
+  let at = -1;
+  for (const re of pats) for (const m of text.matchAll(re)) if (m.index! >= at && m[1] !== "HEAD" && !m[1]!.includes("..")) {
+    at = m.index!;
+    branch = m[1];
+  }
   return { pr, branch };
 }
 
@@ -750,7 +767,8 @@ class CloudSession implements DriverSession {
     const found = pushedIn(text, repo);
     const patch: Partial<SessionCloud> = {};
     if (found.pr && found.pr !== this.cloud.pr) patch.pr = found.pr;
-    if (found.branch && !this.cloud.branch && found.branch !== this.cloud.branch) patch.branch = found.branch;
+    // Claude Code's records name the branch itself (gitBranch); output only fills it in when nothing did.
+    if (found.branch && found.branch !== this.cloud.branch && (this.kind === "codex" || !this.cloud.branch)) patch.branch = found.branch;
     if (Object.keys(patch).length) this.setCloud(patch);
   }
 
