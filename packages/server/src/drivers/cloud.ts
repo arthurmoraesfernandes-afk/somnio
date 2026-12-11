@@ -1,11 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 
-import { type ChoiceOption, cloudKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+import { type ChoiceOption, cloudKind, type ImageAttachment, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { cloudImagesNote, imageFiles, pushCloudImages, removeCloudImages } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { withoutCloudNote } from "../inbox.js";
@@ -26,6 +27,11 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  *   profile's `cloud` arguments (instead of its usual ones) run in the session's terminal and
  *   messages are typed into it.
  * Claude Code and Codex keep the profile's own arguments in front of the cloud ones.
+ *
+ * Images sent with a message: Codex takes them itself (`-i`, on `exec` and `exec resume`). Claude
+ * Code's cloud commands and a typed-into screen take text only, so the images are pushed to the
+ * session's repository and the message says where they are (see cloud-images.ts). When that can't be
+ * done the send fails; images are never left out quietly.
  */
 
 // eslint-disable-next-line no-control-regex
@@ -229,6 +235,8 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
     if (it.type === "user") {
       const t = norm(it.text);
+      // A send that was images only: the cloud's copy of it is just Somnio's note on where they are.
+      if (!t && it.text.includes("<somnio-note>")) continue;
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
       let start = -1;
@@ -359,10 +367,33 @@ class CloudSession implements DriverSession {
     if (show) this.setCloud({ terminal: term.id });
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+    if (this.kind === "codex") return this.codexTurn(text, images);
+    if (images?.length) text = await this.withImages(text, images);
     if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
-    if (this.kind === "codex") return this.codexTurn(text);
     return this.terminalSend(text);
+  }
+
+  /** Refs on the repository that hold images of the turn in flight. */
+  private imageRefs: string[] = [];
+
+  /** The message with its images put where the cloud session can fetch them (its repository). */
+  private async withImages(text: string, images: ImageAttachment[]): Promise<string> {
+    let pushed;
+    try {
+      pushed = await pushCloudImages(this.ctx.cwd, this.ctx.env, images);
+    } catch (e) {
+      throw new Error(`Couldn't send the images: ${(e as Error).message}`);
+    }
+    this.imageRefs.push(pushed.ref);
+    const note = cloudImagesNote(pushed);
+    return text.trim() ? `${text}\n\n${note}` : note;
+  }
+
+  /** The turn that got them has ended: the images leave the repository again. */
+  private dropImages(): void {
+    const refs = this.imageRefs.splice(0);
+    if (refs.length) removeCloudImages(this.ctx.cwd, this.ctx.env, refs).catch((e) => this.ctx.log(`cloud images: ${(e as Error).message}`));
   }
 
   /** The permission mode a Claude cloud session starts in: the chosen one when the cloud offers it, else Auto. */
@@ -497,6 +528,7 @@ class CloudSession implements DriverSession {
     // About 45 minutes of polling at most, slower as it goes.
     if (finished || f.tries >= 120) {
       this.following = undefined;
+      if (finished) this.dropImages();
       this.ctx.patchSummary({ status: "idle" });
       return;
     }
@@ -535,6 +567,8 @@ class CloudSession implements DriverSession {
         if (++this.failures >= 5) {
           this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
           finished = true;
+          // Whether the cloud has fetched this turn's images is unknown: they stay on the repository.
+          this.imageRefs = [];
         }
         return;
       }
@@ -627,11 +661,16 @@ class CloudSession implements DriverSession {
     });
   }
 
-  private async codexTurn(text: string): Promise<void> {
+  private async codexTurn(text: string, images?: ImageAttachment[]): Promise<void> {
     const run = ++this.runs;
     const args = [...this.ctx.profile.args, "exec"];
     if (this.nativeId) args.push("resume");
-    args.push("--cloud", "--json");
+    args.push("--cloud");
+    // Codex uploads image files itself. -i takes several values, so each file gets its own flag and
+    // another flag follows the last: the prompt's "-" can't be read as one more file.
+    const files = images?.length ? imageFiles(images) : undefined;
+    for (const f of files?.files ?? []) args.push("-i", f);
+    args.push("--json");
     if (this.cloud.env && !this.nativeId) args.push("--env", this.cloud.env);
     if (this.ctx.model) args.push("-m", this.ctx.model);
     if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
@@ -675,7 +714,7 @@ class CloudSession implements DriverSession {
           this.ctx.log(String(ev.message ?? line));
           break;
       }
-    });
+    }).finally(() => files?.remove());
     this.ctx.patchSummary({ status: "idle" });
     if (this.closed) return;
     if (failure) throw new Error(failure);
