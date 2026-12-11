@@ -38,7 +38,8 @@ import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
 import { cloudArgs } from "./drivers/cloud.js";
-import { cloudEnv, cloudFix, cloudNeed, githubRepos } from "./cloud-setup.js";
+import { cloudEnv, cloudFix, cloudNeed, githubRepos, relayClaude } from "./cloud-setup.js";
+import { relaySetup } from "./cloud-relay.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
@@ -264,7 +265,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
   });
   manager.terminals = terminals;
-  manager.cloudPreflight = (agent, repo) => cloudNeed(agent, store.profile.env(agent), repo);
+  /** A relay cloud session (an agent without a cloud of its own) needs what Claude Code's cloud sessions need. */
+  const relayVia = (): { profile: AgentProfile; env: Record<string, string> } | undefined => {
+    const claude = relayClaude(store.agents());
+    return claude ? { profile: claude, env: store.profile.env(claude) } : undefined;
+  };
+  manager.cloudPreflight = (agent, repo) => cloudNeed(agent, store.profile.env(agent), repo, relayVia());
   // First run: each CLI that is set up on this machine gets its Somnio home, with its settings copied.
   for (const agent of store.agents()) {
     try {
@@ -665,10 +671,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "cloud.need": async ({ agentId, repo }) => {
       const agent = store.agent(String(agentId ?? ""));
       if (!agent) throw new Error("Unknown agent");
-      return (await cloudNeed(agent, store.profile.env(agent), !!repo)) ?? null;
+      return (await cloudNeed(agent, store.profile.env(agent), !!repo, relayVia())) ?? null;
+    },
+    "cloud.relaySetup": ({ agentId } = {}) => {
+      const agents = agentId ? [store.agent(String(agentId))].filter((a) => !!a) : store.agents().filter((a) => a.enabled);
+      const relayed = agents.filter((a) => cloudKind(a) === "relay");
+      if (!relayed.length) throw new Error("Only an agent without a cloud of its own runs through the relay");
+      return relaySetup(relayed);
     },
     "cloud.fix": async ({ agentId, need, cols, rows }) => {
-      const agent = store.agent(String(agentId ?? ""));
+      const picked = store.agent(String(agentId ?? ""));
+      // A relay session's needs are Claude Code's: its fixes run with that profile.
+      const agent = picked && cloudKind(picked) === "relay" ? relayClaude(store.agents()) : picked;
       if (!agent) throw new Error("Unknown agent");
       const fix = cloudFix(agent, need, need === "github" ? buildEnv(store.settings().env) : store.profile.env(agent, undefined, true));
       if (!fix) throw new Error("Nothing Somnio can run for that");

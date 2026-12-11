@@ -54,7 +54,7 @@ import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
-import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
+import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout } from "./cloud-setup.js";
 import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -1300,10 +1300,11 @@ export class SessionManager extends EventEmitter {
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
         transcript: () => s.items,
-        terminal: async (run: { command: string; args: string[] }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
+        relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
+        terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
           if (!terms) throw new Error("Terminals are unavailable here");
-          const t = await terms.create({ owner: s.summary.id, cwd: s.summary.cwd, cols: 120, rows: 32, env, run, tap: hooks });
+          const t = await terms.create({ owner: s.summary.id, cwd: s.summary.cwd, cols: 120, rows: 32, env: run.env ?? env, run: { command: run.command, args: run.args }, tap: hooks });
           return { id: t.id, write: (d: string) => terms.write(t.id, d), close: () => terms.close(t.id) };
         },
         signInCommand: () => signInCommand(this.store, profile),
@@ -1456,7 +1457,7 @@ export class SessionManager extends EventEmitter {
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
     // Somnio reads a Claude cloud conversation back with --teleport, which checks out the cloud's
     // branch: that only ever happens in a checkout Somnio made for the session.
-    if (params.cloud && cloudKind(profile) === "claude" && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
+    if (params.cloud && (cloudKind(profile) === "claude" || cloudKind(profile) === "relay") && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     const imported = params.cloud?.session ? cloudSessionId(params.cloud.session) : undefined;
@@ -2610,6 +2611,17 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;
     }
+  }
+
+  /**
+   * The Claude Code CLI that carries a relay cloud session (an agent without a cloud of its own runs
+   * in a Claude Code cloud container): the first enabled Claude profile, signed in with the account.
+   */
+  relayTransport(): { command: string; args: string[]; env: Record<string, string> } | undefined {
+    const claude = relayClaude(this.store.agents());
+    if (!claude) return undefined;
+    this.store.profile.prepare(claude);
+    return { command: claude.command, args: [...claude.args], env: cloudEnv(claude, this.store.profile.env(claude)) };
   }
 
   /** A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief goes with the text. */
