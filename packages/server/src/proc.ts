@@ -51,7 +51,8 @@ function lookupCommand(command: string, env: Record<string, string | undefined>)
   const isWin = process.platform === "win32";
   // Windows file names ignore case: each extension is tried once.
   const exts = isWin ? [...new Set((env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()))] : [""];
-  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e)] : [base]);
+  // A bare name tries PATHEXT first, as cmd.exe does: npm puts an extensionless sh script beside each .cmd shim.
+  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [...exts.map((e) => base + e), base] : [base]);
   if (command.includes("/") || command.includes("\\")) {
     for (const c of candidates(path.resolve(command))) if (isFile(c)) return c;
     return null;
@@ -113,7 +114,9 @@ function spawnNativeQuietly(command: string, args: string[], opts: { cwd?: strin
   // A bare name is looked up once (memoized): cross-spawn's own lookup walks PATH x PATHEXT on
   // every start, ~170 ms on a long PATH. One that isn't there fails on the worker (ENOENT).
   if (!command.includes("/") && !command.includes("\\")) {
-    const found = resolveCommand(command, opts.env ?? process.env);
+    const env = opts.env ?? process.env;
+    // Like cross-spawn, the child's own folder comes before PATH.
+    const found = (opts.cwd && resolveCommand(command, { ...env, PATH: opts.cwd, Path: undefined })) || resolveCommand(command, env);
     if (!found) return { child: spawnOnThread(command, args, opts) as unknown as ChildProcess };
     command = found;
   }
