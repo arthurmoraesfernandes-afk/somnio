@@ -53,7 +53,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, RELAY_ID, RELAY_MAX, relayTool } from "./drivers/cloud.js";
+import { cloudDriver, RELAY_ID, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
 import { callTool, cloudNote, cloudResult } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
@@ -340,8 +340,9 @@ export class SessionManager extends EventEmitter {
         summary.status = "closed";
       }
       const raw = s.items ?? [];
-      const items = raw.map(retireSignIn);
-      const scrubbed = items.some((it, i) => it !== raw[i]);
+      // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
+      const items = (summary.cloud ? relayRecorded(raw) : raw).map(retireSignIn);
+      const scrubbed = items.length !== raw.length || items.some((it, i) => it !== raw[i]);
       // An unsent first prompt survives a restart, as a draft handed back to the composer.
       const draft = s.draft ? { ...s.draft, returned: true } : undefined;
       // Records saved before `unloaded` existed: an empty vendor-history record was promoted unopened.

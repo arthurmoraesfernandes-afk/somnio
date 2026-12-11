@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -179,6 +179,31 @@ describe("cloud sessions", () => {
     expect(state()).toHaveLength(2);
   });
 
+  it("sends a cloud session's results after a turn that started meanwhile, still without a message", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const mcp = new McpServer(m.mcpHost, "1");
+    m.mcp = mcp;
+    // The person sends something while the request runs: the result waits for that turn.
+    const handle = mcp.handle.bind(mcp);
+    let id = "";
+    mcp.handle = async (caller, msg) => {
+      await m.send(id, "meanwhile");
+      return handle(caller, msg);
+    };
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    id = (await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO which agents are there?", cloud: { repo: "octo/repo" } })).id;
+    await waitFor(async () => (await items(id)).some((i) => i.type === "assistant" && i.text.startsWith("reply:<somnio-result>")), 30_000);
+    await waitFor(async () => (await m.open(id)).summary.status === "idle");
+    expect(state().map((p) => p.split("\n")[0])).toEqual(["ASK_SOMNIO which agents are there?", "meanwhile", "<somnio-result>"]);
+    const all = await items(id);
+    expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string; from?: unknown }).from ?? (i as { text: string }).text)).toEqual(["ASK_SOMNIO which agents are there?", "meanwhile"]);
+    expect(all.filter((i) => i.type === "tool")).toMatchObject([{ id: "cl-1-q0", status: "done" }]);
+    expect(all.some((i) => "text" in i && typeof i.text === "string" && i.type !== "assistant" && i.text.includes("<somnio-result>"))).toBe(false);
+  }, 40_000);
+
   it("stops answering a cloud session that keeps asking", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_LOOP: "1" }, enabled: true });
@@ -268,16 +293,34 @@ describe("cloud sessions", () => {
     expect(got[3]).toMatchObject({ text: "Started. The syntax is `<somnio-request>`." });
     // Not answered yet: it waits. Once Somnio ran it, its result stands and the result message counts as on its way.
     expect(got[4]).toMatchObject({ name: "mcp__somnio__list_agents", status: "pending" });
-    const ran = await claudeCloudItems(recs, [...mine, ...got.slice(0, 4), { ...(got[4] as Extract<TranscriptItem, { type: "tool" }>), status: "done", output: "[]" }]);
+    const sentResult = cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]);
+    const ran = await claudeCloudItems(recs, [...mine, ...got.slice(0, 4), { ...(got[4] as Extract<TranscriptItem, { type: "tool" }>), status: "done", output: "[]" }], [sentResult]);
     expect(ran.items[4]).toMatchObject({ status: "done", output: "[]" });
     expect(ran.unseen).toBe(1);
     // The cloud copy then shows the message: the same view, nothing waited for.
-    const shown = await claudeCloudItems([...recs, user("u4", cloudResult([{ tool: "list_agents", ok: true, text: "[]" }])), reply("a4", "None.")], [...mine, ...ran.items]);
+    const shown = await claudeCloudItems([...recs, user("u4", sentResult), reply("a4", "None.")], [...mine, ...ran.items], [sentResult]);
     expect(shown.unseen).toBe(0);
     expect(shown.items.slice(4).map((i) => [i.type, i.id, (i as { status?: string }).status])).toEqual([
       ["tool", "cl-5-q0", "done"],
       ["assistant", "cl-7", undefined],
     ]);
+    // The cloud merged the result with a send that waited behind it, or with a turn typed elsewhere: never a message.
+    const next: TranscriptItem[] = [...mine, { type: "user", id: "u_3", text: "and then this", at: 0 }];
+    const merged = await claudeCloudItems([...recs, user("u4", `${sentResult}\n\nand then this`), reply("a4", "None.")], next, [sentResult]);
+    expect(merged.unseen).toBe(0);
+    expect(merged.items.map((i) => i.type)).toEqual(["assistant", "tool", "tool", "assistant", "tool", "assistant"]);
+    const typed = await claudeCloudItems([...recs, user("u4", `typed on the web\n\n${sentResult}`)], mine, [sentResult]);
+    expect(typed.items.filter((i) => i.type === "user")).toMatchObject([{ id: "cl-6", text: "typed on the web" }]);
+    expect(typed.items[4]).toMatchObject({ status: "done", output: "[]" });
+    // A transcript recorded the old way (raw blocks, the result as a message from the session itself) loads as the same items.
+    const old: TranscriptItem[] = [
+      mine[0]!,
+      { type: "assistant", id: "cl-1", text: (recs[1] as any).message.content[0].text },
+      { type: "user", id: "u_r1", text: (recs[2] as any).message.content, from: { sessionId: "s_1", agentId: "claude", title: "Somnio" } },
+      { type: "assistant", id: "cl-3", text: "Started. The syntax is `<somnio-request>`." },
+    ];
+    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4)]);
+    expect(relayRecorded(mine)).toBe(mine);
     // A reply that only quotes a block that can't run stays as written.
     const quoted = await claudeCloudItems([reply("q", "Like <somnio-request>...</somnio-request>.")], []);
     expect(quoted.items).toMatchObject([{ type: "assistant", text: "Like <somnio-request>...</somnio-request>." }]);
