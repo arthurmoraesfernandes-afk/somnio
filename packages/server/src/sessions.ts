@@ -259,6 +259,23 @@ function decodeCursor(c: string | undefined): Pick<SessionSummary, "pinned" | "u
 
 /** Bump when a reader's summaries change shape or meaning (2: recency from the last message, not mtime; 3: SDK runs posing as the desktop app; 4: Gemini setup-only sessions left out; 5: claude.ai project sessions). */
 const HISTORY_CACHE_VERSION = 5;
+
+/** A Map that notes whether it changed since the flag was last cleared. */
+class TrackedMap<K, V> extends Map<K, V> {
+  dirty = false;
+  override set(k: K, v: V): this {
+    this.dirty = true;
+    return super.set(k, v);
+  }
+  override delete(k: K): boolean {
+    const had = super.delete(k);
+    if (had) this.dirty = true;
+    return had;
+  }
+}
+
+/** Lets timers, I/O and the window's messages run between slices of a long job. */
+const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 /** Most children the side pane describes (the latest ones). */
 const SUBAGENT_CAP = 200;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
@@ -274,8 +291,10 @@ export class SessionManager extends EventEmitter {
   private history = new Map<string, HistoryEntry>();
   private pending = new Map<string, Pending>();
   private historyScan: Promise<{ changed: SessionSummary[]; removed: string[] }> | null = null;
-  private historyCache = new Map<string, CachedSummary>();
+  private historyCache = new TrackedMap<string, CachedSummary>();
   private historyCacheLoaded = false;
+  /** The cache write in progress; the next one waits for it. */
+  private cacheSaving: Promise<void> = Promise.resolve();
   private opening = new Map<string, Promise<Session>>();
   /** Ids being deleted: nothing may open, promote or recreate them meanwhile. */
   private deleting = new Set<string>();
@@ -646,26 +665,78 @@ export class SessionManager extends EventEmitter {
     return path.join(this.store.dataDir, "history-cache.json");
   }
 
-  private loadCache(): void {
+  /**
+   * Reads the summaries cache without holding the event loop (the desktop app's window shares it):
+   * one JSON line per file, parsed a slice at a time. A cache in the old single-object format is read
+   * once and rewritten.
+   */
+  private async loadCache(): Promise<void> {
     if (this.historyCacheLoaded) return;
     this.historyCacheLoaded = true;
+    let text: string;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.cachePath, "utf8")) as { v?: number; files?: Record<string, CachedSummary> };
-      // A cache from another reader version is dropped, so changed summaries are re-read.
-      if (raw.v === HISTORY_CACHE_VERSION && raw.files) for (const [k, v] of Object.entries(raw.files)) this.historyCache.set(k, v);
+      text = await fs.promises.readFile(this.cachePath, "utf8");
     } catch {
-      /* no cache yet */
+      return; // no cache yet
     }
+    try {
+      const nl = text.indexOf("\n");
+      if (nl < 0) {
+        const raw = JSON.parse(text) as { v?: number; files?: Record<string, CachedSummary> };
+        // A cache from another reader version is dropped, so changed summaries are re-read.
+        if (raw.v === HISTORY_CACHE_VERSION && raw.files) for (const [k, v] of Object.entries(raw.files)) this.historyCache.set(k, v);
+        this.historyCache.dirty = this.historyCache.size > 0;
+        return;
+      }
+      const head = JSON.parse(text.slice(0, nl)) as { v?: number };
+      if (head.v !== HISTORY_CACHE_VERSION) return;
+      let at = nl + 1;
+      for (let n = 1; at < text.length; n++) {
+        const end = text.indexOf("\n", at);
+        const line = text.slice(at, end < 0 ? text.length : end);
+        at = end < 0 ? text.length : end + 1;
+        if (line) {
+          try {
+            const [k, v] = JSON.parse(line) as [string, CachedSummary];
+            if (typeof k === "string" && v) this.historyCache.set(k, v);
+          } catch {
+            /* a torn line is re-read from its transcript */
+          }
+        }
+        if (n % 1000 === 0) await yieldLoop();
+      }
+    } catch {
+      /* unreadable: summaries are re-read */
+    }
+    this.historyCache.dirty = false;
   }
 
-  private saveCache(): void {
-    try {
+  /** Writes the cache a slice at a time, only when a scan changed it. */
+  private saveCache(): Promise<void> {
+    if (!this.historyCache.dirty) return this.cacheSaving;
+    this.historyCache.dirty = false;
+    const rows = [...this.historyCache];
+    this.cacheSaving = this.cacheSaving.then(async () => {
       const tmp = `${this.cachePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ v: HISTORY_CACHE_VERSION, files: Object.fromEntries(this.historyCache) }));
-      fs.renameSync(tmp, this.cachePath);
-    } catch (e) {
-      console.warn(`[somnio] could not save history cache: ${errorText(e)}`);
-    }
+      try {
+        const fh = await fs.promises.open(tmp, "w");
+        try {
+          await fh.write(`${JSON.stringify({ v: HISTORY_CACHE_VERSION })}\n`);
+          for (let i = 0; i < rows.length; i += 500) {
+            let chunk = "";
+            for (let j = i; j < Math.min(rows.length, i + 500); j++) chunk += `${JSON.stringify(rows[j])}\n`;
+            await fh.write(chunk);
+          }
+        } finally {
+          await fh.close();
+        }
+        await fs.promises.rename(tmp, this.cachePath);
+      } catch (e) {
+        this.historyCache.dirty = true;
+        console.warn(`[somnio] could not save history cache: ${errorText(e)}`);
+      }
+    });
+    return this.cacheSaving;
   }
 
   private async doScan(): Promise<{ changed: SessionSummary[]; removed: string[] }> {
@@ -688,7 +759,7 @@ export class SessionManager extends EventEmitter {
       this.emitEvent("sessions.invalidated", { removed: [] });
     };
     if (settings.scanHistory) {
-      this.loadCache();
+      await this.loadCache();
       const seenRoots = new Set<string>();
       const seenFiles = new Set<string>();
       let desktop: Promise<DesktopIndex | undefined> | undefined;
@@ -735,7 +806,7 @@ export class SessionManager extends EventEmitter {
         }
       }
       for (const k of [...this.historyCache.keys()]) if (!seenFiles.has(k)) this.historyCache.delete(k);
-      this.saveCache();
+      void this.saveCache();
     }
     // History was turned off while this scan ran: its result is not shown.
     this.history = this.store.settings().scanHistory ? next : new Map();
@@ -744,12 +815,19 @@ export class SessionManager extends EventEmitter {
     if (publishedPartial) this.emitEvent("sessions.invalidated", { removed: [] });
     const changed: SessionSummary[] = [];
     const removed: string[] = [];
-    const taken = this.nativeTaken();
+    let taken = this.nativeTaken();
     // What clients were last shown, so a change of ownership or of resolved parent is published
     // even when the entry itself did not change.
     const shown = new Map<string, string | undefined>();
-    const owners = this.ownersByNative();
+    let owners = this.ownersByNative();
+    let n = 0;
     for (const [id, h] of this.history) {
+      if (++n % 2000 === 0) {
+        await yieldLoop();
+        // A session opened meanwhile now owns its history entry.
+        taken = this.nativeTaken();
+        owners = this.ownersByNative();
+      }
       // Entries owned by a Somnio record are never broadcast: that would hide a live session's controls.
       if (!this.listable(h, taken)) continue;
       const summary = this.historySummary(h, owners);
@@ -2940,6 +3018,7 @@ export class SessionManager extends EventEmitter {
       this.persist(s);
     }
     this.store.flush();
+    await this.cacheSaving;
   }
 }
 

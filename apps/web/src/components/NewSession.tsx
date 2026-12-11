@@ -33,6 +33,10 @@ const cachedList = (key: string) => {
   return hit && Date.now() - hit.at < MODEL_TTL ? hit.list : undefined;
 };
 const asking = new Set<string>();
+/** Other agents' lists load one after another: each may start its CLI, and all at once froze the app. */
+let modelQueue: Promise<unknown> = Promise.resolve();
+/** Queued lists not started yet, by key: calling one starts it now (the agent the user just picked). */
+const queued = new Map<string, () => void>();
 /** Prices are only sent while their setting is on, so the setting is part of the key. */
 const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean, ranked?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices, !!ranked]);
 
@@ -153,11 +157,25 @@ export function NewSession({ under }: { under?: string } = {}) {
     if (!connected || !cwd) return;
     for (const a of agents) {
       const key = modelKey(a, cwd, env, showPrices, ranked);
+      if (asking.has(key) && a.id === agent?.id) queued.get(key)?.();
       if (cachedList(key) || asking.has(key) || probeOf(a)?.ok !== true) continue;
       asking.add(key);
       setModelsPending((n) => n + 1);
-      rpc
-        .call("agents.models", { id: a.id, cwd })
+      const ask = () => rpc.call("agents.models", { id: a.id, cwd });
+      let asked: Promise<ChoiceOption[]>;
+      if (a.id === agent?.id) asked = ask();
+      else {
+        let now!: () => void;
+        const promoted = new Promise<void>((r) => (now = r));
+        queued.set(key, now);
+        asked = Promise.race([modelQueue, promoted]).then(() => {
+          queued.delete(key);
+          return ask();
+        });
+        // A CLI that never answers holds the line for 30 s at most.
+        modelQueue = Promise.race([asked.catch(() => undefined), new Promise((r) => setTimeout(r, 30_000))]);
+      }
+      asked
         .then(
           (list) => {
             if (list.length) modelCache[key] = { at: Date.now(), list };
@@ -170,7 +188,7 @@ export function NewSession({ under }: { under?: string } = {}) {
           setModelsPending((n) => n - 1);
         });
     }
-  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick, showPrices, ranked]);
+  }, [JSON.stringify(agents), connected, probes, cwd, JSON.stringify(env), tick, showPrices, ranked, agent?.id]);
 
   const catalog = useMemo(() => {
     const rows: ModelRow[] = [];

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 
 import type { AgentDefaults, AgentProfile, ChoiceOption } from "@somnio/protocol";
 
@@ -113,23 +114,82 @@ export function clearCatalogCache(): void {
   cache.clear();
 }
 
-const modelCache = new Map<string, { at: number; models: ChoiceOption[] }>();
+const modelCache = new Map<string, { at: number; models: ChoiceOption[]; disk?: boolean }>();
 const modelInflight = new Map<string, Promise<ChoiceOption[]>>();
+const MODEL_TTL = 6 * 3600_000;
+let modelFile: string | undefined;
+let modelSave: ReturnType<typeof setTimeout> | undefined;
+let modelWrite: Promise<void> = Promise.resolve();
+
+/** Cache keys name the agent's env, secrets included: only their digest is kept, and written. */
+const modelKey = (key: string) => createHash("sha256").update(key).digest("hex");
+
+/**
+ * Keeps non-empty model lists in `file` across launches, so opening the app doesn't start every
+ * installed CLI at once just to list its models (each list still expires after six hours).
+ */
+export async function persistModels(file: string, now = Date.now): Promise<void> {
+  modelFile = file;
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(file, "utf8")) as Record<string, { at?: unknown; models?: unknown }>;
+    for (const [k, v] of Object.entries(raw)) {
+      if (modelCache.has(k) || typeof v?.at !== "number" || !Array.isArray(v.models) || !v.models.length || now() - v.at >= MODEL_TTL) continue;
+      modelCache.set(k, { at: v.at, models: v.models as ChoiceOption[], disk: true });
+    }
+  } catch {
+    /* none yet */
+  }
+}
+
+function saveModels(): void {
+  if (!modelFile || modelSave) return;
+  modelSave = setTimeout(() => {
+    modelSave = undefined;
+    const file = modelFile;
+    if (!file) return;
+    const keep = JSON.stringify(Object.fromEntries([...modelCache].filter(([, v]) => v.models.length)));
+    const tmp = `${file}.${process.pid}.tmp`;
+    // One write at a time: two sharing the tmp file could leave it torn.
+    modelWrite = modelWrite.then(() => fs.promises.writeFile(tmp, keep).then(() => fs.promises.rename(tmp, file))).catch(() => undefined);
+  }, 2000);
+  modelSave.unref?.();
+}
 
 /**
  * A CLI's own model list, kept for six hours (an empty answer for ten minutes), so a picker
  * that asks every agent at once starts each CLI at most once. A failure counts as an empty answer.
  */
-export function cachedModels(key: string, load: () => Promise<ChoiceOption[]>, now = Date.now): Promise<ChoiceOption[]> {
+export function cachedModels(rawKey: string, load: () => Promise<ChoiceOption[]>, now = Date.now): Promise<ChoiceOption[]> {
+  const key = modelKey(rawKey);
   const hit = modelCache.get(key);
-  if (hit && now() - hit.at < (hit.models.length ? 6 * 3600_000 : 10 * 60_000)) return Promise.resolve(hit.models);
+  if (hit && now() - hit.at < (hit.models.length ? MODEL_TTL : 10 * 60_000)) {
+    // A list kept from an earlier launch is shown at once and asked again later, one CLI at a time.
+    // Each re-read can briefly hold the app on Windows (starting a native CLI): lists under an hour old stay.
+    if (hit.disk && now() - hit.at > 3600_000) {
+      hit.disk = false;
+      refreshing = refreshing.then(() => new Promise<void>((r) => setTimeout(r, Math.max(1000, quietUntil - Date.now())).unref?.())).then(() => fetchModels(key, load, now, true).then(() => undefined));
+    }
+    return Promise.resolve(hit.models);
+  }
+  return fetchModels(key, load, now);
+}
+
+/** Lists from an earlier launch are re-read one at a time, after the app has settled. */
+let refreshing: Promise<void> = Promise.resolve();
+const quietUntil = Date.now() + 20_000;
+
+function fetchModels(key: string, load: () => Promise<ChoiceOption[]>, now: () => number, refresh = false): Promise<ChoiceOption[]> {
   const running = modelInflight.get(key);
   if (running) return running;
   const p = Promise.resolve()
     .then(load)
     .catch(() => [] as ChoiceOption[])
     .then((models) => {
+      // A background re-read that came back empty (a CLI that timed out, say) keeps the list it had.
+      const prev = modelCache.get(key);
+      if (refresh && !models.length && prev?.models.length) return prev.models;
       modelCache.set(key, { at: now(), models });
+      if (models.length) saveModels();
       return models;
     })
     .finally(() => modelInflight.delete(key));
@@ -151,4 +211,5 @@ export function cachedDefaults(key: string, load: () => Promise<AgentDefaults>, 
 export function clearModelCache(): void {
   defaultsCache.clear();
   modelCache.clear();
+  saveModels();
 }

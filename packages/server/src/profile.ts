@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import type { AgentProfile, AppSettings, ImportKind, ImportOption, VendorHome } from "@somnio/protocol";
 
-import { buildEnv, resolveCommand } from "./proc.js";
+import { buildEnv, execQuiet, resolveCommand } from "./proc.js";
 
 /**
  * Somnio's own profile: every vendor CLI runs from a home inside Somnio's data folder
@@ -958,10 +957,9 @@ function exitsZero(command: string, args: string[], env: Record<string, string>)
     const win = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
     const file = win ? env.COMSPEC || "cmd.exe" : command;
     const argv = win ? ["/d", "/c", command, ...args] : args;
-    execFile(file, argv, { env, timeout: 20_000, windowsHide: true }, (err) => {
+    void execQuiet(file, argv, { env, timeout: 20_000 }).then(({ err }) => {
       if (!err) return resolve(true);
-      const code: unknown = (err as { code?: unknown }).code;
-      resolve(code === 1 ? false : undefined);
+      resolve(err.code === 1 ? false : undefined);
     });
   });
 }

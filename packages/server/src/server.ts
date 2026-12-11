@@ -12,7 +12,7 @@ import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, councilTools, sessionSeats } from "./council.js";
-import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
+import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels, persistModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
 import { openFile, readFile, searchFiles } from "./files.js";
@@ -159,6 +159,7 @@ function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: st
 export async function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const store = new Store(dataDir);
+  await persistModels(path.join(dataDir, "models-cache.json"));
   const manager = new SessionManager(store);
   /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
   const prices = new PriceIndex();

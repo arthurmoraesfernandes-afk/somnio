@@ -2,6 +2,7 @@ import { spawn as crossSpawn } from "cross-spawn";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 /** Layer env maps: process env, then global, then agent, then session. Empty string unsets. */
 export function buildEnv(...layers: (Record<string, string> | undefined)[]): Record<string, string> {
@@ -21,16 +22,34 @@ export function buildEnv(...layers: (Record<string, string> | undefined)[]): Rec
 /** Find an executable the way a shell would. Returns null when not found. */
 export function resolveCommand(command: string, env: Record<string, string | undefined> = process.env): string | null {
   if (!command) return null;
+  if (command.includes("/") || command.includes("\\")) return lookupCommand(command, env);
+  // A PATH walk is dozens of stat calls per folder on Windows (every PATHEXT), and probes, pickers and
+  // settings pages ask for every agent at once: answers are kept briefly, a found file re-checked.
+  const key = `${command}\0${env.PATH ?? env.Path ?? ""}\0${env.PATHEXT ?? ""}`;
+  const now = Date.now();
+  const hit = resolveMemo.get(key);
+  if (hit && now - hit.at < (hit.value ? 60_000 : 5_000) && (!hit.value || isFile(hit.value))) return hit.value;
+  const value = lookupCommand(command, env);
+  if (resolveMemo.size > 500) resolveMemo.clear();
+  resolveMemo.set(key, { at: now, value });
+  return value;
+}
+
+const resolveMemo = new Map<string, { at: number; value: string | null }>();
+
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function lookupCommand(command: string, env: Record<string, string | undefined>): string | null {
   const isWin = process.platform === "win32";
-  const exts = isWin ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
-  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e.toLowerCase()), ...exts.map((e) => base + e)] : [base]);
-  const isFile = (p: string) => {
-    try {
-      return fs.statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  };
+  // Windows file names ignore case: each extension is tried once.
+  const exts = isWin ? [...new Set((env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()))] : [""];
+  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e)] : [base]);
   if (command.includes("/") || command.includes("\\")) {
     for (const c of candidates(path.resolve(command))) if (isFile(c)) return c;
     return null;
@@ -101,17 +120,73 @@ export function spawnOwned(command: string, args: string[], opts: SpawnOptions &
   return child;
 }
 
-/** Run `command --version` (or other args) and return the first line of output. */
-export function probeVersion(command: string, env: Record<string, string>, args = ["--version"]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const resolved = resolveCommand(command, env) ?? command;
-    const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved);
-    execFile(resolved, args, { env, timeout: 15000, windowsHide: true, shell: useShell }, (err, stdout, stderr) => {
-      const text = `${stdout}`.trim() || `${stderr}`.trim();
-      if (err && !text) return reject(err);
-      resolve(text.split(/\r?\n/)[0] ?? "");
-    });
+export interface QuietResult {
+  err: { message: string; code?: unknown } | null;
+  stdout: string;
+  stderr: string;
+}
+
+// A worker that runs one execFile and posts its outcome back (CommonJS: eval workers are scripts).
+const EXEC_WORKER = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { execFile } = require("node:child_process");
+const { file, args, opts } = workerData;
+execFile(file, args, { ...opts, windowsHide: true }, (err, stdout, stderr) =>
+  parentPort.postMessage({ err: err ? { message: String(err.message), code: err.code } : null, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") }));
+`;
+
+/**
+ * execFile for short probes. On Windows, starting a large native CLI (claude.exe, grok.exe) holds the
+ * calling thread for up to a second while the image is loaded and scanned, and the desktop app's window
+ * shares this thread: there the start happens on a worker thread instead.
+ */
+export function execQuiet(file: string, args: string[], opts: { env: Record<string, string>; timeout: number; shell?: boolean }, offThread = process.platform === "win32"): Promise<QuietResult> {
+  const options = { ...opts, maxBuffer: 4 * 1024 * 1024 };
+  if (!offThread || options.shell) {
+    return new Promise((resolve) => execFile(file, args, { ...options, windowsHide: true }, (err, stdout, stderr) => resolve({ err: err ? { message: err.message, code: (err as { code?: unknown }).code } : null, stdout: `${stdout}`, stderr: `${stderr}` })));
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: QuietResult) => {
+      if (done) return;
+      done = true;
+      resolve(r);
+      void worker.terminate();
+    };
+    const worker = new Worker(EXEC_WORKER, { eval: true, workerData: { file, args, opts: options } });
+    worker.once("message", (r: QuietResult) => finish(r));
+    worker.once("error", (e) => finish({ err: { message: e.message }, stdout: "", stderr: "" }));
+    worker.once("exit", () => finish({ err: { message: "probe ended" }, stdout: "", stderr: "" }));
   });
+}
+
+/** Versions by file identity (the program and any script it is given), for ten minutes at most: shims don't change when the tool behind them does. */
+const versions = new Map<string, { at: number; version: string }>();
+
+/** Run `command --version` (or other args) and return the first line of output. */
+export async function probeVersion(command: string, env: Record<string, string>, args = ["--version"]): Promise<string> {
+  const resolved = resolveCommand(command, env) ?? command;
+  let id: string | undefined;
+  try {
+    const st = await fs.promises.stat(resolved);
+    const parts = [resolved, String(st.mtimeMs), String(st.size)];
+    for (const a of args) {
+      const f = path.isAbsolute(a) ? await fs.promises.stat(a).catch(() => null) : null;
+      parts.push(f ? `${a}:${f.mtimeMs}:${f.size}` : a);
+    }
+    id = parts.join("\0");
+  } catch {
+    /* not a file we can identify: always asked */
+  }
+  const known = id ? versions.get(id) : undefined;
+  if (known && Date.now() - known.at < 600_000) return known.version;
+  const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved);
+  const { err, stdout, stderr } = await execQuiet(resolved, args, { env, timeout: 15000, shell: useShell });
+  const text = stdout.trim() || stderr.trim();
+  if (err && !text) throw Object.assign(new Error(err.message), { code: err.code });
+  const version = text.split(/\r?\n/)[0] ?? "";
+  if (id && !err) versions.set(id, { at: Date.now(), version });
+  return version;
 }
 
 /**
