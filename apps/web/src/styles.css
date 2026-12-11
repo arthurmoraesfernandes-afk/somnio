@@ -6093,6 +6093,57 @@ kbd {
 .cn-v.stopped {
   color: var(--muted);
 }
+/* Text in the subagents/council/swarm popover and panes: states as words, text buttons. */
+.sa-word {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.sa-word.s-running {
+  color: var(--accent);
+}
+.sa-word.s-awaiting {
+  color: var(--warn);
+}
+.sa-word.s-error {
+  color: var(--err);
+}
+.txt-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.txt-btn:hover,
+.txt-btn.on {
+  background: var(--hover);
+  color: var(--text);
+}
+.cn-uses.txt {
+  gap: 2px 0;
+}
+.cn-lineup-text {
+  padding: 0 8px 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cn-use {
+  font-size: 12.5px;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-pane-title {
+  font-size: 13px;
+  font-weight: 600;
+}
 .cn-ask {
   display: flex;
   flex-direction: column;

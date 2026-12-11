@@ -1,4 +1,4 @@
-import { ArrowUpRight, Boxes, Check, Landmark, ChevronDown, ChevronRight, Clock, Hammer, Loader2, PanelRightOpen, Timer, Workflow, X, CircleAlert, Circle, CircleCheck, CircleDot } from "lucide-react";
+import { Boxes, Landmark, ChevronDown, ChevronRight, Loader2, Workflow, X, Circle, CircleCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
@@ -8,6 +8,7 @@ import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
 import { SwarmBranch, swarmLive, useSwarmRuns } from "./Swarm";
+import { countText, PopHead, StateWord } from "./BranchKit";
 import { AgentMark, IconButton, Popover, relTime } from "./ui";
 
 const WORKING: readonly SessionStatus[] = ["running", "starting", "awaiting"];
@@ -126,13 +127,6 @@ function useTick(on: boolean): number {
   return on ? now : Date.now();
 }
 
-function StatusIcon({ status, size = 14 }: { status: SessionStatus; size?: number }) {
-  if (status === "awaiting") return <CircleDot size={size} className="sa-st s-awaiting" aria-label={status} />;
-  if (isWorking(status)) return <Loader2 size={size} className="sa-st spin s-running" aria-label={status} />;
-  if (status === "error") return <CircleAlert size={size} className="sa-st s-error" aria-label={status} />;
-  return <CircleCheck size={size} className="sa-st s-done" aria-label={status} />;
-}
-
 /** A thin bar: how full the subagent's context window is. */
 function ContextBar({ ctx }: { ctx?: SubagentInfo["context"] }) {
   if (!ctx || !ctx.used) return null;
@@ -156,22 +150,13 @@ function Meta({ a, now }: { a: SubagentInfo; now: number }) {
   return (
     <span className="sa-meta">
       {a.model && <span className="sa-model" title={a.model}>{a.model}</span>}
-      <span className="sa-chip" title={`${duration(workedMs(a, now))}`}>
-        <Timer size={11} />
-        {duration(workedMs(a, now))}
-      </span>
+      <span className="sa-chip">{duration(workedMs(a, now))}</span>
       {!working && (
         <span className="sa-chip" title={new Date(a.lastAt).toLocaleString()}>
-          <Clock size={11} />
           {relTime(a.lastAt)}
         </span>
       )}
-      {a.tools > 0 && (
-        <span className="sa-chip" title={`${a.tools}`}>
-          <Hammer size={11} />
-          {a.tools}
-        </span>
-      )}
+      {a.tools > 0 && <span className="sa-chip">{a.tools === 1 ? "1 tool call" : `${a.tools} tool calls`}</span>}
       <ContextBar ctx={a.context} />
     </span>
   );
@@ -251,26 +236,17 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
 
 function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentInfo[]; close: () => void }) {
   const home = useStore((s) => s.home);
-  const agents = useStore((s) => s.agents);
   const working = list.filter((s) => isWorking(s.status)).length;
   const now = useTick(working > 0);
   return (
     <div className="subagents" role="list">
-      <div className="sa-pop-head">
-        <Workflow size={13} />
-        <span className="sa-count">{working ? `${working}/${list.length}` : list.length}</span>
-        <span className="grow" />
-        <IconButton icon={PanelRightOpen} label="Side pane" size={14} active={paneOpen} onClick={onPane} />
-      </div>
+      <PopHead text={countText(working, list.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
       {list.map((s) => (
         <button key={s.id} role="listitem" className="sub-row" onClick={() => (close(), void openSession(s.id))} title={s.title}>
-          <span className="sb-mark">
-            <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={14} />
-          </span>
           <span className="sub-text">
             <span className="sub-line">
-              <StatusIcon status={s.status} size={12} />
               <span className={`sub-title ${isWorking(s.status) ? "busy" : ""}`}>{displayTitle(s.title, "", home) || "…"}</span>
+              <StateWord state={s.status} />
             </span>
             <Meta a={s} now={now} />
           </span>
@@ -282,7 +258,7 @@ function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list
 
 type Group = "working" | "done" | "failed";
 const GROUP_OF = (s: SessionStatus): Group => (isWorking(s) ? "working" : s === "error" ? "failed" : "done");
-const GROUP_ICON: Record<Group, typeof Check> = { working: Loader2, done: CircleCheck, failed: CircleAlert };
+const GROUP_LABEL: Record<Group, string> = { working: "Running", done: "Done", failed: "Failed" };
 
 /** The session's subagents in detail, beside the transcript: grouped by state, each a card that opens to its brief and plan. */
 export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void }) {
@@ -303,20 +279,19 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
   return (
     <aside className="file-view sa-pane" aria-label="Subagents">
       <header className="file-head">
-        <Workflow size={14} />
+        <span className="sa-pane-title">Subagents</span>
         <span className="sa-count">{list.length}</span>
         <div className="grow" />
         <IconButton icon={X} label="Close" size={14} onClick={onClose} />
       </header>
       <div className="sa-body">
         {groups.map(([g, l]) => {
-          const Icon = GROUP_ICON[g];
           const isFolded = folded.has(g);
           return (
             <section key={g} className={`sa-group g-${g}`}>
               <button className="sa-group-head" aria-expanded={!isFolded} onClick={() => setFolded(toggle(folded, g))}>
-                <Icon size={13} className={g === "working" ? "spin" : ""} />
-                <span>{l.length}</span>
+                <span>{GROUP_LABEL[g]}</span>
+                <span className="sa-count">{l.length}</span>
                 {isFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               </button>
               {!isFolded &&
@@ -326,33 +301,32 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
                   return (
                     <article key={s.id} className={`sa-card ${open ? "open" : ""}`}>
                       <div className="sa-card-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => setExpanded(toggle(expanded, s.id))} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setExpanded(toggle(expanded, s.id)))}>
-                        <StatusIcon status={s.status} />
                         <span className="sa-card-title" title={s.title}>
                           {displayTitle(s.title, "", home) || "…"}
                         </span>
                         <span className="sa-card-time" title={new Date(s.lastAt).toLocaleString()}>
                           {isWorking(s.status) ? duration(workedMs(s, now)) : relTime(s.lastAt)}
                         </span>
-                        <IconButton
-                          icon={ArrowUpRight}
-                          label="Open"
-                          size={13}
+                        {s.status === "awaiting" && <StateWord state={s.status} />}
+                        <button
+                          className="txt-btn"
                           onClick={(e) => {
                             e.stopPropagation();
                             void openSession(s.id);
                           }}
-                        />
+                        >
+                          Open
+                        </button>
                       </div>
                       {s.progress && isWorking(s.status) && <p className="sa-progress">{s.progress}</p>}
                       {s.latest && <p className={`sa-latest ${open ? "" : "clamp"}`}>{s.latest}</p>}
                       <div className="sa-card-foot">
                         <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={13} />
-                        {s.kind === "nested" && <Workflow size={11} className="sa-nested" aria-label="nested" />}
+                        {s.kind === "nested" && <span className="sa-word">nested</span>}
                         <Meta a={s} now={now} />
                         {s.plan?.length ? (
                           <span className="sa-chip" title={`${done}/${s.plan.length}`}>
-                            <Check size={11} />
-                            {done}/{s.plan.length}
+                            {`${done} of ${s.plan.length} steps`}
                           </span>
                         ) : null}
                       </div>

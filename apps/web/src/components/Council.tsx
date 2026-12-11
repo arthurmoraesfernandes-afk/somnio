@@ -15,7 +15,6 @@ import {
   Loader2,
   MessageSquare,
   Palette,
-  PanelRightOpen,
   Play,
   Quote,
   Rocket,
@@ -38,6 +37,7 @@ import { shownSummary } from "../council";
 import { rpc } from "../rpc";
 import { act, loadCouncil, openSession, useStore } from "../store";
 import { Markdown } from "./Transcript";
+import { countText, PopHead } from "./BranchKit";
 import { AgentMark, IconButton, relTime } from "./ui";
 
 export const USE_ICON: Record<CouncilUse, LucideIcon> = {
@@ -139,27 +139,24 @@ export function CouncilBranch({ id, paneOpen, onPane }: { id: string; paneOpen: 
   const busy = runs.filter((r) => r.status === "running").length;
   return (
     <div className="council-branch">
-      <div className="sa-pop-head">
-        <Landmark size={13} />
-        <span className="sa-count">{busy ? `${busy}/${runs.length}` : runs.length}</span>
-        <Lineup lu={lu} />
-        <span className="grow" />
-        <IconButton icon={PanelRightOpen} label="Side pane" size={14} active={paneOpen} onClick={onPane} />
-      </div>
-      <div className="cn-uses" role="toolbar">
+      <PopHead text={countText(busy, runs.length, ["run", "runs"])} paneOpen={paneOpen} onPane={onPane} />
+      <LineupText lu={lu} />
+      <div className="cn-uses txt" role="toolbar">
         {COUNCIL_USES.filter((u) => disabled[u]?.enabled !== false && u !== "custom").map((u) => (
-          <IconButton key={u} icon={USE_ICON[u]} label={USE_LABEL[u]} size={14} onClick={() => void start(id, u)} />
+          <button key={u} className="txt-btn" onClick={() => void start(id, u)}>
+            {USE_LABEL[u]}
+          </button>
         ))}
-        <IconButton
-          icon={USE_ICON.custom}
-          label={USE_LABEL.custom}
-          size={14}
+        <button
+          className="txt-btn"
           onClick={() => {
             pendingFocus = "new";
             if (!paneOpen) onPane();
             else window.dispatchEvent(new CustomEvent(FOCUS_EVENT, { detail: "new" }));
           }}
-        />
+        >
+          {USE_LABEL.custom}
+        </button>
       </div>
       {runs.slice(0, 6).map((r) => (
         <button
@@ -179,20 +176,29 @@ export function CouncilBranch({ id, paneOpen, onPane }: { id: string; paneOpen: 
 }
 
 function RunLine({ run }: { run: CouncilRun }) {
-  const Icon = USE_ICON[run.use];
+  const state = run.status === "done" ? run.verdict ?? "done" : run.status === "error" ? "failed" : run.status;
   return (
     <span className="cn-line">
-      <VerdictIcon verdict={run.verdict} status={run.status} />
-      <Icon size={13} aria-label={run.use} />
-      {run.mode === "judges" ? <Gavel size={11} aria-label="judges" /> : <Users size={11} aria-label="council" />}
-      <span className="cn-verdict">{run.status === "done" ? run.verdict ?? "" : ""}</span>
+      <span className="cn-use">{USE_LABEL[run.use]}</span>
+      <span className={`sa-word cn-v ${run.verdict === "PASS" ? "pass" : run.verdict === "FAIL" ? "fail" : run.status === "running" ? "s-running" : run.status === "error" ? "s-error" : run.status === "stopped" || !run.verdict ? "stopped" : "improve"}`}>{state === "NEEDS_IMPROVEMENT" ? "needs work" : state.toLowerCase()}</span>
       {run.score !== undefined && <span className="sa-chip">{run.score}</span>}
-      {run.rounds.length > 1 && <span className="sa-chip">×{run.rounds.length}</span>}
+      {run.rounds.length > 1 && <span className="sa-chip">{run.rounds.length} rounds</span>}
       <span className="grow" />
       <span className="cn-time" title={new Date(run.createdAt).toLocaleString()}>
         {relTime(run.updatedAt)}
       </span>
     </span>
+  );
+}
+
+/** Who sits, as words: "Council: A · B · C (chair)". */
+function LineupText({ lu }: { lu: CouncilLineup | null }) {
+  if (!lu || !lu.members.length) return null;
+  const chairOf = (m: CouncilLineup["members"][number]) => !!lu.chair && lu.chair.agentId === m.agentId && (lu.chair.model ?? "") === (m.model ?? "");
+  return (
+    <div className="cn-lineup-text" title={lu.members.map((m) => m.label).join(" · ")}>
+      {lu.mode === "council" ? "Council" : lu.members.length > 1 ? "Judges" : "Judge"}: {lu.members.map((m) => `${m.label}${chairOf(m) ? " (chair)" : ""}`).join(" · ")}
+    </div>
   );
 }
 
