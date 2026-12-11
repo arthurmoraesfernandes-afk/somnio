@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   cloudKind,
+  harnessFamily,
   type CloudNeed,
   EMPTY_OPTIONS,
   sameFolder,
@@ -76,11 +77,12 @@ import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
 import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
-import { inGit, localDate, osName, PromptStore, sessionHarness, shellName } from "./sysprompt.js";
+import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle } from "./toolinfo.js";
+import { TEAM_TOOLS, teamBrief, threadState, type TeamStore } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
 const storeKeys = new Map<string, string>();
@@ -144,6 +146,8 @@ interface Session {
   sysPrompt?: { text: string; mode: "append" | "replace"; /** Somnio's sections are in it: they named this model and permission mode. */ told?: { model?: string; mode?: string } };
   /** The driver generation that last got Passive Memory's notes. */
   memoryGen?: number;
+  /** The driver generation that last got its Team's brief. */
+  teamGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -290,6 +294,8 @@ export class SessionManager extends EventEmitter {
   helpers?: Helpers;
   /** Passive Memory: captures finished turns and adds notes to each agent process's first prompt. */
   memory?: PassiveMemory;
+  /** Team mode: each Team's standing context, memory and output files. */
+  teams?: TeamStore;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
   /** Somnio's system prompt sections, as edited in Harness. */
@@ -1106,6 +1112,7 @@ export class SessionManager extends EventEmitter {
         updatedAt: now,
         status: "running",
         model: info.model,
+        team: parent.summary.team,
         live: false,
       });
     this.sessions.set(id, child);
@@ -1158,7 +1165,9 @@ export class SessionManager extends EventEmitter {
       name = profile.name;
       const settings = this.store.settings();
       // A cloud run signs in with the vendor account, never a token or key (they can't start cloud sessions).
-      const env = s.summary.cloud ? cloudEnv(profile, this.store.profile.env(profile, s.summary.env)) : this.store.profile.env(profile, s.summary.env);
+      // A Team's variables reach every member; the session's own win.
+      const own = this.teamEnv(s.summary, s.summary.env);
+      const env = s.summary.cloud ? cloudEnv(profile, this.store.profile.env(profile, own)) : this.store.profile.env(profile, own);
       this.store.profile.prepare(profile);
       if (opts.resume) this.adoptHistory(profile, opts.resume);
       const library = this.library?.forLaunch(profile, env, s.summary.cwd);
@@ -1354,6 +1363,9 @@ export class SessionManager extends EventEmitter {
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
+    // A Team is always a top-level session, and only the person starts one.
+    if (params.team && (params.nestedUnder || internal.role)) throw new Error("A Team is always a top-level session");
+    if (params.team && !this.teams) throw new Error("Teams are unavailable here");
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
@@ -1389,8 +1401,11 @@ export class SessionManager extends EventEmitter {
       role: internal.role,
       council: internal.council,
       swarm: internal.swarm,
+      // A Team's lead names it; whatever nests under a member joins the same Team.
+      team: params.team ? id : host?.summary.team,
       live: false,
     });
+    if (params.team) this.teams!.create(id);
     const hasPrompt = !!(params.prompt || params.images?.length);
     // The first prompt is held as a draft until it is dispatched, and handed back if it never is.
     if (hasPrompt) s.draft = { id: `d_${randomUUID().slice(0, 8)}`, text: params.prompt ?? "", images: params.images?.length ? params.images : undefined, wire: internal.wire, from: internal.from };
@@ -1585,7 +1600,7 @@ export class SessionManager extends EventEmitter {
     const src = await this.open(id);
     if (!src.summary.nativeId) throw new Error("Nothing to fork yet");
     if (side && src.summary.kind === "subagent") throw new Error("Subagents have no side chats");
-    const s = this.createShell(src.summary, src.items, side ? { nestedUnder: src.summary.id, side: true, title: `${src.summary.title} (side)` } : {});
+    const s = this.createShell(src.summary, src.items, side ? { nestedUnder: src.summary.id, side: true, title: `${src.summary.title} (side)`, team: src.summary.team } : {});
     s.forkOf = src.summary.nativeId;
     let ok = false;
     try {
@@ -1612,7 +1627,7 @@ export class SessionManager extends EventEmitter {
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const copy = items.map((it) => ({ ...it })) as TranscriptItem[];
     const s = record(
-      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, ...extra },
+      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, team: undefined, ...extra },
       copy
     );
     this.sessions.set(id, s);
@@ -1627,6 +1642,9 @@ export class SessionManager extends EventEmitter {
    */
   private harnessWire(s: Session, wire: string): { text: string; context?: string } {
     const parts: string[] = [];
+    // A Team's brief rides with the first prompt each member's agent process receives.
+    const brief = this.teamWire(s);
+    if (brief) parts.push(brief);
     // Passive Memory's notes ride with the first prompt each agent process receives.
     if (this.memory && s.memoryGen !== s.gen && s.summary.kind !== "subagent") {
       s.memoryGen = s.gen;
@@ -1758,7 +1776,7 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    const wire = s.summary.cloud ? { text: extra.wire ?? text, context: undefined } : this.harnessWire(s, extra.wire ?? text);
+    const wire = s.summary.cloud ? this.cloudWire(s, extra.wire ?? text) : this.harnessWire(s, extra.wire ?? text);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
@@ -1916,7 +1934,12 @@ export class SessionManager extends EventEmitter {
       s.ephemeral = false;
       this.sessions.set(id, s);
     }
-    this.patch(s, patch, false);
+    // Only these fields: a client can't nest, re-parent or make (or unmake) a Team this way.
+    const allowed: Partial<SessionSummary> = {};
+    if ("title" in patch) allowed.title = patch.title;
+    if ("pinned" in patch) allowed.pinned = patch.pinned;
+    if ("archived" in patch) allowed.archived = patch.archived;
+    this.patch(s, allowed, false);
     return s.summary;
   }
 
@@ -2014,6 +2037,15 @@ export class SessionManager extends EventEmitter {
         // Sessions nested under what was deleted stay, as top-level sessions.
         const goneIds = new Set(gone.map((x) => x.summary.id));
         for (const x of this.sessions.values()) if (x.summary.nestedUnder && goneIds.has(x.summary.nestedUnder)) this.patch(x, { nestedUnder: undefined, wakeParent: undefined }, false);
+        // A deleted lead takes its Team along: its former threads go on as plain sessions.
+        if (s.summary.team === id) {
+          for (const x of this.sessions.values()) if (x.summary.team === id) this.patch(x, { team: undefined }, false);
+          try {
+            this.teams?.delete(id);
+          } catch (e) {
+            console.warn(`[somnio] could not remove team ${id}: ${errorText(e)}`);
+          }
+        }
         // A deleted child no longer holds up its parent's reports.
         const host = s.summary.nestedUnder ? this.sessions.get(s.summary.nestedUnder) : undefined;
         if (host && !goneIds.has(host.summary.id)) queueMicrotask(() => this.wake(host));
@@ -2332,15 +2364,177 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
-  async startNested(fromId: string, params: { agent: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean }): Promise<SessionSummary> {
+  async startNested(fromId: string, params: { agent?: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string }): Promise<SessionSummary> {
     const from = this.get(fromId);
-    const profile = this.findAgent(params.agent);
+    // A Team's threads run with its defaults for whatever the caller leaves out.
+    const team = from.summary.team && this.teams ? this.teams.get(from.summary.team) : undefined;
+    const d = team?.threads ?? {};
+    const agent = params.agent || d.agentId;
+    if (!agent) throw new Error("agent is required");
+    const profile = this.findAgent(agent);
     if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
+    // Team defaults for model/effort/mode belong to the default agent (another agent may not take them).
+    const same = !d.agentId || this.findAgent(d.agentId).id === profile.id;
+    const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
+    const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
+    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || undefined, env: team?.cloudEnv } : undefined;
+    if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
     return this.create(
-      { agentId: profile.id, cwd, prompt: params.prompt, model: params.model, mode: params.mode, effort: params.effort, title: params.title, nestedUnder: from.summary.id, worktree: params.worktree },
+      { agentId: profile.id, cwd, prompt: params.prompt, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), title: params.title, nestedUnder: from.summary.id, worktree: params.worktree, cloud },
       { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false },
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Team mode
+  // -------------------------------------------------------------------------
+
+  /** The Team a session belongs to (its lead's id), checked. */
+  teamOf(id: string): string {
+    const s = this.get(id);
+    const team = s.summary.team;
+    if (!team || !this.teams) throw new Error("Not a Team session");
+    return team;
+  }
+
+  /** The env a session starts with before the profile's: its Team's variables, then its own. */
+  private teamEnv(x: SessionSummary, own: Record<string, string> | undefined): Record<string, string> | undefined {
+    if (!x.team || !this.teams) return own;
+    let env: Record<string, string> = {};
+    try {
+      env = this.teams.get(x.team).env;
+    } catch {
+      /* the Team's files are unreadable: the session still starts */
+    }
+    return Object.keys(env).length ? { ...env, ...own } : own;
+  }
+
+  /** The Team brief for the first prompt of this member's agent process (once per process). */
+  private teamWire(s: Session): string | undefined {
+    const x = s.summary;
+    if (!x.team || !this.teams || s.teamGen === s.gen) return undefined;
+    s.teamGen = s.gen;
+    try {
+      const profile = this.store.agent(x.agentId);
+      const family = profile ? harnessFamily(profile) : "other";
+      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, tool: (n) => toolName(family, n) });
+    } catch (e) {
+      console.warn(`[somnio] team brief failed: ${errorText(e)}`);
+      return undefined;
+    }
+  }
+
+  /** A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief goes with the text. */
+  private cloudWire(s: Session, wire: string): { text: string; context?: string } {
+    const brief = this.teamWire(s);
+    return { text: brief ? `${wire}\n\n${brief}` : wire };
+  }
+
+  /** Every session nested under this one (at any depth), with their subagents. */
+  private membersUnder(id: string): Session[] {
+    const out: Session[] = [];
+    const seen = new Set<string>([id]);
+    let frontier = [id];
+    for (let depth = 0; depth < 16 && frontier.length; depth++) {
+      const next: string[] = [];
+      for (const x of this.sessions.values()) {
+        const up = x.summary.nestedUnder ?? x.summary.parentId;
+        if (!up || !frontier.includes(up) || seen.has(x.summary.id) || x.removed) continue;
+        seen.add(x.summary.id);
+        out.push(x);
+        next.push(x.summary.id);
+      }
+      frontier = next;
+    }
+    return out;
+  }
+
+  /** A Team's threads: its sessions other than the lead and subagents, newest first. */
+  teamThreads(id: string): SessionSummary[] {
+    const team = this.teamOf(id);
+    return [...this.sessions.values()]
+      .filter((x) => !x.removed && !x.ephemeral && x.summary.team === team && x.summary.id !== team && x.summary.kind !== "subagent")
+      .map((x) => x.summary)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** The person starts a thread from the Team pane: it nests under the lead and reports to it. */
+  startTeamThread(id: string, p: { prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }): Promise<SessionSummary> {
+    const team = this.teamOf(id);
+    return this.startNested(team, { agent: p.agentId, prompt: p.prompt, model: p.model, effort: p.effort, mode: p.mode, cloud: p.cloud, wakeWhenDone: true });
+  }
+
+  private async teamTool(callerId: string, name: string, a: Record<string, unknown>): Promise<string> {
+    const teams = this.teams;
+    if (!teams) throw new Error("Teams are unavailable here");
+    const team = this.teamOf(callerId);
+    const str = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : undefined);
+    const lead = callerId === team;
+    switch (name) {
+      case "team_info": {
+        const v = teams.view(team);
+        return JSON.stringify(
+          {
+            team: { name: v.config.name || this.sessions.get(team)?.summary.title || "Team", lead: team, you: callerId, instructions: v.config.instructions, context: v.config.context, threadDefaults: v.config.threads, env: Object.keys(v.config.env), repos: v.config.repos, cloudEnv: v.config.cloudEnv },
+            memory: { dir: v.dirs.memory, files: v.memory.map((f) => f.path) },
+            outputs: { dir: v.dirs.outputs, files: v.outputs.map((f) => f.path) },
+            threads: this.teamThreads(team).map((t) => ({ ...briefSummary(t, this.agentName(t.agentId)), state: threadState(t) })),
+          },
+          null,
+          1,
+        );
+      }
+      case "team_memory_read": {
+        const rel = str("path")?.trim() || "MEMORY.md";
+        try {
+          return teams.read(team, "memory", rel).text || "(empty)";
+        } catch (e) {
+          const files = teams.view(team).memory.map((f) => f.path);
+          return `${errorText(e)}. Team memory holds: ${files.join(", ") || "nothing yet"}`;
+        }
+      }
+      case "team_memory_write": {
+        const rel = str("path");
+        const content = str("content");
+        if (!rel || content === undefined) throw new Error("path and content are required");
+        const file = teams.write(team, "memory", rel, content, a.append === true || a.append === "true");
+        return `Saved ${file}.`;
+      }
+      case "team_memory_delete": {
+        const rel = str("path");
+        if (!rel) throw new Error("path is required");
+        teams.remove(team, "memory", rel);
+        return `Deleted ${rel}.`;
+      }
+      case "team_output_write": {
+        const rel = str("path");
+        const content = str("content");
+        if (!rel || content === undefined) throw new Error("path and content are required");
+        return `Saved ${teams.write(team, "outputs", rel, content)}.`;
+      }
+      case "team_update": {
+        if (!lead) throw new Error("Only the Team's lead changes its instructions");
+        const patch: { instructions?: string; name?: string } = {};
+        if (str("instructions") !== undefined) patch.instructions = str("instructions");
+        if (str("name")?.trim()) patch.name = str("name")!.trim();
+        if (!Object.keys(patch).length) throw new Error("Nothing to change");
+        teams.update(team, patch);
+        return "Updated. New threads start with it.";
+      }
+      case "team_resolve_thread": {
+        if (!lead) throw new Error("Only the Team's lead resolves threads");
+        const id = str("session_id");
+        if (!id) throw new Error("session_id is required");
+        const t = this.get(id);
+        if (t.summary.team !== team || t.summary.id === team) throw new Error(`${id} is not a thread of this Team`);
+        const resolved = a.resolved !== false && a.resolved !== "false";
+        this.patch(t, { archived: resolved || undefined });
+        return resolved ? `Resolved ${id}.` : `Reopened ${id}.`;
+      }
+      default:
+        throw new Error(`Unknown tool ${name}`);
+    }
   }
 
   /** Wait (bounded) until a session is not working, then render its latest transcript items. */
@@ -2359,8 +2553,10 @@ export class SessionManager extends EventEmitter {
 
   /** The tools Somnio's MCP server offers every session. */
   readonly mcpHost: McpHost<string> = {
-    tools: () => [...SESSION_TOOLS, ...this.toolProviders.flatMap((p) => p.tools)],
+    // Team tools only for members of a Team.
+    tools: (callerId?: string) => [...SESSION_TOOLS, ...(callerId && this.teams && this.sessions.get(callerId)?.summary.team ? TEAM_TOOLS : []), ...this.toolProviders.flatMap((p) => p.tools)],
     call: (callerId, name, args) => {
+      if (TEAM_TOOLS.some((t) => t.name === name)) return this.teamTool(callerId, name, args);
       const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
       return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
     },
@@ -2417,9 +2613,10 @@ export class SessionManager extends EventEmitter {
       case "start_session": {
         const agent = str("agent");
         const prompt = str("prompt");
-        if (!agent || !prompt) throw new Error("agent and prompt are required");
+        if (!prompt) throw new Error("prompt is required");
         const wake = a.wake_when_done !== false && a.wake_when_done !== "false";
-        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true" });
+        const cloud = a.cloud === true || a.cloud === "true" ? true : a.cloud === false || a.cloud === "false" ? false : undefined;
+        const created = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud, repo: str("repo") });
         return JSON.stringify(
           {
             session_id: created.id,
@@ -2455,7 +2652,10 @@ export class SessionManager extends EventEmitter {
         if (target.summary.id !== callerId && target.summary.nestedUnder !== callerId) throw new Error("Only this session or a session nested under it can be detached");
         if (!target.summary.nestedUnder) return `${target.summary.id} is already a top-level session.`;
         const oldParent = this.sessions.get(target.summary.nestedUnder);
-        this.patch(target, { nestedUnder: undefined, wakeParent: undefined }, false);
+        // Out of the tree, out of the Team (its own nested sessions and subagents leave with it).
+        const leaving = target.summary.team ? [target, ...this.membersUnder(target.summary.id)] : [];
+        this.patch(target, { nestedUnder: undefined, wakeParent: undefined, team: undefined }, false);
+        for (const x of leaving.slice(1)) this.patch(x, { team: undefined }, false);
         if (oldParent) queueMicrotask(() => this.wake(oldParent));
         return `${target.summary.id} is now a top-level session. It no longer nests under another session, and no turn-end reports are sent for it.`;
       }
@@ -2715,7 +2915,7 @@ const SESSION_TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        agent: { type: "string", description: "Agent id or name from list_agents (e.g. claude, codex, gemini)." },
+        agent: { type: "string", description: "Agent id or name from list_agents (e.g. claude, codex, gemini). In a Team it defaults to the Team's thread agent." },
         prompt: { type: "string", description: "The task for the new session." },
         background: { type: "string", description: "Context the new session needs beyond the task (it does not see your conversation)." },
         wake_when_done: { type: "boolean", description: "Report its finished turns back to you (default true)." },
@@ -2725,8 +2925,10 @@ const SESSION_TOOLS: McpTool[] = [
         mode: { type: "string", description: "Permission/approval mode (default: the CLI's own configuration)." },
         effort: { type: "string", description: "Reasoning effort, where the agent supports it." },
         title: { type: "string", description: "Title shown in Somnio." },
+        cloud: { type: "boolean", description: "Run it on the vendor's cloud (agents with a cloud mode); in a Team it defaults to the Team's thread setting." },
+        repo: { type: "string", description: "GitHub repository (owner/name) for a cloud session (in a Team: its first repository by default)." },
       },
-      required: ["agent", "prompt"],
+      required: ["prompt"],
     },
   },
   {

@@ -178,7 +178,7 @@ function Meta({ a, now }: { a: SubagentInfo; now: number }) {
 }
 
 /** A side pane a session's button opens. */
-export type SidePane = "subagents" | "council" | "swarm";
+export type SidePane = "subagents" | "council" | "swarm" | "team";
 
 type BranchProps = { id: string; paneOpen: boolean; onPane: () => void };
 

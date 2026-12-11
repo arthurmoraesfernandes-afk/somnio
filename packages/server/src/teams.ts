@@ -1,0 +1,374 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { SessionSummary, TeamArea, TeamConfig, TeamFile, TeamPatch, TeamView } from "@somnio/protocol";
+
+import type { McpTool } from "./mcp.js";
+
+/**
+ * Team mode: Somnio's take on a Claude project. A Team is one top-level session (the lead) plus the
+ * sessions nested under it (threads) and their subagents. It keeps standing context every member
+ * starts with: instructions, added context, thread defaults, environment, and two shared folders,
+ * memory (notes kept across threads, MEMORY.md as the index) and outputs (files for the person).
+ *
+ * On disk: <dataDir>/teams/<lead id>/team.json, memory/, outputs/.
+ */
+
+export const MAX_INSTRUCTIONS = 64 * 1024;
+const MAX_FILE = 1024 * 1024;
+const MAX_READ = 256 * 1024;
+const MAX_LIST = 500;
+const ID = /^s_[A-Za-z0-9]{1,40}$/;
+export const INDEX_FILE = "MEMORY.md";
+
+const str = (v: unknown, max = 400): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+
+function strList(v: unknown, max = 50): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.map((x) => str(x, 1000)).filter((x): x is string => !!x))].slice(0, max);
+}
+
+function envMap(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof val === "string") out[k] = val;
+  }
+  return out;
+}
+
+/** A config with unknown or malformed fields dropped. */
+export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamConfig {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const t = (r.threads && typeof r.threads === "object" ? r.threads : {}) as Record<string, unknown>;
+  const threads: TeamConfig["threads"] = { agentId: str(t.agentId, 120), model: str(t.model), effort: str(t.effort, 60), mode: str(t.mode, 60), cloud: t.cloud === true || undefined };
+  for (const k of Object.keys(threads) as (keyof typeof threads)[]) if (threads[k] === undefined) delete threads[k];
+  return {
+    id,
+    // Empty: the Team goes by its lead's title (which helper titles keep short).
+    name: str(r.name, 200) ?? "",
+    instructions: typeof r.instructions === "string" ? r.instructions.slice(0, MAX_INSTRUCTIONS) : "",
+    context: strList(r.context),
+    threads,
+    env: envMap(r.env),
+    repos: strList(r.repos).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)),
+    cloudEnv: str(r.cloudEnv, 200),
+    createdAt: typeof r.createdAt === "number" ? r.createdAt : now,
+    updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : now,
+  };
+}
+
+/**
+ * A path inside an area's folder, or an error. Relative, "/" or "\\" separated, no "..", no
+ * absolute or drive paths; the result never leaves the folder (checked after resolving links).
+ */
+export function areaPath(root: string, rel: string): string {
+  const clean = String(rel ?? "").trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
+  if (!clean || clean.length > 300 || clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split("/").some((p) => p === ".." || p === "." || p === "") || clean.includes("\0")) {
+    throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+  }
+  const full = path.resolve(root, clean);
+  const base = path.resolve(root);
+  if (full !== base && !full.startsWith(base + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+  // A link inside the folder must not lead out of it.
+  let real: string;
+  try {
+    real = fs.realpathSync(path.dirname(full));
+  } catch {
+    return full;
+  }
+  const realBase = fs.realpathSync(base);
+  if (real !== realBase && !real.startsWith(realBase + path.sep)) throw new Error(`Invalid file name ${JSON.stringify(rel)}`);
+  return full;
+}
+
+function listFiles(root: string): TeamFile[] {
+  const out: TeamFile[] = [];
+  const walk = (dir: string, prefix: string, depth: number) => {
+    if (depth > 6 || out.length >= MAX_LIST) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (out.length >= MAX_LIST) return;
+      if (e.name.startsWith(".")) continue;
+      const full = path.join(dir, e.name);
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(full, rel, depth + 1);
+      else if (e.isFile()) {
+        try {
+          const st = fs.statSync(full);
+          out.push({ path: rel, size: st.size, mtime: st.mtimeMs });
+        } catch {
+          /* gone meanwhile */
+        }
+      }
+    }
+  };
+  walk(root, "", 0);
+  return out.sort((a, b) => (a.path === INDEX_FILE ? -1 : b.path === INDEX_FILE ? 1 : a.path.localeCompare(b.path)));
+}
+
+function writeAtomic(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+export class TeamStore {
+  readonly root: string;
+  private cache = new Map<string, TeamConfig>();
+
+  constructor(dataDir: string, private readonly onChange: (id: string) => void = () => undefined) {
+    this.root = path.join(dataDir, "teams");
+  }
+
+  private dir(id: string): string {
+    if (!ID.test(id)) throw new Error(`Invalid team ${id}`);
+    return path.join(this.root, id);
+  }
+
+  dirs(id: string): Record<TeamArea, string> {
+    const d = this.dir(id);
+    return { memory: path.join(d, "memory"), outputs: path.join(d, "outputs") };
+  }
+
+  has(id: string): boolean {
+    return ID.test(id) && fs.existsSync(path.join(this.dir(id), "team.json"));
+  }
+
+  /** Make a Team's files for a new lead session. */
+  create(id: string, name = ""): TeamConfig {
+    const now = Date.now();
+    const config = cleanConfig({ name }, id, now);
+    const dirs = this.dirs(id);
+    fs.mkdirSync(dirs.memory, { recursive: true });
+    fs.mkdirSync(dirs.outputs, { recursive: true });
+    const index = path.join(dirs.memory, INDEX_FILE);
+    if (!fs.existsSync(index)) writeAtomic(index, `# ${config.name || "Team memory"}\n`);
+    this.save(config);
+    return config;
+  }
+
+  /** The Team's config; a lead whose files went missing gets fresh ones. */
+  get(id: string): TeamConfig {
+    const hit = this.cache.get(id);
+    if (hit) return hit;
+    let config: TeamConfig;
+    try {
+      config = cleanConfig(JSON.parse(fs.readFileSync(path.join(this.dir(id), "team.json"), "utf8")), id);
+    } catch {
+      return this.create(id);
+    }
+    this.cache.set(id, config);
+    return config;
+  }
+
+  private save(config: TeamConfig): void {
+    writeAtomic(path.join(this.dir(config.id), "team.json"), `${JSON.stringify(config, null, 2)}\n`);
+    this.cache.set(config.id, config);
+    this.onChange(config.id);
+  }
+
+  update(id: string, patch: TeamPatch): TeamConfig {
+    const cur = this.get(id);
+    const next = cleanConfig({ ...cur, ...patch, threads: patch.threads ? patch.threads : cur.threads, id, createdAt: cur.createdAt, updatedAt: Date.now() }, id);
+    this.save(next);
+    return next;
+  }
+
+  view(id: string): TeamView {
+    const config = this.get(id);
+    const dirs = this.dirs(id);
+    return { config, dirs, memory: listFiles(dirs.memory), outputs: listFiles(dirs.outputs) };
+  }
+
+  read(id: string, area: TeamArea, rel: string): { text: string; truncated?: boolean; binary?: boolean } {
+    this.get(id);
+    const file = areaPath(this.dirs(id)[checkArea(area)], rel);
+    let fd: number;
+    try {
+      fd = fs.openSync(file, "r");
+    } catch {
+      throw new Error(`No file ${rel}`);
+    }
+    try {
+      const size = fs.fstatSync(fd).size;
+      const buf = Buffer.alloc(Math.min(size, MAX_READ));
+      fs.readSync(fd, buf, 0, buf.length, 0);
+      if (buf.includes(0)) return { text: "", binary: true };
+      return { text: buf.toString("utf8"), truncated: size > MAX_READ || undefined };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  write(id: string, area: TeamArea, rel: string, text: string, append = false): string {
+    this.get(id);
+    if (typeof text !== "string") throw new Error("text must be a string");
+    const file = areaPath(this.dirs(id)[checkArea(area)], rel);
+    let next = text;
+    if (append) {
+      try {
+        const was = fs.readFileSync(file, "utf8");
+        next = was ? `${was.replace(/\n*$/, "\n")}${text}` : text;
+      } catch {
+        /* new file */
+      }
+    }
+    if (Buffer.byteLength(next) > MAX_FILE) throw new Error("Files are limited to 1 MB");
+    writeAtomic(file, next);
+    this.onChange(id);
+    return file;
+  }
+
+  remove(id: string, area: TeamArea, rel: string): void {
+    this.get(id);
+    if (checkArea(area) === "memory" && rel.replace(/\\/g, "/") === INDEX_FILE) throw new Error(`${INDEX_FILE} is the index and stays`);
+    const file = areaPath(this.dirs(id)[area], rel);
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      throw new Error(`No file ${rel}`);
+    }
+    this.onChange(id);
+  }
+
+  /** The memory index, clipped (for briefs). */
+  index(id: string, max = 8000): string {
+    try {
+      const t = fs.readFileSync(path.join(this.dirs(id).memory, INDEX_FILE), "utf8");
+      return t.length > max ? `${t.slice(0, max)}\n…` : t;
+    } catch {
+      return "";
+    }
+  }
+
+  /** Forget a Team whose lead was deleted. */
+  delete(id: string): void {
+    this.cache.delete(id);
+    if (!ID.test(id)) return;
+    fs.rmSync(this.dir(id), { recursive: true, force: true });
+    this.onChange(id);
+  }
+}
+
+function checkArea(area: TeamArea): TeamArea {
+  if (area !== "memory" && area !== "outputs") throw new Error(`Unknown area ${area}`);
+  return area;
+}
+
+// ---------------------------------------------------------------------------
+// The brief every member starts with
+// ---------------------------------------------------------------------------
+
+export interface BriefContext {
+  config: TeamConfig;
+  session: SessionSummary;
+  dirs: Record<TeamArea, string>;
+  index: string;
+  /** The lead's title, the Team's name when it has none of its own. */
+  leadTitle?: string;
+  /** How the CLI names a Somnio tool. */
+  tool: (name: string) => string;
+}
+
+/**
+ * What a member of a Team is told with the first prompt of each process: who it is in the Team,
+ * the person's standing instructions, the context they added, where memory and output files live.
+ * A cloud session runs on the vendor's machines, out of reach of Somnio's tools and these folders,
+ * so it gets the memory index and is asked to return files in its replies.
+ */
+export function teamBrief(b: BriefContext): string {
+  const { config, session: s, tool } = b;
+  const name = config.name || b.leadTitle || "Team";
+  const lead = s.id === config.id;
+  const cloud = !!s.cloud;
+  const d = config.threads;
+  const defaults = [d.agentId && `agent ${d.agentId}`, d.model && `model ${d.model}`, d.effort && `effort ${d.effort}`, d.mode && `permission mode ${d.mode}`, d.cloud && "on the vendor's cloud"].filter(Boolean).join(", ");
+  const lines: string[] = [];
+  if (lead) {
+    lines.push(
+      `You lead the Team "${name}" in Somnio: one ongoing conversation where you coordinate a stream of related work for the person. They tell you what needs doing; you route each message.`,
+      cloud
+        ? "This lead runs on the vendor's cloud, where Somnio's session tools don't reach: do the work here yourself, and the person can start threads from the Team pane."
+        : `- A quick question: answer it here.\n- New work: give it its own thread with ${tool("start_session")} (it nests under you, starts with this Team's instructions and memory, runs in parallel and reports back when its turns end; you see its reports, not every step). Several unrelated tasks become separate threads. Write each thread a brief with the goal, what you already know and what is out of scope: it does not see this conversation.\n- A follow-up in an area a thread already works on: send it there with ${tool("send_message")}.\n- Any agent, model and effort can run a thread; name them in ${tool("start_session")} when a task calls for it${defaults ? `, otherwise threads run with the Team's defaults (${defaults})` : ""}.\n- After starting threads, end your turn: their reports wake you.\n- Mark a thread resolved with ${tool("team_resolve_thread")} once nothing is left to do in it.`,
+      "Reply to the person briefly, leading with the outcome or with what you need from them.",
+    );
+  } else {
+    lines.push(
+      `You are a thread of the Team "${name}" in Somnio, started by its lead (session ${s.nestedUnder ?? config.id}) to do one piece of work. Do it, check it, and end with a short report that leads with the result: your final reply goes back to the lead.`,
+      cloud ? "" : `If you are blocked on something only the person or the lead can give, say exactly what is missing (${tool("send_message")} to "parent" reaches the lead).`,
+    );
+  }
+  if (cloud) {
+    lines.push("Somnio's Team memory and output folders are on the person's computer, out of reach from here: put files the person should receive in your reply or in the repository, and say in your reply anything worth remembering.");
+  } else {
+    lines.push(
+      `Team memory: ${b.dirs.memory} holds notes every thread reads, one file per subject, with ${INDEX_FILE} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them (${tool("team_memory_write")}, or your own file tools), and keep ${INDEX_FILE} pointing at each file.`,
+      `Team output: put files the person should receive in ${b.dirs.outputs} (or use ${tool("team_output_write")}).`,
+    );
+  }
+  if (config.context.length) lines.push(`Context the person added for this Team (read what bears on your work):\n${config.context.map((c) => `- ${c}`).join("\n")}`);
+  if (config.instructions.trim()) lines.push(`The person's standing instructions for this Team (they win over defaults above):\n${config.instructions.trim()}`);
+  if (b.index.trim()) lines.push(`Team memory index (${INDEX_FILE}):\n${b.index.trim()}`);
+  return `<somnio-team>\n${lines.filter(Boolean).join("\n\n")}\n</somnio-team>`;
+}
+
+// ---------------------------------------------------------------------------
+// Tools: offered to members of a Team only
+// ---------------------------------------------------------------------------
+
+export const TEAM_TOOLS: McpTool[] = [
+  {
+    name: "team_info",
+    description: "This Team's instructions, thread defaults, context, memory and output files, and its threads with their state.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "team_memory_read",
+    description: "Read a Team memory file (default MEMORY.md, the index). Without a path that doesn't exist, lists the files.",
+    inputSchema: { type: "object", properties: { path: { type: "string", description: "File name inside Team memory, e.g. MEMORY.md or decisions.md" } } },
+  },
+  {
+    name: "team_memory_write",
+    description: "Write (or append to) a Team memory file every thread of this Team reads. Keep one file per subject and MEMORY.md as the index pointing at each.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" }, append: { type: "boolean", description: "Add to the end instead of replacing" } },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "team_memory_delete",
+    description: "Delete a Team memory file that is wrong or obsolete (MEMORY.md stays).",
+    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  },
+  {
+    name: "team_output_write",
+    description: "Save a file for the person in the Team's output folder (shown in the Team pane). Returns its absolute path.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
+  },
+  {
+    name: "team_update",
+    description: "Lead only: change the Team's standing instructions or name when the person asks to.",
+    inputSchema: { type: "object", properties: { instructions: { type: "string" }, name: { type: "string" } } },
+  },
+  {
+    name: "team_resolve_thread",
+    description: "Lead only: mark a thread resolved once nothing is left to do in it (or reopen it with resolved false).",
+    inputSchema: { type: "object", properties: { session_id: { type: "string" }, resolved: { type: "boolean" } }, required: ["session_id"] },
+  },
+];
+
+/** A thread's state as the Team pane groups it. */
+export function threadState(s: SessionSummary): "waiting" | "working" | "idle" | "resolved" {
+  if (s.archived) return "resolved";
+  if (s.status === "awaiting" || s.status === "error" || s.turnState?.state === "blocked" || s.turnState?.state === "failed") return "waiting";
+  if (s.status === "running" || s.status === "starting") return "working";
+  return "idle";
+}
