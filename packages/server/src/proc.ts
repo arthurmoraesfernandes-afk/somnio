@@ -1,8 +1,10 @@
-import { spawn as crossSpawn } from "cross-spawn";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import crossSpawnModule, { spawn as crossSpawn } from "cross-spawn";
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+
+import { spawnOnThread, ThreadChild } from "./thread-spawn.js";
 
 /** Layer env maps: process env, then global, then agent, then session. Empty string unsets. */
 export function buildEnv(...layers: (Record<string, string> | undefined)[]): Record<string, string> {
@@ -49,7 +51,8 @@ function lookupCommand(command: string, env: Record<string, string | undefined>)
   const isWin = process.platform === "win32";
   // Windows file names ignore case: each extension is tried once.
   const exts = isWin ? [...new Set((env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()))] : [""];
-  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [base, ...exts.map((e) => base + e)] : [base]);
+  // A bare name tries PATHEXT first, as cmd.exe does: npm puts an extensionless sh script beside each .cmd shim.
+  const candidates = (base: string) => (isWin && path.extname(base) === "" ? [...exts.map((e) => base + e), base] : [base]);
   if (command.includes("/") || command.includes("\\")) {
     for (const c of candidates(path.resolve(command))) if (isFile(c)) return c;
     return null;
@@ -101,8 +104,40 @@ function signalGroup(pgid: number, sig: NodeJS.Signals | 0): boolean {
  * Spawn an agent CLI with piped stdio. cross-spawn handles Windows .cmd shims and quoting.
  * On POSIX the child leads its own process group so teardown reaches every descendant.
  */
+/**
+ * On Windows a native program (an .exe, as cross-spawn resolves it) is started from a worker thread
+ * (see thread-spawn.ts); a batch shim goes through cmd.exe, which starts in a few milliseconds and
+ * pays the CLI's own start-up there. Returns undefined when the normal spawn should be used.
+ */
+function spawnNativeQuietly(command: string, args: string[], opts: { cwd?: string; env?: Record<string, string | undefined> }): { child: ChildProcess } | { command: string } {
+  if (POSIX) return { command };
+  // A bare name is looked up once (memoized): cross-spawn's own lookup walks PATH x PATHEXT on
+  // every start, ~170 ms on a long PATH. One that isn't there fails on the worker (ENOENT).
+  if (!command.includes("/") && !command.includes("\\")) {
+    const env = opts.env ?? process.env;
+    // Like cross-spawn, the child's own folder comes before PATH.
+    const found = (opts.cwd && resolveCommand(command, { ...env, PATH: opts.cwd, Path: undefined })) || resolveCommand(command, env);
+    if (!found) return { child: spawnOnThread(command, args, opts) as unknown as ChildProcess };
+    command = found;
+  }
+  // Resolved as cross-spawn would for this child: its own PATH and folder (a shebang file puts its
+  // script in front of the arguments).
+  const parsed = (crossSpawnModule as unknown as { _parse: (c: string, a: string[], o: object) => { file?: string; args: string[]; options: { windowsVerbatimArguments?: boolean } } })._parse(command, args, { cwd: opts.cwd, env: opts.env });
+  if (!parsed.file || !/\.exe$/i.test(parsed.file) || parsed.options.windowsVerbatimArguments) return { command };
+  return { child: spawnOnThread(parsed.file, parsed.args, opts) as unknown as ChildProcess };
+}
+
+/** A piped child for one-shot CLI runs (helper models, memory): started off the window's thread on Windows. */
+export function spawnPiped(command: string, args: string[], opts: { cwd?: string; env?: Record<string, string | undefined> }): ChildProcessWithoutNullStreams {
+  const quiet = spawnNativeQuietly(command, args, opts);
+  if ("child" in quiet) return quiet.child as ChildProcessWithoutNullStreams;
+  return crossSpawn(quiet.command, args, { cwd: opts.cwd, env: opts.env as NodeJS.ProcessEnv, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+}
+
 export function spawnAgent(command: string, args: string[], opts: SpawnOptions): ChildProcess {
-  const child = crossSpawn(command, args, {
+  const quiet = spawnNativeQuietly(command, args, { cwd: opts.cwd, env: opts.env });
+  if ("child" in quiet) return quiet.child;
+  const child = crossSpawn(quiet.command, args, {
     cwd: opts.cwd,
     env: opts.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -194,6 +229,13 @@ export async function probeVersion(command: string, env: Record<string, string>,
  * even when the leader has already exited, then SIGKILLed if anything is left after 3s.
  */
 export function killTree(child: ChildProcess | undefined): void {
+  // A child started from a worker thread that hasn't reported its pid yet is stopped there.
+  if (child instanceof ThreadChild && !child.pid) {
+    // Once it reports its pid, whatever it started meanwhile goes too.
+    child.once("spawn", () => killTree(child as unknown as ChildProcess));
+    child.kill();
+    return;
+  }
   if (!child?.pid) return;
   const pid = child.pid;
   if (!POSIX) {

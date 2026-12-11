@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAttachment, PermissionOption, TranscriptItem, UserResponse } from "@somnio/protocol";
 
 import { probeVersion, resolveCommand } from "../proc.js";
+import { spawnOnThread } from "../thread-spawn.js";
 import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { narrationIndexes } from "./narration.js";
@@ -359,6 +360,16 @@ export function versionHasThinkingDisplay(version: string): boolean {
 }
 
 /** The SDK's bundled CLI always has the flag; the user's own CLI is asked for its version once per path and mtime. */
+/**
+ * On Windows the SDK starts Claude Code from a worker thread: claude.exe takes ~0.7 s to start, all of
+ * it on the calling thread, which the desktop app's window shares. `hostSpawn` is the SDK's own spawn
+ * hook (same pipes, stderr and exit handling as its built-in spawn); an SDK without it ignores it.
+ */
+export function withQuietSpawn(options: Record<string, unknown>): void {
+  if (process.platform !== "win32") return;
+  options.hostSpawn = (command: string, args: string[], o: { cwd?: string; env?: Record<string, string | undefined>; signal?: AbortSignal }) => spawnOnThread(command, args, { cwd: o.cwd, env: o.env, signal: o.signal });
+}
+
 async function thinkingDisplaySupported(executable: string | undefined, env: Record<string, string>): Promise<boolean> {
   if (!executable) return true;
   let key = executable;
@@ -434,6 +445,7 @@ class ClaudeSession implements DriverSession {
       };
     }
     if (executable) options.pathToClaudeCodeExecutable = executable;
+    withQuietSpawn(options);
     // Somnio's session tools (nested sessions, messaging), next to the user's own MCP servers.
     const servers: Record<string, unknown> = {};
     // Library servers first, so Somnio's own server always keeps its name.
@@ -667,6 +679,7 @@ export const claudeDriver: Driver = {
     const options: Record<string, unknown> = { cwd, env, abortController: abort, settingSources: ["user", "project", "local"], extraArgs: argsToFlagMap(profile.args ?? []) };
     const executable = claudeExecutable(profile.command, env);
     if (executable) options.pathToClaudeCodeExecutable = executable;
+    withQuietSpawn(options);
     let timer: NodeJS.Timeout | undefined;
     try {
       const q: any = sdk.query({ prompt: input, options: options as any });

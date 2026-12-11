@@ -1,4 +1,3 @@
-import { spawn } from "cross-spawn";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +7,7 @@ import type { MemoryHit, MemoryKind, MemoryRecord, MemorySettings, MemoryStatus,
 
 import type { Fetch, Run } from "./helper-models.js";
 import type { McpHost, McpTool } from "./mcp.js";
-import { resolveCommand } from "./proc.js";
+import { resolveCommand, spawnPiped } from "./proc.js";
 import { writeAtomic } from "./store.js";
 
 /**
@@ -337,7 +336,8 @@ const defaultFetch: Fetch = (url, init) => fetch(url, { ...init, signal: AbortSi
 const defaultRun: Run = (command, args, input, env) =>
   new Promise((resolve, reject) => {
     const resolved = resolveCommand(command, env) ?? command;
-    const child = spawn(resolved, args, { env: env as NodeJS.ProcessEnv, cwd: os.tmpdir(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    // cross-spawn quotes arguments for .cmd shims on Windows (the empty --tools value included).
+    const child = spawnPiped(resolved, args, { env, cwd: os.tmpdir() });
     let out = "";
     let err = "";
     const timer = setTimeout(() => child.kill(), 10 * 60_000);
