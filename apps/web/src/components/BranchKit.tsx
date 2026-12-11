@@ -17,6 +17,7 @@ const WORDS: Record<string, [string, string]> = {
   idle: ["done", "s-done"],
   done: ["done", "s-done"],
   closed: ["done", "s-done"],
+  history: ["done", "s-done"],
   error: ["failed", "s-error"],
   stopped: ["stopped", ""],
 };

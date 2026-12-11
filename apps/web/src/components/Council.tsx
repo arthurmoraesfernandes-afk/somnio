@@ -176,11 +176,11 @@ export function CouncilBranch({ id, paneOpen, onPane }: { id: string; paneOpen: 
 }
 
 function RunLine({ run }: { run: CouncilRun }) {
-  const state = run.status === "done" ? run.verdict ?? "done" : run.status;
+  const state = run.status === "done" ? run.verdict ?? "done" : run.status === "error" ? "failed" : run.status;
   return (
     <span className="cn-line">
       <span className="cn-use">{USE_LABEL[run.use]}</span>
-      <span className={`sa-word cn-v ${run.verdict === "PASS" ? "pass" : run.verdict === "FAIL" ? "fail" : run.status === "running" ? "s-running" : run.status === "error" ? "s-error" : "improve"}`}>{state === "NEEDS_IMPROVEMENT" ? "needs work" : state.toLowerCase()}</span>
+      <span className={`sa-word cn-v ${run.verdict === "PASS" ? "pass" : run.verdict === "FAIL" ? "fail" : run.status === "running" ? "s-running" : run.status === "error" ? "s-error" : run.status === "stopped" || !run.verdict ? "stopped" : "improve"}`}>{state === "NEEDS_IMPROVEMENT" ? "needs work" : state.toLowerCase()}</span>
       {run.score !== undefined && <span className="sa-chip">{run.score}</span>}
       {run.rounds.length > 1 && <span className="sa-chip">{run.rounds.length} rounds</span>}
       <span className="grow" />
@@ -196,7 +196,7 @@ function LineupText({ lu }: { lu: CouncilLineup | null }) {
   if (!lu || !lu.members.length) return null;
   const chairOf = (m: CouncilLineup["members"][number]) => !!lu.chair && lu.chair.agentId === m.agentId && (lu.chair.model ?? "") === (m.model ?? "");
   return (
-    <div className="cn-lineup-text">
+    <div className="cn-lineup-text" title={lu.members.map((m) => m.label).join(" · ")}>
       {lu.mode === "council" ? "Council" : lu.members.length > 1 ? "Judges" : "Judge"}: {lu.members.map((m) => `${m.label}${chairOf(m) ? " (chair)" : ""}`).join(" · ")}
     </div>
   );
