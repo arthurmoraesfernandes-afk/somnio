@@ -148,6 +148,8 @@ interface Session {
   sysPrompt?: { text: string; mode: "append" | "replace"; /** Somnio's sections are in it: they named this model and permission mode. */ told?: { model?: string; mode?: string } };
   /** The driver generation that last got Passive Memory's notes. */
   memoryGen?: number;
+  /** The helper model's title for the first prompt, while it is being written. */
+  titling?: Promise<unknown>;
   /** The driver generation that last got its Team's brief. */
   teamGen?: number;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
@@ -1107,13 +1109,24 @@ export class SessionManager extends EventEmitter {
     const placeholder = s.summary.title;
     const fail = (what: string) => (e: unknown) => console.warn(`[somnio] helper ${what} failed: ${errorText(e)}`);
     if (retitle && h.automation("title"))
-      h.title(prompt, this.planOf(s.summary.agentId)).then((title) => {
+      s.titling = h.title(prompt, this.planOf(s.summary.agentId)).then((title) => {
         if (title && this.current(s) && s.summary.title === placeholder) this.patch(s, { title, titleBy: "helper" }, false);
       }, fail("title"));
     if (h.automation("topic") && !s.summary.topic)
       h.topic(prompt).then((topic) => {
         if (this.current(s) && !s.summary.topic) this.patch(s, { topic }, false);
       }, fail("topic"));
+  }
+
+  /** A session's title once the helper model's (when one is being written) is in, waiting a few seconds at most. */
+  private async titled(id: string, ms = 6000): Promise<string> {
+    const s = this.get(id);
+    if (s.titling) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([s.titling, new Promise((r) => (timer = setTimeout(r, ms)))]);
+      clearTimeout(timer);
+    }
+    return s.summary.title;
   }
 
   private appendText(s: Session, itemId: string, kind: "assistant" | "thinking" | "tool-output", text: string, parentToolId?: string): void {
@@ -2825,7 +2838,8 @@ export class SessionManager extends EventEmitter {
           {
             session_id: created.id,
             agent: created.agentId,
-            title: created.title,
+            // The name to use for it with the person: the helper model's when it is on, else from the prompt.
+            title: await this.titled(created.id),
             cwd: created.cwd,
             nested_under: callerId,
             note: wake

@@ -121,7 +121,8 @@ describe("Team mode", () => {
     // A gone default agent gives a clear error, and naming an agent still works.
     m.teams!.update(lead.id, { threads: { agentId: "nobody" } });
     await expect(m.mcpHost.call(lead.id, "start_session", { prompt: "x" })).rejects.toThrow(/no longer exists/);
-    expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "x", agent: "alpha" })).agent).toBe("alpha");
+    // Without helper models a thread is named from its prompt, never by its id.
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Fix the login page\nDetails follow.", agent: "alpha" }))).toMatchObject({ agent: "alpha", title: "Fix the login page" });
   });
 
   it("leaves the Team when a thread detaches and drops the Team with its lead", async () => {
@@ -199,6 +200,7 @@ describe("TeamStore", () => {
       expect(text).toContain("You never do the work yourself");
       expect(text).toContain("a quick fix included");
       expect(text).toContain("owns its piece until its work is merged");
+      expect(text).toContain("never by its session id");
       expect(text).not.toMatch(/quick question|do the work here/);
     }
     expect(local).toContain("mcp__somnio__start_session");

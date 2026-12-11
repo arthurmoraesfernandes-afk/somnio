@@ -143,6 +143,19 @@ describe("helper automations in sessions", () => {
     return { m: mgr, net };
   }
 
+  it("returns the helper model's title from start_session and carries it in the report", async () => {
+    const { m } = setup({});
+    const parent = await m.create({ agentId: "fake", cwd: process.cwd(), title: "Lead" });
+    await waitFor(async () => (await m.open(parent.id)).summary.status === "idle");
+    const out = JSON.parse(await m.mcpHost.call(parent.id, "start_session", { agent: "fake", prompt: "hello there, a long task brief" }));
+    expect(out.title).toBe("Greeting check");
+    expect(JSON.parse(await m.mcpHost.call(parent.id, "list_sessions", {})).sessions.find((x: any) => x.id === out.session_id).title).toBe("Greeting check");
+    // The report that wakes the parent names the session by that title.
+    await waitFor(async () => (await m.open(parent.id)).items.some((i) => i.type === "user" && i.text.includes('The session "Greeting check"')));
+    // A title the caller gave is kept.
+    expect(JSON.parse(await m.mcpHost.call(parent.id, "start_session", { agent: "fake", prompt: "hello", title: "Mine" })).title).toBe("Mine");
+  });
+
   it("sets the turn state and a next-prompt suggestion when a turn ends, and clears the suggestion on the next prompt", async () => {
     const { m } = setup({ automations: { retitle: true } });
     const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "hello" });

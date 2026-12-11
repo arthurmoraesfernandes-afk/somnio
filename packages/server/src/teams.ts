@@ -343,6 +343,7 @@ export function teamBrief(b: BriefContext): string {
         "- A question about the Team's state (what is running, done or waiting): answer it here from what you know.",
         `- Any agent, model and effort can run a thread; name them in ${tool("start_session")} when a task calls for it${defaults ? `, otherwise threads run with the Team's defaults (${defaults})` : ""}.`,
         "- After starting or messaging threads, end your turn: their reports wake you.",
+        `- To the person, name a thread by its title (${tool("start_session")} returns it; reports, ${tool("list_sessions")} and ${tool("team_info")} carry the current one), never by its session id: ids are for the tools only.`,
         `- Mark a thread resolved with ${tool("team_resolve_thread")} once its work is merged, or nothing is left to do in it.`,
       ].join("\n"),
       "Reply to the person briefly, leading with the outcome or with what you need from them.",
