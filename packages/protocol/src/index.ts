@@ -391,6 +391,8 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** The pull request the cloud session opened, when it names one. */
+  pr?: number;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
   agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
@@ -1029,6 +1031,8 @@ export interface AppSettings {
   swarm?: SwarmSettings;
   /** A council of the strongest models that judges plans, adjudicates review deadlocks and reviews releases. Off by default. */
   council?: CouncilSettings;
+  /** Where reviewer and council seats run, and how much local work Somnio starts on this machine. */
+  disk?: DiskSettings;
   /** Show list prices in model pickers: chat models (session pickers) and media models (Art). Both off by default. */
   prices?: { chat?: boolean; media?: boolean };
   /** Model picker sorting, default visibility and custom lists. */
@@ -1109,6 +1113,25 @@ export interface CouncilUseSettings {
   /** hillclimb: stop once the score reaches this (0-10, default 8.5). */
   target?: number;
 }
+
+/**
+ * Disk safety. Reviewer and judge seats of cloud work run in the cloud (they read the pushed branch);
+ * an agent with no cloud route sits out unless localSeats is on. Local seats and Somnio worktrees run
+ * a few at a time, and no new local checkout (a worktree or a cloud session's checkout) is made while
+ * the disk is nearly full.
+ */
+export interface DiskSettings {
+  /** Seats of cloud work may run on this machine when their agent has no cloud route. Default off. */
+  localSeats?: boolean;
+  /** Most local seats working at once; more wait for a slot. Default 3. */
+  maxLocalSeats?: number;
+  /** Most sessions running in Somnio worktrees at once; more are refused. Default 6. */
+  maxWorktrees?: number;
+  /** Free space (GB) below which new local checkouts are refused. Default 10; 0 turns the guard off. */
+  minFreeGb?: number;
+}
+
+export const DISK_DEFAULTS = { maxLocalSeats: 3, maxWorktrees: 6, minFreeGb: 10 } as const;
 
 export interface CouncilSettings {
   enabled?: boolean;
