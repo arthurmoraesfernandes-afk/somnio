@@ -31,9 +31,10 @@ export function screenText(data: string): string {
 
 /** A Claude Code cloud session id and page on the CLI's screen, if it printed one. */
 export function claudeCloudSession(text: string): { id: string; url?: string } | undefined {
-  const url = /https:\/\/claude\.ai\/code\/((?:session|cse)_[A-Za-z0-9]+)[^\s"'<>]*/.exec(text);
+  // Output arrives in chunks: an id counts only once something that can't be part of it follows.
+  const url = /https:\/\/claude\.ai\/code\/((?:session|cse)_[A-Za-z0-9]{8,})(?=[^A-Za-z0-9])[^\s"'<>]*(?=[\s"'<>])/.exec(text);
   if (url) return { id: url[1]!, url: url[0] };
-  const id = /\b((?:session|cse)_[A-Za-z0-9]{8,})\b/.exec(text);
+  const id = /\b((?:session|cse)_[A-Za-z0-9]{8,})(?=[^A-Za-z0-9])/.exec(text);
   return id ? { id: id[1]! } : undefined;
 }
 
@@ -123,7 +124,7 @@ class CloudSession implements DriverSession {
 
   refuseSend(): string | undefined {
     if (this.kind === "claude" && this.term && !this.nativeId) return "The cloud session is still starting";
-    if (this.kind === "codex" && this.child) return "A turn is already running";
+    if ((this.kind === "codex" || this.kind === "claude") && this.child) return "A turn is already running";
     return undefined;
   }
 
@@ -166,7 +167,8 @@ class CloudSession implements DriverSession {
   }
 
   private async claudeCreate(text: string): Promise<void> {
-    const args = [...this.ctx.profile.args, "--cloud", text];
+    // --cloud's value may also name an existing session; the = form keeps a task that starts with "-" a task.
+    const args = [...this.ctx.profile.args, `--cloud=${text}`];
     if (this.cloud.env) args.push("--environment", this.cloud.env);
     await this.openTerminal(
       args,

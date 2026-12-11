@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudSession, cloudArgs, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
 import { SessionManager } from "../src/sessions.js";
-import { TerminalManager } from "../src/terminals.js";
+import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
@@ -33,7 +33,10 @@ describe("cloud sessions", () => {
   it("reads the session a Claude Code screen names", () => {
     const screen = screenText("\u001b[1mSent\u001b[0m\r\nSession ID: session_01ABCdefGHIjk\r\nView: \u001b]8;;x\u0007https://claude.ai/code/session_01ABCdefGHIjk?from=cli&m=0\r\n");
     expect(claudeCloudSession(screen)).toEqual({ id: "session_01ABCdefGHIjk", url: "https://claude.ai/code/session_01ABCdefGHIjk?from=cli&m=0" });
-    expect(claudeCloudSession("Session ID: cse_0123456789ab")).toEqual({ id: "cse_0123456789ab" });
+    expect(claudeCloudSession("Session ID: cse_0123456789ab\r\n")).toEqual({ id: "cse_0123456789ab" });
+    // A chunk that ends inside the id waits for the rest.
+    expect(claudeCloudSession("View: https://claude.ai/code/session_01ABCdef")).toBeUndefined();
+    expect(claudeCloudSession("Session ID: session_01ABCdef")).toBeUndefined();
     expect(claudeCloudSession("nothing yet")).toBeUndefined();
   });
 
@@ -42,6 +45,13 @@ describe("cloud sessions", () => {
     expect(cloudArgs(t, "fix it", "web")).toEqual(["--remote-agent", "--project", "web", "-i", "fix it"]);
     expect(cloudArgs(t, "fix it", undefined)).toEqual(["--remote-agent", "-i", "fix it"]);
     expect(cloudArgs(t, "", undefined)).toEqual(["--remote-agent"]);
+  });
+
+  it("keeps free text one literal argument when a Windows shim runs through cmd.exe", () => {
+    expect(batchCommandLine("C:\\npm\\claude.cmd", ["--cloud=fix the \"Save & Close\" button", "100%PATH%", "a\nb"])).toBe(
+      '/d /e:on /v:off /s /c ""C:\\npm\\claude.cmd" "--cloud=fix the ""Save & Close"" button" "100%%cd:~,%PATH%%cd:~,%" "a b""',
+    );
+    expect(programOf(process.execPath, ["x"], process.env, "linux")).toEqual({ file: process.execPath, args: ["x"] });
   });
 
   it("maps Codex exec items", () => {

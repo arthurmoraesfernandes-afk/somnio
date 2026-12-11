@@ -17,7 +17,7 @@ interface Pty {
   onData(cb: (d: string) => void): { dispose(): void };
   onExit(cb: (e: { exitCode: number; signal?: number }) => void): { dispose(): void };
 }
-type PtyModule = { spawn(file: string, args: string[], opts: Record<string, unknown>): Pty };
+type PtyModule = { spawn(file: string, args: string[] | string, opts: Record<string, unknown>): Pty };
 
 let ptyModule: Promise<PtyModule | null> | null = null;
 function loadPty(): Promise<PtyModule | null> {
@@ -154,12 +154,41 @@ export class TerminalManager {
   }
 }
 
-/** A program for the pty: resolved on PATH; Windows .cmd/.bat shims run through cmd.exe. */
-export function programOf(command: string, args: string[], env: Record<string, string | undefined>): { file: string; args: string[] } {
+/**
+ * A program for the pty: resolved on PATH. Windows .cmd/.bat shims run through cmd.exe, as one
+ * command line escaped the way cross-spawn escapes batch files, so free text (a prompt) stays one
+ * argument and can't run anything; cmd.exe can't carry line breaks in an argument, so they become spaces.
+ */
+export function programOf(command: string, args: string[], env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): { file: string; args: string[] | string } {
   const resolved = resolveCommand(command, env);
   if (!resolved) throw new Error(`${command} not found on PATH`);
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved)) return { file: env.COMSPEC || "cmd.exe", args: ["/d", "/c", resolved, ...args] };
+  if (platform === "win32" && /\.(cmd|bat)$/i.test(resolved)) return { file: env.COMSPEC || "cmd.exe", args: batchCommandLine(resolved, args) };
   return { file: resolved, args };
+}
+
+/** %VAR% expands even inside quotes: %cd:~,% (an empty substring) breaks the name up. */
+const escapePercent = (a: string): string => a.replace(/%/g, "%%cd:~,%");
+
+/** Quote for the Microsoft C runtime rules, with a quote inside written as "" (balanced for cmd.exe). */
+function quoteBatch(arg: string): string {
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === "\\") {
+      backslashes++;
+      continue;
+    }
+    out += ch === '"' ? "\\".repeat(backslashes * 2) + '""' : "\\".repeat(backslashes) + ch;
+    backslashes = 0;
+  }
+  return `${out}${"\\".repeat(backslashes * 2)}"`;
+}
+
+/** cmd.exe's arguments for running a batch file with these arguments taken literally. */
+export function batchCommandLine(file: string, args: string[]): string {
+  const flat = (a: string) => a.replace(/\r?\n|\r/g, " ");
+  const line = [`"${escapePercent(flat(file))}"`, ...args.map((a) => escapePercent(quoteBatch(flat(a))))].join(" ");
+  return `/d /e:on /v:off /s /c "${line}"`;
 }
 
 function clamp(n: unknown, fallback: number): number {

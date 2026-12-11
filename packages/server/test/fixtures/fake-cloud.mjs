@@ -29,7 +29,7 @@ if (args.includes("exec")) {
   const id = args[args.indexOf("--cloud") + 1];
   if (input.includes("FAIL")) out({ ok: false, session_id: id, error: "session archived" });
   else out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
-} else if (args.includes("--cloud")) {
+} else if (args.some((a) => a.startsWith("--cloud="))) {
   process.stdout.write(`\u001b[1mCreating cloud session…\u001b[0m\r\n`);
   setTimeout(() => {
     process.stdout.write(`Session ID: session_01TESTabcdEFGH\r\nView: https://claude.ai/code/session_01TESTabcdEFGH?from=cli\r\n`);
