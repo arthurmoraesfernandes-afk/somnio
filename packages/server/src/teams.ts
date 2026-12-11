@@ -306,6 +306,8 @@ export interface BriefContext {
   index: string;
   /** The lead's title, the Team's name when it has none of its own. */
   leadTitle?: string;
+  /** Passive Memory is on, so its tools answer. */
+  passiveMemory?: boolean;
   /** How the CLI names a Somnio tool. */
   tool: (name: string) => string;
 }
@@ -314,9 +316,9 @@ export interface BriefContext {
  * What a member of a Team is told with the first prompt of each process: who it is in the Team,
  * the person's standing instructions, the context they added, where memory and output files live.
  * A lead only routes: every piece of work goes to a thread, which owns it until it is merged.
- * A cloud session runs on the vendor's machines, out of reach of these folders, so it gets the memory
- * index and is asked to return files in its replies; it reaches Somnio's session tools through
- * <somnio-request> blocks in its replies (see inbox.ts), which the brief spells out for every vendor.
+ * A cloud session runs on the vendor's machines, out of reach of these folders: it reaches Somnio's
+ * session, Team memory and output tools through <somnio-request> blocks in its replies (see inbox.ts),
+ * which the brief spells out for every vendor.
  */
 export function teamBrief(b: BriefContext): string {
   const { config, session: s } = b;
@@ -354,7 +356,10 @@ export function teamBrief(b: BriefContext): string {
     );
   }
   if (cloud) {
-    lines.push("Somnio's Team memory and output folders are on the person's computer, out of reach from here: put files the person should receive in your reply or in the repository, and say in your reply anything worth remembering.");
+    lines.push(
+      `Somnio's Team memory and output folders are on the person's computer, reached the same way. Team memory holds notes every thread reads, one file per subject, with ${INDEX_FILE} as the index: read it with ${tool("team_memory_read")}, and save lasting requirements, decisions, preferences and pitfalls as you learn them with ${tool("team_memory_write")}, keeping ${INDEX_FILE} pointing at each file.${b.passiveMemory ? ` ${tool("memory_search")} finds what earlier sessions of any agent learned.` : ""}`,
+      `Team output: save files the person should receive with ${tool("team_output_write")}, or put them in the repository.`,
+    );
   } else {
     lines.push(
       `Team memory: ${b.dirs.memory} holds notes every thread reads, one file per subject, with ${INDEX_FILE} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them (${tool("team_memory_write")}, or your own file tools), and keep ${INDEX_FILE} pointing at each file.`,

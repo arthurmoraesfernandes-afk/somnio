@@ -55,7 +55,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
-import { callTool, cloudNote, cloudRequests } from "./inbox.js";
+import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -2605,17 +2605,31 @@ export class SessionManager extends EventEmitter {
     try {
       const profile = this.store.agent(x.agentId);
       const family = profile ? harnessFamily(profile) : "other";
-      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, tool: (n) => toolName(family, n) });
+      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n) });
     } catch (e) {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;
     }
   }
 
-  /** A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief goes with the text. */
+  /**
+   * A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief and
+   * Passive Memory's notes go with the first text, as they do for a local session (see harnessWire).
+   */
   private cloudWire(s: Session, wire: string): { text: string; context?: string } {
+    const parts = [wire];
     const brief = this.teamWire(s);
-    return { text: brief ? `${wire}\n\n${brief}` : wire };
+    if (brief) parts.push(brief);
+    if (this.memory && s.memoryGen !== s.gen && s.summary.kind !== "subagent") {
+      s.memoryGen = s.gen;
+      try {
+        const notes = this.memory.inject(s.summary.cwd, withoutCloudNote(wire));
+        if (notes) parts.push(notes);
+      } catch (e) {
+        console.warn(`[somnio] memory injection failed: ${errorText(e)}`);
+      }
+    }
+    return { text: parts.join("\n\n") };
   }
 
   /** Every session nested under this one (at any depth), with their subagents. */

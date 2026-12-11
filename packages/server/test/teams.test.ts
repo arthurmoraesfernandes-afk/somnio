@@ -177,11 +177,17 @@ describe("TeamStore", () => {
     expect(c).toMatchObject({ name: "X", env: { OK: "1" }, repos: ["a/b"], threads: { agentId: "codex" } });
   });
 
-  it("tells a cloud member to return files in its replies", () => {
+  it("tells a cloud member to reach Team memory and output through the relay", () => {
     const config = cleanConfig({ name: "C" }, "s_1");
-    const text = teamBrief({ config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n });
+    const ctx = { config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n: string) => n };
+    const text = teamBrief(ctx);
     expect(text).toContain("vendor's cloud");
     expect(text).not.toContain("/m holds");
+    expect(text).not.toContain("out of reach");
+    for (const t of ["team_memory_read", "team_memory_write", "team_output_write"]) expect(text).toContain(t);
+    // Passive Memory's search is named only where it is on.
+    expect(text).not.toContain("memory_search");
+    expect(teamBrief({ ...ctx, passiveMemory: true })).toContain("memory_search");
   });
 
   it("has a lead route everything to threads, in the cloud through request blocks", () => {
