@@ -138,7 +138,8 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
     if (!ready) setStatus({ state: "downloading", version: info.version, percent: 0 });
   });
   autoUpdater.on("download-progress", (p) => {
-    if (!ready && status.state === "downloading") setStatus({ ...status, percent: Math.floor(p.percent) });
+    const percent = Math.floor(p.percent);
+    if (!ready && status.state === "downloading" && percent !== status.percent) setStatus({ ...status, percent });
   });
   autoUpdater.on("update-downloaded", (info) => {
     pending = info.version;
