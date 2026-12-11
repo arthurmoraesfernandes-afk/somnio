@@ -84,15 +84,16 @@ describe("probes", () => {
     expect(bad.err?.code).toBe(1);
   });
 
-  it("remember a version until the binary changes", async () => {
+  it("remember a version until the program or its script changes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-ver-"));
     const script = path.join(dir, "v.js");
     fs.writeFileSync(script, "console.log('1.0')");
     const env = { ...process.env } as Record<string, string>;
     expect(await probeVersion(process.execPath, env, [script])).toBe("1.0");
-    // Same binary (node) and args: answered from memory even though the script now says otherwise.
-    fs.writeFileSync(script, "console.log('2.0')");
     expect(await probeVersion(process.execPath, env, [script])).toBe("1.0");
+    // An upgraded script (a different size) is asked again.
+    fs.writeFileSync(script, "console.log('2.0.0')");
+    expect(await probeVersion(process.execPath, env, [script])).toBe("2.0.0");
   });
 });
 

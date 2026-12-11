@@ -160,8 +160,8 @@ export function execQuiet(file: string, args: string[], opts: { env: Record<stri
   });
 }
 
-/** Versions by binary identity: a CLI's version changes only when its file does. */
-const versions = new Map<string, string>();
+/** Versions by file identity (the program and any script it is given), for ten minutes at most: shims don't change when the tool behind them does. */
+const versions = new Map<string, { at: number; version: string }>();
 
 /** Run `command --version` (or other args) and return the first line of output. */
 export async function probeVersion(command: string, env: Record<string, string>, args = ["--version"]): Promise<string> {
@@ -169,18 +169,23 @@ export async function probeVersion(command: string, env: Record<string, string>,
   let id: string | undefined;
   try {
     const st = await fs.promises.stat(resolved);
-    id = `${resolved}\0${args.join("\0")}\0${st.mtimeMs}\0${st.size}`;
+    const parts = [resolved, String(st.mtimeMs), String(st.size)];
+    for (const a of args) {
+      const f = path.isAbsolute(a) ? await fs.promises.stat(a).catch(() => null) : null;
+      parts.push(f ? `${a}:${f.mtimeMs}:${f.size}` : a);
+    }
+    id = parts.join("\0");
   } catch {
     /* not a file we can identify: always asked */
   }
   const known = id ? versions.get(id) : undefined;
-  if (known !== undefined) return known;
+  if (known && Date.now() - known.at < 600_000) return known.version;
   const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved);
   const { err, stdout, stderr } = await execQuiet(resolved, args, { env, timeout: 15000, shell: useShell });
   const text = stdout.trim() || stderr.trim();
   if (err && !text) throw Object.assign(new Error(err.message), { code: err.code });
   const version = text.split(/\r?\n/)[0] ?? "";
-  if (id && !err) versions.set(id, version);
+  if (id && !err) versions.set(id, { at: Date.now(), version });
   return version;
 }
 
