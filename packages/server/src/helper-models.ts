@@ -63,9 +63,11 @@ const TIMEOUT = 30_000;
 /** How long dictation cleanup waits on one route before trying the next. */
 const DICTATION_ROUTE_MS = 4_000;
 
+class SlowRoute extends Error {}
+
 function within<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`No answer in ${ms / 1000} s`)), ms);
+    const t = setTimeout(() => reject(new SlowRoute(`No answer in ${Math.round(ms / 1000)} s`)), ms);
     p.then((v) => (clearTimeout(t), resolve(v)), (e) => (clearTimeout(t), reject(e)));
   });
 }
@@ -205,9 +207,11 @@ export class Helpers {
     const routes = llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id));
     if (id !== "dictation") return routes;
     // Dictation cleanup (docs/dictation-cleanup-benchmark.md): the free model, then the paid fast
-    // ones, the plan CLIs last: Claude Haiku translated Portuguese dictation into English.
+    // ones. The plan CLIs only when nothing else is set up (or picked by hand): Claude Haiku
+    // translated Portuguese dictation into English.
     const local = (r: Route) => r.via === "claude" || r.via === "codex";
-    return [...routes.filter((r) => !local(r)), ...routes.filter(local)];
+    const cloud = routes.filter((r) => !local(r));
+    return cloud.length ? cloud : routes;
   }
 
   /** The free models that passed task `id`, unless the settings turn free models off. */
@@ -253,12 +257,13 @@ export class Helpers {
       try {
         // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
         const call = this.complete(r, prompt, maxTokens, env);
-        const text = clean(await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS) : call));
+        const text = clean(await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS + 20 * input.length) : call));
         this.down.delete(label(r));
         if (text) return { text, engine: label(r) };
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
-        if (routes.length > 1) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
+        // A route that was only slow for one long dictation stays in line for the other automations.
+        if (routes.length > 1 && !(e instanceof SlowRoute)) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
         last = e;
       }
     }

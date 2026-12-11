@@ -31,4 +31,6 @@ Dictation API bundles transcription and a rewrite pass but needs its own key. Co
 were not run directly (no Codex sign-in in the cloud test box); Luna was tried through OpenRouter.
 
 Order "Automatic" uses: the free model (when free models are on), the paid fast OpenRouter list,
-Gemini Flash Lite, then the plan CLIs last. Each route gets 4 s before the next one is tried.
+Gemini Flash Lite; the plan CLIs only when none of those is set up (or picked by hand). Each route
+gets 4 s plus 20 ms per character before the next one is tried; a slow route is not benched for
+the other automations.

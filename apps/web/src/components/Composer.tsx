@@ -114,23 +114,45 @@ function MicButton({ draftKey, textarea, hide }: { draftKey: string; textarea: (
   const rec = useRef<Listening | null>(null);
   // The draft around the caret when recording started: dictated text goes between the two.
   const around = useRef({ before: "", after: "" });
+  // What dictation last wrote: the whole draft, and the dictated piece in it.
+  const wrote = useRef({ draft: "", piece: "" });
+  // Bumped by each start, cancel and unmount: a microphone that opens late for an old one closes again.
+  const run = useRef(0);
   const put = (t: string) => {
+    const cur = getState().drafts[draftKey];
+    const now = cur?.text ?? "";
+    if (now !== wrote.current.draft) {
+      // Edited meanwhile: follow the dictated piece if it is still there, else leave the draft alone
+      // (sent, cleared or rewritten by hand).
+      // Nothing dictated yet: carry on after what is there now.
+      const i = wrote.current.piece ? now.lastIndexOf(wrote.current.piece) : now.length;
+      if (i < 0) return;
+      around.current = { before: now.slice(0, i), after: now.slice(i + wrote.current.piece.length) };
+    }
     const { before, after } = around.current;
     const pad = t && before && !/\s$/.test(before) ? " " : "";
-    const cur = getState().drafts[draftKey];
-    setDraft(draftKey, { text: before + pad + t + after, images: cur?.images ?? NO_IMAGES });
+    const text = before + pad + t + after;
+    wrote.current = { draft: text, piece: pad + t };
+    setDraft(draftKey, { text, images: cur?.images ?? NO_IMAGES });
     const ta = textarea();
     if (ta && document.activeElement === ta) {
       const at = (before + pad + t).length;
       ta.setSelectionRange(at, at);
     }
   };
-  useEffect(() => () => rec.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      run.current++;
+      rec.current?.cancel();
+    },
+    []
+  );
   useEffect(() => {
     if (state !== "rec") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      run.current++;
       rec.current?.cancel();
       rec.current = null;
       put("");
@@ -150,11 +172,17 @@ function MicButton({ draftKey, textarea, hide }: { draftKey: string; textarea: (
       const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
       const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
       around.current = { before: now.slice(0, at), after: now.slice(end) };
+      wrote.current = { draft: now, piece: "" };
+      const mine = ++run.current;
+      setState("busy");
       try {
         // Live previews leave the language to the engine: Portuguese and English mix in one recording.
-        rec.current = await listen(async (audio) => (await rpc.call("voice.transcribe", { audio, partial: true })).text, (t) => rec.current && put(t));
+        const l = await listen(async (audio) => (await rpc.call("voice.transcribe", { audio, partial: true })).text, (t) => run.current === mine && rec.current === l && put(t));
+        if (run.current !== mine) return l.cancel();
+        rec.current = l;
         setState("rec");
       } catch (e) {
+        if (run.current === mine) setState("idle");
         toast(e instanceof Error ? e.message : String(e));
       }
       return;

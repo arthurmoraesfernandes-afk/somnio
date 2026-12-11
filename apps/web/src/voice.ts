@@ -183,6 +183,8 @@ export interface Listening {
 export async function listen(transcribe: (wavBase64: string) => Promise<string>, onText: (text: string) => void): Promise<Listening> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   const ctx = new AudioContext();
+  // A slow permission prompt can use up the click's activation and leave the context suspended.
+  await ctx.resume().catch(() => undefined);
   const src = ctx.createMediaStreamSource(stream);
   // ScriptProcessor: deprecated, but needs no worklet module file and runs in every Chromium.
   const node = ctx.createScriptProcessor(4096, 1, 1);

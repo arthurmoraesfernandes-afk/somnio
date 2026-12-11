@@ -40,15 +40,14 @@ describe("dictation cleanup", () => {
     expect((await new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "k" }), down).dictation(raw)).text).toBe(raw);
   });
 
-  it("puts plan CLIs last and honours a model of its own", async () => {
+  it("leaves the plan CLIs out while a cloud model is set up, and honours a model of its own", async () => {
     const order: string[] = [];
     const fail: Fetch = async (url) => (order.push(new URL(url).host), { ok: false, status: 500, text: async () => "down" });
     const run: Run = async (cmd) => (order.push(cmd), "Limpo.");
     const env = { PATH: process.env.PATH, OPENROUTER_API_KEY: "k", GEMINI_API_KEY: "g" };
     const h = new Helpers(() => ({ enabled: true }), () => env, fail, run);
-    await h.dictation("limpo né");
-    const firstLocal = order.findIndex((x) => x === "claude" || x === "codex");
-    if (firstLocal >= 0) expect(order.slice(firstLocal).every((x) => x === "claude" || x === "codex")).toBe(true);
+    expect(await h.dictation("limpo né")).toEqual({ text: "limpo né", engine: "" });
+    expect(order.some((x) => x === "claude" || x === "codex")).toBe(false);
     // Free OpenRouter model, paid OpenRouter models, Gemini (OpenRouter retries each once with reasoning on).
     expect([...new Set(order.filter((x) => x.includes(".")))]).toEqual(["openrouter.ai", "generativelanguage.googleapis.com"]);
     expect(order.indexOf("generativelanguage.googleapis.com")).toBe(4);
