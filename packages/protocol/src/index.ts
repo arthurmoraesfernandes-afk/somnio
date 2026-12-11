@@ -393,6 +393,8 @@ export interface SessionCloud {
   branch?: string;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
   agentSession?: string;
+  /** Relay sessions: how many messages reached the cloud session (each gets one relay turn back). */
+  relaySent?: number;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
   handled?: number;
 }

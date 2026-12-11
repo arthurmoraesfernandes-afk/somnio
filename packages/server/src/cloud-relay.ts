@@ -18,12 +18,43 @@ export function relayCommand(command: string): string {
 }
 
 /** Variables that look like credentials never go into a message: they belong in the cloud environment. */
-const SECRET = /key|token|secret|password|passwd|auth|credential|cookie/i;
+const SECRET = /key|token|secret|password|passwd|auth|credential|cookie|headers?$|^env(ironment)?$/i;
+/** Values in well-known credential formats, and URLs that carry a user and password. */
+const SECRET_VALUE = /\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
+
+/**
+ * True when a value may hold a credential: a known key format, a URL with a password, or JSON (an
+ * agent's inline config) with a literal value under a credential-like key. A reference to a variable
+ * (`${X}`, `{env:X}`) is no secret.
+ */
+export function holdsSecret(value: string): boolean {
+  if (SECRET_VALUE.test(value)) return true;
+  const t = value.trim();
+  if (!/^[[{]/.test(t)) return false;
+  let json: unknown;
+  try {
+    json = JSON.parse(t);
+  } catch {
+    return false;
+  }
+  const literal = (v: unknown): boolean => {
+    if (typeof v === "string") return !!v && !/^\s*(\$\{[^}]+\}|\{env:[^}]+\})\s*$/.test(v);
+    if (Array.isArray(v)) return v.some(literal);
+    if (v && typeof v === "object") return Object.values(v).some(literal);
+    return typeof v === "number";
+  };
+  const walk = (v: unknown, depth: number): boolean => {
+    if (depth > 12 || !v || typeof v !== "object") return false;
+    if (Array.isArray(v)) return v.some((x) => walk(x, depth + 1));
+    return Object.entries(v).some(([k, x]) => (SECRET.test(k) && literal(x)) || (typeof x === "string" && SECRET_VALUE.test(x)) || walk(x, depth + 1));
+  };
+  return walk(json, 0);
+}
 
 export function relayRequest(profile: AgentProfile, opts: { model?: string; mode?: string; effort?: string; resume?: string }): CloudRelayRequest {
   // The checkout counts as trusted, as locally (Gemini only acts on its own, e.g. in YOLO, in a trusted folder).
   const trust = folderTrust(profile, ".", profile.env ?? {}, undefined);
-  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${"))) };
+  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${") && !holdsSecret(v))) };
   return {
     v: 1,
     agent: profile.id,
@@ -61,13 +92,17 @@ function contentText(content: unknown): string {
   return "";
 }
 
+const RELAY_LINE = new RegExp(`^\\s*<${RELAY_TAG}>`);
+
 /**
  * The relay's turns in a Claude cloud transcript, in order: each is the reason of a blocked prompt,
- * which Claude Code records as a system message. missing: a Claude model answered a relay message
- * instead (the environment has no relay hook).
+ * which Claude Code records as a system message. missing: the latest relay message reached a Claude
+ * model unblocked and it answered (the environment has no relay hook). Ordinary messages typed on the
+ * session's page, and Claude's answers to them, don't count.
  */
 export function relayResults(records: any[]): { results: CloudRelayResult[]; missing: boolean } {
   const results: CloudRelayResult[] = [];
+  let pending = false;
   let missing = false;
   for (const r of records) {
     if (r?.type === "system") {
@@ -75,11 +110,21 @@ export function relayResults(records: any[]): { results: CloudRelayResult[]; mis
       if (!m) continue;
       try {
         const res = JSON.parse(m[1]!) as CloudRelayResult;
-        if (res && res.v === 1 && typeof res.turn === "string" && Array.isArray(res.updates)) results.push(res);
+        if (res && res.v === 1 && typeof res.turn === "string" && Array.isArray(res.updates)) {
+          results.push(res);
+          pending = missing = false;
+        }
       } catch {
         /* cut or not ours */
       }
-    } else if (r?.type === "assistant" && !r.isApiErrorMessage) {
+    } else if (r?.type === "user" && !r.isMeta) {
+      if (RELAY_LINE.test(contentText(r.message?.content))) {
+        pending = true;
+        missing = false;
+      } else if (typeof r.message?.content === "string" || (Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "text"))) {
+        pending = false;
+      }
+    } else if (pending && r?.type === "assistant" && !r.isApiErrorMessage) {
       const t = contentText(r.message?.content).trim();
       if (t && !/^No response requested\.?$/.test(t)) missing = true;
     }
@@ -184,6 +229,6 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
     seen.add(cmd);
     lines.push(known ? `command -v ${cmd} >/dev/null 2>&1 || ${known.install}` : `command -v ${cmd} >/dev/null 2>&1 || echo "somnio: install ${cmd} here" >&2`);
   }
-  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", 'node ~/.somnio/cloud-relay.mjs --install "$PWD"');
+  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", `node ~/.somnio/cloud-relay.mjs --install "$PWD" --allow '${[...seen].filter((c) => /^[A-Za-z0-9._-]+$/.test(c)).join(",")}'`);
   return { script: lines.join("\n") + "\n", hosts: [...hosts], secrets: [...secrets] };
 }

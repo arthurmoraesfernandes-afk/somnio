@@ -296,6 +296,8 @@ export const cloudPolling = { scale: 1 };
 
 /** How long a cloud session may take to start up (and show a send) before Somnio counts misses against it. */
 const CLOUD_STARTUP_MS = 10 * 60_000;
+/** How long a relay turn may stay silent: the hook's hour (its timeout) plus the cloud's start-up. */
+const RELAY_WAIT_MS = 60 * 60_000 + CLOUD_STARTUP_MS;
 
 class CloudSession implements DriverSession {
   private cloud: SessionCloud;
@@ -415,7 +417,13 @@ class CloudSession implements DriverSession {
     if (this.kind === "relay") {
       if (images?.length) this.notice("warning", "Images don't reach cloud sessions");
       const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), text);
-      return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
+      // Sessions from before the count started: every earlier message but this one counts as delivered.
+      const before = this.cloud.relaySent ?? Math.max(0, (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length - 1);
+      this.chosen = {};
+      await (this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire));
+      // Only a message the cloud took waits for a turn back: a failed send doesn't.
+      this.setCloud({ relaySent: before + 1 });
+      return;
     }
     if (this.kind === "codex") return this.codexTurn(text);
     return this.terminalSend(text);
@@ -553,8 +561,8 @@ class CloudSession implements DriverSession {
       this.ctx.log(`cloud sync: ${(e as Error).message}`);
     }
     if (this.following !== f || this.closed) return;
-    // About 45 minutes of polling at most, slower as it goes.
-    if (finished || f.tries >= 120) {
+    // About 54 minutes of polling at most (84 for a relay turn, which may run up to its hook's hour), slower as it goes.
+    if (finished || f.tries >= (this.kind === "relay" ? 180 : 120)) {
       this.following = undefined;
       this.ctx.patchSummary({ status: "idle" });
       return;
@@ -666,9 +674,10 @@ class CloudSession implements DriverSession {
       this.relayTurns.add(r.turn);
       // A turn read for the first time also brings the agent's state: its session, mode and model.
       if (r.nativeId && r.nativeId !== this.cloud.agentSession) this.setCloud({ agentSession: r.nativeId });
+      // A choice made in the pickers since that message was sent stays: it goes with the next one.
       const patch: { mode?: string; model?: string } = {};
-      if (r.mode) patch.mode = this.mode = r.mode;
-      if (r.model) patch.model = this.model = r.model;
+      if (r.mode && !this.chosen.mode) patch.mode = this.mode = r.mode;
+      if (r.model && !this.chosen.model) patch.model = this.model = r.model;
       if (patch.mode || patch.model) this.ctx.patchSummary(patch);
     }
     if (missing) {
@@ -676,14 +685,17 @@ class CloudSession implements DriverSession {
       this.relayWarned = true;
       return true;
     }
-    const sent = (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
-    if (results.length >= sent) return true;
+    if (results.length >= (this.cloud.relaySent ?? 0)) return true;
+    // Nothing changes in the cloud while the hook runs: a turn may take the hook's whole hour, plus the
+    // container's start-up and setup script, before its result is given up on.
     this.sameCopies = results.length === this.relaySeen ? this.sameCopies + 1 : 0;
     this.relaySeen = results.length;
-    return this.sameCopies >= 6 && waited / cloudPolling.scale >= CLOUD_STARTUP_MS;
+    return this.sameCopies >= 6 && waited / cloudPolling.scale >= RELAY_WAIT_MS;
   }
 
   private relaySeen = -1;
+  /** Picker changes since the last relay message, kept over what a turn reports. */
+  private chosen: { mode?: boolean; model?: boolean } = {};
 
   /** Run the CLI to completion with text on stdin. */
   private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
@@ -807,9 +819,11 @@ class CloudSession implements DriverSession {
   // A relay session's choices go with its next message; the others are set on the vendor's page.
   async setModel(model: string): Promise<void> {
     this.model = model;
+    this.chosen.model = true;
   }
   async setMode(mode: string): Promise<void> {
     this.mode = mode;
+    this.chosen.mode = true;
   }
   async setEffort(effort: string): Promise<void> {
     this.effort = effort;

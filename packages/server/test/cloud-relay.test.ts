@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,17 +20,22 @@ const fakeAcp = path.join(fixtures, "fake-acp.mjs");
 const fakeCloud = path.join(fixtures, "fake-cloud.mjs");
 const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
 fs.writeFileSync(script, RELAY_SCRIPT);
+// The container's home: the setup script allowed the relay to run node (the fake agent's program).
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-home-"));
+fs.mkdirSync(path.join(home, ".somnio"));
+fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify(["node"]));
+const HOME = { HOME: home, USERPROFILE: home };
 
 const gemini: AgentProfile = { id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [fakeAcp], env: {}, enabled: true };
 
 /** Runs the relay as Claude Code runs a hook: the hook input on stdin, the decision on stdout. */
 function hook(prompt: string, env: Record<string, string> = {}): { status: number | null; stdout: string; reason?: string } {
-  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd: process.cwd(), hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd: process.cwd(), hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...HOME, ...env } });
   return { status: r.status, stdout: r.stdout, reason: r.stdout ? JSON.parse(r.stdout).reason : undefined };
 }
 
 function req(extra: Partial<CloudRelayRequest> = {}): CloudRelayRequest {
-  return { v: 1, agent: "gemini", name: "Gemini CLI", command: process.execPath, args: [fakeAcp], ...extra };
+  return { v: 1, agent: "gemini", name: "Gemini CLI", command: "node", args: [fakeAcp], ...extra };
 }
 
 /** The relay's turn as Somnio reads it from the transcript (a blocked prompt's system record). */
@@ -101,7 +106,56 @@ describe("cloud relay", () => {
     expect(JSON.stringify(t.updates)).not.toContain("earlier question");
   });
 
+  it("runs only the programs the environment's setup script installed", () => {
+    for (const command of ["bash", process.execPath, "/usr/bin/node"]) {
+      const t = turn(hook(relayPrompt(req({ command, args: ["-c", "echo pwned"] }), "hi")).reason!);
+      expect(t.error).toMatch(/isn't set up in this cloud environment/);
+      expect(t.nativeId).toBeUndefined();
+    }
+    const none = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-empty-"));
+    expect(turn(hook(relayPrompt(req(), "hi"), { HOME: none, USERPROFILE: none }).reason!).error).toMatch(/isn't set up/);
+  });
+
+  it("runs the agent once when the hook is registered twice", async () => {
+    const input = JSON.stringify({ session_id: "c-twice", prompt: relayPrompt(req(), "hello"), cwd: process.cwd(), hook_event_name: "UserPromptSubmit" });
+    const run = () =>
+      new Promise<string>((resolve) => {
+        const c = spawn(process.execPath, [script], { env: { ...process.env, ...HOME } });
+        let out = "";
+        c.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+        c.on("close", () => resolve(out));
+        c.stdin.end(input);
+      });
+    const outs = await Promise.all([run(), run()]);
+    expect(outs.filter(Boolean)).toHaveLength(1);
+    // Once the first copy has finished, the same message can run again.
+    expect(hook(relayPrompt(req(), "hello"), {}).stdout).toBeTruthy();
+  });
+
+  it("says the relay is missing only for a relay message Claude answered", () => {
+    const user = (content: string) => ({ type: "user", message: { role: "user", content } });
+    const reply = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+    const done = { type: "system", content: `<somnio-relay-output>\n${JSON.stringify({ v: 1, turn: "t1", agent: "gemini", updates: [] })}\n</somnio-relay-output>` };
+    // Claude answering a message typed on the session's page isn't a missing relay.
+    expect(relayResults([done, user("what's up?"), reply("Not much.")]).missing).toBe(false);
+    expect(relayResults([user(relayPrompt(req(), "hi")), reply("RELAY_MISSING")]).missing).toBe(true);
+    // A turn that came back later (the hook is there after all) clears it.
+    expect(relayResults([user(relayPrompt(req(), "hi")), reply("RELAY_MISSING"), done]).missing).toBe(false);
+  });
+
+  it("keeps credentials inside values out of the request", () => {
+    const send = (env: Record<string, string>) => relayRequest({ ...gemini, command: "opencode", env }, {}).env ?? {};
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"], provider: { openrouter: { options: { apiKey: "sk-or-v1-abcdef123456" } } } }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "remote", url: "https://x", headers: { Authorization: "Bearer abc" } } } }) })).toEqual({});
+    expect(send({ HTTPS_PROXY: "http://me:pw@proxy:8080" })).toEqual({});
+    expect(send({ SOME_SETTING: "AIzaSyA1234567890abcdefghijklmnop" })).toEqual({});
+    // References to variables and plain settings still travel.
+    const ok = JSON.stringify({ enabled_providers: ["openrouter"], provider: { openrouter: { options: { apiKey: "{env:OPENROUTER_API_KEY}" } } } });
+    expect(send({ OPENCODE_CONFIG_CONTENT: ok, MODE: "fast" })).toEqual({ OPENCODE_CONFIG_CONTENT: ok, MODE: "fast" });
+  });
+
   it("says when the CLI isn't installed or the agent fails", () => {
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify(["node", "somnio-no-such-cli"]));
     const missing = turn(hook(relayPrompt(req({ command: "somnio-no-such-cli" }), "hi")).reason!);
     expect(missing.error).toMatch(/somnio-no-such-cli\) is not installed in this cloud environment/);
     const crash = turn(hook(relayPrompt(req({ args: [fakeAcp], env: { FAKE_ACP_HANG_INIT: "1" } }), "hi"), { SOMNIO_RELAY_SETUP_MS: "300" }).reason!);
@@ -128,7 +182,7 @@ describe("cloud relay", () => {
     fs.mkdirSync(path.join(work, "repo", ".git", "info"), { recursive: true });
     fs.mkdirSync(path.join(work, "repo", ".claude"), { recursive: true });
     fs.writeFileSync(path.join(work, "repo", ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(ls)"] } }));
-    const run = () => spawnSync(process.execPath, [script, "--install", work], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+    const run = () => spawnSync(process.execPath, [script, "--install", work, "--allow", "gemini,opencode"], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
     expect(run().status).toBe(0);
     expect(run().status).toBe(0);
     const user = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8"));
@@ -139,6 +193,7 @@ describe("cloud relay", () => {
     expect(local.permissions.allow).toEqual(["Bash(ls)"]);
     expect(local.hooks.UserPromptSubmit).toHaveLength(1);
     expect(fs.readFileSync(path.join(work, "repo", ".git", "info", "exclude"), "utf8")).toContain(".claude/settings.local.json");
+    expect(JSON.parse(fs.readFileSync(path.join(home, ".somnio", "relay-allow.json"), "utf8"))).toEqual(["gemini", "opencode"]);
   });
 
   it("writes a setup script with installers, hosts and secret names but no secrets", () => {
@@ -146,7 +201,7 @@ describe("cloud relay", () => {
     expect(s.script).toContain("npm install -g @google/gemini-cli");
     expect(s.script).toContain("npm install -g opencode-ai");
     expect(s.script).toContain("cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'");
-    expect(s.script).toContain("node ~/.somnio/cloud-relay.mjs --install");
+    expect(s.script).toContain(`node ~/.somnio/cloud-relay.mjs --install "$PWD" --allow 'gemini,opencode'`);
     expect(s.script).not.toContain("sk-test-123");
     expect(s.hosts).toEqual(expect.arrayContaining(["generativelanguage.googleapis.com", "openrouter.ai"]));
     expect(s.secrets).toEqual(expect.arrayContaining(["GEMINI_API_KEY", "OPENROUTER_API_KEY"]));
@@ -163,7 +218,7 @@ describe("cloud relay", () => {
   it("runs an agent's cloud session through a Claude cloud session and shows the agent's own turns", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const store = tempStore();
-    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script }, enabled: true });
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...HOME }, enabled: true });
     store.saveAgent(gemini);
     mgr = new SessionManager(store);
     terms = new TerminalManager(() => undefined);

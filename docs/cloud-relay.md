@@ -18,7 +18,9 @@ transcript, its models and modes), not a Claude session.
 4. Somnio reads the transcript back with `claude -p --teleport` (as for Claude cloud sessions) and maps the turn
    through its ACP mapper.
 
-Messages without a relay line pass through untouched, so the hook doesn't change ordinary Claude sessions.
+Messages without a relay line pass through untouched, so the hook doesn't change ordinary Claude sessions. The hook
+runs only the programs the environment's setup script installed (`~/.somnio/relay-allow.json`, written by
+`--install --allow`): a relay line can't start anything else.
 
 ## Setting up the cloud environment
 
@@ -30,8 +32,10 @@ Settings > Profile > relay > **Copy setup script**, then in claude.ai/code edit 
 - **Network**: allow the hosts the toast lists (for example `generativelanguage.googleapis.com` for Gemini,
   `openrouter.ai` for OpenRouter), or use full network access.
 - **Credentials**: add them as environment variables or network secrets of the environment (`GEMINI_API_KEY`,
-  `OPENROUTER_API_KEY`, ...). They never go into messages or the repository: the relay request carries only the
-  profile's non-secret variables. Without credentials the agent's sign-in fails and the session shows why.
+  `OPENROUTER_API_KEY`, ...). They never go into messages or the repository: the relay request leaves out every
+  profile variable whose name or value looks like a credential (including keys inside an inline JSON config such as
+  `OPENCODE_CONFIG_CONTENT`; reference them as `{env:NAME}` instead). Without credentials the agent's sign-in fails
+  and the session shows why.
 
 If a repository can't use the setup script (a cached environment, several repositories), committing the hook to the
 repository's `.claude/settings.json` works too:

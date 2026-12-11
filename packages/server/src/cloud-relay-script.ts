@@ -13,7 +13,7 @@
  */
 export const RELAY_SCRIPT = String.raw`// Somnio cloud relay: runs a coding agent over ACP for messages that start with a <somnio-relay> line.
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,12 +25,25 @@ const TURN_MS = Number(process.env.SOMNIO_RELAY_TURN_MS || 55 * 60000);
 const SETUP_MS = Number(process.env.SOMNIO_RELAY_SETUP_MS || 120000);
 const HOOK_SECONDS = 3600;
 
-if (process.argv.includes("--install")) install(process.argv.slice(process.argv.indexOf("--install") + 1));
+// The commands this environment's setup script installed: the hook runs nothing else.
+const ALLOW_FILE = path.join(os.homedir(), ".somnio", "relay-allow.json");
+const programName = (c) => path.basename(String(c || "").replace(/\\/g, "/")).replace(/\.(cmd|bat|exe|ps1)$/i, "");
+
+if (process.argv.includes("--install")) {
+  const rest = process.argv.slice(process.argv.indexOf("--install") + 1);
+  const at = rest.indexOf("--allow");
+  const allow = at >= 0 ? String(rest[at + 1] || "").split(",").map(programName).filter(Boolean) : [];
+  install(at >= 0 ? rest.slice(0, at).concat(rest.slice(at + 2)) : rest, allow);
+}
 else main().catch((e) => finish({ error: String((e && e.message) || e) }));
 
 // --- install: add the hook to ~/.claude/settings.json and to each checkout's .claude/settings.local.json ---
 
-function install(dirs) {
+function install(dirs, allow) {
+  let had = [];
+  try { had = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); } catch {}
+  fs.mkdirSync(path.dirname(ALLOW_FILE), { recursive: true });
+  fs.writeFileSync(ALLOW_FILE, JSON.stringify([...new Set([].concat(Array.isArray(had) ? had : [], allow))]) + "\n");
   const self = path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   const command = "node \"" + self + "\"";
   const add = (file) => {
@@ -78,6 +91,7 @@ function readStdin() {
 
 let done = false;
 let child;
+let lock;
 let req = { agent: "", name: "agent" };
 const result = { v: 1, turn: randomUUID(), agent: "", updates: [] };
 
@@ -91,6 +105,7 @@ function finish(extra) {
   const body = JSON.stringify(result).replace(/</g, "\\u003c");
   process.stdout.write(JSON.stringify({ decision: "block", reason: "<" + OUT + ">\n" + body + "\n</" + OUT + ">" }));
   try { if (child && child.exitCode === null) child.kill(); } catch {}
+  try { if (lock) fs.rmSync(lock, { force: true }); } catch {}
   setTimeout(() => process.exit(0), 50);
 }
 
@@ -117,11 +132,28 @@ async function main() {
   const prompt = String(input.prompt || "");
   const m = /^\s*<somnio-relay>([\s\S]*?)<\/somnio-relay>[ \t]*\r?\n?/.exec(prompt);
   if (!m) process.exit(0);
+  // The hook may be registered in more than one settings file: only the first copy runs the agent, the
+  // others step aside (the first one's block decision stands for the prompt).
+  const key = createHash("sha256").update(String(input.session_id || "") + "\0" + prompt).digest("hex").slice(0, 32);
+  const file = path.join(os.tmpdir(), "somnio-relay-" + key + ".lock");
+  try {
+    fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+  } catch {
+    let age = Infinity;
+    try { age = Date.now() - fs.statSync(file).mtimeMs; } catch {}
+    if (age < HOOK_SECONDS * 1000) process.exit(0);
+    try { fs.writeFileSync(file, String(process.pid)); } catch {}
+  }
+  lock = file;
   try { req = JSON.parse(m[1]); } catch { return finish({ error: "Somnio relay: unreadable request" }); }
   const text = prompt.slice(m[0].length);
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const name = req.name || req.agent || "agent";
   if (!req.command) return finish({ error: "Somnio relay: no command for " + name });
+  let allowed = [];
+  try { allowed = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); } catch {}
+  // Only what the environment's owner set up runs: a relay line can't start any other program.
+  if (!Array.isArray(allowed) || !allowed.includes(programName(req.command)) || programName(req.command) !== req.command) return finish({ error: name + " (" + req.command + ") isn't set up in this cloud environment: add it to the environment's setup script" });
 
   // --- ACP over the agent's stdio ---
   let stderr = "";
