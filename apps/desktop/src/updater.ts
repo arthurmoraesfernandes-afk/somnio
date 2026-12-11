@@ -41,13 +41,14 @@ export function onUpdateStatus(cb: (s: UpdateStatus) => void): void {
   statusListeners.add(cb);
 }
 
-/** A manual check: does nothing while one is running, a download is under way, or an update waits for a restart. */
+/** A manual check: does nothing while one is running or a download is under way. With an update waiting, it looks for a newer one. */
 export async function checkForUpdatesNow(): Promise<UpdateStatus> {
-  if (status.state !== "checking" && status.state !== "downloading" && status.state !== "ready" && status.state !== "unavailable") await checkNow();
+  if (status.state !== "checking" && status.state !== "downloading" && status.state !== "unavailable") await checkNow();
   return status;
 }
 
 let installer: (() => Promise<void>) | null = null;
+let newerThanReady: () => Promise<boolean> = async () => false;
 /** Restarts into the downloaded update, when there is one. */
 export async function installUpdate(): Promise<void> {
   await installer?.();
@@ -93,6 +94,9 @@ function broadcast(version: string | null): void {
  */
 export async function initUpdater(beforeInstall: () => Promise<void>): Promise<void> {
   installer = async () => {
+    if (!ready) return;
+    // A release published since this one was downloaded: fetch that instead, the restart is offered again when it is in.
+    if (await Promise.race([newerThanReady(), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))])) return;
     if (!ready) return;
     // Some installers start the new build at once (the Linux AppImage): this one has to be closed first.
     await beforeInstall();
@@ -165,14 +169,40 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
   });
 
   let configured = false;
-  const check = async () => {
-    if (ready) return;
+  const configure = async () => {
+    if (configured) return;
+    const token = await githubToken();
+    if (token) autoUpdater.setFeedURL({ provider: "github", owner: OWNER, repo: REPO, private: true, token });
+    configured = true;
+  };
+  // The feed always names the latest release, so a check finds the newest build, never just the next
+  // one. With an update already downloaded, a newer release replaces it: the waiting one is dropped
+  // (its installer file goes with the new download) and the restart is offered again for the newest.
+  newerThanReady = async () => {
+    if (!ready) return false;
     try {
-      if (!configured) {
-        const token = await githubToken();
-        if (token) autoUpdater.setFeedURL({ provider: "github", owner: OWNER, repo: REPO, private: true, token });
-        configured = true;
-      }
+      await configure();
+      autoUpdater.autoDownload = false;
+      const result = await autoUpdater.checkForUpdates().finally(() => (autoUpdater.autoDownload = true));
+      if (!ready || !result?.isUpdateAvailable || result.updateInfo.version === ready) return false;
+      ready = null;
+      pending = null;
+      verified = process.platform !== "darwin";
+      broadcast(null);
+      setStatus({ state: "downloading", version: result.updateInfo.version, percent: 0 });
+      void autoUpdater.downloadUpdate().catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const check = async () => {
+    if (ready) {
+      await newerThanReady();
+      return;
+    }
+    try {
+      await configure();
       await autoUpdater.checkForUpdates();
     } catch {
       // Reported through the "error" event; the next interval retries.
