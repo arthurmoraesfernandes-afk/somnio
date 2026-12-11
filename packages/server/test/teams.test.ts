@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
+import { callTool } from "../src/inbox.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
 import { areaPath, cleanConfig, TeamStore, teamBrief } from "../src/teams.js";
@@ -57,6 +58,8 @@ describe("Team mode", () => {
     await m.send(lead.id, "hello");
     const leadReply = await waitFor(async () => lastAssistant((await m.open(lead.id)).items)?.text);
     expect(leadReply).toContain('You lead the Team "Launch"');
+    expect(leadReply).toContain("You never do the work yourself");
+    expect(leadReply).not.toContain("answer it here.");
     expect(leadReply).toContain("Always write tests.");
     expect(leadReply).toContain("- [Decisions](decisions.md)");
 
@@ -68,6 +71,7 @@ describe("Team mode", () => {
     });
     expect(child.summary).toMatchObject({ agentId: "beta", model: "b-large", team: lead.id, nestedUnder: lead.id });
     expect(lastAssistant(child.items)!.text).toContain('You are a thread of the Team "Launch"');
+    expect(lastAssistant(child.items)!.text).toContain("You own this piece until it is merged");
     expect(lastAssistant(child.items)!.text).toContain("/docs/spec.md");
 
     // Tools only for members; memory and output land in the Team's folders.
@@ -90,6 +94,12 @@ describe("Team mode", () => {
     // The lead resolves a thread (archived), and the threads list keeps it.
     await m.mcpHost.call(lead.id, "team_resolve_thread", { session_id: child.summary.id });
     expect(m.teamThreads(lead.id)[0]).toMatchObject({ id: child.summary.id, archived: true });
+    // The same through the path a cloud lead's request blocks take (see runCloudRequests).
+    const relay = (tool: string, args: object) => callTool((c, msg) => (m as any).mcp.handle(c, msg), lead.id, tool, args);
+    expect(await relay("team_resolve_thread", { session_id: child.summary.id, resolved: false })).toMatchObject({ ok: true, text: `Reopened ${child.summary.id}.` });
+    expect(m.teamThreads(lead.id)[0]!.archived).toBeUndefined();
+    expect((await relay("tools/list", {})).text).toContain("team_resolve_thread");
+    await relay("team_resolve_thread", { session_id: child.summary.id });
 
     // A thread the person starts from the pane nests under the lead.
     const t2 = await m.startTeamThread(child.summary.id, { prompt: "second", agentId: "alpha" });
@@ -172,5 +182,31 @@ describe("TeamStore", () => {
     const text = teamBrief({ config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n });
     expect(text).toContain("vendor's cloud");
     expect(text).not.toContain("/m holds");
+  });
+
+  it("has a lead route everything to threads, in the cloud through request blocks", () => {
+    const config = cleanConfig({ name: "C" }, "s_1");
+    const brief = (session: object) => teamBrief({ config, session: session as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => `mcp__somnio__${n}` });
+    const local = brief({ id: "s_1" });
+    const cloud = brief({ id: "s_1", cloud: {} });
+    for (const text of [local, cloud]) {
+      expect(text).toContain("You never do the work yourself");
+      expect(text).toContain("a quick fix included");
+      expect(text).toContain("owns its piece until its work is merged");
+      expect(text).not.toMatch(/quick question|do the work here/);
+    }
+    expect(local).toContain("mcp__somnio__start_session");
+    expect(local).not.toContain("somnio-request");
+    // A cloud lead reaches the same tools through its replies, by their plain names.
+    expect(cloud).toContain('<somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request>');
+    expect(cloud).not.toContain("mcp__somnio__");
+    for (const t of ["start_session", "send_message", "read_session", "list_sessions", "team_resolve_thread"]) expect(cloud).toContain(t);
+    // Threads own their piece until merged and reach the lead the same way.
+    for (const text of [brief({ id: "s_2", nestedUnder: "s_1" }), brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })]) {
+      expect(text).toContain("You own this piece until it is merged");
+      expect(text).toContain("draft pull request");
+      expect(text).toContain('send_message to "parent"');
+    }
+    expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
   });
 });
