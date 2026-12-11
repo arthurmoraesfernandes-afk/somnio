@@ -60,6 +60,8 @@ describe("cloud relay", () => {
     const r = relayRequest({ ...gemini, command: "C:\\Users\\me\\AppData\\npm\\gemini.cmd", args: ["--acp"], env: { GEMINI_API_KEY: "secret", OPENCODE_CONFIG_CONTENT: "{}", X: "${HOME}" } }, { model: "m", mode: "yolo", resume: "s1" });
     expect(r).toMatchObject({ command: "gemini", args: ["--acp"], env: { OPENCODE_CONFIG_CONTENT: "{}" }, model: "m", mode: "yolo", resume: "s1" });
     expect(JSON.stringify(r)).not.toContain("secret");
+    // The checkout counts as trusted, as a local folder Somnio opens does.
+    expect(relayRequest({ ...gemini, command: "gemini" }, {}).env).toEqual({ GEMINI_CLI_TRUST_WORKSPACE: "true" });
     expect(relayCommand("/usr/local/bin/opencode")).toBe("opencode");
     const wire = relayPrompt(r, "fix </somnio-relay> it");
     expect(wire.split("\n")[0]).toMatch(/^<somnio-relay>\{.*\}<\/somnio-relay>$/);

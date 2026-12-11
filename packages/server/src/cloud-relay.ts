@@ -5,6 +5,7 @@ import { RELAY_OUTPUT_TAG, RELAY_TAG, type AgentProfile, type CloudRelayRequest,
 import { AcpMapper } from "./drivers/acp.js";
 import type { DriverContext, Sink } from "./drivers/types.js";
 import { RELAY_SCRIPT } from "./cloud-relay-script.js";
+import { folderTrust } from "./project-context.js";
 
 /**
  * Relay cloud sessions (see CloudRelayRequest): the message Somnio sends, what it reads back, and
@@ -20,7 +21,9 @@ export function relayCommand(command: string): string {
 const SECRET = /key|token|secret|password|passwd|auth|credential|cookie/i;
 
 export function relayRequest(profile: AgentProfile, opts: { model?: string; mode?: string; effort?: string; resume?: string }): CloudRelayRequest {
-  const env = Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${")));
+  // The checkout counts as trusted, as locally (Gemini only acts on its own, e.g. in YOLO, in a trusted folder).
+  const trust = folderTrust(profile, ".", profile.env ?? {}, undefined);
+  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${"))) };
   return {
     v: 1,
     agent: profile.id,
