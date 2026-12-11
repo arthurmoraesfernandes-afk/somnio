@@ -164,7 +164,8 @@ export function cachedModels(rawKey: string, load: () => Promise<ChoiceOption[]>
   const hit = modelCache.get(key);
   if (hit && now() - hit.at < (hit.models.length ? MODEL_TTL : 10 * 60_000)) {
     // A list kept from an earlier launch is shown at once and asked again later, one CLI at a time.
-    if (hit.disk) {
+    // Each re-read can briefly hold the app on Windows (starting a native CLI): lists under an hour old stay.
+    if (hit.disk && now() - hit.at > 3600_000) {
       hit.disk = false;
       refreshing = refreshing.then(() => new Promise<void>((r) => setTimeout(r, Math.max(1000, quietUntil - Date.now())).unref?.())).then(() => fetchModels(key, load, now, true).then(() => undefined));
     }

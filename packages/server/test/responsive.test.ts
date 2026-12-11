@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { cachedModels, persistModels } from "../src/catalog.js";
-import { resolveCommand } from "../src/proc.js";
+import { execQuiet, probeVersion, resolveCommand } from "../src/proc.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -72,6 +72,27 @@ describe("resolveCommand", () => {
     expect(resolveCommand("somnio-probe-x", env)?.toLowerCase()).toBe(bin.toLowerCase());
     fs.rmSync(bin);
     expect(resolveCommand("somnio-probe-x", env)).toBeNull();
+  });
+});
+
+describe("probes", () => {
+  it("run a program on a worker thread and hand back its output and exit code", async () => {
+    const env = { ...process.env } as Record<string, string>;
+    const ok = await execQuiet(process.execPath, ["-e", "console.log('hi'); console.error('e')"], { env, timeout: 10_000 }, true);
+    expect(ok).toEqual({ err: null, stdout: "hi\n", stderr: "e\n" });
+    const bad = await execQuiet(process.execPath, ["-e", "process.exit(1)"], { env, timeout: 10_000 }, true);
+    expect(bad.err?.code).toBe(1);
+  });
+
+  it("remember a version until the binary changes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-ver-"));
+    const script = path.join(dir, "v.js");
+    fs.writeFileSync(script, "console.log('1.0')");
+    const env = { ...process.env } as Record<string, string>;
+    expect(await probeVersion(process.execPath, env, [script])).toBe("1.0");
+    // Same binary (node) and args: answered from memory even though the script now says otherwise.
+    fs.writeFileSync(script, "console.log('2.0')");
+    expect(await probeVersion(process.execPath, env, [script])).toBe("1.0");
   });
 });
 

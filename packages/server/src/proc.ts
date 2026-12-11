@@ -2,6 +2,7 @@ import { spawn as crossSpawn } from "cross-spawn";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 /** Layer env maps: process env, then global, then agent, then session. Empty string unsets. */
 export function buildEnv(...layers: (Record<string, string> | undefined)[]): Record<string, string> {
@@ -119,17 +120,68 @@ export function spawnOwned(command: string, args: string[], opts: SpawnOptions &
   return child;
 }
 
-/** Run `command --version` (or other args) and return the first line of output. */
-export function probeVersion(command: string, env: Record<string, string>, args = ["--version"]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const resolved = resolveCommand(command, env) ?? command;
-    const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved);
-    execFile(resolved, args, { env, timeout: 15000, windowsHide: true, shell: useShell }, (err, stdout, stderr) => {
-      const text = `${stdout}`.trim() || `${stderr}`.trim();
-      if (err && !text) return reject(err);
-      resolve(text.split(/\r?\n/)[0] ?? "");
-    });
+export interface QuietResult {
+  err: { message: string; code?: unknown } | null;
+  stdout: string;
+  stderr: string;
+}
+
+// A worker that runs one execFile and posts its outcome back (CommonJS: eval workers are scripts).
+const EXEC_WORKER = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { execFile } = require("node:child_process");
+const { file, args, opts } = workerData;
+execFile(file, args, { ...opts, windowsHide: true }, (err, stdout, stderr) =>
+  parentPort.postMessage({ err: err ? { message: String(err.message), code: err.code } : null, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") }));
+`;
+
+/**
+ * execFile for short probes. On Windows, starting a large native CLI (claude.exe, grok.exe) holds the
+ * calling thread for up to a second while the image is loaded and scanned, and the desktop app's window
+ * shares this thread: there the start happens on a worker thread instead.
+ */
+export function execQuiet(file: string, args: string[], opts: { env: Record<string, string>; timeout: number; shell?: boolean }, offThread = process.platform === "win32"): Promise<QuietResult> {
+  const options = { ...opts, maxBuffer: 4 * 1024 * 1024 };
+  if (!offThread || options.shell) {
+    return new Promise((resolve) => execFile(file, args, { ...options, windowsHide: true }, (err, stdout, stderr) => resolve({ err: err ? { message: err.message, code: (err as { code?: unknown }).code } : null, stdout: `${stdout}`, stderr: `${stderr}` })));
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: QuietResult) => {
+      if (done) return;
+      done = true;
+      resolve(r);
+      void worker.terminate();
+    };
+    const worker = new Worker(EXEC_WORKER, { eval: true, workerData: { file, args, opts: options } });
+    worker.once("message", (r: QuietResult) => finish(r));
+    worker.once("error", (e) => finish({ err: { message: e.message }, stdout: "", stderr: "" }));
+    worker.once("exit", () => finish({ err: { message: "probe ended" }, stdout: "", stderr: "" }));
   });
+}
+
+/** Versions by binary identity: a CLI's version changes only when its file does. */
+const versions = new Map<string, string>();
+
+/** Run `command --version` (or other args) and return the first line of output. */
+export async function probeVersion(command: string, env: Record<string, string>, args = ["--version"]): Promise<string> {
+  const resolved = resolveCommand(command, env) ?? command;
+  let id: string | undefined;
+  try {
+    const st = await fs.promises.stat(resolved);
+    id = `${resolved}\0${args.join("\0")}\0${st.mtimeMs}\0${st.size}`;
+  } catch {
+    /* not a file we can identify: always asked */
+  }
+  const known = id ? versions.get(id) : undefined;
+  if (known !== undefined) return known;
+  const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved);
+  const { err, stdout, stderr } = await execQuiet(resolved, args, { env, timeout: 15000, shell: useShell });
+  const text = stdout.trim() || stderr.trim();
+  if (err && !text) throw Object.assign(new Error(err.message), { code: err.code });
+  const version = text.split(/\r?\n/)[0] ?? "";
+  if (id && !err) versions.set(id, version);
+  return version;
 }
 
 /**
