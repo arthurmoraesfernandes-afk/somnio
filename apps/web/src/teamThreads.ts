@@ -1,4 +1,4 @@
-import { TEAM_THREAD_STATES, teamThreadState, type GitPullRequest, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
+import { idLikeTitle, TEAM_THREAD_STATES, teamThreadState, type GitPullRequest, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
 
 /** A Team's thread as the Threads tab lists it. */
 export interface ThreadRow {
@@ -45,3 +45,6 @@ export function withoutResolvedThreads(rows: SessionSummary[], prs: Record<strin
   }
   return rows.filter((s) => !drop.has(s.id));
 }
+
+/** The name a thread goes by in the Threads tab and the session list: its title, never an id. */
+export const threadName = (s: Pick<SessionSummary, "title">): string => (idLikeTitle(s.title) ? "" : s.title);

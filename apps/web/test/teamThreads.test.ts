@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { TEAM_RESOLVE_AFTER_MS, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
+import { idLikeTitle, TEAM_RESOLVE_AFTER_MS, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
 
-import { groupThreads, isThread, threadLatest, withoutResolvedThreads } from "../src/teamThreads";
+import { groupThreads, isThread, threadLatest, threadName, withoutResolvedThreads } from "../src/teamThreads";
 
 const NOW = 1_800_000_000_000;
 let n = 0;
@@ -92,5 +92,12 @@ describe("Team thread states", () => {
     const resolved = groupThreads(rows.filter(isThread), prs, NOW).find(([g]) => g === "resolved")![1].map((r) => r.s.id);
     expect(resolved.sort()).toEqual([marked, merged, quiet, holder].map((s) => s.id).sort());
     expect(withoutResolvedThreads([lead, open], {}, NOW)).toHaveLength(2);
+  });
+
+  it("never names a thread by an id", () => {
+    for (const id of ["", "  ", "s_mxjgg2ujf8d226", "s_mxjg…", "S_MXJGNTFU8F5463", "s_mxjg...", "session_01AB3vVyDy8ynywkUCdeLRSa", "cse_01AB3vVyDy8y", "59eaefb3-b060-5a6f-bac5-f54d141101cf", "59eaefb3"]) expect(idLikeTitle(id), id).toBe(true);
+    for (const name of ["Checkout webhook retries", "s_ prefix cleanup", "Session_store refactor", "session_store", "Fix #212", "deadbeef", "s_x"]) expect(idLikeTitle(name), name).toBe(false);
+    expect(threadName({ title: "s_mxjgg2ujf8d226" })).toBe("");
+    expect(threadName({ title: "Checkout webhook retries" })).toBe("Checkout webhook retries");
   });
 });

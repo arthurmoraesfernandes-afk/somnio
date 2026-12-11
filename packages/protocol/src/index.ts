@@ -1462,6 +1462,19 @@ export function teamThreadState(s: SessionSummary, pr?: GitPullRequest | null, n
   return "idle";
 }
 
+/**
+ * A title that is only an identifier (a Somnio session id, a vendor session id, a UUID), whole or
+ * cut short: ids are internal and never stand in for a session's name.
+ */
+export function idLikeTitle(title: string | undefined): boolean {
+  const raw = (title ?? "").trim();
+  const t = raw.replace(/(…|\.{3})$/, "");
+  if (!t) return true;
+  if (!/^(s_[a-z0-9]{4,}|(session|cse|sess|thread|task)_[a-z0-9_-]{6,}|[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{0,12})?)$/i.test(t)) return false;
+  // A plain word after the prefix ("session_store") is a name; digits, or an id cut short, are not.
+  return /\d/.test(t) || (t !== raw && /^s_/i.test(t));
+}
+
 /** Where a thread's pull request is looked up: its cloud branch, or the checkout it works in. */
 export type TeamPrTarget = { repo: string; branch: string } | { cwd: string };
 

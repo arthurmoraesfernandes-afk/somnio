@@ -17,6 +17,7 @@ import {
   harnessSupport,
   listedUnder,
   originAllowed,
+  idLikeTitle,
   sessionMatches,
   teamThreadState,
   type AgentProfile,
@@ -1476,10 +1477,12 @@ export class SessionManager extends EventEmitter {
     const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
+    // An id handed over as a title (agents do that) is no name: the prompt names the session instead.
+    const given = idLikeTitle(params.title) ? undefined : params.title;
     const s = record({
       id,
       agentId: profile.id,
-      title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
+      title: given || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
@@ -1531,7 +1534,7 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] could not save settings: ${errorText(e)}`);
     }
     this.emitEvent("session.summary", s.summary);
-    if (params.prompt) this.autoName(s, params.prompt, !params.title);
+    if (params.prompt) this.autoName(s, params.prompt, !given);
     this.ensureStarted(s).then(
       (ok) => {
         const draft = s.draft;
@@ -2644,10 +2647,21 @@ export class SessionManager extends EventEmitter {
   /** A Team's threads: its sessions other than the lead and subagents, newest first. */
   teamThreads(id: string): SessionSummary[] {
     const team = this.teamOf(id);
-    return [...this.sessions.values()]
-      .filter((x) => !x.removed && !x.ephemeral && x.summary.team === team && x.summary.id !== team && x.summary.kind !== "subagent")
+    const threads = [...this.sessions.values()].filter((x) => !x.removed && !x.ephemeral && x.summary.team === team && x.summary.id !== team && x.summary.kind !== "subagent");
+    // A thread stored with an id for a name (made before ids were refused) is named from its first prompt.
+    for (const x of threads) if (idLikeTitle(x.summary.title)) this.nameFromPrompt(x);
+    return threads
       .map((x) => x.summary)
       .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** Replace an id-like title with one from the session's first prompt (then the helper's, when on). */
+  private nameFromPrompt(x: Session): void {
+    const first = x.items.find((i) => i.type === "user") as { text?: string } | undefined;
+    const title = (first?.text && promptTitle(first.text)) || "";
+    if (!title || idLikeTitle(title)) return;
+    this.patch(x, { title }, false);
+    this.autoName(x, first!.text!);
   }
 
   /** The pull requests of a Team's open threads, by thread id. */

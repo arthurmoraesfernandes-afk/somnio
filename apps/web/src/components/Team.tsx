@@ -7,7 +7,7 @@ import { desktop } from "../desktop";
 import { rpc } from "../rpc";
 import { act, deleteSession, openSession, sendMessage, toast, useStore } from "../store";
 import { useTeamPrs, threadSig } from "../teamPrs";
-import { groupThreads, type ThreadRow } from "../teamThreads";
+import { groupThreads, threadName, type ThreadRow } from "../teamThreads";
 import { displayTitle } from "../tools";
 import { CheckIcon } from "./Changes";
 import { EnvEditor } from "./Composer";
@@ -172,7 +172,7 @@ function Thread({ row }: { row: ThreadRow }) {
   const home = useStore((st) => st.home);
   const agent = useStore((st) => st.agents.find((a) => a.id === s.agentId));
   const [reply, setReply] = useState<string | null>(null);
-  const title = displayTitle(s.title, "", home) || "…";
+  const title = displayTitle(threadName(s), "", home) || "…";
   const where = s.cloud ? (s.cloud.repo ? `Cloud · ${s.cloud.repo}` : "Cloud") : `This computer · ${s.cwd}`;
   const send = async () => {
     const text = reply?.trim();
@@ -190,7 +190,7 @@ function Thread({ row }: { row: ThreadRow }) {
     <div className={`team-thread t-${state} ${s.cloud ? "t-cloud" : "t-local"}`} data-state={state}>
       <div className="team-thread-head" role="button" tabIndex={0} onClick={() => void openSession(s.id)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && void openSession(s.id)}>
         <ThreadMark s={s} state={state} pr={pr} />
-        <span className="sa-card-title" title={s.title}>
+        <span className="sa-card-title" title={title}>
           {title}
         </span>
         <span className="team-acts" onClick={stop}>

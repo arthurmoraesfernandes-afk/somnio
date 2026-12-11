@@ -189,6 +189,28 @@ describe("TeamStore", () => {
   });
 });
 
+describe("Team thread names", () => {
+  it("names a thread from its prompt, never from an id, and follows a rename", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    // An agent that hands an id over as the title gets the prompt's first line instead.
+    const made = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Retry failed checkout webhooks\nwith backoff", title: lead.id, agent: "beta" }));
+    expect(made.title).toBe("Retry failed checkout webhooks");
+    const cut = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Profile the cart query", title: "s_mxjg…", agent: "beta" }));
+    expect(cut.title).toBe("Profile the cart query");
+    // A real title an agent gives is kept.
+    const named = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "x", title: "Lint config", agent: "beta" }));
+    expect(named.title).toBe("Lint config");
+    // A thread stored with an id for a name is renamed from its first prompt when the threads are read.
+    await waitFor(async () => (await m.open(made.session_id)).items.some((i) => i.type === "user") || undefined);
+    (m as any).patch((m as any).sessions.get(made.session_id), { title: made.session_id }, false);
+    expect(m.teamThreads(lead.id).find((t) => t.id === made.session_id)!.title).toBe("Retry failed checkout webhooks");
+    // A rename reaches the threads list (and, by the same summary event, the session list).
+    await m.update(made.session_id, { title: "Webhook retries" });
+    expect(m.teamThreads(lead.id).find((t) => t.id === made.session_id)!.title).toBe("Webhook retries");
+  });
+});
+
 describe("Team thread pull requests", () => {
   const pr = (p: Partial<GitPullRequest> = {}): GitPullRequest => ({ number: 7, title: "Fix", url: "https://github.com/o/r/pull/7", state: "open", checks: [], summary: "pass", ...p });
 

@@ -10,7 +10,7 @@ import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, ope
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
 import { threadSig, useTeamPrs } from "../teamPrs";
-import { isThread, withoutResolvedThreads } from "../teamThreads";
+import { isThread, threadName, withoutResolvedThreads } from "../teamThreads";
 import { ThreadMark } from "./ThreadMark";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
@@ -477,7 +477,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             }}
           />
         ) : (
-          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
+          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(node.thread ? threadName(s) : s.title, s.cwd, home) || "…"}</span>
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}
