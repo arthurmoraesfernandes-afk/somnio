@@ -55,7 +55,7 @@ import {
 } from "lucide-react";
 import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DEFAULT_NEWS_TOPICS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
@@ -119,36 +119,55 @@ export function Settings() {
   const settings = useStore((s) => s.settings);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const tab = useStore((s) => (s.view.kind === "settings" ? s.view.tab : undefined));
-  const [sel, setSel] = useState<string>(tab ?? "general");
+  const [sel, setSelRaw] = useState<string>(tab ?? "general");
+  const [query, setQuery] = useState("");
+  // Where a search result leads inside an agent: its settings tab, filtered by the search.
+  const [jump, setJump] = useState<{ tab: "settings" | "advanced"; q: string } | null>(null);
+  const setSel = (id: string) => {
+    setSelRaw(id);
+    setQuery("");
+    setJump(null);
+  };
+  const searching = query.trim().length > 0;
 
   return (
     <div className="settings">
       <div className="settings-nav">
         {!sidebarOpen && <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />}
-        <button className={`snav ${sel === "general" ? "on" : ""}`} onClick={() => setSel("general")} title="General">
+        <input
+          className="settings-search"
+          type="search"
+          placeholder="Search"
+          aria-label="Search settings"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+        />
+        <button className={`snav ${sel === "general" && !searching ? "on" : ""}`} onClick={() => setSel("general")} title="General">
           <span>General</span>
         </button>
-        <button className={`snav ${sel === "profile" ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
+        <button className={`snav ${sel === "profile" && !searching ? "on" : ""}`} onClick={() => setSel("profile")} title="Profile">
           <span>Profile</span>
         </button>
-        <button className={`snav ${sel === "review" ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
+        <button className={`snav ${sel === "review" && !searching ? "on" : ""}`} onClick={() => setSel("review")} title="Review">
           <span>Review</span>
         </button>
-        <button className={`snav ${sel === "swarm" ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
+        <button className={`snav ${sel === "swarm" && !searching ? "on" : ""}`} onClick={() => setSel("swarm")} title="Swarm">
           <span>Swarm</span>
         </button>
-        <button className={`snav ${sel === "council" ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
+        <button className={`snav ${sel === "council" && !searching ? "on" : ""}`} onClick={() => setSel("council")} title="Council">
           <span>Council</span>
         </button>
-        <button className={`snav ${sel === "memory" ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
+        <button className={`snav ${sel === "memory" && !searching ? "on" : ""}`} onClick={() => setSel("memory")} title="Memory">
           <span>Memory</span>
         </button>
-        <button className={`snav ${sel === "models" ? "on" : ""}`} onClick={() => setSel("models")} title="Models">
+        <button className={`snav ${sel === "models" && !searching ? "on" : ""}`} onClick={() => setSel("models")} title="Models">
           <span>Models</span>
         </button>
         <div className="snav-sep" />
         {agents.map((a) => (
-          <button key={a.id} className={`snav ${sel === a.id ? "on" : ""} ${a.enabled ? "" : "off"}`} onClick={() => setSel(a.id)} title={a.name}>
+          <button key={a.id} className={`snav ${sel === a.id && !searching ? "on" : ""} ${a.enabled ? "" : "off"}`} onClick={() => setSel(a.id)} title={a.name}>
             <AgentMark agent={a} size={20} />
             <span>{a.name}</span>
           </button>
@@ -159,6 +178,18 @@ export function Settings() {
         </button>
       </div>
       <div className="settings-body">
+        {searching && settings && (
+          <SettingsSearch
+            query={query.trim()}
+            settings={settings}
+            agents={agents}
+            onAgent={(id, to) => {
+              setSel(id);
+              setJump(to ?? null);
+            }}
+          />
+        )}
+        {!searching && <>
         {sel === "general" && settings && <General settings={settings} />}
         {sel === "profile" && settings && <ProfilePanel settings={settings} />}
         {sel === "review" && settings && <ReviewSettingsPanel settings={settings} />}
@@ -167,8 +198,113 @@ export function Settings() {
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
         {sel === "models" && settings && <ModelSettingsPanel settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
-        {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} />}
+        {agents.find((a) => a.id === sel) && <AgentEditor key={`${sel}:${jump?.tab ?? ""}:${jump?.q ?? ""}`} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} jump={jump} />}
+        </>}
       </div>
+    </div>
+  );
+}
+
+const APP_PANELS: [string, string][] = [
+  ["general", "General"],
+  ["profile", "Profile"],
+  ["review", "Review"],
+  ["swarm", "Swarm"],
+  ["council", "Council"],
+  ["memory", "Memory"],
+  ["models", "Models"],
+];
+
+/**
+ * Search across Settings: every app panel is shown with only its matching rows (a section whose
+ * title matches stays whole), then each agent's vendor settings that match, which open that agent.
+ */
+function SettingsSearch({ query, settings, agents, onAgent }: { query: string; settings: AppSettings; agents: AgentProfile[]; onAgent: (id: string, to?: { tab: "settings" | "advanced"; q: string }) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [empty, setEmpty] = useState(false);
+  const needle = query.toLowerCase();
+  const vendorHits = useMemo(
+    () =>
+      agents
+        .map((a) => ({
+          agent: a,
+          named: a.name.toLowerCase().includes(needle),
+          rows: (vendorSettingsFor(a)?.settings ?? []).filter((s) => `${s.label} ${s.help} ${s.key} ${s.group}`.toLowerCase().includes(needle)),
+        }))
+        .filter((h) => h.named || h.rows.length),
+    [agents, needle],
+  );
+
+  // The panels load some rows later (lists, catalogs): filter again whenever their content changes.
+  useLayoutEffect(() => {
+    const root = box.current;
+    if (!root) return;
+    const has = (el: Element | null) => !!el && `${el.textContent ?? ""} ${el.getAttribute("data-hint") ?? ""}`.toLowerCase().includes(needle);
+    const apply = () => {
+      let any = vendorHits.length > 0;
+      for (const panel of root.querySelectorAll<HTMLElement>(":scope > .search-panel")) {
+        const panelHit = has(panel.querySelector(":scope > .search-panel-title"));
+        let shown = 0;
+        for (const sec of panel.querySelectorAll<HTMLElement>(".set-section")) {
+          const secHit = panelHit || has(sec.querySelector(":scope > .set-section-title"));
+          let rows = 0;
+          for (const child of sec.children) {
+            if (!(child instanceof HTMLElement) || child.classList.contains("set-section-title")) continue;
+            const hit = secHit || (child.matches(".field") && has(child.querySelector(".field-label")));
+            child.style.display = hit ? "" : "none";
+            if (hit) rows++;
+          }
+          sec.style.display = rows ? "" : "none";
+          shown += rows;
+        }
+        panel.style.display = shown || panelHit ? "" : "none";
+        if (shown || panelHit) any = true;
+      }
+      setEmpty(!any);
+    };
+    apply();
+    const mo = new MutationObserver((list) => {
+      // Only content arriving, not the display toggles made here.
+      if (list.some((m) => m.type === "childList")) apply();
+    });
+    mo.observe(root, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [needle, vendorHits]);
+
+  return (
+    <div className="settings-search-results" ref={box}>
+      {APP_PANELS.map(([id, title]) => (
+        <div key={id} className="search-panel">
+          <h2 className="search-panel-title">{title}</h2>
+          {id === "general" && <General settings={settings} />}
+          {id === "profile" && <ProfilePanel settings={settings} />}
+          {id === "review" && <ReviewSettingsPanel settings={settings} />}
+          {id === "swarm" && <SwarmSettingsPanel settings={settings} />}
+          {id === "council" && <CouncilSettingsPanel settings={settings} />}
+          {id === "memory" && <MemoryPanel settings={settings} />}
+          {id === "models" && <ModelSettingsPanel settings={settings} />}
+        </div>
+      ))}
+      {vendorHits.map(({ agent, rows }) => (
+        <div key={agent.id} className="search-agent">
+          <button type="button" className="search-agent-name" onClick={() => onAgent(agent.id)}>
+            <AgentMark agent={agent} size={16} />
+            <span>{agent.name}</span>
+          </button>
+          {rows.slice(0, 12).map((r) => (
+            <button key={r.key} type="button" className="search-hit" title={r.help} onClick={() => onAgent(agent.id, { tab: r.advanced ? "advanced" : "settings", q: r.label })}>
+              <span>{r.label}</span>
+              <span className="search-hit-where">{r.advanced ? "Advanced settings" : "Settings"} · {r.group}</span>
+            </button>
+          ))}
+          {rows.length > 12 && (
+            <button type="button" className="search-hit more" onClick={() => onAgent(agent.id, { tab: rows[0]!.advanced ? "advanced" : "settings", q: query })}>
+              +{rows.length - 12}
+            </button>
+          )}
+        </div>
+      ))}
+      {empty && <div className="vs-empty">No matches</div>}
     </div>
   );
 }
@@ -485,7 +621,7 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
   );
 }
 
-function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () => void }) {
+function AgentEditor({ agent, onDeleted, jump }: { agent: AgentProfile; onDeleted: () => void; jump?: { tab: "settings" | "advanced"; q: string } | null }) {
   const [draft, setDraft] = useState<AgentProfile>(agent);
   const [argsText, setArgsText] = useState(joinArgs(agent.args));
   const [cloudText, setCloudText] = useState(joinArgs(agent.cloud ?? []));
@@ -524,7 +660,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
   // The Settings tabs save environment variables straight to the agent: keep the draft in step.
   useEffect(() => setDraft((d) => ({ ...d, env: agent.env })), [agent.env]);
   const hasVendorSettings = !!vendorSettingsFor(agent);
-  const [tab, setTab] = useState<"agent" | "settings" | "advanced" | "prompt" | "files">("agent");
+  const [tab, setTab] = useState<"agent" | "settings" | "advanced" | "prompt" | "files">(jump && hasVendorSettings ? jump.tab : "agent");
 
   return (
     <div className="panel">
@@ -566,7 +702,7 @@ function AgentEditor({ agent, onDeleted }: { agent: AgentProfile; onDeleted: () 
           ))}
         </div>
       )}
-      {(tab === "settings" || tab === "advanced") && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} />}
+      {(tab === "settings" || tab === "advanced") && <VendorSettingsPanel agent={agent} advanced={tab === "advanced"} models={models} initialQuery={jump?.tab === tab ? jump.q : undefined} />}
       {tab === "prompt" && (
         <div className="agent-layer">
           <HarnessPrompts key={agent.id} agent={agent} />

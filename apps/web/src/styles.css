@@ -1776,6 +1776,69 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.settings-search {
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.settings-search:focus {
+  outline: none;
+  border-color: var(--line-2);
+}
+.search-panel-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 18px 0 4px;
+}
+.search-panel:first-child .search-panel-title {
+  margin-top: 0;
+}
+.search-agent {
+  display: flex;
+  flex-direction: column;
+  margin-top: 18px;
+}
+.search-agent-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.search-hit {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.search-hit:hover,
+.search-agent-name:hover {
+  background: var(--hover);
+}
+.search-hit-where,
+.search-hit.more {
+  color: var(--muted);
+}
 .snav-sep {
   height: 1px;
   background: var(--line);
@@ -7948,4 +8011,13 @@ select.choice:focus {
 }
 .team-pane input.choice:focus {
   border-color: var(--accent);
+}
+.settings-search-results {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 36px 32px 60px;
+}
+.settings-search-results .panel {
+  max-width: none;
+  padding: 0;
 }
