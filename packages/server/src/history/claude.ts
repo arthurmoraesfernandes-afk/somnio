@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { isNarrationSignature } from "../drivers/narration.js";
-import { describeTool, toolOutputText } from "../toolinfo.js";
+import { describeTool, isCopyPlaceholder, toolOutputText } from "../toolinfo.js";
 import { cleanTitle, lastRecordTime, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /** Map Claude Code's `entrypoint` marker to a Somnio origin. */
@@ -168,9 +168,15 @@ export const claudeHistory: HistoryReader = {
   },
 };
 
-export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterable<any>, entry?: Pick<HistoryEntry, "agentId" | "nativeId" | "kind">): Promise<TranscriptItem[]> {
+/**
+ * live: the records are a copy of a conversation that may still be running elsewhere (a cloud session),
+ * so every call without a result stays running. Otherwise only a call whose result is a copy's filler
+ * does (it shows as a call that never finished); the rest of a finished transcript's calls are done.
+ */
+export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterable<any>, entry?: Pick<HistoryEntry, "agentId" | "nativeId" | "kind">, live = false): Promise<TranscriptItem[]> {
   const items: TranscriptItem[] = [];
   const tools = new Map<string, Extract<TranscriptItem, { type: "tool" }>>();
+  const unknown = new Set<string>();
   for await (const r of records as AsyncIterable<any>) {
     const at = r.timestamp ? Date.parse(r.timestamp) : undefined;
     if (r.type === "user") {
@@ -180,6 +186,12 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
           if (block?.type !== "tool_result") continue;
           const tool = tools.get(block.tool_use_id);
           if (!tool) continue;
+          if (isCopyPlaceholder(block)) {
+            // Never over a real result.
+            if (tool.status === "running") unknown.add(tool.id);
+            continue;
+          }
+          unknown.delete(tool.id);
           tool.status = block.is_error ? "error" : "done";
           tool.output = toolOutputText(block.content);
           const agentIdOfChild = r.toolUseResult?.agentId;
@@ -224,7 +236,7 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
       items.push({ type: "notice", id: r.uuid, level: "info", text: "Conversation compacted", at });
     }
   }
-  for (const t of tools.values()) if (t.status === "running") t.status = "done";
+  if (!live) for (const t of tools.values()) if (t.status === "running" && !unknown.has(t.id)) t.status = "done";
   return items;
 }
 
