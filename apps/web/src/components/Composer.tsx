@@ -1,4 +1,4 @@
-import { ArrowUp, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, X } from "lucide-react";
+import { ArrowUp, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, Users, X } from "lucide-react";
 import { FolderPicker } from "./NewSession";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -90,6 +90,11 @@ interface Props {
   loadModels?: () => Promise<ChoiceOption[]>;
   /** Earlier prompts of the session, oldest first: Up/Down at the composer's edge brings them back. */
   history?: string[];
+  /**
+   * Team mode, inside the effort menu: a new session can be started as a Team (onToggle); a Team
+   * session shows it on and locked. Left out for running sessions that aren't Teams.
+   */
+  team?: { on: boolean; onToggle?: (on: boolean) => void };
 }
 
 function labelOf(list: ChoiceOption[], id?: string): string | undefined {
@@ -572,9 +577,9 @@ export function Composer(p: Props) {
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
           {modelLabel && <span>{modelLabel}</span>}
         </button>
-        {(efforts.length > 0 || shown.effort) && (
-          <button ref={(el) => void (anchors.current.effort = el)} className="chip value effort-chip" aria-label="Effort" title="Effort" onClick={() => openMenu("effort")}>
-            <Gauge size={14} />
+        {(efforts.length > 0 || shown.effort || p.team) && (
+          <button ref={(el) => void (anchors.current.effort = el)} className={`chip value effort-chip ${p.team?.on ? "team-on" : ""}`} aria-label="Effort" title={p.team?.on ? "Effort · Team" : "Effort"} onClick={() => openMenu("effort")}>
+            {p.team?.on ? <Users size={14} /> : <Gauge size={14} />}
             {shown.effort && <span>{labelOf(efforts, shown.effort)}</span>}
           </button>
         )}
@@ -603,6 +608,21 @@ export function Composer(p: Props) {
       </Popover>
       <Popover anchor={anchors.current.effort ?? null} open={menu === "effort"} onClose={() => setMenu(null)} width={200}>
         <Picker items={[{ id: "", label: "—" }, ...toItems(efforts)]} value={p.values.effort ?? ""} onPick={(v) => (p.onEffort(v), setMenu(null))} />
+        {p.team && (
+          <button
+            type="button"
+            className={`menu-item team-toggle ${p.team.on ? "on" : ""}`}
+            role="switch"
+            aria-checked={p.team.on}
+            aria-disabled={!p.team.onToggle}
+            disabled={!p.team.onToggle}
+            onClick={() => p.team?.onToggle?.(!p.team.on)}
+          >
+            <Users size={14} />
+            <span className="grow">Team</span>
+            <span className={`toggle ${p.team.on ? "on" : ""}`} aria-hidden />
+          </button>
+        )}
       </Popover>
       <Popover anchor={anchors.current.plus ?? null} open={menu === "env"} onClose={() => setMenu(null)} width={380}>
         <EnvEditor value={p.values.env ?? {}} onChange={p.onEnv} autoFocus />
@@ -742,7 +762,10 @@ export function useFitBar(ref: React.RefObject<HTMLDivElement | null>): void {
     if (!el) return;
     const ro = new ResizeObserver(fit);
     ro.observe(el);
-    return () => ro.disconnect();
+    // Chips that render on their own (the subagents chip) change width without the composer rendering.
+    const mo = new MutationObserver(fit);
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => (ro.disconnect(), mo.disconnect());
   }, [fit, ref]);
 }
 

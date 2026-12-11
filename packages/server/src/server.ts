@@ -24,6 +24,7 @@ import { CatalogCache, markInstalled } from "./library-catalog.js";
 import { Inbox } from "./inbox.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { MemoryTools, PassiveMemory } from "./memory.js";
+import { TeamStore } from "./teams.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { MAX_ARTIFACT_STORAGE } from "./artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
@@ -54,7 +55,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.25";
+export const VERSION = "0.1.27";
 
 export interface ServerOptions {
   port?: number;
@@ -240,6 +241,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
   manager.memory = memory;
   mcp.addHost(new MemoryTools(memory, (id) => manager.summaryOf(id)));
+  const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
+  manager.teams = teams;
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     prices: () => (store.settings().prices?.media ? prices : undefined),
@@ -582,6 +585,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
     "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
     "swarm.stop": ({ id }) => swarm.stop(id),
+    "team.get": ({ id }) => teams.view(manager.teamOf(id)),
+    "team.update": ({ id, patch }) => teams.update(manager.teamOf(id), patch ?? {}),
+    "team.threads": ({ id }) => manager.teamThreads(id),
+    "team.read": ({ id, area, path: rel }) => teams.read(manager.teamOf(id), area, rel),
+    "team.write": ({ id, area, path: rel, text }) => {
+      const team = manager.teamOf(id);
+      teams.write(team, area, rel, text);
+      return teams.view(team);
+    },
+    "team.remove": ({ id, area, path: rel }) => {
+      const team = manager.teamOf(id);
+      teams.remove(team, area, rel);
+      return teams.view(team);
+    },
+    "team.thread": ({ id, prompt, agentId, model, effort, mode, cloud }) => manager.startTeamThread(id, { prompt, agentId, model, effort, mode, cloud }),
     "sessions.export": async ({ id }) => {
       const { summary, items } = await manager.open(id);
       const name = `${(summary.title || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "session"}.md`;

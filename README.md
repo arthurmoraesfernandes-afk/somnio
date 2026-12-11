@@ -42,6 +42,11 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
 - **Nested sessions across vendors**: any session can start another agent's session under it (a Gemini CLI session
   under a Claude Code one, Codex under OpenCode, ...) and message it, through Somnio's MCP server injected into every
   session. Children report back when their turn ends.
+- **Teams**: turn on Team in the effort menu when starting a session and it leads a Team, Somnio's take on a Claude
+  project. The lead routes your requests and gives each piece of work its own thread, which can use any agent,
+  model and effort and can run locally or in the cloud. Threads report back to the lead. The Team pane holds the
+  shared context (instructions, folders), thread defaults, environment variables and repositories, the threads
+  grouped by state, Team memory every thread reads, and output files.
 - **Subagents pane**: Claude Code and Codex subagents, background tasks and nested sessions with model, time, tool
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)

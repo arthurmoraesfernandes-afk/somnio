@@ -387,6 +387,13 @@ export interface SessionSummary {
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /**
+   * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
+   * always a top-level session started as a Team; its nested sessions (threads) and subagents are
+   * members. Set only when a session is created: no running session becomes a Team, and a Team
+   * never stops being one.
+   */
+  team?: string;
 }
 
 /** Why Somnio started a seat session (reviews, the council, swarms). */
@@ -1357,7 +1364,62 @@ export interface CreateSessionParams {
    * checkout the CLI starts from, and cwd is ignored); env names the cloud environment or project.
    */
   cloud?: { repo?: string; env?: string };
+  /** Start it as a Team (see SessionSummary.team): top-level only, and only when it starts. */
+  team?: boolean;
 }
+
+/** What a Team's new threads run with, unless the lead or the person picks otherwise. */
+export interface TeamThreadDefaults {
+  agentId?: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+  /** Run new threads on the vendor's cloud (agents with a cloud mode), on the Team's first repository. */
+  cloud?: boolean;
+}
+
+/**
+ * A Team's standing context, shared by its lead and every thread (Somnio's take on a Claude
+ * project): instructions, added context, thread defaults, environment. Memory and output files
+ * live beside it on disk (<dataDir>/teams/<id>/memory, /outputs).
+ */
+export interface TeamConfig {
+  /** The lead session's id. */
+  id: string;
+  name: string;
+  /** Standing rules every thread and the lead start with. */
+  instructions: string;
+  /** Folders and files the person added for the Team to read. */
+  context: string[];
+  threads: TeamThreadDefaults;
+  /** Environment variables every session of the Team gets (a session's own win). */
+  env: Record<string, string>;
+  /** GitHub repositories (owner/name) cloud threads work on, first one by default. */
+  repos: string[];
+  /** The cloud environment or project cloud threads start in. */
+  cloudEnv?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type TeamArea = "memory" | "outputs";
+
+export interface TeamFile {
+  /** Relative to the area's folder, "/" separated. */
+  path: string;
+  size: number;
+  mtime: number;
+}
+
+export interface TeamView {
+  config: TeamConfig;
+  /** Absolute folders of the Team's memory and output files. */
+  dirs: Record<TeamArea, string>;
+  memory: TeamFile[];
+  outputs: TeamFile[];
+}
+
+export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
 
 export interface GithubRepo {
   /** owner/name */
@@ -1852,6 +1914,16 @@ export interface RpcMethods {
   "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
   "swarm.start": { params: SwarmStartParams; result: SwarmRun };
   "swarm.stop": { params: { id: string }; result: SwarmRun };
+  /** Team mode. id: any session of the Team. */
+  "team.get": { params: { id: string }; result: TeamView };
+  "team.update": { params: { id: string; patch: TeamPatch }; result: TeamConfig };
+  /** The Team's threads: every session nested under its lead (at any depth), newest first. */
+  "team.threads": { params: { id: string }; result: SessionSummary[] };
+  "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
+  "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
+  "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
+  /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
+  "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
 }
 
 /** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
@@ -1954,6 +2026,8 @@ export interface ServerEvents {
   "review.tension": { sessionId: string; rounds: number; findings: string };
   /** A swarm run changed. */
   "swarm.run": SwarmRun;
+  /** A Team's config, memory or output files changed. */
+  "team.changed": { id: string };
 }
 
 export type ServerEvent = keyof ServerEvents;

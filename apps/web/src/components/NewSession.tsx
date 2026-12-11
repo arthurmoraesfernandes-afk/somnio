@@ -56,6 +56,8 @@ export function NewSession({ under }: { under?: string } = {}) {
   // Run on the vendor's cloud instead of this machine: on a GitHub repository, in a cloud environment or project if one is named.
   const [cloudRepo, setCloudRepo] = useState("");
   const [cloudEnv, setCloudEnv] = useState("");
+  // Team mode: chosen only here, when a top-level session starts.
+  const [team, setTeam] = useState(false);
   const coding = useCodingView();
   const [repo] = useGitStatus(cwd || undefined, 0);
   const [values, setValues] = useState<ComposerValues>({});
@@ -247,7 +249,7 @@ export function NewSession({ under }: { under?: string } = {}) {
               }
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, ...(cloudOn ? { cloud: { repo: cloudRepo, env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, team: !under && team ? true : undefined, ...(cloudOn ? { cloud: { repo: cloudRepo, env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
@@ -265,6 +267,7 @@ export function NewSession({ under }: { under?: string } = {}) {
             }}
             onMode={(mode) => pick({ mode: mode || undefined })}
             onEffort={(effort) => pick({ effort: effort || undefined })}
+            team={under ? undefined : { on: team, onToggle: setTeam }}
             onEnv={(env) => setValues({ ...values, env })}
             loadModels={() => rpc.call("agents.models", { id: agent.id, cwd: cwd || undefined })}
           />
