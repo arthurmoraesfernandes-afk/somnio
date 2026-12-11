@@ -19,13 +19,31 @@ export function cloudNote(dataDir: string, sessionId: string): string {
   const dir = path.join(dataDir, INBOX);
   return [
     "<somnio-note>",
-    `You were started from Somnio on the user's computer (your Somnio session id: ${sessionId}). Somnio runs coding agents of every vendor there.`,
-    "The user's folders on that computer are yours to use too: list them with list_computer_folders and attach one with request_computer_folder (the user approves it there), then read, edit and run commands in it.",
-    'To start a Claude session on that computer in one of its folders, call list_environments and pick the "bridge" environment named "<computer>:<folder>:..." (Remote Control), then create_session with that environment_id. If it is refused as elevated_session_untrusted_device, call confirm_repository_trust with the content_digest it gives, tell the user to approve the card on their device, and try again once they have.',
-    `To start a session on that computer (any agent: claude, codex, gemini...), or another cloud session that Somnio follows, or to message a Somnio session: attach only the folder ${dir} with request_computer_folder (nothing else of Somnio's), then write ${path.join(dir, "<unique-name>.json")} containing {"from":"${sessionId}","tool":"<tool>","arguments":{...}}.`,
-    'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd?, cloud? (true: run on the vendor cloud), repo? (owner/name for cloud)}, send_message {session_id, message}, read_session {session_id}, list_sessions, or "tools/list" for all. The answer appears as <unique-name>.result.json in the same folder within a few seconds.',
+    `You were started from Somnio on the user's computer (your Somnio session id: ${sessionId}). Somnio runs coding agents of every vendor there and reads your replies.`,
+    'To do something on that computer (start a session of any agent in one of its folders, message or read a Somnio session, start another cloud session Somnio follows), end your reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them there and sends you the results as the next message.',
+    'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd? (a folder on that computer), cloud? (true: run on the vendor cloud), repo? (owner/name for cloud)}, send_message {session_id, message}, read_session {session_id}, list_sessions, or "tools/list" for all. A session you start reports back to you when its turn ends.',
+    `If list_computer_folders offers the user's folders you may also attach them directly. Or write the same request as JSON {"from":"${sessionId}","tool","arguments"} into ${path.join(dir, "<unique-name>.json")} after attaching only that folder; the answer appears as <unique-name>.result.json.`,
     "</somnio-note>",
   ].join("\n");
+}
+
+const REQUEST = /<somnio-request>\s*([\s\S]*?)\s*<\/somnio-request>/g;
+
+/** The requests at the end of a cloud reply (see the note above), at most `max`. */
+export function cloudRequests(text: string, max = 8): { tool: string; arguments: Record<string, unknown> }[] {
+  const out: { tool: string; arguments: Record<string, unknown> }[] = [];
+  for (const m of text.matchAll(REQUEST)) {
+    if (out.length >= max) break;
+    let req: any;
+    try {
+      req = JSON.parse(m[1]!.replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    } catch {
+      out.push({ tool: "", arguments: { error: "not valid JSON" } });
+      continue;
+    }
+    out.push({ tool: typeof req?.tool === "string" ? req.tool : "", arguments: req?.arguments && typeof req.arguments === "object" ? req.arguments : {} });
+  }
+  return out;
 }
 
 /** Strips the note above from a prompt (to compare or show what the user wrote). */
@@ -33,7 +51,20 @@ export function withoutCloudNote(text: string): string {
   return text.replace(/\s*<somnio-note>[\s\S]*?<\/somnio-note>\s*/g, "\n").trim();
 }
 
-type Handle = (callerId: string, msg: unknown) => Promise<unknown>;
+export type Handle = (callerId: string, msg: unknown) => Promise<unknown>;
+
+/** Runs one Somnio session tool for a caller ("tools/list" lists them). */
+export async function callTool(handle: Handle, from: string, tool: string, args: unknown): Promise<{ ok: boolean; text: string }> {
+  if (!tool) throw new Error('"tool" is missing');
+  const msg =
+    tool === "tools/list"
+      ? { jsonrpc: "2.0", id: 1, method: "tools/list" }
+      : { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args && typeof args === "object" ? args : {} } };
+  const res: any = await handle(from, msg);
+  if (res?.error) throw new Error(String(res.error.message));
+  if (tool === "tools/list") return { ok: true, text: JSON.stringify(res.result.tools.map((t: any) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), null, 1) };
+  return { ok: !res.result?.isError, text: (res.result?.content ?? []).map((c: any) => c.text ?? "").join("\n") };
+}
 
 export class Inbox {
   private timer: NodeJS.Timeout | undefined;
@@ -109,15 +140,7 @@ export class Inbox {
       }
       const from = typeof req?.from === "string" ? req.from : "";
       if (!from || !this.validCaller(from)) throw new Error('"from" must be your Somnio session id');
-      const tool = typeof req.tool === "string" ? req.tool : "";
-      const msg =
-        tool === "tools/list"
-          ? { jsonrpc: "2.0", id: 1, method: "tools/list" }
-          : { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: req.arguments && typeof req.arguments === "object" ? req.arguments : {} } };
-      const res: any = await this.handle(from, msg);
-      if (res?.error) throw new Error(String(res.error.message));
-      if (tool === "tools/list") answer = { ok: true, text: JSON.stringify(res.result.tools.map((t: any) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), null, 1) };
-      else answer = { ok: !res.result?.isError, text: (res.result?.content ?? []).map((c: any) => c.text ?? "").join("\n") };
+      answer = await callTool(this.handle, from, typeof req.tool === "string" ? req.tool : "", req.arguments);
     } catch (e) {
       answer = { ok: false, text: e instanceof Error ? e.message : String(e) };
     }

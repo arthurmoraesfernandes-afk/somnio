@@ -55,7 +55,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
-import { cloudNote } from "./inbox.js";
+import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -835,6 +835,8 @@ export class SessionManager extends EventEmitter {
       }
       // A nested session an agent started finished a turn: report it to that session.
       if (s.summary.nestedUnder && s.summary.wakeParent && (before.status === "running" || before.status === "awaiting")) this.noteTurnEnd(s);
+      // A Claude cloud session asks Somnio for things on this computer in its replies (see inbox.ts).
+      if (s.summary.cloud && this.mcp) queueMicrotask(() => void this.runCloudRequests(s));
       // A turn ended: hand over the next message another session sent meanwhile, or the waiting reports.
       if (s.summary.live) {
         if (s.inbox?.length) queueMicrotask(() => this.drain(s));
@@ -1072,6 +1074,8 @@ export class SessionManager extends EventEmitter {
       },
       patchSummary: (p) => {
         if (stale()) return;
+        // The driver keeps its own copy of the cloud facts: what Somnio itself tracks there stays.
+        if (p.cloud && s.summary.cloud?.handled !== undefined) p = { ...p, cloud: { ...p.cloud, handled: s.summary.cloud.handled } };
         mgr.patch(s, p);
         // The driver reports its process gone: requests it asked can no longer be answered.
         if (s === owner && p.live === false) {
@@ -1396,7 +1400,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
-      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined } : undefined,
+      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
       // Importing an existing cloud session: Somnio follows it from its id.
       nativeId: imported,
       task: params.task,
@@ -1816,6 +1820,37 @@ export class SessionManager extends EventEmitter {
     const profile = this.store.agents().find((p) => p.id === s.summary.agentId);
     if (!profile || cloudKind(profile) !== "claude") return text;
     return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id)}`;
+  }
+
+  /**
+   * Runs the <somnio-request> blocks of a cloud session's newest replies here and sends the results back
+   * as its next message. Requests run once: cloud.handled keeps the last reply whose requests ran.
+   */
+  private async runCloudRequests(s: Session): Promise<void> {
+    const mcp = this.mcp;
+    if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
+    const done = s.summary.cloud?.handled ?? -1;
+    const turn = lastTurn(s.items);
+    const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
+    if (!replies.length) return;
+    const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
+    // An imported conversation's past requests were someone else's to run.
+    if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    if (!requests.length) return;
+    const results: string[] = [];
+    for (const [i, r] of requests.entries()) {
+      const head = `[${i + 1}] ${r.tool || "?"}`;
+      try {
+        const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
+        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+      } catch (e) {
+        results.push(`${head} (failed)\n${errorText(e)}`);
+      }
+    }
+    if (!this.current(s) || s.summary.status !== "idle") return;
+    await this.send(s.summary.id, `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`).catch((e) => console.warn(`[somnio] cloud request results not sent: ${errorText(e)}`));
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
@@ -3036,4 +3071,13 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
   } catch {
     return undefined;
   }
+}
+
+/** cloud.handled of an imported cloud session until its conversation is first read. */
+const IMPORTED = -2;
+
+/** The position of a cloud transcript item ("cl-N"), or -1. */
+function cloudIndex(id: string): number {
+  const m = /^cl-(\d+)$/.exec(id);
+  return m ? Number(m[1]) : -1;
 }
