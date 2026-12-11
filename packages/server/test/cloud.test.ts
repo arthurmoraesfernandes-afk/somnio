@@ -1,7 +1,9 @@
 import path from "node:path";
+import type { TranscriptItem } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -262,6 +264,78 @@ describe("cloud sessions", () => {
     const skipped = await claudeCloudItems([{ type: "user", uuid: "s", message: { role: "user", content: "second" } }], [{ type: "user", id: "u_4", text: "first", at: 0 }, { type: "user", id: "u_5", text: "second", at: 0 }]);
     expect(skipped).toEqual({ items: [], unseen: 0 });
   });
+
+  const PLACEHOLDER = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
+
+  it("keeps a call running while a copy only has Claude Code's placeholder for its result", async () => {
+    const use = (id: string) => ({ type: "assistant", uuid: `a-${id}`, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "make" } }], stop_reason: "tool_use" } });
+    const result = (id: string, block: object) => ({ type: "user", uuid: `r-${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, ...block }] } });
+    const filler = result("t1", { is_error: true, content: PLACEHOLDER });
+    const end = { type: "assistant", uuid: "z", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" } };
+    const tool = async (recs: object[], local: TranscriptItem[] = []) => (await claudeCloudItems(recs, local)).items.find((i) => i.type === "tool") as Extract<TranscriptItem, { type: "tool" }> | undefined;
+
+    // Not an error and no output: the result hasn't arrived. The same goes for a text-block form of it.
+    for (const f of [filler, result("t1", { is_error: true, content: [{ type: "text", text: PLACEHOLDER }] })]) {
+      const t = await tool([use("t1"), f]);
+      expect([t?.status, t?.output]).toEqual(["running", undefined]);
+    }
+    expect(claudeTurnEnded([use("t1"), filler], 0, 9)).toBe(false);
+    // The real result replaces it, in a later copy or later in the same one, and is never replaced by it.
+    const real = result("t1", { content: "built" });
+    expect(await tool([use("t1"), real])).toMatchObject({ status: "done", output: "built" });
+    expect(await tool([use("t1"), filler, real])).toMatchObject({ status: "done", output: "built" });
+    expect(await tool([use("t1"), real, filler])).toMatchObject({ status: "done", output: "built" });
+    expect(claudeTurnEnded([use("t1"), filler, real, end], 0)).toBe(true);
+    // A result Somnio already has isn't taken back by an older copy.
+    expect(await tool([use("t1"), filler], [{ type: "tool", id: "t1", name: "Bash", title: "make", status: "done", output: "built" }])).toBeUndefined();
+    // A real failure still is one.
+    expect(await tool([use("t1"), result("t1", { is_error: true, content: "exit 2" })])).toMatchObject({ status: "error", output: "exit 2" });
+    // A turn that went on past a call with no result isn't over until the copy stops changing; the call then
+    // stays unfinished (shown as stopped once the session is idle), with no error.
+    expect(claudeTurnEnded([use("t1"), filler, end], 0)).toBe(false);
+    expect(claudeTurnEnded([use("t1"), filler, end], 0, 1)).toBe(false);
+    expect(claudeTurnEnded([use("t1"), filler, end], 0, 2)).toBe(true);
+    expect([(await tool([use("t1"), filler, end]))?.status, (await tool([use("t1"), filler, end]))?.output]).toEqual(["running", undefined]);
+
+    // History (a copy someone resumed or imported): the call never finished there; others are done.
+    const hist = await parseClaudeTranscript([use("t1"), filler, use("t2"), end]);
+    expect(hist.filter((i) => i.type === "tool").map((i) => [i.id, (i as { status: string }).status, (i as { output?: string }).output])).toEqual([
+      ["t1", "running", undefined],
+      ["t2", "done", undefined],
+    ]);
+  });
+
+  it("shows a cloud call's real result once it arrives, never the placeholder", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const seen: string[] = [];
+    const tool = async (id: string) => {
+      const t = (await items(id)).find((i) => i.type === "tool") as Extract<TranscriptItem, { type: "tool" }> | undefined;
+      if (t) seen.push(`${t.status}:${t.output ?? ""}`);
+      return t;
+    };
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "TOOL_SLOW build it", cloud: { repo: "octo/repo" } });
+    // While the call runs in the cloud, the copies hold the placeholder: the call shows as running.
+    await waitFor(async () => (await tool(s.id))?.status === "running");
+    expect((await m.open(s.id)).summary.status).toBe("running");
+    await waitFor(async () => (await tool(s.id))?.status === "done");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect(await tool(s.id)).toMatchObject({ status: "done", output: "built" });
+    expect(new Set(seen)).toEqual(new Set(["running:", "done:built"]));
+    expect((await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:TOOL_SLOW build it")).toBe(true);
+
+    // A call whose result never arrives: the turn ends once the copies stop changing, the call unfinished.
+    await m.send(s.id, "TOOL_LOST again");
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:TOOL_LOST again"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const tools = (await items(s.id)).filter((i) => i.type === "tool") as Extract<TranscriptItem, { type: "tool" }>[];
+    expect(tools.map((t) => [t.status, t.output])).toEqual([
+      ["done", "built"],
+      ["running", undefined],
+    ]);
+  }, 20_000);
 
   it("types messages into a CLI's own cloud screen", async () => {
     const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: {}, enabled: true });

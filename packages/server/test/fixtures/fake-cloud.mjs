@@ -55,14 +55,33 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const dir = path.join(conf, "projects", path.resolve(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-"));
   fs.mkdirSync(dir, { recursive: true });
   const sid = randomUUID();
-  const at = (i) => new Date(Date.now() - 1000 + i).toISOString();
+  // Record times are the conversation's, the same in every copy.
+  const baseFile = path.join(conf, "fake-cloud-base");
+  if (!fs.existsSync(baseFile)) fs.writeFileSync(baseFile, String(Date.now() - 1000));
+  const base = Number(fs.readFileSync(baseFile, "utf8"));
+  const at = (i) => new Date(base + i).toISOString();
   const recs = [{ type: "data-flow-incomplete", v: 1, sessionId: sid, codes: [] }];
-  state().prompts.forEach((p, i) => {
+  // What Claude Code writes into a copy for a tool call whose result the cloud hasn't recorded yet.
+  const placeholder = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
+  // Counted in a file of its own: a send may write the state file meanwhile.
+  const countFile = path.join(conf, "fake-cloud-copies");
+  const copies = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) : 0) + 1;
+  fs.writeFileSync(countFile, String(copies));
+  st.prompts.forEach((p, i) => {
     if (typeof p === "object") {
       recs.push({ type: "system", subtype: "informational", level: "warning", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), content: `UserPromptSubmit operation blocked by hook:\n${p.blocked}\n\nOriginal prompt: ${p.text}` });
       return;
     }
     recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: p } });
+    // TOOL_SLOW: a call still running in the cloud for the first copies. TOOL_LOST: its result never arrives.
+    const slow = p.includes("TOOL_SLOW");
+    if (slow || p.includes("TOOL_LOST")) {
+      const id = `toolu_${i}`;
+      recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "make" } }], stop_reason: "tool_use" } });
+      const running = !slow || copies <= 2;
+      recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: [running ? { type: "tool_result", tool_use_id: id, is_error: true, content: placeholder } : { type: "tool_result", tool_use_id: id, content: "built" }] } });
+      if (slow && running) return;
+    }
     recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p}` }], stop_reason: "end_turn" } });
   });
   recs.push({ type: "user", isMeta: true, uuid: randomUUID(), sessionId: sid, timestamp: at(99), message: { role: "user", content: "This session is being continued from another machine." } });
