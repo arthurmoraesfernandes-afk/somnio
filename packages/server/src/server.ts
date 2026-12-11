@@ -45,7 +45,7 @@ import { listOpeners, openPath } from "./system.js";
 import { Scheduler } from "./scheduler.js";
 import { TerminalManager } from "./terminals.js";
 import { VENDORS, vendorOf } from "./profile.js";
-import { transcribe } from "./voice.js";
+import { transcribe, vocabulary } from "./voice.js";
 import { toMarkdown } from "./export.js";
 import { Reviews } from "./reviews.js";
 import { Swarm } from "./swarm.js";
@@ -639,7 +639,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "memory.forget": ({ id, reason }) => memory.forget(String(id ?? ""), typeof reason === "string" ? reason : undefined),
     "memory.consolidate": ({ cwd }) => memory.consolidate(typeof cwd === "string" && cwd ? cwd : undefined),
     "memory.import": ({ path: p }) => importMemctl(memory, typeof p === "string" && p.trim() ? p.trim() : defaultMemctlPath()),
-    "voice.transcribe": ({ audio, language }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language),
+    "voice.transcribe": ({ audio, language, partial }) => transcribe(audio, store.settings().dictation, buildEnv(store.settings().env), language, partial === true, vocabulary(store.settings().dictationWords)),
+    "voice.clean": ({ text }) => helpers.dictation(String(text ?? ""), vocabulary(store.settings().dictationWords)),
     "tasks.list": () => scheduler.list(),
     "tasks.save": (p) => scheduler.save(p),
     "tasks.delete": ({ id }) => scheduler.delete(id),
