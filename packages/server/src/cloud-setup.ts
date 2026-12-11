@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { cloudKind, type AgentProfile, type CloudNeed, type GithubRepo } from "@somnio/protocol";
 
+import { within } from "./disk.js";
 import { resolveCommand } from "./proc.js";
 
 /**
@@ -171,7 +172,7 @@ export function removeCloudCheckout(dataDir: string, cwd: string): void {
  */
 export function sweepCloudCheckouts(dataDir: string, inUse: Iterable<string>, graceMs = 10 * 60_000): string[] {
   const root = path.join(dataDir, "cloud");
-  const keep = new Set([...inUse].map((c) => path.resolve(c).toLowerCase()));
+  const keep = [...inUse];
   const removed: string[] = [];
   const list = (dir: string) => {
     try {
@@ -185,7 +186,8 @@ export function sweepCloudCheckouts(dataDir: string, inUse: Iterable<string>, gr
       const repoDir = path.join(root, owner.name, name.name);
       for (const one of list(repoDir)) {
         const dir = path.join(repoDir, one.name);
-        if (keep.has(path.resolve(dir).toLowerCase())) continue;
+        // A session working in the checkout or anywhere inside it keeps it.
+        if (keep.some((c) => within(dir, c))) continue;
         try {
           if (Date.now() - fs.statSync(dir).mtimeMs < graceMs) continue;
           fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });

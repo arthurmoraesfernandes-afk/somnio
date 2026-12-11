@@ -96,6 +96,8 @@ export async function readChange(cwd: string, base?: string): Promise<Change | n
 
 interface Active {
   stop: boolean;
+  /** Aborted when the review is stopped: a seat still waiting for a local slot gives up. */
+  abort: AbortController;
   /** Another review was asked for while this one ran: run it after. */
   again: boolean;
   seats: string[];
@@ -131,7 +133,10 @@ export class Reviews {
         this.turnStart.delete(id);
         this.endPrint.delete(id);
         const a = this.active.get(id);
-        if (a) a.stop = true;
+        if (a) {
+          a.stop = true;
+          a.abort.abort();
+        }
       }
     });
     sessions.toolProviders.push({ tools: TOOLS, call: (callerId, name, args) => this.callTool(callerId, name, args) });
@@ -253,6 +258,7 @@ export class Reviews {
     if (a) {
       a.stop = true;
       a.again = false;
+      a.abort.abort();
       for (const seat of a.seats) void this.sessions.interrupt(seat).catch(() => {});
     }
     return s.review?.state === "reviewing" ? this.sessions.setReview(id, { ...s.review, state: "stopped" }) : s;
@@ -288,10 +294,11 @@ export class Reviews {
       ch = null;
     }
     // An empty change is "no changes", never a pass. Cloud work: nothing pushed yet, or nothing on the branch.
-    if (ch?.remote && !ch.remote.branch) return { started: false, why: "No changes: the cloud session has pushed no branch yet" };
+    // Not knowing the branch is not the same as an empty one: say which it is.
+    if (ch?.remote && !ch.remote.branch) return { started: false, why: "The cloud session has not reported a pushed branch yet: nothing to review from GitHub" };
     if (ch?.remote && !ch.files.length) return { started: false, why: `No changes on ${ch.remote.branch} against ${ch.remote.base}` };
-    // Locally, a change reverted to nothing after findings still gets its re-review (it passes or says why).
-    if (ch && !ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed)) return { started: false, why: "No changes" };
+    // An empty diff is never reviewed, so it can never pass; findings on a change reverted to nothing stay open.
+    if (ch && !ch.files.length) return { started: false, why: "No changes" };
     if (!opts.force) {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
@@ -304,7 +311,7 @@ export class Reviews {
     }
     // A review that started meanwhile wins.
     if (this.active.has(id)) return this.request(id, opts);
-    const act: Active = { stop: false, again: false, seats: [] };
+    const act: Active = { stop: false, abort: new AbortController(), again: false, seats: [] };
     this.active.set(id, act);
     void this.run(id, ch, act, opts.kinds)
       .catch((e) => {
@@ -375,6 +382,14 @@ export class Reviews {
     return out;
   }
 
+  /** A warm seat is reused only where its agent's route still puts it: a local seat of cloud work only while local seats are allowed. */
+  private seatStillRouted(s: SessionSummary, seatId: string): boolean {
+    const seat = this.sessions.summaryOf(seatId);
+    if (!seat || !s.cloud?.repo) return true;
+    const route = this.sessions.seatRoute(seat.agentId, s, "reviewer");
+    return route.where === "cloud" ? !!seat.cloud : route.where === "local" ? true : false;
+  }
+
   private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
     return this.seatsFor(s, kind)[0];
   }
@@ -415,10 +430,10 @@ export class Reviews {
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
         try {
           let ans: SeatAnswer;
-          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId)) {
+          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId) && this.seatStillRouted(s, run.seatId)) {
             act.seats.push(run.seatId);
             try {
-              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" }, signal: act.abort.signal });
             } catch (e) {
               // The warm seat broke: a fresh seat reviews the whole change instead.
               if (act.stop) throw e;
@@ -507,7 +522,7 @@ export class Reviews {
       // Reviews run often: the review effort setting (medium unless changed) applies where the CLI takes one and the seat names none.
       const driver = this.store.agent(c.agentId)?.driver;
       const effort = c.effort || ((driver === "claude" || driver === "codex") && r.effort !== "" ? (r.effort ?? "medium") : undefined);
-      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
+      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer", signal: act.abort.signal });
       act.seats.push(created.id);
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
@@ -615,7 +630,7 @@ function manifest(ch: Change | null): string {
     const r = ch.remote;
     const pr = r.pr ? ` Its pull request is #${r.pr}: fetch it with git fetch origin refs/pull/${r.pr}/head.` : "";
     const files = ch.files.map((f) => `- ${f}`).join("\n") || "(no changed files)";
-    return `Manifest: the work is in the cloud, pushed to GitHub. Repository ${r.repo}, branch ${r.branch}${r.head ? ` at ${r.head}` : ""}, compared with ${r.base}.${pr} Read the change from there (git fetch origin ${r.branch}, then git diff origin/${r.base}...FETCH_HEAD, or gh pr diff); the folder you start in is a minimal checkout that holds none of it. ${NO_CHANGES}\n\nChanged files:\n${files}\n\nDiff from GitHub:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
+    return `Manifest: the work is in the cloud, pushed to GitHub. Repository ${r.repo}, branch ${r.branch}${r.head ? ` at ${r.head}` : ""}, compared with ${r.base}.${pr} The diff below is GitHub's compare of the two; to read more, use ${r.pr ? `gh pr diff ${r.pr} or ` : ""}gh api repos/${r.repo}/compare/${r.base}...${r.branch}, or fetch both with history (git fetch --depth=500 origin ${r.base} ${r.branch}) before a three-dot diff: the folder you start in is a shallow, sparse checkout that holds none of it. ${NO_CHANGES}\n\nChanged files:\n${files}\n\nDiff from GitHub:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
   }
   const files = ch.files.length ? ch.files.map((f) => `- ${f}`).join("\n") : "(no changed files)";
   return `Manifest: repository ${ch.root}, base commit ${ch.base ?? "(none yet)"}, changed files (tracked edits, commits since the base, and new files):\n${files}\n${NO_CHANGES}\n\nDiff against the base:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;

@@ -56,7 +56,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
-import { diskLimits, guardFreeSpace } from "./disk.js";
+import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -1495,13 +1495,27 @@ export class SessionManager extends EventEmitter {
       await guardFreeSpace(this.store.dataDir, disk, `a checkout of ${repo}`);
       params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile)) };
     }
-    if (params.worktree && !params.cloud) {
-      const running = this.worktreeSessions();
-      if (running >= disk.maxWorktrees) throw Object.assign(new Error(`${running} sessions already run in Somnio worktrees (at most ${disk.maxWorktrees} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
-      await guardFreeSpace(this.store.dataDir, disk, "a new worktree");
+    // A worktree slot is held from the count until the session is registered, so parallel starts can't all pass the cap.
+    let heldWorktree = false;
+    const releaseWorktree = () => {
+      if (heldWorktree) this.worktreesHeld--;
+      heldWorktree = false;
+    };
+    let wt: Awaited<ReturnType<typeof createWorktree>> | undefined;
+    try {
+      if (params.worktree && !params.cloud) {
+        const running = this.worktreeSessions() + this.worktreesHeld;
+        if (running >= disk.maxWorktrees) throw Object.assign(new Error(`${running} sessions already run in Somnio worktrees (at most ${disk.maxWorktrees} at once): wait for one to finish, close one, or raise the limit (Settings, Disk)`), { bare: true });
+        this.worktreesHeld++;
+        heldWorktree = true;
+        await guardFreeSpace(this.store.dataDir, disk, "a new worktree");
+      }
+      // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
+      wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
+    } catch (e) {
+      releaseWorktree();
+      throw e;
     }
-    // A cloud session works on the vendor's machines, from the repository's remote: no local worktree.
-    const wt = params.worktree && !params.cloud ? await createWorktree(params.cwd, path.join(this.store.dataDir, "worktrees"), params.title || params.prompt || profile.name, await this.helperBranch(params.prompt, profile)) : undefined;
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const s = record({
@@ -1537,6 +1551,8 @@ export class SessionManager extends EventEmitter {
     // The first prompt is held as a draft until it is dispatched, and handed back if it never is.
     if (hasPrompt) s.draft = { id: `d_${randomUUID().slice(0, 8)}`, text: params.prompt ?? "", images: params.images?.length ? params.images : undefined, wire: internal.wire, from: internal.from };
     this.sessions.set(id, s);
+    // Registered: it counts by its own status now.
+    releaseWorktree();
     // An acknowledged first prompt is on disk before anything else happens; if it can't be, nothing happens.
     if (s.draft) {
       try {
@@ -2267,7 +2283,7 @@ export class SessionManager extends EventEmitter {
           });
         for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
         // So does a cloud session's checkout of its repository, unless a fork still works in it.
-        for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => y.summary.cwd === x.summary.cwd)) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
+        for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => !!y.summary.cwd && within(x.summary.cwd, y.summary.cwd))) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
       }
       this.emitEvent("session.removed", { id });
@@ -2976,6 +2992,8 @@ export class SessionManager extends EventEmitter {
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
     const release = await this.localSeatSlot(p.signal);
     try {
+      // Stopped while it waited for its slot: nothing starts.
+      if (p.signal?.aborted) throw new Error("Stopped");
       return await this.create({ ...base, cwd }, internal);
     } finally {
       release();
@@ -2996,6 +3014,16 @@ export class SessionManager extends EventEmitter {
     if (kind && (kind !== "relay" || this.store.agents().some((a) => a.driver === "claude" && a.enabled))) return { where: "cloud", repo };
     if (diskLimits(this.store.settings().disk).localSeats) return { where: "local" };
     return { where: "none", why: `${agent.name} has no cloud route for ${repo}: seats of cloud work run in the cloud (local seats are off in Settings, Disk)` };
+  }
+
+  /**
+   * A slot for a local seat's next turn (a delta round, a council pass); a cloud seat or a session
+   * that is not a seat needs none. Release once the turn is sent.
+   */
+  async seatTurnSlot(seatId: string, signal?: AbortSignal): Promise<() => void> {
+    const x = this.sessions.get(seatId);
+    if (!x?.summary.role || x.summary.cloud) return () => undefined;
+    return this.localSeatSlot(signal);
   }
 
   /** Local seats working now (starting, running or waiting on a prompt), plus slots handed out but not yet started. */
@@ -3059,6 +3087,8 @@ export class SessionManager extends EventEmitter {
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
+
+  private worktreesHeld = 0;
 
   /** Sessions running in a Somnio worktree now (live, or starting or working). */
   private worktreeSessions(): number {

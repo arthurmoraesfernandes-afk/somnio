@@ -89,11 +89,14 @@ describe("cloud checkouts", () => {
       return dir;
     };
     const used = mk("used", 3600_000);
+    const sub = mk("sub", 3600_000);
     const orphan = mk("orphan", 3600_000);
     const fresh = mk("fresh", 0);
     expect(isCloudCheckout(data, orphan)).toBe(true);
     expect(isCloudCheckout(data, path.join(data, "cloud", "octo"))).toBe(false);
-    expect(sweepCloudCheckouts(data, [used])).toEqual([orphan]);
+    // A session working inside a checkout keeps it too.
+    expect(sweepCloudCheckouts(data, [used, path.join(sub, "packages", "web")])).toEqual([orphan]);
+    expect(fs.existsSync(sub)).toBe(true);
     expect(fs.existsSync(used)).toBe(true);
     expect(fs.existsSync(fresh)).toBe(true);
     expect(fs.existsSync(orphan)).toBe(false);
@@ -134,6 +137,15 @@ describe("worktrees", () => {
     diskProbe.free = async () => 100 * 1024 ** 3;
     const b = await m.create({ agentId: "alpha", cwd, worktree: true });
     expect(b.worktree).toBeTruthy();
+  });
+
+  it("hold the cap against starts made at the same time", async () => {
+    const { m } = setup([acp("alpha")], { maxWorktrees: 2 });
+    diskProbe.free = async () => 100 * 1024 ** 3;
+    const cwd = repo();
+    const all = await Promise.allSettled([1, 2, 3, 4].map(() => m.create({ agentId: "alpha", cwd, worktree: true })));
+    expect(all.filter((r) => r.status === "fulfilled").length).toBe(2);
+    expect(all.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason.message))).toEqual([expect.stringMatching(/at most 2 at once/), expect.stringMatching(/at most 2 at once/)]);
   });
 });
 
@@ -186,7 +198,21 @@ describe("seats", () => {
     const waiting = m.startSeat({ agentId: "slow", cwd, prompt: "four", title: "D", role: "worker", signal: ac.signal });
     ac.abort();
     await expect(waiting).rejects.toThrow(/Stopped/);
-    expect(blocker.id).toBeTruthy();
+    expect(m.list().some((x) => x.title === "D")).toBe(false);
+    // A local seat's next turn waits for a slot as well.
+    await waitFor(async () => (await m.open(blocker.id)).summary.status === "idle", 10000);
+    await waitFor(async () => (await m.open(second!.id)).summary.status === "idle", 10000);
+    const busy = await m.startSeat({ agentId: "slow", cwd, prompt: "five", title: "E", role: "worker" });
+    let freed = false;
+    const turn = m.seatTurnSlot(blocker.id).then((release) => {
+      freed = true;
+      release();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(freed).toBe(false);
+    await waitFor(async () => (await m.open(busy.id)).summary.status === "idle", 10000);
+    await turn;
+    expect(freed).toBe(true);
   });
 });
 
@@ -210,7 +236,7 @@ describe("reviews of cloud work", () => {
       };
       const s = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo" } });
       // No branch pushed yet.
-      expect(await reviews.request(s.id, { force: true })).toEqual({ started: false, why: "No changes: the cloud session has pushed no branch yet" });
+      expect(await reviews.request(s.id, { force: true })).toEqual({ started: false, why: "The cloud session has not reported a pushed branch yet: nothing to review from GitHub" });
       const rec = (m as unknown as { sessions: Map<string, unknown>; patch: (s: unknown, p: Partial<SessionSummary>) => void });
       rec.patch(rec.sessions.get(s.id), { cloud: { repo: "octo/repo", branch: "feat" } });
       // A branch with nothing on it.

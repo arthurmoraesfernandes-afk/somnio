@@ -598,12 +598,13 @@ class CloudSession implements DriverSession {
         return;
       }
       if (!records || this.closed) return;
+      // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
       }
-      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
-      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;

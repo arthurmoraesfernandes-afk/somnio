@@ -33,6 +33,13 @@ export function diskLimits(s: DiskSettings | undefined): DiskLimits {
   };
 }
 
+/** Whether `child` is `dir` or inside it (case-insensitive on Windows and macOS). */
+export function within(dir: string, child: string): boolean {
+  const fold = process.platform === "win32" || process.platform === "darwin" ? (p: string) => p.toLowerCase() : (p: string) => p;
+  const rel = path.relative(fold(path.resolve(dir)), fold(path.resolve(child)));
+  return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 /** Free bytes on the disk that holds `dir` (its nearest existing ancestor); undefined when unknown. */
 export async function freeBytes(dir: string): Promise<number | undefined> {
   let at = path.resolve(dir);
