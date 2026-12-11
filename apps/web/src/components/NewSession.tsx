@@ -183,11 +183,6 @@ export function NewSession({ under }: { under?: string } = {}) {
 
   return (
     <div className="new-session owns-titlebar">
-      {!sidebarOpen && (
-        <div className="floating-left">
-          <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
-        </div>
-      )}
       <div className="new-stage">
         <div className="new-hero">
           <Logo size={56} />
@@ -342,6 +337,13 @@ export function NewSession({ under }: { under?: string } = {}) {
         </>
         )}
       </Popover>
+      {/* Last in the page: Electron applies drag regions in document order, so the stage's drag
+          region (it fills the page) would cover this button if the button came first. */}
+      {!sidebarOpen && (
+        <div className="floating-left">
+          <IconButton icon={PanelLeftOpen} label="Show sidebar" onClick={toggleSidebar} />
+        </div>
+      )}
     </div>
   );
 }

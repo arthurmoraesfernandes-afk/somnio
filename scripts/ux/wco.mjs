@@ -1,4 +1,5 @@
-// Fails when any control sits under the native window buttons (minimize / maximize / close).
+// Fails when any control sits under the native window buttons (minimize / maximize / close), or
+// under a window drag region, where Electron turns its clicks into window moves.
 // Visits every view, every Settings page, with the sidebar open and closed, at wide, medium and narrow sizes.
 //   node scripts/ux/wco.mjs [port]        exit code 1 lists each overlap
 // Needs a window with the controls overlay (Windows or Linux build started by launch.mjs).
@@ -58,10 +59,37 @@ export const overlaps = () => page.evaluate(() => {
   return [...new Set(out)];
 });
 
+/** Controls whose centre a drag region covers. Electron applies regions in document order, later
+    ones winning, so a no-drag button before a sibling drag region that overlaps it cannot be clicked. */
+export const dragged = () => page.evaluate(() => {
+  const regions = [];
+  for (const el of document.querySelectorAll("*")) {
+    const v = getComputedStyle(el).getPropertyValue("-webkit-app-region");
+    if (v !== "drag" && v !== "no-drag") continue;
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height) regions.push({ drag: v === "drag", r });
+  }
+  if (!regions.some((g) => g.drag)) return [];
+  const out = [];
+  const sel = "button, a[href], input, select, textarea, [role=button], [role=switch], [role=tab], [role=menuitem], [role=checkbox]";
+  for (const el of document.querySelectorAll(sel)) {
+    const st = getComputedStyle(el);
+    if (st.visibility === "hidden" || st.display === "none" || st.pointerEvents === "none") continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (document.elementFromPoint(x, y) && !el.contains(document.elementFromPoint(x, y))) continue; // covered or scrolled away
+    let drag = false;
+    for (const g of regions) if (x >= g.r.left && x < g.r.right && y >= g.r.top && y < g.r.bottom) drag = g.drag;
+    if (drag) out.push(`${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30)}" in a drag region`);
+  }
+  return [...new Set(out)];
+});
+
 const found = [];
 const check = async (name) => {
   await page.waitForTimeout(250);
-  const items = await overlaps();
+  const items = [...(await overlaps()), ...(await dragged())];
   report(`wco ${name}`, items);
   for (const i of items) found.push(`${name}: ${i}`);
 };
@@ -121,7 +149,7 @@ for (const [w, h] of sizes) {
 await sidebar(true);
 await s.browser.close();
 if (found.length) {
-  console.error(`\n${found.length} control(s) under the window buttons:\n  ${found.join("\n  ")}`);
+  console.error(`\n${found.length} control(s) under the window buttons or a drag region:\n  ${found.join("\n  ")}`);
   process.exit(1);
 }
-console.log("wco: nothing under the window buttons");
+console.log("wco: nothing under the window buttons or a drag region");
