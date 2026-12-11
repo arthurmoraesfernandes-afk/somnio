@@ -1138,7 +1138,6 @@ function PeerMessage({ item, sessionId }: { item: UserItem; sessionId: string })
     setUser(!open);
   };
   const name = displayTitle(live || from.title || "", "", home) || agent?.name || from.agentId;
-  const first = peer.text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
   return (
     <div className={`msg peer ${open ? "open" : ""} ${from.kind === "event" ? "event" : ""}`}>
       <div className="tool-head peer-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && toggle()} onKeyDown={(e) => {
@@ -1153,7 +1152,6 @@ function PeerMessage({ item, sessionId }: { item: UserItem; sessionId: string })
           }}>
           {name}
         </button>
-        {!open && <span className="peer-first">{first}</span>}
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </div>
       {open && <div className="bubble">{peer.text}</div>}
