@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { SessionSummary, TeamArea, TeamConfig, TeamFile, TeamPatch, TeamView } from "@somnio/protocol";
+import { SESSION_LINK_FORM, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 
@@ -346,6 +346,7 @@ export function teamBrief(b: BriefContext): string {
       `Team output: put files the person should receive in ${b.dirs.outputs} (or use ${tool("team_output_write")}).`,
     );
   }
+  lines.push(`When you name a session (a thread, the lead), write it as a link, ${SESSION_LINK_FORM}: Somnio shows its icon and title and a click opens it. Somnio's session tools return a ready-made "link" for each session.`);
   if (config.context.length) lines.push(`Context the person added for this Team (read what bears on your work):\n${config.context.map((c) => `- ${c}`).join("\n")}`);
   if (config.instructions.trim()) lines.push(`The person's standing instructions for this Team (they win over defaults above):\n${config.instructions.trim()}`);
   if (b.index.trim()) lines.push(`Team memory index (${INDEX_FILE}):\n${b.index.trim()}`);
@@ -359,7 +360,7 @@ export function teamBrief(b: BriefContext): string {
 export const TEAM_TOOLS: McpTool[] = [
   {
     name: "team_info",
-    description: "This Team's instructions, thread defaults, context, memory and output files, and its threads with their state.",
+    description: "This Team's instructions, thread defaults, context, memory and output files, and its threads with their state; each session has a ready-made Markdown `link` to paste into replies.",
     inputSchema: { type: "object", properties: {} },
   },
   {

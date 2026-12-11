@@ -57,6 +57,8 @@ export interface State {
   /** Council runs by id, as far as they were loaded or heard about. */
   council: Record<string, CouncilRun>;
   sessions: Record<string, SessionSummary>;
+  /** Ids a session link named that no longer exist (shown as unavailable until the session appears). */
+  gone: Record<string, true>;
   list: ListState;
   /** Subagent ids per session, for the sessions whose subagents were asked for (newest first). */
   children: Record<string, string[]>;
@@ -92,6 +94,7 @@ let state: State = {
   artifacts: null,
   council: {},
   sessions: {},
+  gone: {},
   list: { query: { subagents: false }, ids: new Set(), total: 0, loading: false, roots: 0, origins: [], agents: [] },
   children: {},
   transcripts: {},
@@ -389,6 +392,10 @@ rpc.on((event, data: any) => {
   switch (event) {
     case "session.summary": {
       const s = data as SessionSummary;
+      if (state.gone[s.id]) {
+        const { [s.id]: _g, ...gone } = state.gone;
+        set({ gone });
+      }
       const listed = state.list.ids.has(s.id) || admits(s);
       const siblings = s.parentId ? state.children[s.parentId] : undefined;
       // A subagent of a parent whose list is loading: kept, and placed in the list when the load ends.
@@ -482,10 +489,12 @@ function dropSessions(removed: string[]): void {
     ids.delete(id);
   }
   const gone = new Set(removed);
+  const missing: Record<string, true> = { ...state.gone };
+  for (const id of removed) missing[id] = true;
   const children: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(state.children)) if (!gone.has(k)) children[k] = v.filter((c) => !gone.has(c));
   const v = state.view;
-  set({ sessions, transcripts, children, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v, split: state.split && gone.has(state.split) ? null : state.split });
+  set({ sessions, gone: missing, transcripts, children, list: { ...state.list, ids }, view: v.kind === "session" && removed.includes(v.id) ? { kind: "new" } : v, split: state.split && gone.has(state.split) ? null : state.split });
 }
 
 /**
@@ -625,6 +634,27 @@ export async function openSession(id: string, force = false): Promise<void> {
   if (!force) leaveNarrowSidebar();
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
   return loadSession(id, force);
+}
+
+const linkLoads = new Set<string>();
+
+/**
+ * Learn a session a link in a reply names (live, closed, history or cloud, in or out of the loaded
+ * list). Once held in `sessions` it follows renames through the summary events; one that does not
+ * exist is marked gone, so its link shows as unavailable.
+ */
+export async function resolveLink(id: string): Promise<void> {
+  if (state.sessions[id] || state.gone[id] || linkLoads.has(id)) return;
+  linkLoads.add(id);
+  try {
+    const [found] = await rpc.call("sessions.summaries", { ids: [id] });
+    if (found) set({ sessions: { ...state.sessions, [id]: state.sessions[id] ?? found } });
+    else set({ gone: { ...state.gone, [id]: true } });
+  } catch {
+    // Offline or not asked yet: the link stays clickable, and a click reports what is wrong.
+  } finally {
+    linkLoads.delete(id);
+  }
 }
 
 /** Show a session beside the main view (null closes the split). The main view's session can't also be the split. */

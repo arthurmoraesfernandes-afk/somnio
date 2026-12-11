@@ -1,11 +1,12 @@
 import { Bot, Check, ChevronRight, CornerDownRight, FileText, GitBranch, Layers, Minus, X } from "lucide-react";
 import { useState } from "react";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import { parseSessionHref, type TranscriptItem } from "@somnio/protocol";
 
 import { openSession, useStore } from "../store";
 import { humanize, shapeOf, type Shape, type Spawn } from "../toolView";
 import { AgentMark } from "./ui";
+import { SessionRef } from "./SessionRef";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 
@@ -24,14 +25,20 @@ function Cell({ value }: { value: unknown }) {
   return <>{String(value)}</>;
 }
 
-function ShapeView({ shape }: { shape: Shape }) {
+function ShapeView({ shape, session }: { shape: Shape; session?: boolean }) {
   switch (shape.kind) {
     case "empty":
       return <Minus size={11} className="rd-none" />;
     case "bool":
       return <Cell value={shape.value} />;
-    case "text":
+    case "text": {
+      // Somnio's session tools name sessions by id and by a ready-made Markdown link.
+      const link = /^\[([^\]\\]|\\.)*\]\((somnio:\/\/session\/[^)\s]+)\)$/.exec(shape.value);
+      const linked = link && parseSessionHref(link[2]);
+      if (linked) return <SessionRef id={linked}>{shape.value.slice(1, shape.value.lastIndexOf("]("))}</SessionRef>;
+      if (session) return <SessionRef id={shape.value} />;
       return shape.long ? <div className="rd-long">{shape.value}</div> : <span className="rd-text">{shape.value}</span>;
+    }
     case "list":
       return (
         <ul className="rd-list">
@@ -74,7 +81,7 @@ function ShapeView({ shape }: { shape: Shape }) {
             <div key={k} className={v.kind === "text" && !v.long ? "" : "block"}>
               <dt>{humanize(k)}</dt>
               <dd>
-                <ShapeView shape={v} />
+                <ShapeView shape={v} session={v.kind === "text" && isSessionField(k, shape.fields)} />
               </dd>
             </div>
           ))}
@@ -136,4 +143,10 @@ export function SpawnCard({ item, spawn, statusIcon }: { item: ToolItem; spawn: 
       {open && item.output && (spawn.kind === "subagent" || item.status === "error" || !spawn.childId) && <Readable value={item.output} className="spawn-out" />}
     </div>
   );
+}
+
+/** Fields of Somnio's session tools that hold a session id (an `id` counts beside an `agent`). */
+function isSessionField(key: string, fields: [string, Shape][]): boolean {
+  if (/^(session_id|nested_under|nestedUnder|parent_session|lead|you|from_session)$/.test(key)) return true;
+  return key === "id" && fields.some(([k]) => k === "agent" || k === "agentName");
 }

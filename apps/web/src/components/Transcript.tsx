@@ -33,7 +33,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
+import { parseSessionHref, stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
@@ -41,6 +41,7 @@ import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
 import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
+import { SessionRef } from "./SessionRef";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
@@ -119,11 +120,16 @@ function prepareMath(text: string): string {
 const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 
 const MD_COMPONENTS = {
-  a: ({ href, children }: React.ComponentProps<"a">) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }: React.ComponentProps<"a">) => {
+    // somnio://session/<id>: another Somnio session, opened in the app.
+    const session = parseSessionHref(href);
+    if (session) return <SessionRef id={session}>{children}</SessionRef>;
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
   pre: MdPre,
   code: InlineCode,
   img: MdImage,
@@ -132,6 +138,7 @@ const MD_COMPONENTS = {
 /** Local image paths (absolute, ~, file://, or relative with an image extension) and inline image data survive; other URLs get react-markdown's usual filter. */
 function urlTransform(url: string, key: string, node: { tagName?: string }): string {
   // An <img> runs no script, so inline image data is safe to show.
+  if (node.tagName === "a" && parseSessionHref(url)) return url;
   if (node.tagName === "img" && (isLocalImage(url) || /^(data:image\/|blob:)/i.test(url))) return url;
   return defaultUrlTransform(url);
 }
@@ -1123,10 +1130,10 @@ function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }>
             e.preventDefault();
             setOpen(!open);
           }}>
-          {item.text}
+          <Markdown text={item.text} />
         </div>
       ) : (
-        <div className="bubble">{item.text}</div>
+        <div className="bubble"><Markdown text={item.text} /></div>
       )}
     </div>
   );

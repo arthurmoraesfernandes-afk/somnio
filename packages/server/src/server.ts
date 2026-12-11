@@ -571,6 +571,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return { changed: res.changed.length, removed: res.removed.length };
     },
     "sessions.create": (p) => manager.create(p),
+    "sessions.summaries": ({ ids }) => manager.summaries(ids),
     "sessions.open": ({ id, limit }) => manager.open(id, limit),
     "sessions.items": ({ id, beforeId, limit }) => manager.olderItems(id, beforeId, limit),
     "sessions.page": (q) => manager.page(q ?? {}),

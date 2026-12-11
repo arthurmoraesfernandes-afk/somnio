@@ -3521,6 +3521,15 @@ select {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.msg.peer .bubble .md {
+  white-space: normal;
+}
+.msg.peer .bubble .md > :first-child {
+  margin-top: 0;
+}
+.msg.peer .bubble .md > :last-child {
+  margin-bottom: 0;
+}
 .msg.peer.event .bubble {
   font-size: 13px;
   color: var(--muted);
@@ -8020,4 +8029,38 @@ select.choice:focus {
 .settings-search-results .panel {
   max-width: none;
   padding: 0;
+}
+.session-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: bottom;
+  padding: 0 6px 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.session-ref:hover {
+  border-color: var(--accent);
+}
+.session-ref .agent-mark {
+  flex: none;
+}
+.session-ref-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-ref.gone {
+  color: var(--muted);
+  cursor: default;
+  padding-left: 6px;
+}
+.session-ref.gone:hover {
+  border-color: var(--line);
+}
+.session-ref.gone .session-ref-text {
+  text-decoration: line-through;
 }

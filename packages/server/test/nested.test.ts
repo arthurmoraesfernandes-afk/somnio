@@ -55,7 +55,7 @@ describe("nested sessions and messaging", () => {
     // Its finished turn is reported back: the parent wakes with one event turn.
     const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
     expect(event).toMatchObject({ from: { sessionId: childId, agentId: "beta", kind: "event" } });
-    expect((event as any).text).toContain(`The session "Child" (${childId}, Beta) you started finished a turn.`);
+    expect((event as any).text).toContain(`The session "Child" (${childId}, Beta, link [Child](somnio://session/${childId})) you started finished a turn.`);
     await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("<somnio-session-event>"));
 
     // "parent" addresses the session that started it; detaching ends the nesting.
@@ -155,6 +155,36 @@ describe("nested sessions and messaging", () => {
     expect((await m.open(busy.id)).summary.status).toBe("running");
     expect((await m.open(ghost.id)).summary.status).toBe("error");
     await m.interrupt(busy.id);
+  });
+
+  it("hands agents a ready-made link for every session it names", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd(), title: "Lead [x]" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    const href = (id: string) => `somnio://session/${id}`;
+    await m.send(a.id, `mcp start_session {"agent":"beta","prompt":"hello child","title":"Child"}`);
+    const reply = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("session_id") && lastAssistant((await m.open(a.id)).items)!.text);
+    const started = JSON.parse(reply);
+    expect(started.link).toBe(`[Child](${href(started.session_id)})`);
+    expect(started.nested_under_link).toBe(`[Lead \\[x\\]](${href(a.id)})`);
+
+    const list = JSON.parse(await m.mcpHost.call(a.id, "list_sessions", {}));
+    expect(list.you.link).toBe(`[Lead \\[x\\]](${href(a.id)})`);
+    expect(list.link_form).toBe("[Title](somnio://session/<session id>)");
+    expect(list.sessions.find((x: any) => x.id === started.session_id).link).toBe(started.link);
+    expect(await m.mcpHost.call(a.id, "read_session", { session_id: started.session_id, max_items: 3 })).toContain(`"link": "[Child](${href(started.session_id)})"`);
+
+    // The child's context says how to write one, and the parent's report carries the child's link.
+    const child = await waitFor(async () => {
+      const o = await m.open(started.session_id);
+      return o.summary.status === "idle" && lastAssistant(o.items) ? o : undefined;
+    });
+    expect(lastAssistant(child.items)!.text).toContain("[Title](somnio://session/<session id>)");
+    const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
+    expect((event as any).text).toContain(`link ${started.link}`);
+
+    // Links resolve to current summaries, live or not; an unknown id is null.
+    expect(m.summaries([started.session_id, "s_nope"])).toMatchObject([{ id: started.session_id, title: "Child" }, null]);
   });
 
   it("gives Codex sessions the same tools through their thread config", async () => {
