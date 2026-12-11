@@ -68,8 +68,10 @@ rl.on("line", async (line) => {
     case "session/prompt": {
       const sid = params.sessionId;
       const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
+      // Commands are matched without the harness text Somnio may append (the echo below keeps it).
+      const cmd = text.split("\n\n<somnio-harness>")[0];
       if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
-      if (text === "crash") {
+      if (cmd === "crash") {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
@@ -94,7 +96,7 @@ rl.on("line", async (line) => {
         });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "hang") {
+      if (cmd === "hang") {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
         await new Promise((r) => (cancelTurn = r));
@@ -109,7 +111,7 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "servers") {
+      if (cmd === "servers") {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(mcpServers.map((m) => m.name)) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
