@@ -8039,6 +8039,34 @@ select.choice:focus {
 }
 .view-picker {
   display: flex;
-  gap: 2px;
+  flex-direction: column;
+  gap: 1px;
   padding: 4px;
+}
+.view-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.view-chip:hover,
+.view-chip.on {
+  background: var(--hover);
+  color: var(--text);
+}
+.msg-actions .text-action {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.msg-actions .text-action:hover {
+  background: var(--hover);
+  color: var(--text);
 }

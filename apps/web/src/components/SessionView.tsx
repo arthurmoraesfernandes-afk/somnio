@@ -1,4 +1,4 @@
-import { Brain, Focus, ListTree, Rows3, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
@@ -393,36 +393,40 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   );
 }
 
-const VIEWS: { id: TranscriptView; icon: LucideIcon; label: string }[] = [
-  { id: "focus", icon: Focus, label: "Focus" },
-  { id: "normal", icon: Rows3, label: "Normal" },
-  { id: "thinking", icon: Brain, label: "Thinking" },
-  { id: "verbose", icon: ListTree, label: "Verbose" },
+const VIEWS: { id: TranscriptView; label: string }[] = [
+  { id: "focus", label: "Focus" },
+  { id: "normal", label: "Normal" },
+  { id: "thinking", label: "Thinking" },
+  { id: "verbose", label: "Verbose" },
 ];
 
-/** The session's transcript view (remembered per session): Focus, or how much of each turn opens. */
+/** The session's transcript view (remembered per session): a text chip that opens a menu of views. */
 function ViewPicker({ id, view }: { id: string; view: TranscriptView }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const cur = VIEWS.find((v) => v.id === view) ?? VIEWS[1]!;
   return (
     <>
-      <button ref={ref} className={`icon-btn ${open ? "active" : ""}`} aria-label={cur.label} title={cur.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <cur.icon size={16} strokeWidth={1.8} />
+      <button ref={ref} className={`view-chip ${open ? "on" : ""}`} title="Transcript view" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>{cur.label}</span>
+        <ChevronDown size={12} />
       </button>
-      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={140}>
+      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={150}>
         <div className="view-picker" role="menu">
           {VIEWS.map((v) => (
-            <IconButton
+            <button
               key={v.id}
-              icon={v.icon}
-              label={v.label}
-              active={v.id === view}
+              className="menu-item"
+              role="menuitemradio"
+              aria-checked={v.id === view}
               onClick={() => {
                 setOpen(false);
                 if (v.id !== view) void act(rpc.call("sessions.update", { id, view: v.id }));
               }}
-            />
+            >
+              <span className="menu-check">{v.id === view && <Check size={13} />}</span>
+              {v.label}
+            </button>
           ))}
         </div>
       </Popover>

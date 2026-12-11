@@ -25,7 +25,6 @@ import {
   Code2,
   Eye,
   ImageOff,
-  Layers,
   type LucideIcon,
 } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -972,7 +971,11 @@ const FocusTurnView = memo(function FocusTurnView({ turn, cwd, sessionId }: { tu
           <Markdown text={turn.text} />
           <div className="msg-actions">
             <CopyButton text={turn.text} />
-            {others.length > 0 && <IconButtonSmall icon={Layers} label={[originals ? "Hide originals" : "Originals", by].filter(Boolean).join(" · ")} onClick={() => setOriginals(!originals)} />}
+            {others.length > 0 && (
+              <button className="text-action" title={by || undefined} aria-expanded={originals} onClick={() => setOriginals(!originals)}>
+                {originals ? "Hide originals" : `Originals (${turn.sources.length})`}
+              </button>
+            )}
           </div>
         </div>
       )}
