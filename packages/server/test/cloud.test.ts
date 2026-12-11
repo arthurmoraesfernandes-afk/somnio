@@ -130,6 +130,17 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
   });
 
+  it("waits out a cloud session that is slow to start instead of failing", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_TELEPORT_FAILS: "8" }, enabled: true });
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "slow start", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:slow start"), 15_000);
+    expect((await items(s.id)).some((i) => i.type === "notice")).toBe(false);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+  }, 20_000);
+
   it("reads a teleported copy of a cloud conversation into stable items", async () => {
     const recs = [
       { type: "session-owner", sessionId: "x" },

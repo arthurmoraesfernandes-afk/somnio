@@ -192,10 +192,11 @@ function contentText(content: unknown): string {
 /**
  * True when the cloud conversation's last turn has ended: it ends with an assistant message that isn't
  * waiting on a tool, and either that message has a stop reason or the copy came back unchanged twice in
- * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), it takes six
- * unchanged copies: a send that never arrived (or arrived rewritten) must not keep the wait going.
+ * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), a cloud that is
+ * still starting up (minutes, sometimes) is waited for: it takes six unchanged copies and ten minutes
+ * (waited, in ms), so a send that never arrived (or arrived rewritten) doesn't keep the wait going forever.
  */
-export function claudeTurnEnded(records: any[], unseen: number, same = 0): boolean {
+export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited = Infinity): boolean {
   const conv = cloudRecords(records).filter((r) => r.type !== "system");
   const last = conv[conv.length - 1];
   if (!last || last.type !== "assistant") return false;
@@ -203,7 +204,7 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0): boole
   if (content.some((c) => c?.type === "tool_use")) return false;
   const stop = last.message?.stop_reason;
   if (stop === "tool_use") return false;
-  if (unseen > 0) return same >= 6;
+  if (unseen > 0) return same >= 6 && waited >= CLOUD_STARTUP_MS;
   return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same >= 2;
 }
 
@@ -262,6 +263,9 @@ const TAIL = 64 * 1024;
 
 /** Scales the cloud transcript polling delays (tests shrink them). */
 export const cloudPolling = { scale: 1 };
+
+/** How long a cloud session may take to start up (and show a send) before Somnio counts misses against it. */
+const CLOUD_STARTUP_MS = 10 * 60_000;
 
 class CloudSession implements DriverSession {
   private cloud: SessionCloud;
@@ -447,7 +451,7 @@ class CloudSession implements DriverSession {
   // it before any model turn, so a copy costs nothing. Somnio reads the copy, deletes it, and polls
   // that way while the cloud turn runs.
 
-  private following: { timer?: NodeJS.Timeout; tries: number } | undefined;
+  private following: { timer?: NodeJS.Timeout; tries: number; since: number; read: boolean } | undefined;
   private syncing: Promise<void> | undefined;
 
   /** Poll the cloud transcript until its last turn has ended. */
@@ -460,7 +464,7 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       return;
     }
-    this.following = { tries: 0 };
+    this.following = { tries: 0, since: Date.now(), read: false };
     this.failures = 0;
     this.sameCopies = 0;
     this.lastCopy = "";
@@ -509,12 +513,18 @@ class CloudSession implements DriverSession {
     let finished = false;
     const job = (async () => {
       let records: any[] | undefined;
+      const f = this.following;
+      const waited = f ? Date.now() - f.since : Infinity;
       try {
         records = await this.teleportCopy();
         this.failures = 0;
+        if (f) f.read = true;
       } catch (e) {
-        // A few misses in a row stop the wait and say why.
-        if (++this.failures >= 3) {
+        this.ctx.log(`cloud sync: ${(e as Error).message}`);
+        // A cloud session that is still starting can't be copied yet: keep waiting quietly. Misses count
+        // once it has been read before, or after the start-up allowance; a few in a row stop and say why.
+        if (f && !f.read && waited < CLOUD_STARTUP_MS * cloudPolling.scale) return;
+        if (++this.failures >= 5) {
           this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
           finished = true;
         }
@@ -527,7 +537,7 @@ class CloudSession implements DriverSession {
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
       this.lastCopy = key;
-      finished = claudeTurnEnded(records, unseen, this.sameCopies);
+      finished = claudeTurnEnded(records, unseen, this.sameCopies, waited / cloudPolling.scale);
       for (const it of items) if (!this.closed) this.ctx.upsert(it);
     })();
     this.syncing = job;
