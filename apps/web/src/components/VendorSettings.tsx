@@ -19,11 +19,11 @@ function choices(s: VendorSetting, models: ChoiceOption[], current: VendorSettin
  * A vendor's settings and environment variables, each explained, each opt-in, values from fixed
  * lists. `advanced` picks the half the vendor's own settings screen doesn't show.
  */
-export function VendorSettingsPanel({ agent, advanced, models }: { agent: AgentProfile; advanced: boolean; models: ChoiceOption[] }) {
+export function VendorSettingsPanel({ agent, advanced, models, initialQuery }: { agent: AgentProfile; advanced: boolean; models: ChoiceOption[]; initialQuery?: string }) {
   const spec = vendorSettingsFor(agent);
   const [state, setState] = useState<VendorSettingsState | null>(null);
   const [staged, setStaged] = useState<Staged>({});
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQuery ?? "");
   const [inUse, setInUse] = useState<AgentDefaults | null>(null);
 
   useEffect(() => {
