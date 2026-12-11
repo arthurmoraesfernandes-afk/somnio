@@ -8,6 +8,7 @@ import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
 import { displayTitle } from "../tools";
+import { repoName } from "../listView";
 import { Composer } from "./Composer";
 import { useAgentDefaults } from "../agentDefaults";
 import { Changes, useGitStatus } from "./Changes";
@@ -239,9 +240,9 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
         {summary.cloud && (summary.cloud.url ? <IconButton icon={Cloud} label={["Open in the cloud", summary.cloud.branch, summary.cloud.env].filter(Boolean).join(" · ")} size={14} onClick={() => window.open(summary.cloud!.url, "_blank", "noreferrer")} /> : <Cloud size={14} className="cloud-mark" aria-label="Cloud" />)}
         {summary.cwd && (
-          <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
+          <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cloud?.repo ? `${summary.cloud.repo}\n${summary.cwd}` : summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
             <FolderOpen size={13} />
-            <span>{baseName(summary.cwd)}</span>
+            <span>{summary.cloud?.repo ? repoName(summary.cloud.repo) : baseName(summary.cwd)}</span>
           </button>
         )}
         {summary.cwd && coding && (
