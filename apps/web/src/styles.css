@@ -1851,6 +1851,15 @@ select {
   gap: 6px;
   width: 100%;
 }
+.ver-row {
+  align-items: center;
+}
+.ver-note {
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
 .cmdline .cmd {
   flex: 0 0 34%;
 }

@@ -7,6 +7,10 @@ export interface DesktopBridge {
   updateReady?: () => Promise<string | null>;
   onUpdateReady?: (cb: (version: string | null) => void) => () => void;
   installUpdate?: () => Promise<void>;
+  appVersion?: () => Promise<string>;
+  updateStatus?: () => Promise<UpdateStatus>;
+  checkForUpdates?: () => Promise<UpdateStatus>;
+  onUpdateStatus?: (cb: (status: UpdateStatus) => void) => () => void;
   setAttention?: (count: number) => void;
   focus?: () => void;
   applyShell?: (opts: { quickEntry?: string; closeToTray?: boolean; minimizeToTray?: boolean }) => Promise<{ quickEntry: boolean }>;
@@ -16,6 +20,13 @@ export interface DesktopBridge {
   onNavigate?: (cb: (view: "new" | { session: string }) => void) => () => void;
   onQuickShown?: (cb: () => void) => () => void;
   browser?: BrowserBridge;
+}
+
+/** What the desktop app's updater is doing. */
+export interface UpdateStatus {
+  state: "idle" | "checking" | "current" | "downloading" | "ready" | "error" | "unavailable";
+  version?: string;
+  percent?: number;
 }
 
 export interface BrowserTabState {
@@ -88,4 +99,18 @@ export function useUpdateReady(): string | null {
     return off;
   }, []);
   return version;
+}
+
+/** The desktop app's version and its updater's status; both undefined outside the desktop app. */
+export function useAppUpdate(): { version?: string; status?: UpdateStatus } {
+  const [version, setVersion] = useState<string>();
+  const [status, setStatus] = useState<UpdateStatus>();
+  useEffect(() => {
+    void desktop?.appVersion?.().then(setVersion, () => {});
+    if (!desktop?.onUpdateStatus) return;
+    const off = desktop.onUpdateStatus(setStatus);
+    void desktop.updateStatus?.().then((s) => setStatus((cur) => cur ?? s), () => {});
+    return off;
+  }, []);
+  return { version, status };
 }

@@ -3,6 +3,28 @@ import path from "node:path";
 
 import { app, BrowserWindow, globalShortcut, Menu, nativeImage, screen, Tray } from "electron";
 
+import { checkForUpdatesNow, installUpdate, onUpdateStatus, updateStatus, type UpdateStatus } from "./updater.js";
+
+/** The tray's update item: a manual check, its progress, or the restart into a downloaded build. */
+function updateItem(s: UpdateStatus): Electron.MenuItemConstructorOptions {
+  switch (s.state) {
+    case "checking":
+      return { label: "Checking for updates…", enabled: false };
+    case "downloading":
+      return { label: `Downloading ${s.version ?? "update"}${s.percent ? ` (${s.percent}%)` : ""}`, enabled: false };
+    case "ready":
+      return { label: `Restart to update to ${s.version}`, click: () => void installUpdate() };
+    case "current":
+      return { label: "Up to date", click: () => void checkForUpdatesNow() };
+    case "error":
+      return { label: "Couldn't check for updates", click: () => void checkForUpdatesNow() };
+    case "unavailable":
+      return { label: "Check for updates", enabled: false };
+    default:
+      return { label: "Check for updates", click: () => void checkForUpdatesNow() };
+  }
+}
+
 /** Desktop integrations around the main window: tray icon, close-to-tray, and the quick-entry window on a global shortcut. */
 export interface ShellOptions {
   /** Global accelerator that opens quick entry ("" turns it off). */
@@ -48,11 +70,19 @@ export class DesktopShell {
     }
     this.tray.setToolTip("Somnio");
     this.tray.on("click", () => this.toggleMain());
-    this.tray.setContextMenu(
+    this.buildMenu();
+    onUpdateStatus(() => this.buildMenu());
+  }
+
+  private buildMenu(): void {
+    this.tray?.setContextMenu(
       Menu.buildFromTemplate([
         { label: "Somnio", click: () => this.showMain() },
         { label: "New session", click: () => this.showMain("new") },
         { label: "Quick entry", click: () => this.toggleQuick() },
+        { type: "separator" },
+        updateItem(updateStatus()),
+        { label: `Version ${app.getVersion()}`, enabled: false },
         { type: "separator" },
         { label: "Quit", click: () => app.quit() },
       ]),

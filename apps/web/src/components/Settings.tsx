@@ -60,7 +60,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { DEFAULT_NEWS_TOPICS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
-import { desktop } from "../desktop";
+import { desktop, useAppUpdate } from "../desktop";
 import { agentLogo } from "../vendors";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
@@ -262,6 +262,7 @@ function General({ settings }: { settings: AppSettings }) {
       <HomeFields settings={settings} save={save} />
       {desktop?.applyShell && (
         <Section title="Desktop app">
+          <VersionField />
           <Field label="Quick entry shortcut" hint="A system-wide shortcut that opens a small window to start a session from anywhere.">
             <Choice value={settings.quickEntry ?? "CommandOrControl+Shift+Space"} options={SHORTCUTS} onChange={(v) => save({ quickEntry: v ?? "" })} empty="Off" label="Quick entry shortcut" />
           </Field>
@@ -290,6 +291,35 @@ function General({ settings }: { settings: AppSettings }) {
         </Field>
       </Section>
     </div>
+  );
+}
+
+/** The running version, a manual update check, and its outcome; a downloaded update offers the restart. */
+function VersionField() {
+  const { version, status } = useAppUpdate();
+  const state = status?.state;
+  return (
+    <Field label="Version">
+      <div className="cmdline ver-row">
+        <span className="mono">{version ?? "—"}</span>
+        {state === "ready" ? (
+          <TextButton onClick={() => void desktop?.installUpdate?.()}>Restart to update to {status!.version}</TextButton>
+        ) : state === "checking" ? (
+          <span className="ver-note">Checking…</span>
+        ) : state === "downloading" ? (
+          <span className="ver-note">
+            Downloading {status!.version}
+            {status!.percent ? ` · ${status!.percent}%` : ""}
+          </span>
+        ) : state !== "unavailable" && state !== undefined ? (
+          <>
+            {state === "current" && <span className="ver-note">Up to date</span>}
+            {state === "error" && <span className="ver-note">Couldn't check</span>}
+            <TextButton onClick={() => void desktop?.checkForUpdates?.().catch(() => {})}>Check for updates</TextButton>
+          </>
+        ) : null}
+      </div>
+    </Field>
   );
 }
 
