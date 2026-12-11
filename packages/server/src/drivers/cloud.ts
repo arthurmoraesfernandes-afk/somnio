@@ -178,6 +178,9 @@ function cloudRecords(records: any[]): any[] {
   const out: any[] = [];
   for (const r of records) {
     if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
+    // Claude Code's own fillers (model "<synthetic>", e.g. "No response requested." when a copy ends on a
+    // user turn) aren't the cloud's answers: one would read as a finished turn.
+    if (r?.type === "assistant" && (r.message?.model === "<synthetic>" || r.isApiErrorMessage || /^No response requested\.?$/.test(contentText(r.message?.content).trim()))) continue;
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
   }
   return out;

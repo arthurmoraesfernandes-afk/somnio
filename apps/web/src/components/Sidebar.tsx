@@ -5,7 +5,7 @@ import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOri
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
-import { compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
+import { CLOUD_GROUP, compareSessions, groupRows, PINNED_GROUP, ORIGIN_NAMES, setListView, toggleFold, useListView, type ListGroup, type ListSort } from "../listView";
 import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
@@ -246,7 +246,7 @@ export function Sidebar() {
               {g.key && (
                 <button type="button" className={`sb-group-head ${g.key === PINNED_GROUP ? "pinned" : ""} ${folded ? "" : "open"}`} aria-expanded={!folded} title={g.key === PINNED_GROUP ? "Pinned" : g.key} onClick={() => toggleFold(`${listView.group}:${g.key}`)}>
                   <ChevronRight size={12} />
-                  <span className="sb-group-name">{g.key === PINNED_GROUP ? "Pinned" : listView.group === "folder" ? baseName(g.key) || g.key : g.key}</span>
+                  <span className="sb-group-name">{g.key === PINNED_GROUP ? "Pinned" : listView.group === "folder" ? (g.key.startsWith(CLOUD_GROUP) ? g.key.slice(CLOUD_GROUP.length) : baseName(g.key) || g.key) : g.key}</span>
                   <span className="sb-group-count">{g.rows.length}</span>
                 </button>
               )}

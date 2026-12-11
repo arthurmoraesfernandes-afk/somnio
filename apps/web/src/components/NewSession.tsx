@@ -1,7 +1,7 @@
 import { Braces, Check, ChevronLeft, ChevronRight, Cloud, CornerDownRight, FolderOpen, FolderSearch, GitBranch, GitBranchPlus, PanelLeftOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { cloudKind, EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type GitBranches } from "@somnio/protocol";
+import { cloudKind, cloudSessionId, EMPTY_OPTIONS, sameFolder, type AgentProbe, type AgentProfile, type ChoiceOption, type GitBranches } from "@somnio/protocol";
 
 import { useAgentDefaults } from "../agentDefaults";
 import { desktop } from "../desktop";
@@ -249,7 +249,7 @@ export function NewSession({ under }: { under?: string } = {}) {
               }
               setBusy(true);
               try {
-                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, team: !under && team ? true : undefined, ...(cloudOn ? { cloud: { repo: cloudRepo, env: cloudEnv.trim() || undefined } } : { worktree: worktree && coding && !!repo }) });
+                const s = await rpc.call("sessions.create", { agentId: agent.id, cwd, prompt: text, images, model: values.model, mode: values.mode, effort: values.effort, env: values.env, nestedUnder: under, team: !under && team ? true : undefined, ...(cloudOn ? { cloud: { repo: cloudRepo, env: cloudEnv.trim() || undefined, session: cloudKind(agent) === "claude" && !images?.length && cloudSessionId(text) ? text : undefined } } : { worktree: worktree && coding && !!repo }) });
                 void openSession(s.id);
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
