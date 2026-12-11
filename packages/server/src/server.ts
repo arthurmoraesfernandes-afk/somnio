@@ -36,6 +36,7 @@ import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
 import { cloudArgs } from "./drivers/cloud.js";
+import { cloudEnv, cloudFix, cloudNeed, githubRepos } from "./cloud-setup.js";
 import { SessionManager } from "./sessions.js";
 import { Store } from "./store.js";
 import { listOpeners, openPath } from "./system.js";
@@ -255,6 +256,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
   });
   manager.terminals = terminals;
+  manager.cloudPreflight = (agent, repo) => cloudNeed(agent, store.profile.env(agent), repo);
   // First run: each CLI that is set up on this machine gets its Somnio home, with its settings copied.
   for (const agent of store.agents()) {
     try {
@@ -632,9 +634,24 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (!s || !agent) throw new Error("Unknown session");
       if (!s.cloud || !s.nativeId || cloudKind(agent) !== "claude") throw new Error("Only a Claude Code cloud session can be pulled down");
       // Claude Code checks the folder is a checkout of the session's repository and loads the conversation there.
-      return terminals.create({ owner: s.id, cwd: s.cwd || store.settings().defaultCwd, cols, rows, env: store.profile.env(agent, s.env), run: { command: agent.command, args: ["--teleport", s.nativeId] } });
+      return terminals.create({ owner: s.id, cwd: s.cwd || store.settings().defaultCwd, cols, rows, env: cloudEnv(agent, store.profile.env(agent, s.env)), run: { command: agent.command, args: ["--teleport", s.nativeId] } });
     },
     "github.status": () => githubStatus(buildEnv(store.settings().env)),
+    "github.repos": () => githubRepos(buildEnv(store.settings().env)),
+    "cloud.need": async ({ agentId, repo }) => {
+      const agent = store.agent(String(agentId ?? ""));
+      if (!agent) throw new Error("Unknown agent");
+      return (await cloudNeed(agent, store.profile.env(agent), !!repo)) ?? null;
+    },
+    "cloud.fix": async ({ agentId, need, cols, rows }) => {
+      const agent = store.agent(String(agentId ?? ""));
+      if (!agent) throw new Error("Unknown agent");
+      const fix = cloudFix(agent, need, need === "github" ? buildEnv(store.settings().env) : store.profile.env(agent, undefined, true));
+      if (!fix) throw new Error("Nothing Somnio can run for that");
+      const t = await terminals.create({ cwd: store.settings().defaultCwd, cols, rows, env: fix.env, run: { command: fix.command, args: fix.args } });
+      loginTerms.set(t.id, need === "github" ? "github" : vendorOf(agent));
+      return t;
+    },
     "github.login": async ({ cols, rows } = {}) => {
       const env = buildEnv(store.settings().env);
       if (!resolveCommand("gh", env)) throw new Error("GitHub CLI (gh) is not installed");

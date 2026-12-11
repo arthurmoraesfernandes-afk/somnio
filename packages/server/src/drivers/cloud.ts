@@ -169,7 +169,8 @@ class CloudSession implements DriverSession {
   private async claudeCreate(text: string): Promise<void> {
     // --cloud's value may also name an existing session; the = form keeps a task that starts with "-" a task.
     const args = [...this.ctx.profile.args, `--cloud=${text}`];
-    if (this.cloud.env) args.push("--environment", this.cloud.env);
+    // --environment takes only self-hosted environments (ccpool_...); Anthropic's own run the default one.
+    if (this.cloud.env?.startsWith("ccpool_")) args.push("--environment", this.cloud.env);
     await this.openTerminal(
       args,
       (screen) => {

@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCloudSession, cloudArgs, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
+import fs from "node:fs";
+import os from "node:os";
+import { claudeAccountSignedIn, cloudEnv, cloudFix, removeCloudCheckout, validRepo } from "../src/cloud-setup.js";
 import { SessionManager } from "../src/sessions.js";
 import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -114,6 +117,48 @@ describe("cloud sessions", () => {
     await waitFor(() => terms!.attach(tid).buffer.includes("got:next step"));
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+  });
+
+  it("tells an account sign-in from a token, and keeps tokens out of Claude's cloud runs", () => {
+    expect(claudeAccountSignedIn(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }))).toBe(true);
+    expect(claudeAccountSignedIn(JSON.stringify({ loggedIn: true, authMethod: "oauth_token" }))).toBe(false);
+    expect(claudeAccountSignedIn(JSON.stringify({ loggedIn: false, authMethod: "none" }))).toBe(false);
+    expect(claudeAccountSignedIn("nope")).toBe(false);
+    const claude = { driver: "claude" as const, cloud: undefined };
+    expect(cloudEnv(claude, { CLAUDE_CODE_OAUTH_TOKEN: "x", ANTHROPIC_API_KEY: "y", PATH: "p" })).toEqual({ PATH: "p" });
+    expect(cloudEnv({ driver: "codex" as const }, { OPENAI_API_KEY: "k" })).toEqual({ OPENAI_API_KEY: "k" });
+    const profile = { id: "claude", name: "Claude Code", driver: "claude" as const, command: "claude", args: [], env: {}, enabled: true };
+    expect(cloudFix(profile, "signin", { CLAUDE_CODE_OAUTH_TOKEN: "x" })).toEqual({ command: "claude", args: ["auth", "login", "--claudeai"], env: {} });
+    expect(cloudFix({ ...profile, id: "codex", driver: "codex", command: "codex" }, "update", {})?.args).toEqual(["update"]);
+    expect(cloudFix(profile, "github", {})?.command).toBe("gh");
+  });
+
+  it("accepts only plain owner/name repositories", () => {
+    expect(validRepo("octo/hello-world.js")).toBe(true);
+    expect(validRepo("../etc")).toBe(false);
+    expect(validRepo("octo/..")).toBe(false);
+    expect(validRepo("a/b/c")).toBe(false);
+    expect(validRepo("octo/x;rm")).toBe(false);
+    expect(validRepo("-x/y")).toBe(false);
+  });
+
+  it("removes only a session's own cloud checkout", async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cloud-"));
+    const mine = path.join(data, "cloud", "octo", "hello", "abc");
+    const owner = path.join(data, "cloud", "octo");
+    fs.mkdirSync(mine, { recursive: true });
+    removeCloudCheckout(data, owner);
+    removeCloudCheckout(data, data);
+    removeCloudCheckout(data, mine);
+    await waitFor(() => !fs.existsSync(mine));
+    expect(fs.existsSync(owner)).toBe(true);
+  });
+
+  it("checks what a cloud session needs before making one", async () => {
+    const m = setup({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: {}, enabled: true });
+    m.cloudPreflight = async () => ({ kind: "signin", text: "Sign in to Codex with ChatGPT" });
+    await expect(m.create({ agentId: "codex", cwd: process.cwd(), prompt: "x", cloud: {} })).rejects.toThrow(/Sign in to Codex/);
+    expect(m.list()).toEqual([]);
   });
 
   it("refuses a cloud session for an agent without a cloud mode", async () => {
