@@ -19,6 +19,7 @@ import {
   originAllowed,
   sessionMatches,
   type AgentProfile,
+  type AgentReadiness,
   type ContextUsage,
   type HistoryFormat,
   type CreateSessionParams,
@@ -328,6 +329,8 @@ export class SessionManager extends EventEmitter {
   teams?: TeamStore;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
+  /** Whether each agent can run here: installed and, where its CLI can tell, signed in (the server sets it). */
+  readiness?: () => Promise<Map<string, AgentReadiness>>;
   /** Somnio's system prompt sections, as edited in Harness. */
   readonly prompts: PromptStore;
   /** Features the server offers sessions beyond the session tools (browser, artifacts, reviews...), for prompt sections. */
@@ -2795,12 +2798,14 @@ export class SessionManager extends EventEmitter {
     const str = (k: string) => (typeof a[k] === "string" && (a[k] as string).trim() ? (a[k] as string) : undefined);
     const num = (k: string) => (typeof a[k] === "number" ? (a[k] as number) : typeof a[k] === "string" && a[k] !== "" ? Number(a[k]) : undefined);
     switch (name) {
-      case "list_agents":
+      case "list_agents": {
+        const ready = await this.readiness?.().catch(() => undefined);
         return JSON.stringify(
-          this.store.agents().map((p) => ({ id: p.id, name: p.name, enabled: p.enabled, defaultModel: p.defaultModel || undefined })),
+          this.store.agents().map((p) => ({ id: p.id, name: p.name, enabled: p.enabled, ...ready?.get(p.id), defaultModel: p.defaultModel || undefined })),
           null,
           1,
         );
+      }
       case "list_models": {
         const agent = str("agent");
         if (!agent) throw new Error("agent is required");
@@ -3115,7 +3120,7 @@ function renderItem(it: TranscriptItem): string {
 const SESSION_TOOLS: McpTool[] = [
   {
     name: "list_agents",
-    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Use an id with start_session; list_models shows an agent's models.",
+    description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Each says whether its CLI is installed here and, when the CLI can tell, signed in; one that is not installed cannot start. Use an id with start_session; list_models shows an agent's models.",
     inputSchema: { type: "object", properties: {} },
   },
   {

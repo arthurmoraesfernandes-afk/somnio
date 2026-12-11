@@ -111,6 +111,10 @@ describe("nested sessions and messaging", () => {
     store.saveAgent({ id: "ghost", name: "Ghost", driver: "acp", command: "somnio-no-such-cli", args: [], env: {}, enabled: true });
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // list_agents tells an agent whose CLI is missing from one that can start.
+    const agents = JSON.parse(await m.mcpHost.call(a.id, "list_agents", {}));
+    expect(agents.find((x: any) => x.id === "ghost")).toMatchObject({ enabled: true, installed: false });
+    expect(agents.find((x: any) => x.id === "alpha")).toMatchObject({ enabled: true, installed: true });
 
     const res = JSON.parse(await m.mcpHost.call(a.id, "start_session", { agent: "ghost", prompt: "probe", title: "Ghost probe" }));
     expect(res).toMatchObject({ status: "error", title: "Ghost probe", nested_under: a.id });
