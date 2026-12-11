@@ -111,6 +111,21 @@ describe("nested sessions and messaging", () => {
     expect(lastAssistant((await m.open(c.id)).items)!.text.split(",")).toEqual(expect.arrayContaining(["send_message", "read_session", "list_sessions", "detach_session"]));
   });
 
+  it("archives, restores and deletes sessions through the tools", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    const b = await m.create({ agentId: "beta", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(b.id)).summary.status === "idle");
+    expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id })).toMatch(/Archived/);
+    expect((await m.open(b.id)).summary.archived).toBe(true);
+    expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id, archived: false })).toMatch(/Restored/);
+    expect((await m.open(b.id)).summary.archived).toBeFalsy();
+    expect(await m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).toMatch(/Deleted/);
+    await expect(m.open(b.id)).rejects.toThrow();
+    await expect(m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).rejects.toThrow(/Unknown session/);
+    await expect(m.mcpHost.call(a.id, "delete_session", {})).rejects.toThrow(/required/);
+  });
+
   it("refuses MCP calls without a live session token", async () => {
     await setup();
     const res = await fetch(`${server!.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer nope" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
