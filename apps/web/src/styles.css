@@ -8036,22 +8036,20 @@ select.choice:focus {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-.msg.user .thumb.sent {
+.msg.user .sent-att {
   align-self: flex-end;
-  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
-.thumb .att-via {
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--panel);
+.sent-att .att-via {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
   border: 1px solid var(--line);
+  background: var(--panel);
 }
-.thumb.failed .att-via {
+.sent-att.failed .att-via {
   color: var(--danger, #d33);
 }

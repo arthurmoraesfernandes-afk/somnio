@@ -1,8 +1,5 @@
 import {
   ArrowDown,
-  Captions,
-  Film,
-  FolderInput,
   Check,
   ChevronDown,
   ChevronRight,
@@ -744,20 +741,18 @@ function UserBubble({ text }: { text: string }) {
 const resendable = (atts: Attachment[] | undefined): Attachment[] =>
   (atts ?? []).filter((a) => a.data || a.path).map(({ via: _v, placed: _p, transcript: _t, error: _e, ...a }) => a);
 
-const VIA_ICON = { native: Check, transcript: Captions, frames: Film, file: FolderInput } as const;
+const VIA_LABEL = { native: "Sent", transcript: "Transcript", frames: "Frames", file: "File" } as const;
 
-/** A sent attachment that isn't shown as an image: its kind's face, and an icon for how it reached the agent. */
+/** A sent attachment that isn't shown as an image: its kind's face, and a chip saying how it reached the agent. */
 function SentAttachment({ att }: { att: Attachment }) {
-  const Via = att.error ? TriangleAlert : att.via ? VIA_ICON[att.via] : undefined;
+  const via = att.error ? "Partly sent" : att.via ? VIA_LABEL[att.via] : undefined;
   const tip = [att.name, att.placed, att.transcript && `“${att.transcript}”`, att.error].filter(Boolean).join("\n");
   return (
-    <div className={`thumb sent ${mediaKind(att.mediaType)}${att.error ? " failed" : ""}`} title={tip}>
-      <AttachmentFace att={att} />
-      {Via && (
-        <span className="att-via" aria-label={att.error ? "error" : att.via}>
-          <Via size={10} />
-        </span>
-      )}
+    <div className={`sent-att ${mediaKind(att.mediaType)}${att.error ? " failed" : ""}`} title={tip}>
+      <div className="thumb">
+        <AttachmentFace att={att} />
+      </div>
+      {via && <span className="att-via">{via}</span>}
     </div>
   );
 }
