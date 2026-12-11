@@ -51,7 +51,16 @@ export const FREE_MODELS: Partial<Record<HelperAutomationId, string[]>> = {
   // docs/dictation-cleanup-benchmark.md (2026-12-11): Ultra kept every sentence and the language
   // and formatted lists; Super dropped sentences.
   dictation: [FREE_ULTRA],
+  // docs/final-message-benchmark.md (2026-12-11): the only free model that kept every fact in both runs.
+  final: [FREE_SUPER],
 };
+
+/**
+ * The models that passed the Final Message fidelity benchmark (docs/final-message-benchmark.md;
+ * rerun with scripts/helper-bench/final.cjs). Final Messages run only on these, whatever "auto"
+ * would otherwise pick, unless the person names a model for that automation themselves.
+ */
+export const FINAL_PASSED: string[] = ["openrouter:nvidia/nemotron-3.5-super-vl:free", "openrouter:tencent/hy4-flash"];
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
 export const HY4_FLASH = "tencent/hy4-flash";
@@ -179,7 +188,7 @@ const defaultRun: Run = (command, args, input, env, timeoutMs = TIMEOUT * 2) =>
   });
 
 /** One way to reach a fast LLM: "openrouter:<id>", "gemini:<model>", "claude:<model>" or "codex:<model>". */
-type Route = { via: "openrouter" | "gemini" | "claude" | "codex"; model: string };
+export type Route = { via: "openrouter" | "gemini" | "claude" | "codex"; model: string };
 
 function parseRoute(spec: string): Route | null {
   const m = /^(openrouter|gemini|claude|codex):(.+)$/.exec(spec.trim());
@@ -238,6 +247,21 @@ export function classifierRoute(setting: string | undefined, env: Env, llm: Rout
   return llm.length ? "llm" : null;
 }
 
+/** Routes cut down to the models that passed the Final Message fidelity benchmark. */
+export function passedOnly(routes: Route[], passed: string[] = FINAL_PASSED): Route[] {
+  const ok = new Set(passed);
+  const out: Route[] = [];
+  for (const r of routes) {
+    if (r.via !== "openrouter") {
+      if (ok.has(`${r.via}:${r.model}`)) out.push(r);
+      continue;
+    }
+    const models = r.model.split(",").map((m) => m.trim()).filter((m) => ok.has(`openrouter:${m}`));
+    if (models.length && !out.some((o) => o.via === "openrouter" && o.model === models.join(","))) out.push({ via: "openrouter", model: models.join(",") });
+  }
+  return out;
+}
+
 const label = (r: Route) => `${r.via}:${r.via === "openrouter" ? r.model.split(",")[0] : r.model}`;
 
 export interface Classification {
@@ -283,6 +307,7 @@ export class Helpers {
     if (own && own !== "auto") return this.uncapped(llmRoutes(own, env));
     const task = id === "title" && s.titleStyle === "codex" ? "titleCodex" : id;
     const routes = this.uncapped(llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id), task));
+    if (id === "final") return passedOnly(routes);
     if (id !== "dictation") return routes;
     // Dictation cleanup (docs/dictation-cleanup-benchmark.md): the free model, then the paid fast
     // ones. The plan CLIs only when nothing else is set up (or picked by hand): Claude Haiku
@@ -300,6 +325,11 @@ export class Helpers {
   /** `routes` without the free ones while OpenRouter's shared free cap is spent. */
   private uncapped(routes: Route[]): Route[] {
     return this.freeCapped() ? routes.filter((r) => !isFree(r)) : routes;
+  }
+
+  /** Whether a helper model may write Final Messages now: helpers and the automation on, and a passing model set up. */
+  canFinal(prefer?: string): boolean {
+    return this.automation("final") && this.routes(this.env(), prefer, "final").length > 0;
   }
 
   /** The free models that passed task `id`, unless the settings turn free models off. */
@@ -331,11 +361,11 @@ export class Helpers {
   }
 
   /** One short completion from the first fast LLM that answers. `task` says what to do with `input`. */
-  async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string }> {
+  async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string; costUsd?: number }> {
     const env = this.env();
     const routes = this.routes(env, prefer, id);
     if (!routes.length && this.freeCapped()) throw new Error(`OpenRouter's free daily cap is spent until ${new Date(this.freeUntil).toISOString()}, and no paid helper model is set up`);
-    if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
+    if (!routes.length) throw new Error(id === "final" ? "No helper model that passed the Final Message fidelity benchmark is set up" : "No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
     let last: unknown;
@@ -350,9 +380,10 @@ export class Helpers {
       try {
         // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
         const call = this.complete(r, prompt, maxTokens, env);
-        const text = clean(await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS + 20 * input.length) : call));
+        const got = await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS + 20 * input.length) : call);
+        const text = clean(got.text);
         this.down.delete(label(r));
-        if (text) return { text, engine: label(r) };
+        if (text) return { text, engine: id === "final" && got.model ? `${r.via}:${got.model}` : label(r), ...(got.costUsd ? { costUsd: got.costUsd } : {}) };
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
         if (e instanceof FreeCapReached) {
@@ -381,7 +412,7 @@ export class Helpers {
     let last: unknown;
     for (const r of routes) {
       try {
-        const text = clean(await this.complete(r, prompt, 4000, env, timeoutMs));
+        const text = clean((await this.complete(r, prompt, 4000, env, timeoutMs)).text);
         if (text) return text;
         last = new Error("No answer");
       } catch (e) {
@@ -391,40 +422,48 @@ export class Helpers {
     throw last instanceof Error ? last : new Error(String(last));
   }
 
-  private async complete(r: Route, prompt: string, maxTokens: number, env: Env, timeoutMs?: number): Promise<string> {
+  /** One completion on one route: the text, the model that wrote it (OpenRouter picks down a list) and what it cost. */
+  private async complete(r: Route, prompt: string, maxTokens: number, env: Env, timeoutMs?: number): Promise<{ text: string; model?: string; costUsd?: number }> {
     switch (r.via) {
       case "openrouter": {
         const models = r.model.split(",").map((m) => m.trim()).filter(Boolean);
+        let cost = 0;
         const ask = async (reasoning: Record<string, unknown>, headroom: number) => {
           const res = await postJson(this.fetcher, "https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" }, {
             ...(models.length > 1 ? { models } : { model: models[0] }),
             max_tokens: maxTokens + headroom,
             temperature: 0.2,
             reasoning,
+            usage: { include: true },
             messages: [{ role: "user", content: prompt }],
           });
-          return String(res.choices?.[0]?.message?.content ?? "");
+          cost += Number(res?.usage?.cost) || 0;
+          return { text: String(res.choices?.[0]?.message?.content ?? ""), model: typeof res?.model === "string" ? res.model : undefined };
         };
         // Reasoning off first: an "analyze..." task can spend every token thinking. Models that can't
         // turn it off (GLM 5.3 Flash) refuse that, so the retry keeps it minimal and out of the reply.
         const first = await ask({ effort: "none", exclude: true }, 400).catch((e) => {
           if (e instanceof FreeCapReached) throw e;
-          return "";
+          return { text: "", model: undefined };
         });
-        return first.trim() ? first : ask({ effort: "minimal", exclude: true }, 2000);
+        const got = first.text.trim() ? first : await ask({ effort: "minimal", exclude: true }, 2000);
+        return { ...got, costUsd: cost };
       }
       case "gemini": {
         const res = await postJson(this.fetcher, `https://generativelanguage.googleapis.com/v1beta/models/${r.model}:generateContent`, { "x-goog-api-key": geminiKey(env) ?? "" }, {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens + 400 },
         });
-        return String(res.candidates?.[0]?.content?.parts?.map((p: any) => (p.thought ? "" : p.text ?? "")).join("") ?? "");
+        const u = res.usageMetadata ?? {};
+        // Flash-Lite's list price, as memory.ts counts it.
+        const costUsd = ((Number(u.promptTokenCount) || 0) * 0.1 + (Number(u.candidatesTokenCount) || 0) * 0.4) / 1e6;
+        return { text: String(res.candidates?.[0]?.content?.parts?.map((p: any) => (p.thought ? "" : p.text ?? "")).join("") ?? ""), costUsd };
       }
       case "claude":
         // The user's own Claude Code on their plan: no tools, no MCP servers, nothing saved to history.
-        return this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env, timeoutMs);
+        return { text: await this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env, timeoutMs) };
       case "codex":
-        return this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env, timeoutMs);
+        return { text: await this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env, timeoutMs) };
     }
   }
 

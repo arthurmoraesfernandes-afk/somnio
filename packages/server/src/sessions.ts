@@ -45,6 +45,7 @@ import {
   type SubagentInfo,
   type SlashCommand,
   type TranscriptItem,
+  type TranscriptView,
   type UserResponse,
 } from "@somnio/protocol";
 
@@ -85,6 +86,7 @@ import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolN
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle } from "./toolinfo.js";
 import { TEAM_TOOLS, teamBrief, threadState, type TeamStore } from "./teams.js";
 
@@ -287,6 +289,7 @@ const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 const SUBAGENT_CAP = 200;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
 const RECAP_AFTER_MS = 120_000;
+const VIEWS: TranscriptView[] = ["normal", "thinking", "verbose", "focus"];
 /** A running subagent's progress label is refreshed at most this often. */
 const PROGRESS_EVERY_MS = 20_000;
 /** How long a new worktree waits for a generated branch name before using the prompt's slug. */
@@ -925,7 +928,10 @@ export class SessionManager extends EventEmitter {
       this.noteTurnEnd(s, s.summary.status, before.status === "starting" && s.summary.status === "error");
     if (s.summary.status === "idle" && before.status !== "idle") {
       this.labelCalls(s);
-      if (before.status === "running" || before.status === "awaiting") this.afterTurn(s);
+      if (before.status === "running" || before.status === "awaiting") {
+        this.afterTurn(s);
+        this.maybeFinal(s);
+      }
       if (this.memory && !s.ephemeral && (before.status === "running" || before.status === "awaiting")) {
         try {
           this.memory.turnEnded(s.summary, s.items);
@@ -1016,6 +1022,64 @@ export class SessionManager extends EventEmitter {
       recap(h, s.items, prefer).then((text) => {
         if (text && still()) this.patch(s, { recap: { text, at: Date.now() } }, false);
       }, fail("recap"));
+  }
+
+  // -------------------------------------------------------------------------
+  // Final Messages (the Focus view, see focus.ts)
+  // -------------------------------------------------------------------------
+
+  /** Turns whose Final Message is being written now ("<session>:<turn>"). */
+  private finalizing = new Set<string>();
+
+  /**
+   * A turn of a session shown in Focus ended: a helper model that passed the fidelity benchmark
+   * consolidates its messages into the Final Message, or remakes one the turn outgrew. Without one,
+   * the agent writes it (final_message), or Focus shows the turn's last message.
+   */
+  private maybeFinal(s: Session, turns = 1): void {
+    if (s.ephemeral || !focusOn(s.summary)) return;
+    const all = turnsOf(s.items);
+    for (const turn of all.slice(-turns)) this.finalFor(s, turn);
+  }
+
+  private finalFor(s: Session, turn: Turn): void {
+    const h = this.helpers;
+    if (!turn.id) return;
+    const messages = turnMessages(turn);
+    // One message is its own Final Message.
+    if (messages.length < 2) return;
+    const have = finalOf(s.items, turn.id);
+    if (have && !stale(have, messages)) return;
+    const prefer = this.planOf(s.summary.agentId);
+    if (!h?.canFinal(prefer)) return;
+    const key = `${s.summary.id}:${turn.id}`;
+    if (this.finalizing.has(key)) return;
+    this.finalizing.add(key);
+    consolidate(h, turn.prompt, messages.map((m) => m.text), prefer)
+      .then(
+        (res) => {
+          if (!this.current(s)) return;
+          // The agent may have written its own meanwhile, covering everything: keep it.
+          const now = finalOf(s.items, turn.id);
+          if (now && now.by === "agent" && !stale(now, messages)) return;
+          this.upsertItem(s, { type: "final", id: finalId(turn.id), turn: turn.id, text: res.text, sources: messages.map((m) => m.id), by: "helper", model: res.engine, ...(res.costUsd ? { costUsd: res.costUsd } : {}), at: Date.now() });
+        },
+        (e) => console.warn(`[somnio] helper final message failed: ${errorText(e)}`),
+      )
+      .finally(() => this.finalizing.delete(key));
+  }
+
+  /** Somnio's final_message tool: the agent's own Final Message for the turn it is in. */
+  private agentFinal(s: Session, text: string): void {
+    const turn = turnsOf(s.items).at(-1);
+    if (!turn?.id) throw new Error("No turn is open");
+    const messages = turnMessages(turn);
+    this.upsertItem(s, { type: "final", id: finalId(turn.id), turn: turn.id, text: text.trim(), sources: messages.map((m) => m.id), by: "agent", at: Date.now() });
+  }
+
+  /** Whether this session's agent is asked to write its own Final Messages: shown in Focus, and no helper model may. */
+  private agentWritesFinal(s: Session): boolean {
+    return !!this.mcp && focusOn(s.summary) && !this.helpers?.canFinal(this.planOf(s.summary.agentId));
   }
 
   /** A later prompt in a session whose title a helper wrote: rename it when the topic changed. */
@@ -1822,6 +1886,8 @@ export class SessionManager extends EventEmitter {
         console.warn(`[somnio] memory injection failed: ${errorText(e)}`);
       }
     }
+    // Shown in Focus with no helper model that may consolidate: the agent writes its own Final Message.
+    if (this.agentWritesFinal(s)) parts.push(`<system-reminder>\n${AGENT_FINAL_ASK}\n</system-reminder>`);
     const profile = this.store.agent(s.summary.agentId);
     const h = profile?.harness;
     if (!profile || (!h && !s.sysPrompt)) return { text: parts.length ? `${wire}\n\n<${HARNESS_TAG}>\n${parts.join("\n")}\n</${HARNESS_TAG}>` : wire };
@@ -1994,6 +2060,11 @@ export class SessionManager extends EventEmitter {
     // A reply that only quotes the syntax gets no answer; and requests answered without a person in
     // between are capped, so two replies can't keep each other going.
     if (!requests.some((r) => r.tool)) return;
+    // A Final Message is recorded and needs no answer: a reply that only sends one ends the exchange.
+    if (requests.every((r) => r.tool === "final_message")) {
+      for (const r of requests) await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments).catch((e) => console.warn(`[somnio] ${errorText(e)}`));
+      return;
+    }
     const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
     this.cloudRounds.set(s.summary.id, rounds);
     if (rounds > CLOUD_ROUNDS + 1) return;
@@ -2148,7 +2219,7 @@ export class SessionManager extends EventEmitter {
     return s.summary;
   }
 
-  update(id: string, patch: { title?: string; pinned?: boolean; archived?: boolean }): SessionSummary {
+  update(id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }): SessionSummary {
     if (this.deleting.has(id)) throw new Error(`Unknown session ${id}`);
     let s = this.sessions.get(id);
     if (!s || s.ephemeral) {
@@ -2169,7 +2240,10 @@ export class SessionManager extends EventEmitter {
     if ("title" in patch) allowed.title = patch.title;
     if ("pinned" in patch) allowed.pinned = patch.pinned;
     if ("archived" in patch) allowed.archived = patch.archived;
+    if ("view" in patch) allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
     this.patch(s, allowed, false);
+    // Switched to Focus between turns: the last few turns get their Final Messages now.
+    if (allowed.view === "focus" && s.summary.status === "idle") this.maybeFinal(s, 3);
     return s.summary;
   }
 
@@ -2705,7 +2779,11 @@ export class SessionManager extends EventEmitter {
   /** A cloud session's prompt: Somnio's layers don't reach the vendor's machines, but a Team's brief goes with the text. */
   private cloudWire(s: Session, wire: string): { text: string; context?: string } {
     const brief = this.teamWire(s);
-    return { text: brief ? `${wire}\n\n${brief}` : wire };
+    const profile = this.store.agent(s.summary.agentId);
+    // Only Claude's cloud sessions reach Somnio, through <somnio-request> blocks (see inbox.ts).
+    const final = profile && cloudKind(profile) === "claude" && this.agentWritesFinal(s) ? CLOUD_FINAL_ASK : "";
+    const extra = [brief, final].filter(Boolean).join("\n\n");
+    return { text: extra ? `${wire}\n\n${extra}` : wire };
   }
 
   /** Every session nested under this one (at any depth), with their subagents. */
@@ -2866,6 +2944,12 @@ export class SessionManager extends EventEmitter {
     const str = (k: string) => (typeof a[k] === "string" && (a[k] as string).trim() ? (a[k] as string) : undefined);
     const num = (k: string) => (typeof a[k] === "number" ? (a[k] as number) : typeof a[k] === "string" && a[k] !== "" ? Number(a[k]) : undefined);
     switch (name) {
+      case "final_message": {
+        const text = str("text");
+        if (!text) throw new Error("text is required");
+        this.agentFinal(this.get(callerId), text);
+        return "Recorded as this turn's Final Message.";
+      }
       case "list_agents": {
         const ready = await this.readiness?.().catch(() => undefined);
         return JSON.stringify(
@@ -3335,12 +3419,20 @@ function renderItem(it: TranscriptItem): string {
       return `[question${it.answers ? " answered" : " pending"}] ${it.request.questions.map((q) => q.question).join(" / ")}`;
     case "result":
       return it.isError ? `[turn failed] ${it.text ?? ""}` : "[turn ended]";
+    case "final":
+      return `[final message]\n${clip(it.text, 4000)}`;
     default:
       return "";
   }
 }
 
 const SESSION_TOOLS: McpTool[] = [
+  {
+    name: "final_message",
+    description:
+      "Record this turn's Final Message for Somnio's Focus view, where the person reads one message per turn instead of every message. Call it once, as the last step of a turn, when Somnio asks for it. Put in everything you said during the turn, consolidated: every fact, decision, number, file path, command, link, pull request or session reference and question to the person; add nothing; lead with the outcome.",
+    inputSchema: { type: "object", properties: { text: { type: "string", description: "The Final Message, in Markdown." } }, required: ["text"] },
+  },
   {
     name: "list_agents",
     description: "List the coding agents (vendor CLIs) Somnio can run: Claude, Codex, Gemini, OpenCode, Grok and others. Each says whether its CLI is installed here and, when the CLI can tell, signed in; one that is not installed cannot start. Use an id with start_session; list_models shows an agent's models.",

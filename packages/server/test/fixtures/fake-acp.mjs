@@ -83,6 +83,17 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.startsWith("steps:")) {
+        // A turn with interim messages between calls: "steps:" + JSON array of messages, a call after each but the last.
+        const msgs = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
+        msgs.forEach((m, k) => {
+          update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: m } });
+          if (k === msgs.length - 1) return;
+          update(sid, { sessionUpdate: "tool_call", toolCallId: `ts${k}`, title: `Step ${k + 1}`, kind: "execute", status: "in_progress" });
+          update(sid, { sessionUpdate: "tool_call_update", toolCallId: `ts${k}`, status: "completed" });
+        });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text === "hang") {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
@@ -93,7 +104,7 @@ rl.on("line", async (line) => {
       }
       if (text.startsWith("mcp ")) {
         // "mcp <tool> <json args>": call a tool of the "somnio" MCP server it was given, over stdio.
-        const [, tool, ...rest] = text.split(" ");
+        const [, tool, ...rest] = text.split("\n\n<somnio-harness>")[0].split(" ");
         const out = await callMcp(tool, rest.length ? JSON.parse(rest.join(" ")) : {});
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
         return send({ id, result: { stopReason: "end_turn" } });

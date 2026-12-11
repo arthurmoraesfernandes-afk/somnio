@@ -173,6 +173,29 @@ describe("cloud sessions", () => {
     expect(state()).toHaveLength(2);
   });
 
+  it("records a cloud session's Final Message from its reply without answering it, and asks for one in Focus", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "FINAL_SOMNIO wrap up", cloud: { repo: "octo/repo" } });
+    const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    const final = await waitFor(async () => (await items(s.id)).find((i) => i.type === "final"));
+    expect(final).toMatchObject({ by: "agent", text: "All done in the cloud." });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    // Nothing went back: no result turn, no second prompt.
+    expect((await items(s.id)).some((i) => i.type === "user" && i.text.startsWith("<somnio-result>"))).toBe(false);
+    expect(state()).toHaveLength(1);
+    expect(state()[0]).not.toContain("final_message");
+    // Shown in Focus with no helper model: the next prompt asks the cloud agent for its Final Message.
+    m.update(s.id, { view: "focus" });
+    await m.send(s.id, "next");
+    await waitFor(() => state().length >= 2);
+    expect(state()[1]).toContain('"tool":"final_message"');
+  });
+
   it("stops answering a cloud session that keeps asking", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_LOOP: "1" }, enabled: true });
