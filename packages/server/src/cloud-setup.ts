@@ -15,8 +15,9 @@ import { resolveCommand } from "./proc.js";
 const run = (file: string, args: string[], opts: { env: Record<string, string>; cwd?: string; timeout?: number }): Promise<{ code: number; stdout: string; stderr: string }> =>
   new Promise((resolve) => {
     const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
-    // A .cmd shim (npm's codex) needs a shell on Windows; only fixed arguments ever take that path.
-    execFile(file, args, { env: opts.env, cwd: opts.cwd, timeout: opts.timeout ?? 20000, windowsHide: true, shell, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+    // A .cmd shim (npm's codex) needs a shell on Windows; only fixed arguments ever take that path,
+    // and the path itself is quoted (it may hold a space).
+    execFile(shell ? `"${file}"` : file, args, { env: opts.env, cwd: opts.cwd, timeout: opts.timeout ?? 20000, windowsHide: true, shell, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
       resolve({ code: err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
     );
   });
@@ -66,6 +67,7 @@ export function githubSignedIn(env: Record<string, string>): Promise<boolean> {
 export async function cloudNeed(profile: AgentProfile, env: Record<string, string>, repo: boolean): Promise<CloudNeed | undefined> {
   const kind = cloudKind(profile);
   if (!kind) return { kind: "unsupported", text: `${profile.name} has no cloud mode` };
+  if (repo && !resolveCommand("gh", env)) return { kind: "missing", text: "Install the GitHub CLI (gh)" };
   if (repo && !(await githubSignedIn(env))) return { kind: "github", text: "Sign in to GitHub" };
   const file = resolveCommand(profile.command, env);
   if (!file) return { kind: "missing", text: `${profile.command} is not installed` };
@@ -91,7 +93,7 @@ export function cloudFix(profile: AgentProfile, need: CloudNeed["kind"], env: Re
   return undefined;
 }
 
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 
 export function validRepo(repo: string): boolean {
   return REPO.test(repo) && !repo.split("/").some((p) => p === "." || p === "..");
@@ -109,30 +111,33 @@ export async function githubRepos(env: Record<string, string>): Promise<GithubRe
 
 /**
  * A checkout of the repository for the CLI to start its cloud session from (the CLIs take the
- * repository from the folder's git remote). Somnio keeps its own shallow clones under
- * <dataDir>/cloud and brings them up to date with the remote's default branch each time.
+ * repository from the folder's git remote): a fresh shallow clone per session under
+ * <dataDir>/cloud/<owner>/<name>/, so work pulled down into one session's folder is never touched
+ * by another. removeCloudCheckout takes it away with its session.
  */
 export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>): Promise<string> {
   if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
   const [owner, name] = repo.split("/") as [string, string];
-  const dir = path.join(dataDir, "cloud", owner, name);
-  const git = resolveCommand("git", env);
-  if (!git) throw new Error("git is not installed");
-  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
-  if (fs.existsSync(path.join(dir, ".git"))) {
-    const f = await run(git, ["fetch", "--depth", "1", "origin", "HEAD"], { env: gitEnv, cwd: dir, timeout: 120000 });
-    if (f.code === 0) {
-      const r = await run(git, ["reset", "--hard", "FETCH_HEAD"], { env: gitEnv, cwd: dir });
-      if (r.code === 0) return dir;
-    }
-    // A clone that can't be brought up to date is made again.
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = path.join(dataDir, "cloud", owner, name, `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
   const gh = resolveCommand("gh", env);
+  const git = resolveCommand("git", env);
+  if (!gh && !git) throw new Error("git is not installed");
   const c = gh
     ? await run(gh, ["repo", "clone", repo, dir, "--", "--depth", "1"], { env: gitEnv, timeout: 300000 })
-    : await run(git, ["clone", "--depth", "1", `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
-  if (c.code !== 0) throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
+    : await run(git!, ["clone", "--depth", "1", `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
+  if (c.code !== 0) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
+  }
   return dir;
+}
+
+/** Remove a session's checkout, if it is one of Somnio's cloud checkouts. */
+export function removeCloudCheckout(dataDir: string, cwd: string): void {
+  const root = path.join(dataDir, "cloud");
+  const rel = path.relative(root, cwd);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.split(/[\\/]/).length !== 3) return;
+  fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }, () => undefined);
 }

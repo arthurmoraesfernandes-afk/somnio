@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCloudSession, cloudArgs, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseGhStatus } from "../src/github.js";
-import { claudeAccountSignedIn, cloudEnv, cloudFix, validRepo } from "../src/cloud-setup.js";
+import fs from "node:fs";
+import os from "node:os";
+import { claudeAccountSignedIn, cloudEnv, cloudFix, removeCloudCheckout, validRepo } from "../src/cloud-setup.js";
 import { SessionManager } from "../src/sessions.js";
 import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -137,6 +139,19 @@ describe("cloud sessions", () => {
     expect(validRepo("octo/..")).toBe(false);
     expect(validRepo("a/b/c")).toBe(false);
     expect(validRepo("octo/x;rm")).toBe(false);
+    expect(validRepo("-x/y")).toBe(false);
+  });
+
+  it("removes only a session's own cloud checkout", async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cloud-"));
+    const mine = path.join(data, "cloud", "octo", "hello", "abc");
+    const owner = path.join(data, "cloud", "octo");
+    fs.mkdirSync(mine, { recursive: true });
+    removeCloudCheckout(data, owner);
+    removeCloudCheckout(data, data);
+    removeCloudCheckout(data, mine);
+    await waitFor(() => !fs.existsSync(mine));
+    expect(fs.existsSync(owner)).toBe(true);
   });
 
   it("checks what a cloud session needs before making one", async () => {
