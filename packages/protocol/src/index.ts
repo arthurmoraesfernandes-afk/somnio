@@ -925,6 +925,8 @@ export interface AppSettings {
   profile?: "somnio" | "shared";
   /** Speech-to-text engine for the microphone: "auto" (default), openai, groq, gemini, openrouter, whisper, or a command given a WAV path. */
   dictation?: string;
+  /** Names and terms dictation should spell right (comma separated), on top of Somnio's own list of vendor and model names. */
+  dictationWords?: string;
   /** Small cheap models Somnio calls for its own features (titles, task tags). Off by default. */
   helpers?: HelperSettings;
   /** Passive Memory: Somnio distills what sessions learn and hands it to later sessions in the same folder. Off by default. */
@@ -1138,6 +1140,8 @@ export interface HelperSettings {
   topics?: boolean;
   /** Each helper automation's switch, by id (see HELPER_AUTOMATIONS); unset uses its default. */
   automations?: Partial<Record<HelperAutomationId, boolean>>;
+  /** A model of its own for an automation, by id, in the `llm` format; unset or "auto" uses the fast LLM. */
+  models?: Partial<Record<HelperAutomationId, string>>;
   /** A prompt of your own for an automation, by id, in place of the vendor's. */
   prompts?: Partial<Record<HelperAutomationId, string>>;
   /** Session titles in Claude Code's style (a short noun phrase, default) or Codex's (starts with a verb). */
@@ -1845,7 +1849,10 @@ export interface RpcMethods {
   /** A commit message for the folder's changes, from the diff and (when given) the session that made them. */
   "helpers.commitMessage": { params: { cwd: string; sessionId?: string }; result: { title: string; body: string } };
   "helpers.classify": { params: { question: string; input: string; options: Record<string, string> }; result: { choice: string; probabilities?: Record<string, number>; engine: string } };
-  "voice.transcribe": { params: { audio: string; language?: string }; result: { text: string; engine: string } };
+  /** `partial`: a live preview of audio still being recorded; it skips local whisper and returns "" when no cloud engine is set up. */
+  "voice.transcribe": { params: { audio: string; language?: string; partial?: boolean }; result: { text: string; engine: string } };
+  /** Dictated text cleaned up by a helper model (filler words, punctuation); the text as given while helper models or the "dictation" automation are off. */
+  "voice.clean": { params: { text: string }; result: { text: string; engine: string } };
   "tasks.list": { params: void; result: ScheduledTask[] };
   /** Create (no id) or update a task; rejects an invalid cron expression. */
   "tasks.save": { params: Partial<ScheduledTask> & Pick<ScheduledTask, "cron" | "agentId" | "cwd" | "prompt">; result: ScheduledTask };

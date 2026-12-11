@@ -546,6 +546,8 @@ const LLM_OPTIONS: ChoiceOption[] = [
   "claude:haiku",
   "codex:gpt-6-luna",
 ].map((id) => ({ id, label: id }));
+/** Dictation cleanup picks, best first in docs/dictation-cleanup-benchmark.md. */
+const CLEANUP_OPTIONS: ChoiceOption[] = ["nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-4-argon", "deepseek/deepseek-v4.1-flash", "gemini:gemini-flash-lite-latest", "openai/gpt-6-luna", "codex:gpt-6-luna"].map((id) => ({ id, label: id }));
 const CLASSIFIER_OPTIONS: ChoiceOption[] = [
   { id: "gemini", label: "Gemini Decisions" },
   { id: "jev", label: "TypeSafe Jev" },
@@ -645,6 +647,14 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
       <Field label="Dictation engine" hint="Turns speech from the microphone button into text. Automatic uses the first engine you have a key for.">
         <Choice value={settings.dictation ?? "auto"} options={DICTATION} onChange={(v) => save({ dictation: v ?? "auto" })} label="Dictation engine" custom />
       </Field>
+      <Field label="Dictation words" hint="Names and terms dictation should spell right, comma separated. Vendor and model names are already known.">
+        <input key={settings.dictationWords ?? ""} className="mono" defaultValue={settings.dictationWords ?? ""} placeholder="—" spellCheck={false} onBlur={(e) => e.target.value.trim() !== (settings.dictationWords ?? "") && save({ dictationWords: e.target.value.trim() })} />
+      </Field>
+      {helperAutomationOn(h, "dictation") && (
+        <Field label="Dictation cleanup model" hint="The helper model that removes filler words and formats dictated text. Automatic tries a free model first.">
+          <Choice value={h.models?.dictation && h.models.dictation !== "auto" ? h.models.dictation : undefined} options={CLEANUP_OPTIONS} onChange={(v) => set({ models: { ...h.models, dictation: v } })} empty="Automatic" label="Dictation cleanup model" custom />
+        </Field>
+      )}
     </Section>
   );
 }

@@ -19,6 +19,7 @@ const KEYS: Record<Exclude<Engine, "whisper">, string[]> = {
   gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   openrouter: ["OPENROUTER_API_KEY"],
 };
+const CLOUD: Engine[] = ["openai", "groq", "gemini", "openrouter"];
 const WHISPER_COMMANDS = ["whisper-cli", "whisper-cpp", "whisper"];
 const MAX_AUDIO = 25 * 1024 * 1024;
 
@@ -46,10 +47,12 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
   return JSON.parse(text);
 }
 
-async function whisperApi(base: string, token: string, model: string, wav: Buffer, language?: string): Promise<string> {
+async function whisperApi(base: string, token: string, model: string, wav: Buffer, words: string[], language?: string): Promise<string> {
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "speech.wav");
   form.append("model", model);
+  // Whisper's prompt is a spelling hint: text it would expect to come before this audio.
+  form.append("prompt", words.join(", "));
   if (language) form.append("language", language);
   const res = await fetch(`${base}/audio/transcriptions`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
   const text = await res.text();
@@ -57,7 +60,19 @@ async function whisperApi(base: string, token: string, model: string, wav: Buffe
   return String(JSON.parse(text).text ?? "");
 }
 
-const PROMPT = "Transcribe this speech verbatim, in its own language. Reply with the transcript only, no quotes or commentary. Reply with nothing if there is no speech.";
+/**
+ * Names speech models mishear (Somnio as "Sonnet", Claude as "Cloud"). Given to every engine as a
+ * spelling hint, with the user's own words from the `dictationWords` setting.
+ */
+export const VOCABULARY = ["Somnio", "Claude", "Claude Code", "Codex", "ChatGPT", "OpenAI", "Anthropic", "Gemini", "Grok", "OpenRouter", "OpenCode", "Opus", "Sonnet", "Haiku", "GPT", "Kimi", "Qwen", "Copilot", "Cursor", "Kiro", "Goose", "MCP", "dictation", "bullet point"];
+
+export function vocabulary(own?: string): string[] {
+  const extra = String(own ?? "").split(/[,;\n]/).map((w) => w.trim()).filter(Boolean);
+  return [...new Set([...extra, ...VOCABULARY])];
+}
+
+const prompt = (words: string[]) =>
+  `Transcribe this speech verbatim, in the language spoken; words from another language stay as spoken, untranslated. Names it may contain: ${words.join(", ")}. Reply with the transcript only, no quotes or commentary. Reply with nothing if there is no speech.`;
 
 async function runCommand(command: string, args: string[], env: Record<string, string>): Promise<string> {
   const resolved = resolveCommand(command, env) ?? command;
@@ -90,19 +105,24 @@ async function localWhisper(command: string | undefined, wav: Buffer, env: Recor
   }
 }
 
-export async function transcribe(wavBase64: string, setting: string | undefined, env: Record<string, string>, language?: string): Promise<{ text: string; engine: string }> {
+/**
+ * `partial`: a live preview of a recording still going on, sent every second or so. Local engines
+ * would hold the CPU for each one, so a preview runs only on a cloud engine and is empty otherwise.
+ */
+export async function transcribe(wavBase64: string, setting: string | undefined, env: Record<string, string>, language?: string, partial = false, words: string[] = VOCABULARY): Promise<{ text: string; engine: string }> {
   const wav = Buffer.from(String(wavBase64 ?? ""), "base64");
   if (!wav.length) return { text: "", engine: "" };
   if (wav.length > MAX_AUDIO) throw new Error("Recording too long");
   const want = (setting ?? "auto").trim() || "auto";
-  if (want !== "auto") return runEngine(want, wav, env, language);
-  const engines = autoEngines(env);
+  if (want !== "auto") return partial && !CLOUD.includes(want as Engine) ? { text: "", engine: "" } : runEngine(want, wav, env, words, language);
+  const engines = partial ? autoEngines(env).filter((e) => CLOUD.includes(e)) : autoEngines(env);
+  if (partial && !engines.length) return { text: "", engine: "" };
   if (!engines.length) throw new Error("Dictation needs OPENAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY in the environment settings, or a whisper command");
   // A provider that is down or out of credit hands over to the next one, and finally to a local whisper.
   let last: unknown;
   for (const e of engines) {
     try {
-      return await runEngine(e, wav, env, language);
+      return await runEngine(e, wav, env, words, language);
     } catch (err) {
       last = err;
     }
@@ -110,18 +130,18 @@ export async function transcribe(wavBase64: string, setting: string | undefined,
   throw last instanceof Error ? last : new Error(String(last));
 }
 
-async function runEngine(engine: string, wav: Buffer, env: Record<string, string>, language?: string): Promise<{ text: string; engine: string }> {
+async function runEngine(engine: string, wav: Buffer, env: Record<string, string>, words: string[], language?: string): Promise<{ text: string; engine: string }> {
   const audio = wav.toString("base64");
   switch (engine) {
     case "openai":
-      return { text: await whisperApi(env.OPENAI_BASE_URL?.replace(/\/+$/, "") || "https://api.openai.com/v1", need(engine, env), env.SOMNIO_OPENAI_STT_MODEL || "gpt-transcribe", wav, language), engine };
+      return { text: await whisperApi(env.OPENAI_BASE_URL?.replace(/\/+$/, "") || "https://api.openai.com/v1", need(engine, env), env.SOMNIO_OPENAI_STT_MODEL || "gpt-transcribe", wav, words, language), engine };
     case "groq":
-      return { text: await whisperApi("https://api.groq.com/openai/v1", need(engine, env), env.SOMNIO_GROQ_STT_MODEL || "whisper-large-v3-turbo", wav, language), engine };
+      return { text: await whisperApi("https://api.groq.com/openai/v1", need(engine, env), env.SOMNIO_GROQ_STT_MODEL || "whisper-large-v3-turbo", wav, words, language), engine };
     case "gemini": {
       // Google's rolling alias, so a retired model name never breaks dictation.
       const model = env.SOMNIO_GEMINI_STT_MODEL || "gemini-flash-lite-latest";
       const r = await postJson(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { "x-goog-api-key": need(engine, env) }, {
-        contents: [{ parts: [{ text: PROMPT }, { inlineData: { mimeType: "audio/wav", data: audio } }] }],
+        contents: [{ parts: [{ text: prompt(words) }, { inlineData: { mimeType: "audio/wav", data: audio } }] }],
         generationConfig: { temperature: 0 },
       });
       return { text: String(r.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "").trim(), engine };
@@ -131,7 +151,7 @@ async function runEngine(engine: string, wav: Buffer, env: Record<string, string
       const r = await postJson("https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${need(engine, env)}` }, {
         model,
         temperature: 0,
-        messages: [{ role: "user", content: [{ type: "text", text: PROMPT }, { type: "input_audio", input_audio: { data: audio, format: "wav" } }] }],
+        messages: [{ role: "user", content: [{ type: "text", text: prompt(words) }, { type: "input_audio", input_audio: { data: audio, format: "wav" } }] }],
       });
       return { text: String(r.choices?.[0]?.message?.content ?? "").trim(), engine };
     }

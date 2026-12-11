@@ -47,6 +47,9 @@ export const FREE_MODELS: Partial<Record<HelperAutomationId, string[]>> = {
   commit: [FREE_SUPER, FREE_ULTRA],
   prTexts: [FREE_SUPER, FREE_ULTRA],
   branch: [FREE_SUPER, FREE_ULTRA, FREE_LIGHTNING],
+  // docs/dictation-cleanup-benchmark.md (2026-12-11): Ultra kept every sentence and the language
+  // and formatted lists; Super dropped sentences.
+  dictation: [FREE_ULTRA],
 };
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
@@ -57,6 +60,17 @@ export const GEMINI_DECISION = "gemini-decision-1";
 export const JEV = "jev-latest";
 
 const TIMEOUT = 30_000;
+/** How long dictation cleanup waits on one route before trying the next. */
+const DICTATION_ROUTE_MS = 4_000;
+
+class SlowRoute extends Error {}
+
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new SlowRoute(`No answer in ${Math.round(ms / 1000)} s`)), ms);
+    p.then((v) => (clearTimeout(t), resolve(v)), (e) => (clearTimeout(t), reject(e)));
+  });
+}
 /** How long a route that failed goes to the back of the line. */
 const ROUTE_DOWN_MS = 10 * 60_000;
 
@@ -188,7 +202,16 @@ export class Helpers {
 
   private routes(env: Env, prefer?: string, id?: HelperAutomationId): Route[] {
     const s = this.settings() ?? {};
-    return llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id));
+    const own = id ? s.models?.[id]?.trim() : undefined;
+    if (own && own !== "auto") return llmRoutes(own, env);
+    const routes = llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id));
+    if (id !== "dictation") return routes;
+    // Dictation cleanup (docs/dictation-cleanup-benchmark.md): the free model, then the paid fast
+    // ones. The plan CLIs only when nothing else is set up (or picked by hand): Claude Haiku
+    // translated Portuguese dictation into English.
+    const local = (r: Route) => r.via === "claude" || r.via === "codex";
+    const cloud = routes.filter((r) => !local(r));
+    return cloud.length ? cloud : routes;
   }
 
   /** The free models that passed task `id`, unless the settings turn free models off. */
@@ -232,12 +255,15 @@ export class Helpers {
     const order = [...routes.filter((r) => !((this.down.get(label(r)) ?? 0) > now)), ...routes.filter((r) => (this.down.get(label(r)) ?? 0) > now)];
     for (const r of order) {
       try {
-        const text = clean(await this.complete(r, prompt, maxTokens, env));
+        // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
+        const call = this.complete(r, prompt, maxTokens, env);
+        const text = clean(await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS + 20 * input.length) : call));
         this.down.delete(label(r));
         if (text) return { text, engine: label(r) };
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
-        if (routes.length > 1) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
+        // A route that was only slow for one long dictation stays in line for the other automations.
+        if (routes.length > 1 && !(e instanceof SlowRoute)) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
         last = e;
       }
     }
@@ -349,6 +375,28 @@ export class Helpers {
   async toolSummary(calls: string[], prefer?: string): Promise<string> {
     const { text } = await this.ask(this.prompt("toolLabels"), `Tools completed:\n\n${calls.join("\n").slice(0, 6000)}\n\nLabel:`, 30, prefer, "toolLabels");
     return text.split(/\r?\n/)[0]!.replace(/^["'`*#\s-]+|["'`*.\s]+$/g, "").slice(0, 80);
+  }
+
+  /**
+   * Dictated text without filler words and speech habits, punctuated, in the language spoken. The
+   * raw text comes back when the "dictation" automation is off, no model answers, or the reply is
+   * not a cleanup of it (a model that answered the dictation instead of cleaning it).
+   */
+  async dictation(raw: string, words: string[] = []): Promise<{ text: string; engine: string }> {
+    const text = raw.trim();
+    if (!text || !this.automation("dictation")) return { text, engine: "" };
+    const count = (s: string) => s.split(/\s+/).filter(Boolean).length;
+    try {
+      const hint = words.length ? `\n\nSpell these names this way when the text means them (speech models mishear them, e.g. "Cloud" for Claude): ${words.join(", ")}.` : "";
+      const r = await this.ask(this.prompt("dictation") + hint, text, Math.min(4000, 60 + Math.ceil(text.length / 2)), undefined, "dictation");
+      const out = r.text.replace(/^<input>\s*|\s*<\/input>$/g, "").replace(/^"([\s\S]*)"$/, "$1").trim();
+      const n = count(out);
+      const m = count(text);
+      if (!out || n > m * 1.3 + 8 || n < m * 0.3) return { text, engine: "" };
+      return { text: out, engine: r.engine };
+    } catch {
+      return { text, engine: "" };
+    }
   }
 
   /** The kind of work a session's first prompt asks for (one of TOPICS). */

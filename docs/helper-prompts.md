@@ -30,6 +30,7 @@ Sources, read on 2026-12-07:
 | Commit messages | Claude Code `ship_pr_texts` (/ship) | on demand (sparkles in the changes pane) | on | Title + Summary/Test plan body from changed files and the session. |
 | Pull request texts | Claude Code `ship_pr_texts` | creating a PR from the changes pane | on | Replaces `gh pr create --fill`; falls back to it on failure. |
 | Worktree branch names | Claude Code `teleport_generate_title` (2.1.42) | new session with a worktree | on | `claude/` prefix changed to `somnio/`; waits 8 s at most, then the prompt's slug. |
+| Dictation cleanup | Somnio | when a dictation stops | on | Removes filler words and speech habits, applies spoken corrections and formatting, infers lists and paragraphs, keeps the language spoken. Its own model picker (Settings > Dictation cleanup model); see `dictation-cleanup-benchmark.md`. The raw transcript stays when no model answers or the reply isn't a cleanup of it. |
 
 Codex title prompt (`titleStyle: "codex"`): "Generate a concise, single-line task title of at most
 N characters...". The binary builds N at run time; Somnio uses 40.

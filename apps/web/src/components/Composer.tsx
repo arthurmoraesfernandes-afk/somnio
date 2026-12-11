@@ -9,7 +9,7 @@ import { desktop } from "../desktop";
 import { recall } from "../promptHistory";
 import { mentionTokens } from "../tools";
 import { rpc } from "../rpc";
-import { record, type Recording } from "../voice";
+import { listen, type Listening } from "../voice";
 import { prettyModel, vendorOf, type ModelRow } from "../vendors";
 import { ModelPicker } from "./ModelPicker";
 import { cleanLabel, rankedSort } from "../modelList";
@@ -104,18 +104,60 @@ function labelOf(list: ChoiceOption[], id?: string): string | undefined {
 
 const NO_IMAGES: ImageAttachment[] = [];
 
-/** Dictation: click to record, click again to transcribe into the prompt; Esc while recording drops it. */
-function MicButton({ onText, hide }: { onText: (text: string) => void; hide?: boolean }) {
+/**
+ * Dictation: click to record, click again to finish. The transcript appears at the caret while you
+ * speak and is revised as more audio comes in; Stop transcribes the whole recording once more and
+ * a helper model cleans it up (filler words, punctuation, lists). Esc while recording drops it.
+ */
+function MicButton({ draftKey, textarea, hide }: { draftKey: string; textarea: () => HTMLTextAreaElement | null; hide?: boolean }) {
   const [state, setState] = useState<"idle" | "rec" | "busy">("idle");
-  const rec = useRef<Recording | null>(null);
-  useEffect(() => () => rec.current?.cancel(), []);
+  const rec = useRef<Listening | null>(null);
+  // The draft around the caret when recording started: dictated text goes between the two.
+  const around = useRef({ before: "", after: "" });
+  // What dictation last wrote: the whole draft, and the dictated piece in it.
+  const wrote = useRef({ draft: "", piece: "" });
+  // Bumped by each start, cancel and unmount: a microphone that opens late for an old one closes again.
+  const run = useRef(0);
+  const put = (t: string) => {
+    const cur = getState().drafts[draftKey];
+    const now = cur?.text ?? "";
+    if (now !== wrote.current.draft) {
+      // Edited meanwhile: follow the dictated piece if it is still there, else leave the draft alone
+      // (sent, cleared or rewritten by hand).
+      // Nothing dictated yet: carry on after what is there now.
+      const i = wrote.current.piece ? now.lastIndexOf(wrote.current.piece) : now.length;
+      if (i < 0) return;
+      around.current = { before: now.slice(0, i), after: now.slice(i + wrote.current.piece.length) };
+    }
+    const { before, after } = around.current;
+    const pad = t && before && !/\s$/.test(before) ? " " : "";
+    const text = before + pad + t + after;
+    const ta = textarea();
+    // The caret follows the dictation only while it sits at the dictation's end, not while typing elsewhere.
+    const follow = !!ta && document.activeElement === ta && ta.selectionStart === ta.selectionEnd && ta.selectionStart === before.length + wrote.current.piece.length;
+    wrote.current = { draft: text, piece: pad + t };
+    setDraft(draftKey, { text, images: cur?.images ?? NO_IMAGES });
+    if (ta && follow) {
+      const at = (before + pad + t).length;
+      ta.setSelectionRange(at, at);
+    }
+  };
+  useEffect(
+    () => () => {
+      run.current++;
+      rec.current?.cancel();
+    },
+    []
+  );
   useEffect(() => {
     if (state !== "rec") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      run.current++;
       rec.current?.cancel();
       rec.current = null;
+      put("");
       setState("idle");
     };
     window.addEventListener("keydown", onKey, true);
@@ -127,27 +169,48 @@ function MicButton({ onText, hide }: { onText: (text: string) => void; hide?: bo
   const click = async () => {
     if (state === "busy") return;
     if (state === "idle") {
+      const now = getState().drafts[draftKey]?.text ?? "";
+      const ta = textarea();
+      const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
+      const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
+      around.current = { before: now.slice(0, at), after: now.slice(end) };
+      wrote.current = { draft: now, piece: "" };
+      const mine = ++run.current;
+      setState("busy");
       try {
-        rec.current = await record();
+        // Live previews leave the language to the engine: Portuguese and English mix in one recording.
+        const l = await listen(async (audio) => (await rpc.call("voice.transcribe", { audio, partial: true })).text, (t) => run.current === mine && rec.current === l && put(t));
+        if (run.current !== mine) return l.cancel();
+        rec.current = l;
         setState("rec");
       } catch (e) {
+        if (run.current === mine) setState("idle");
         toast(e instanceof Error ? e.message : String(e));
       }
       return;
     }
     const r = rec.current;
     rec.current = null;
+    if (!r) return setState("idle");
     setState("busy");
+    const live = r.live.text;
     try {
-      const audio = await r?.stop();
-      if (audio) {
-        const { text } = await rpc.call("voice.transcribe", { audio, language: navigator.language?.split("-")[0] });
-        if (text.trim()) onText(text.trim());
+      const audio = r.stop();
+      if (!audio) return put("");
+      let text = live;
+      try {
+        text = (await rpc.call("voice.transcribe", { audio })).text.trim() || live;
+      } catch (e) {
+        if (!live) throw e;
       }
+      put(text);
+      if (text) put((await rpc.call("voice.clean", { text }).catch(() => ({ text }))).text || text);
     } catch (e) {
+      put(live);
       toast(e instanceof Error ? e.message : String(e));
     } finally {
       setState("idle");
+      textarea()?.focus();
     }
   };
   return (
@@ -157,7 +220,7 @@ function MicButton({ onText, hide }: { onText: (text: string) => void; hide?: bo
   );
 }
 
-const canDictate = () => typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+const canDictate = () => typeof AudioContext !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
 export function Composer(p: Props) {
   const draft = useStore((s) => s.drafts[p.draftKey]);
@@ -381,21 +444,7 @@ export function Composer(p: Props) {
   const agent = p.agents.find((a) => a.id === p.agentId);
   const empty = !text.trim() && !images.length;
   const mic = (
-    <MicButton
-      hide={!empty}
-      onText={(t) => {
-        // Transcription finishes after Stop: read the draft as it is now, not as it was then.
-        const cur = getState().drafts[p.draftKey];
-        const now = cur?.text ?? "";
-        const ta = taRef.current;
-        const at = ta ? Math.min(ta.selectionStart, now.length) : now.length;
-        const end = ta ? Math.min(ta.selectionEnd, now.length) : now.length;
-        const before = now.slice(0, at);
-        const pad = before && !/\s$/.test(before) ? " " : "";
-        setDraft(p.draftKey, { text: before + pad + t + now.slice(end), images: cur?.images ?? NO_IMAGES });
-        ta?.focus();
-      }}
-    />
+    <MicButton hide={!empty} draftKey={p.draftKey} textarea={() => taRef.current} />
   );
   return (
     <div className="composer-wrap">
