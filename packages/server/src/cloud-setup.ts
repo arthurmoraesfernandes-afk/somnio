@@ -22,6 +22,8 @@ function cloneRun(file: string, args: string[], env: Record<string, string>, tim
     const stop = () => killTree(child);
     const timer = setTimeout(stop, timeout);
     signal?.addEventListener("abort", stop, { once: true });
+    // Stopped before the clone began (an abort event that already fired never fires again).
+    if (signal?.aborted) stop();
     const done = (code: number) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
