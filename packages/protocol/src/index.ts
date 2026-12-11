@@ -319,6 +319,8 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
+  handled?: number;
 }
 
 export interface SessionSummary {

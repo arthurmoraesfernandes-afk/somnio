@@ -55,7 +55,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, removeCloudCheckout } from "./cloud-setup.js";
-import { cloudNote } from "./inbox.js";
+import { callTool, cloudNote, cloudRequests } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -835,6 +835,8 @@ export class SessionManager extends EventEmitter {
       }
       // A nested session an agent started finished a turn: report it to that session.
       if (s.summary.nestedUnder && s.summary.wakeParent && (before.status === "running" || before.status === "awaiting")) this.noteTurnEnd(s);
+      // A Claude cloud session asks Somnio for things on this computer in its replies (see inbox.ts).
+      if (s.summary.cloud && this.mcp) queueMicrotask(() => void this.runCloudRequests(s));
       // A turn ended: hand over the next message another session sent meanwhile, or the waiting reports.
       if (s.summary.live) {
         if (s.inbox?.length) queueMicrotask(() => this.drain(s));
@@ -1072,6 +1074,8 @@ export class SessionManager extends EventEmitter {
       },
       patchSummary: (p) => {
         if (stale()) return;
+        // The driver keeps its own copy of the cloud facts: what Somnio itself tracks there stays.
+        if (p.cloud && s.summary.cloud?.handled !== undefined) p = { ...p, cloud: { ...p.cloud, handled: s.summary.cloud.handled } };
         mgr.patch(s, p);
         // The driver reports its process gone: requests it asked can no longer be answered.
         if (s === owner && p.live === false) {
@@ -1396,7 +1400,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
-      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined } : undefined,
+      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
       // Importing an existing cloud session: Somnio follows it from its id.
       nativeId: imported,
       task: params.task,
@@ -1818,8 +1822,56 @@ export class SessionManager extends EventEmitter {
     return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id)}`;
   }
 
+  /**
+   * Runs the <somnio-request> blocks of a cloud session's newest replies here and sends the results back
+   * as its next message. Requests run once: cloud.handled keeps the last reply whose requests ran.
+   */
+  private async runCloudRequests(s: Session): Promise<void> {
+    const mcp = this.mcp;
+    if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
+    const done = s.summary.cloud?.handled ?? -1;
+    const turn = lastTurn(s.items);
+    const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
+    if (!replies.length) return;
+    const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
+    // An imported conversation's past requests were someone else's to run.
+    if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    // Recorded before anything runs, so a crash can't run them twice.
+    try {
+      this.persistNow(s);
+    } catch (e) {
+      console.warn(`[somnio] ${errorText(e)}`);
+    }
+    // A reply that only quotes the syntax gets no answer; and requests answered without a person in
+    // between are capped, so two replies can't keep each other going.
+    if (!requests.some((r) => r.tool)) return;
+    const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
+    this.cloudRounds.set(s.summary.id, rounds);
+    if (rounds > CLOUD_ROUNDS + 1) return;
+    const results: string[] = [];
+    if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+    else
+      for (const [i, r] of requests.entries()) {
+        const head = `[${i + 1}] ${r.tool || "?"}`;
+        try {
+          const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
+          results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+        } catch (e) {
+          results.push(`${head} (failed)\n${errorText(e)}`);
+        }
+      }
+    if (!this.current(s)) return;
+    // Queued like a message from another session: it goes now, or after whatever started meanwhile.
+    const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" } });
+    this.drain(s);
+  }
+
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
     const s = this.get(id);
+    this.cloudRounds.delete(id);
     const itemId = clientId ? `u_c${clientId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}` : `u_${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
     // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded.
     if (clientId) {
@@ -2196,6 +2248,8 @@ export class SessionManager extends EventEmitter {
   private progressAt = new Map<string, number>();
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
+  /** Rounds of cloud requests answered since a person last sent to that session. */
+  private cloudRounds = new Map<string, number>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {
@@ -3036,4 +3090,16 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
   } catch {
     return undefined;
   }
+}
+
+/** cloud.handled of an imported cloud session until its conversation is first read. */
+const IMPORTED = -2;
+
+/** Rounds of cloud requests Somnio answers in a row before a person sends something. */
+const CLOUD_ROUNDS = 20;
+
+/** The position of a cloud transcript item ("cl-N"), or -1. */
+function cloudIndex(id: string): number {
+  const m = /^cl-(\d+)$/.exec(id);
+  return m ? Number(m[1]) : -1;
 }
