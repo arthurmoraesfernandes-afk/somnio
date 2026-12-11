@@ -5,7 +5,32 @@ import path from "node:path";
 import { cloudKind, type AgentProfile, type CloudNeed, type GithubRepo } from "@somnio/protocol";
 
 import { within } from "./disk.js";
-import { resolveCommand } from "./proc.js";
+import { killTree, resolveCommand, spawnOwned } from "./proc.js";
+
+/**
+ * Run a clone in its own process tree, so a stop takes down gh and the git clone it started (killing
+ * the gh wrapper alone leaves git writing to disk). Resolves once the whole run has exited.
+ */
+function cloneRun(file: string, args: string[], env: Record<string, string>, timeout: number, signal?: AbortSignal): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolve) => {
+    const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
+    const child = spawnOwned(shell ? `"${file}"` : file, args, { cwd: process.cwd(), env, shell });
+    let stderr = "";
+    child.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-8000)));
+    child.stdout?.resume();
+    child.stdin?.end();
+    const stop = () => killTree(child);
+    const timer = setTimeout(stop, timeout);
+    signal?.addEventListener("abort", stop, { once: true });
+    const done = (code: number) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve({ code, stderr });
+    };
+    child.once("error", (e) => done((stderr += String(e.message), 1)));
+    child.once("close", (code) => done(code ?? 1));
+  });
+}
 
 /**
  * What a cloud session needs before it can start, and the in-app fixes: a GitHub sign-in for the
@@ -144,8 +169,8 @@ export async function cloudCheckout(dataDir: string, repo: string, env: Record<s
   const git = resolveCommand("git", env);
   if (!gh && !git) throw new Error("git is not installed");
   const c = gh
-    ? await run(gh, ["repo", "clone", repo, dir, "--", ...CLONE_FLAGS], { env: gitEnv, timeout: 300000, signal })
-    : await run(git!, ["clone", ...CLONE_FLAGS, `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000, signal });
+    ? await cloneRun(gh, ["repo", "clone", repo, dir, "--", ...CLONE_FLAGS], gitEnv, 300000, signal)
+    : await cloneRun(git!, ["clone", ...CLONE_FLAGS, `https://github.com/${repo}.git`, dir], gitEnv, 300000, signal);
   if (c.code !== 0 || signal?.aborted) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     if (signal?.aborted) throw new Error("Stopped");
@@ -293,6 +318,8 @@ export function cloudWorkNote(s: { cloud?: { repo?: string; branch?: string; pr?
   if (!repo) return "";
   const { branch, pr } = s!.cloud!;
   if (!branch && !pr) return `The work is a cloud session on ${repo} that has not reported a pushed branch or pull request: judge only what the subject shows. The working folder is a minimal checkout that holds none of the work; do not judge it.`;
-  const head = pr ? `refs/pull/${pr}/head` : `refs/heads/${branch}`;
-  return `The work is a cloud session on ${repo}, pushed to ${pr ? `pull request #${pr}` : `branch ${branch}`}. Read it from GitHub (${pr ? `gh pr diff ${pr} --repo ${repo}, or ` : ""}git fetch --depth=500 origin +${head}:refs/remotes/review/head, then diff it against its base). The working folder is a minimal checkout that holds none of the work; do not judge it.`;
+  // The branch the session reported is its work; a PR is named only as where that branch may be up for review.
+  const where = branch ? `branch ${branch}${pr ? ` (pull request #${pr} if its head is ${branch}; otherwise ignore that PR)` : ""}` : `pull request #${pr}`;
+  const head = branch ? `refs/heads/${branch}` : `refs/pull/${pr}/head`;
+  return `The work is a cloud session on ${repo}, pushed to ${where}. Read it from GitHub (git fetch --depth=500 origin +${head}:refs/remotes/review/head, then diff it against its base). The working folder is a minimal checkout that holds none of the work; do not judge it.`;
 }

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 
-import { CLONE_FLAGS, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
+import { CLONE_FLAGS, cloudCheckout, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
 import { Reviews, saysNoChanges } from "../src/reviews.js";
@@ -83,12 +83,38 @@ describe("paths and pushes", () => {
     expect(pushedIn(" * [new branch]      work -> work\n", "octo/repo").branch).toBe("work");
     expect(pushedIn('{"output":"{\\"branch\\": \\"nested/b\\"}"}', "octo/repo").branch).toBe("nested/b");
     expect(pushedIn("git push origin HEAD", "octo/repo").branch).toBeUndefined();
+    // A refspec pushes to its destination; "open the existing PR" names a PR the session did not make.
+    expect(pushedIn("git push origin local:remote-b", "octo/repo").branch).toBe("remote-b");
+    expect(pushedIn("I'll open the existing PR at https://github.com/octo/repo/pull/3", "octo/repo").pr).toBeUndefined();
   });
 });
 
 describe("cloud checkouts", () => {
   it("clone one commit deep, blobless and sparse", () => {
     expect(CLONE_FLAGS).toEqual(["--depth", "1", "--filter=blob:none", "--sparse"]);
+  });
+
+  it.skipIf(process.platform === "win32")("stop a clone with everything it started", async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-fakegh-"));
+    const pidFile = path.join(bin, "child.pid");
+    // A gh that starts a long "git clone" child, as gh repo clone does.
+    fs.writeFileSync(path.join(bin, "gh"), `#!${process.execPath}\nconst { spawn } = require("node:child_process");\nconst c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });\nrequire("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clonedata-"));
+    const ac = new AbortController();
+    const going = cloudCheckout(data, "octo/repo", { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, ac.signal);
+    const pid = Number(await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8")));
+    ac.abort();
+    await expect(going).rejects.toThrow(/Stopped/);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await waitFor(() => !alive(), 5000);
+    expect(fs.readdirSync(path.join(data, "cloud", "octo", "repo"))).toEqual([]);
   });
 
   it("refuses a cloud checkout on a nearly full disk, before cloning", async () => {
@@ -286,7 +312,8 @@ describe("reviews of cloud work", () => {
   it("tell council seats where cloud work is", () => {
     expect(cloudWorkNote(undefined)).toBe("");
     expect(cloudWorkNote({ cloud: { repo: "octo/repo" } })).toMatch(/has not reported a pushed branch or pull request/);
-    expect(cloudWorkNote({ cloud: { repo: "octo/repo", branch: "feat", pr: 4 } })).toMatch(/pull request #4.*refs\/pull\/4\/head.*do not judge it/);
+    expect(cloudWorkNote({ cloud: { repo: "octo/repo", branch: "feat", pr: 4 } })).toMatch(/branch feat \(pull request #4 if its head is feat; otherwise ignore that PR\).*refs\/heads\/feat.*do not judge it/);
+    expect(cloudWorkNote({ cloud: { repo: "octo/repo", pr: 4 } })).toMatch(/pull request #4.*refs\/pull\/4\/head/);
   });
 
   it("read a reviewer's 'NO CHANGES' as no pass", () => {

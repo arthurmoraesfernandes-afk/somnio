@@ -104,14 +104,15 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
   const link = `https://github\\.com/${esc}/pull/(\\d+)`;
   let pr: number | undefined;
   // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
-  for (const m of text.matchAll(new RegExp(`(?:\\b(?:open|creat)(?:ed|ing|e)?\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url|pull_request|html_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
+  // "Created"/"opened" (not "open the existing PR"), gh pr create's output, or a field naming the PR made.
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
   let branch: string | undefined;
   const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
   const pats = [
     // A branch field in the event stream (JSON, possibly escaped inside another string).
     new RegExp(`\\\\?"(?:branch|branch_name|head_branch|git_branch|head_ref)\\\\?"\\s*:\\s*\\\\?"${name}\\\\?"`, "g"),
-    // A push command: git push [-u] origin [HEAD:]name.
-    new RegExp(`\\bgit push\\b(?:\\s+-[-\\w]+)*\\s+origin\\s+(?:HEAD:)?(?:refs/heads/)?${name}`, "g"),
+    // A push command: git push [-u] origin [src:]name (the destination of a refspec).
+    new RegExp(`\\bgit push\\b(?:\\s+-[-\\w]+)*\\s+origin\\s+(?:[^\\s:]+:)?(?:refs/heads/)?${name}`, "g"),
     // git's own report of a pushed branch: " * [new branch]      a -> a".
     new RegExp(`\\[new branch\\]\\s+\\S+\\s+->\\s+${name}`, "g"),
     // Prose: "pushed to branch `name`", "on branch name".
