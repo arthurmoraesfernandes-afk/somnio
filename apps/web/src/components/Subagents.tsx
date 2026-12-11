@@ -217,23 +217,26 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   }, [id, connected]);
 
   if (!shown.length) return null;
-  const Icon = shown.length === 1 ? shown[0]!.icon : Workflow;
   const busy = working + deliberating + swarming;
+  const busyOf = (k: SidePane) => (k === "subagents" ? working : k === "council" ? deliberating : swarming);
+  // The chip names one branch, like the pickers name their value: the open pane's, else a busy one, else subagents once any ran.
+  const lead = shown.find((b) => b.key === pane) ?? shown.find((b) => busyOf(b.key) > 0) ?? shown.find((b) => b.key === "subagents" && list.length > 0) ?? shown[0]!;
+  const count = busy || list.length;
+  const names = shown.map((b) => b.label).join(" · ");
   return (
     <>
-      <button ref={ref} className={`icon-btn subagents-btn ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={shown.map((b) => b.label).join(" · ")} title={shown.map((b) => b.label).join(" · ")} onClick={() => setOpen(!open)}>
-        <Icon size={16} strokeWidth={1.8} />
-        {(busy || list.length > 0) && <span className="badge">{busy || list.length}</span>}
+      <button ref={ref} className={`chip value subagents-chip ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={names} title={names} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <lead.icon size={14} />
+        <span>{lead.label}</span>
+        {count > 0 && <span className="chip-n">{count}</span>}
       </button>
       <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement={placement} width={400}>
         {shown.length > 1 && (
-          <div className="branch-tabs" role="tablist">
+          <div className="seg branch-seg" role="tablist">
             {shown.map((b) => (
-              <button key={b.key} role="tab" aria-selected={active?.key === b.key} className={`icon-btn ${active?.key === b.key ? "active" : ""}`} title={b.label} aria-label={b.label} onClick={() => setBranch(b.key)}>
-                <b.icon size={14} />
-                {b.key === "subagents" && working > 0 && <span className="badge">{working}</span>}
-                {b.key === "council" && deliberating > 0 && <span className="badge">{deliberating}</span>}
-                {b.key === "swarm" && swarming > 0 && <span className="badge">{swarming}</span>}
+              <button key={b.key} role="tab" aria-selected={active?.key === b.key} className={active?.key === b.key ? "on" : ""} onClick={() => setBranch(b.key)}>
+                <span>{b.label}</span>
+                {busyOf(b.key) > 0 && <span className="chip-n">{busyOf(b.key)}</span>}
               </button>
             ))}
           </div>
