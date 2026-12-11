@@ -180,7 +180,8 @@ function cloudRecords(records: any[]): any[] {
     if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
     // Claude Code's own fillers (model "<synthetic>", e.g. "No response requested." when a copy ends on a
     // user turn) aren't the cloud's answers: one would read as a finished turn.
-    if (r?.type === "assistant" && (r.message?.model === "<synthetic>" || r.isApiErrorMessage || /^No response requested\.?$/.test(contentText(r.message?.content).trim()))) continue;
+    // (A real API error from the cloud stays: it ends that turn and says why.)
+    if (r?.type === "assistant" && !r.isApiErrorMessage && /^No response requested\.?$/.test(contentText(r.message?.content).trim())) continue;
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
   }
   return out;
@@ -383,6 +384,7 @@ class CloudSession implements DriverSession {
     // --environment takes only self-hosted environments (ccpool_...); Anthropic's own run the default one.
     if (this.cloud.env?.startsWith("ccpool_")) args.push("--environment", this.cloud.env);
     this.ctx.patchSummary({ status: "running" });
+    this.starting = true;
     await new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       let settled = false;
@@ -467,7 +469,7 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       return;
     }
-    this.following = { tries: 0, since: Date.now(), read: false };
+    this.following = { tries: 0, since: Date.now(), read: !this.starting };
     this.failures = 0;
     this.sameCopies = 0;
     this.lastCopy = "";
@@ -504,6 +506,8 @@ class CloudSession implements DriverSession {
   private lastCopy = "";
   private sameCopies = 0;
   private warnedNoRepo = false;
+  /** A session this driver just created, not read back yet: the cloud may take minutes to start. */
+  private starting = false;
   private failures = 0;
 
   /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
@@ -522,6 +526,7 @@ class CloudSession implements DriverSession {
         records = await this.teleportCopy();
         this.failures = 0;
         if (f) f.read = true;
+        this.starting = false;
       } catch (e) {
         this.ctx.log(`cloud sync: ${(e as Error).message}`);
         // A cloud session that is still starting can't be copied yet: keep waiting quietly. Misses count

@@ -1396,7 +1396,7 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
-      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined } : undefined,
+      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined } : undefined,
       // Importing an existing cloud session: Somnio follows it from its id.
       nativeId: imported,
       task: params.task,
@@ -1432,11 +1432,13 @@ export class SessionManager extends EventEmitter {
         throw e;
       }
     }
-    // A cloud session's folder is Somnio's own copy of the repository, not a folder the person picked.
-    if (!internal.role && !params.cloud) try {
+    if (!internal.role) try {
       const settings = this.store.settings();
-      // One entry per folder, however its separators or case were written.
-      const recent = [params.cwd, ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd))].slice(0, 12);
+      // One entry per folder, however its separators or case were written. A cloud session's folder is
+      // Somnio's own copy of the repository, not a folder the person picked: those never go in.
+      const clones = path.join(this.store.dataDir, "cloud") + path.sep;
+      const mine = (c: string) => path.resolve(c).toLowerCase().startsWith(clones.toLowerCase());
+      const recent = [...(params.cloud ? [] : [params.cwd]), ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd) && !mine(c))].slice(0, 12);
       this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
     } catch (e) {
       // Recents are a convenience: the session is already committed, so it goes ahead.

@@ -139,6 +139,7 @@ describe("cloud sessions", () => {
     await expect(m.create({ agentId: "claude", cwd: process.cwd(), prompt: "x", cloud: { repo: "octo/repo", session: "not a link" } })).rejects.toThrow(/link/);
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "https://claude.ai/code/session_01WEBabcdEFGH?from=x", cloud: { repo: "octo/repo", session: "https://claude.ai/code/session_01WEBabcdEFGH?from=x" } });
     expect(s.nativeId).toBe("session_01WEBabcdEFGH");
+    expect(s.cloud?.url).toBe("https://claude.ai/code/session_01WEBabcdEFGH");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:started on the web"));
     expect((await items(s.id)).map((i) => [i.type, (i as { text?: string }).text])).toEqual([
       ["user", "started on the web"],
@@ -184,6 +185,9 @@ describe("cloud sessions", () => {
     const filler = [recs[1], { type: "assistant", uuid: "z", message: { model: "<synthetic>", content: [{ type: "text", text: "No response requested." }], stop_reason: "stop_sequence" } }];
     expect(claudeTurnEnded(filler, 0)).toBe(false);
     expect((await claudeCloudItems(filler, [])).items.map((i) => i.type)).toEqual(["user"]);
+    // A real API error from the cloud ends the turn and shows.
+    const apiError = [recs[1], { type: "assistant", uuid: "y", isApiErrorMessage: true, message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: overloaded" }], stop_reason: "stop_sequence" } }];
+    expect(claudeTurnEnded(apiError, 0)).toBe(true);
     // A send not in the cloud yet, a turn still thinking, or a user turn last: not ended.
     expect(claudeTurnEnded(recs.slice(0, 4), 1)).toBe(false);
     expect(claudeTurnEnded(recs.slice(0, 3), 0)).toBe(false);
