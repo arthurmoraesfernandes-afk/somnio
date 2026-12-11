@@ -76,6 +76,9 @@ export const ORIGIN_NAMES: Record<SessionOrigin, string> = {
 };
 
 /** The group a top-level row falls in. Labels are what the list shows as headers. */
+/** Prefix of a folder group that is a cloud repository (owner/name follows). */
+export const CLOUD_GROUP = "cloud:";
+
 export function groupOf(s: SessionSummary, group: ListGroup, agentName: (id: string) => string): string {
   switch (group) {
     case "status":
@@ -85,7 +88,8 @@ export function groupOf(s: SessionSummary, group: ListGroup, agentName: (id: str
       if (s.status === "idle" && s.live) return "Idle";
       return "Closed";
     case "folder":
-      return s.cwd || "—";
+      // A cloud session works in Somnio's own copy of its repository: it groups under the repository.
+      return s.cloud?.repo ? `${CLOUD_GROUP}${s.cloud.repo}` : s.cwd || "—";
     case "agent":
       return agentName(s.agentId);
     case "source":

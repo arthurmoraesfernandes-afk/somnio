@@ -31,6 +31,14 @@ if (args.includes("--teleport") && args.includes("-p")) {
     process.stderr.write("a model turn would run\n");
     process.exit(3);
   }
+  // A cloud that is still starting up: the first copies fail.
+  const st = state();
+  if ((st.teleports ?? 0) < Number(process.env.FAKE_TELEPORT_FAILS ?? 0)) {
+    st.teleports = (st.teleports ?? 0) + 1;
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    process.stderr.write("Error: session logs are not available yet\n");
+    process.exit(1);
+  }
   const dir = path.join(conf, "projects", path.resolve(process.cwd()).replace(/[^a-zA-Z0-9]/g, "-"));
   fs.mkdirSync(dir, { recursive: true });
   const sid = randomUUID();

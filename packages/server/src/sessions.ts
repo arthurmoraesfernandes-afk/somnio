@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   cloudKind,
+  cloudSessionId,
   harnessFamily,
   type CloudNeed,
   EMPTY_OPTIONS,
@@ -1376,6 +1377,9 @@ export class SessionManager extends EventEmitter {
     if (params.cloud && cloudKind(profile) === "claude" && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
+    const imported = params.cloud?.session ? cloudSessionId(params.cloud.session) : undefined;
+    if (params.cloud?.session && (!imported || cloudKind(profile) !== "claude")) throw Object.assign(new Error("Only a Claude Code cloud session link (claude.ai/code/session_...) can be imported"), { bare: true });
+    if (imported) params = { ...params, prompt: undefined, images: undefined, title: params.title || "Cloud session" };
     if (params.cloud && this.cloudPreflight) {
       const need = await this.cloudPreflight(profile, !!repo);
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
@@ -1392,7 +1396,9 @@ export class SessionManager extends EventEmitter {
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
-      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined } : undefined,
+      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined } : undefined,
+      // Importing an existing cloud session: Somnio follows it from its id.
+      nativeId: imported,
       task: params.task,
       origin: "somnio",
       kind: "top",
@@ -1428,8 +1434,11 @@ export class SessionManager extends EventEmitter {
     }
     if (!internal.role) try {
       const settings = this.store.settings();
-      // One entry per folder, however its separators or case were written.
-      const recent = [params.cwd, ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd))].slice(0, 12);
+      // One entry per folder, however its separators or case were written. A cloud session's folder is
+      // Somnio's own copy of the repository, not a folder the person picked: those never go in.
+      const clones = path.join(this.store.dataDir, "cloud") + path.sep;
+      const mine = (c: string) => path.resolve(c).toLowerCase().startsWith(clones.toLowerCase());
+      const recent = [...(params.cloud ? [] : [params.cwd]), ...settings.recentCwds.filter((c) => !sameFolder(c, params.cwd) && !mine(c))].slice(0, 12);
       this.store.saveSettings({ recentCwds: recent, defaultAgentId: profile.id });
     } catch (e) {
       // Recents are a convenience: the session is already committed, so it goes ahead.

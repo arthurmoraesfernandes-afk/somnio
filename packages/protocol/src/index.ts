@@ -72,6 +72,12 @@ export interface AgentProfile {
 }
 
 /** How an agent runs cloud sessions: Claude Code and Codex natively, others through their `cloud` arguments. */
+/** The Claude Code cloud session a claude.ai/code link (or a bare session id) names. */
+export function cloudSessionId(text: string): string | undefined {
+  const m = /^\s*(?:https:\/\/claude\.ai\/code\/)?((?:session|cse)_[A-Za-z0-9]{8,})(?:[/?#]\S*)?\s*$/.exec(text);
+  return m?.[1];
+}
+
 export function cloudKind(p: Pick<AgentProfile, "driver" | "cloud">): "claude" | "codex" | "terminal" | undefined {
   if (p.driver === "claude") return "claude";
   if (p.driver === "codex") return "codex";
@@ -1363,7 +1369,8 @@ export interface CreateSessionParams {
    * Run it on the vendor's cloud (see cloudKind), on a GitHub repository (owner/name; Somnio keeps a
    * checkout the CLI starts from, and cwd is ignored); env names the cloud environment or project.
    */
-  cloud?: { repo?: string; env?: string };
+  /** session: an existing cloud session to follow instead of starting one (a claude.ai/code link or its id). */
+  cloud?: { repo?: string; env?: string; session?: string };
   /** Start it as a Team (see SessionSummary.team): top-level only, and only when it starts. */
   team?: boolean;
 }
