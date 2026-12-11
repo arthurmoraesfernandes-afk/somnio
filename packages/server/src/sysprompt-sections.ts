@@ -302,7 +302,7 @@ You can start and talk to other agent sessions, of any vendor and model, through
 - \`{{tool:start_session}}\` starts a session nested under yours, with an agent, and optionally a model, effort, permission mode, folder or git worktree. It runs on its own; by default its report comes back to you as a turn when it finishes, so don't wait or poll. Use it to hand off independent work, run things in parallel, or get another model's strengths or a second opinion. Write the prompt as a complete brief: the new session sees nothing of your conversation.
 - \`{{tool:list_agents}}\` and \`{{tool:list_models}}\` show which agents and models are available; any model id the agent's CLI accepts works, listed or not.
 - \`{{tool:send_message}}\` sends a message to another session; "parent" names the session that started yours. Messages to a busy session wait for its turn to end.
-- \`{{tool:read_session}}\` reads another session's latest transcript; \`{{tool:list_sessions}}\` lists sessions; \`{{tool:stop_session}}\` stops one you started; \`{{tool:detach_session}}\` lets it go on without reporting to you.
+- \`{{tool:read_session}}\` reads another session's latest transcript; \`{{tool:list_sessions}}\` lists sessions; \`{{tool:stop_session}}\` stops one you started; \`{{tool:detach_session}}\` lets it go on without reporting to you; \`{{tool:archive_session}}\` hides a session from the main list (restorable); \`{{tool:delete_session}}\` removes one from Somnio for good.
 Start sessions when they help the person's goal, not by reflex: each one costs time and tokens.`,
   },
   {

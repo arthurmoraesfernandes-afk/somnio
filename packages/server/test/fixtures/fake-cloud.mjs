@@ -13,15 +13,23 @@ const readAll = () =>
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 // Claude: the conversation so far lives in a state file in the config dir, so `-p --teleport` can copy it.
 const conf = process.env.CLAUDE_CONFIG_DIR;
 const stateFile = conf && path.join(conf, "fake-cloud-state.json");
 const state = () => (stateFile && fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { prompts: [] });
+// A container with the Somnio relay hook (FAKE_RELAY_SCRIPT): a relay message runs the hook, which blocks it.
+const hook = (text) => {
+  if (!process.env.FAKE_RELAY_SCRIPT || !text.startsWith("<somnio-relay>")) return undefined;
+  const r = spawnSync(process.execPath, [process.env.FAKE_RELAY_SCRIPT], { input: JSON.stringify({ session_id: "cloud-1", prompt: text, cwd: process.cwd(), hook_event_name: "UserPromptSubmit" }), encoding: "utf8" });
+  return r.stdout ? JSON.parse(r.stdout).reason : undefined;
+};
 const remember = (text) => {
   if (!stateFile) return;
   const s = state();
-  s.prompts.push(text);
+  const blocked = hook(text);
+  s.prompts.push(blocked === undefined ? text : { text, blocked });
   fs.mkdirSync(conf, { recursive: true });
   fs.writeFileSync(stateFile, JSON.stringify(s));
 };
@@ -60,6 +68,10 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const copies = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) : 0) + 1;
   fs.writeFileSync(countFile, String(copies));
   st.prompts.forEach((p, i) => {
+    if (typeof p === "object") {
+      recs.push({ type: "system", subtype: "informational", level: "warning", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), content: `UserPromptSubmit operation blocked by hook:\n${p.blocked}\n\nOriginal prompt: ${p.text}` });
+      return;
+    }
     recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: p } });
     // TOOL_SLOW: a call still running in the cloud for the first copies. TOOL_LOST: its result never arrives.
     const slow = p.includes("TOOL_SLOW");

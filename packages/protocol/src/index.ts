@@ -73,17 +73,79 @@ export interface AgentProfile {
   cloud?: string[];
 }
 
-/** How an agent runs cloud sessions: Claude Code and Codex natively, others through their `cloud` arguments. */
 /** The Claude Code cloud session a claude.ai/code link (or a bare session id) names. */
 export function cloudSessionId(text: string): string | undefined {
   const m = /^\s*(?:https:\/\/claude\.ai\/code\/)?((?:session|cse)_[A-Za-z0-9]{8,})(?:[/?#]\S*)?\s*$/.exec(text);
   return m?.[1];
 }
 
-export function cloudKind(p: Pick<AgentProfile, "driver" | "cloud">): "claude" | "codex" | "terminal" | undefined {
+/**
+ * How an agent runs cloud sessions: Claude Code and Codex natively, a CLI with an interactive cloud
+ * mode through its `cloud` arguments (terminal), and every other ACP agent through a relay in a
+ * Claude Code cloud container (see CloudRelayRequest).
+ */
+export function cloudKind(p: Pick<AgentProfile, "driver" | "cloud">): "claude" | "codex" | "terminal" | "relay" | undefined {
   if (p.driver === "claude") return "claude";
   if (p.driver === "codex") return "codex";
-  return p.cloud?.length ? "terminal" : undefined;
+  if (p.cloud?.length) return "terminal";
+  return p.driver === "acp" ? "relay" : undefined;
+}
+
+/**
+ * Relay cloud sessions: an agent without a cloud of its own runs inside a Claude Code cloud container.
+ * Each message Somnio sends to that Claude cloud session starts with a `<somnio-relay>` line holding a
+ * CloudRelayRequest. A UserPromptSubmit hook in the container (the relay script, installed by the
+ * environment's setup script) runs the agent over ACP with the rest of the message, then blocks the
+ * prompt, so Claude's model never runs. The block reason, which Claude Code records in the transcript,
+ * holds a CloudRelayResult between `<somnio-relay-output>` tags; Somnio reads it back like any Claude
+ * cloud transcript and shows it as the agent's own conversation.
+ */
+export const RELAY_TAG = "somnio-relay";
+export const RELAY_OUTPUT_TAG = "somnio-relay-output";
+
+export interface CloudRelayRequest {
+  v: 1;
+  /** Somnio's agent id, and its name for messages. */
+  agent: string;
+  name: string;
+  /** The agent's ACP command (a bare program name) and arguments. */
+  command: string;
+  args: string[];
+  /** The profile's own non-secret variables (credentials come from the cloud environment, never the message). */
+  env?: Record<string, string>;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  /** The agent's session id to continue. */
+  resume?: string;
+}
+
+export interface CloudRelayResult {
+  v: 1;
+  /** A unique id for this turn. */
+  turn: string;
+  agent: string;
+  /** The agent's session id (to resume with). */
+  nativeId?: string;
+  stopReason?: string;
+  /** Why the turn didn't run (CLI not installed, no credentials...). */
+  error?: string;
+  /** The turn's ACP session/update payloads, coalesced (whole messages, final tool states). */
+  updates: Record<string, unknown>[];
+  /** The agent's session state, for the pickers. */
+  modes?: { id: string; name?: string }[];
+  models?: { id: string; name?: string }[];
+  mode?: string;
+  model?: string;
+  /** Some content was cut to fit the transcript. */
+  truncated?: boolean;
+}
+
+/** What a cloud environment needs for relay sessions of an agent: the setup script, hosts to allow and secrets to add. */
+export interface CloudRelaySetup {
+  script: string;
+  hosts: string[];
+  secrets: string[];
 }
 
 /**
@@ -331,6 +393,8 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
+  agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
   handled?: number;
 }
@@ -1888,6 +1952,8 @@ export interface RpcMethods {
   "github.repos": { params: void; result: GithubRepo[] };
   /** What a cloud session of this agent needs before it can start (null: ready). repo: it will work on a GitHub repository. */
   "cloud.need": { params: { agentId: string; repo?: boolean }; result: CloudNeed | null };
+  /** The setup script (and network hosts, secrets) a Claude Code cloud environment needs to run relay sessions of this agent (none: every enabled one). */
+  "cloud.relaySetup": { params: { agentId?: string }; result: CloudRelaySetup };
   /** Opens a terminal that fixes a need (GitHub sign-in, the vendor's account sign-in, a CLI update). */
   "cloud.fix": { params: { agentId: string; need: CloudNeed["kind"]; cols?: number; rows?: number }; result: TerminalInfo };
   /** Opens a terminal that signs gh in to GitHub (its own browser or device-code flow). */
