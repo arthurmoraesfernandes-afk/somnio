@@ -47,6 +47,9 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   model and effort and can run locally or in the cloud. Threads report back to the lead. The Team pane holds the
   shared context (instructions, folders), thread defaults, environment variables and repositories, the threads
   grouped by state, Team memory every thread reads, and output files.
+- **Cloud sessions for every agent**: Claude Code and Codex run on their own clouds; every other agent (Gemini,
+  OpenCode, OpenRouter, Grok, Copilot, Qwen, Cursor, Kimi, Kiro, goose, any ACP agent) runs inside a Claude Code
+  cloud container through a relay hook, with no Claude model turn. See [docs/cloud-relay.md](docs/cloud-relay.md).
 - **Subagents pane**: Claude Code and Codex subagents, background tasks and nested sessions with model, time, tool
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)

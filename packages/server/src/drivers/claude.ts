@@ -6,7 +6,7 @@ import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAtta
 import { probeVersion, resolveCommand } from "../proc.js";
 import { spawnOnThread } from "../thread-spawn.js";
 import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
-import { describeTool, toolOutputText } from "../toolinfo.js";
+import { describeTool, isCopyPlaceholder, toolOutputText } from "../toolinfo.js";
 import { narrationIndexes } from "./narration.js";
 import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
 
@@ -294,6 +294,8 @@ export class ClaudeMapper {
       if (block?.type !== "tool_result") continue;
       const tool = this.tools.get(block.tool_use_id);
       if (!tool) continue;
+      // A resumed copy of another session: its filler for a call with no recorded result is not a result.
+      if (isCopyPlaceholder(block)) continue;
       const sink = this.toolSink.get(block.tool_use_id) ?? this.ctx;
       const updated = { ...tool, status: block.is_error ? ("error" as const) : ("done" as const), output: toolOutputText(block.content) };
       this.tools.set(tool.id, updated);

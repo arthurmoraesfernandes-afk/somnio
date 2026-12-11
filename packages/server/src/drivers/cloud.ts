@@ -1,13 +1,15 @@
 import type { ChildProcess } from "node:child_process";
 
-import { type ChoiceOption, cloudKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+import { type ChoiceOption, cloudKind, type ImageAttachment, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
+import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
 import { parseClaudeTranscript } from "../history/claude.js";
+import { isCopyPlaceholder } from "../toolinfo.js";
 import { withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
@@ -25,6 +27,10 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * - Any other CLI with a cloud mode that is interactive only (Antigravity's --remote-agent): its
  *   profile's `cloud` arguments (instead of its usual ones) run in the session's terminal and
  *   messages are typed into it.
+ * - Any other ACP agent (relay): it runs inside a Claude Code cloud session. Each message goes to that
+ *   session as above with a <somnio-relay> request line; a hook in the container runs the agent and
+ *   blocks the prompt, so Claude's model never runs, and the agent's turn comes back in the transcript
+ *   (see cloud-relay.ts).
  * Claude Code and Codex keep the profile's own arguments in front of the cloud ones.
  */
 
@@ -199,6 +205,8 @@ function contentText(content: unknown): string {
  * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), a cloud that is
  * still starting up (minutes, sometimes) is waited for: it takes six unchanged copies and ten minutes
  * (waited, in ms), so a send that never arrived (or arrived rewritten) doesn't keep the wait going forever.
+ * A call whose result the copy doesn't have yet (Claude Code fills it with a placeholder) keeps the turn
+ * open too, until the copy has stopped changing: that call never ran, or its result was never recorded.
  */
 export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited = Infinity): boolean {
   const conv = cloudRecords(records).filter((r) => r.type !== "system");
@@ -209,7 +217,22 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
   const stop = last.message?.stop_reason;
   if (stop === "tool_use") return false;
   if (unseen > 0) return same >= 6 && waited >= CLOUD_STARTUP_MS;
+  if (awaitingResults(conv)) return same >= 2;
   return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same >= 2;
+}
+
+/** True when a tool call in the copy has only Claude Code's "result not in this copy" placeholder for a result. */
+function awaitingResults(conv: any[]): boolean {
+  const open = new Set<string>();
+  for (const r of conv) {
+    if (r.type !== "user" || !Array.isArray(r.message?.content)) continue;
+    for (const b of r.message.content) {
+      if (b?.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
+      if (!isCopyPlaceholder(b)) open.delete(b.tool_use_id);
+      else open.add(b.tool_use_id);
+    }
+  }
+  return open.size > 0;
 }
 
 /**
@@ -217,16 +240,19 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
  * session, so record ids can't be relied on). User turns Somnio already shows (it records what it
  * sent) are left out: the cloud got them wrapped (a nested session's framing, a message from another
  * session) or merged with the next send, so a cloud turn that contains the next sends in order is one
- * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet.
+ * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet. A tool call the
+ * copy has no result for stays running, and one Somnio already has a result for keeps it.
  */
 export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
-  const parsed = await parseClaudeTranscript(cloudRecords(records));
+  const parsed = await parseClaudeTranscript(cloudRecords(records), undefined, true);
+  const settled = new Set(local.filter((it) => it.type === "tool" && (it.status === "done" || it.status === "error")).map((it) => it.id));
   const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
   for (const it of parsed) {
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
+    if (it.type === "tool" && it.status === "running" && settled.has(it.id)) continue;
     if (it.type === "user") {
       const t = norm(it.text);
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
@@ -282,20 +308,41 @@ class CloudSession implements DriverSession {
   private closed = false;
   private readonly kind: ReturnType<typeof cloudKind>;
 
+  /** Relay sessions: the agent's model, mode and effort for the next message (the pickers change them). */
+  private model: string | undefined;
+  private mode: string | undefined;
+  private effort: string | undefined;
+
   constructor(private readonly ctx: DriverContext) {
     this.cloud = { ...(ctx.cloud ?? {}) };
     delete this.cloud.terminal;
     this.nativeId = ctx.resumeNativeId;
     this.kind = cloudKind(ctx.profile);
+    this.model = ctx.model;
+    this.mode = ctx.mode;
+    this.effort = ctx.effort;
+  }
+
+  /** Claude Code's cloud (claude and relay sessions) is reached through the claude CLI. */
+  private get claudeLike(): boolean {
+    return this.kind === "claude" || this.kind === "relay";
+  }
+
+  /** The CLI that talks to the cloud: the profile's own, or for a relay session Claude Code. */
+  private get cli(): { command: string; args: string[]; env: Record<string, string> } {
+    if (this.kind === "relay" && this.ctx.relay) return this.ctx.relay;
+    return { command: this.ctx.profile.command, args: this.ctx.profile.args, env: this.ctx.env };
   }
 
   async start(): Promise<void> {
     if (!this.kind) throw Object.assign(new Error(`${this.ctx.profile.name} has no cloud mode`), { bare: true });
-    if (!resolveCommand(this.ctx.profile.command, this.ctx.env)) throw Object.assign(new Error(`${this.ctx.profile.command || this.ctx.profile.name} is not installed or not on PATH`), { bare: true });
+    if (this.kind === "relay" && !this.ctx.relay) throw Object.assign(new Error(`${this.ctx.profile.name} cloud sessions run on Claude Code: add a Claude Code agent`), { bare: true });
+    const cli = this.cli;
+    if (!resolveCommand(cli.command, cli.env)) throw Object.assign(new Error(`${cli.command || this.ctx.profile.name} is not installed or not on PATH`), { bare: true });
     // Somnio cloned this folder for the session: answer Claude Code's folder-trust dialog up front in
     // Somnio's own Claude home (the user's usual home is never written).
-    if (this.kind === "claude" && this.ctx.env.CLAUDE_CONFIG_DIR) {
-      const conf = path.join(this.ctx.env.CLAUDE_CONFIG_DIR, ".claude.json");
+    if (this.claudeLike && cli.env.CLAUDE_CONFIG_DIR) {
+      const conf = path.join(cli.env.CLAUDE_CONFIG_DIR, ".claude.json");
       trustClaudeFolder(conf, this.ctx.cwd);
       // The CLI may key the folder with links resolved (macOS's /var is /private/var).
       try {
@@ -312,11 +359,14 @@ class CloudSession implements DriverSession {
       // Reopened: catch up with whatever the cloud session did meanwhile.
       if (this.nativeId) this.follow();
     }
+    if (this.kind === "relay" && this.nativeId) this.follow();
   }
 
   refuseSend(): string | undefined {
-    if (this.kind === "claude" && this.term && !this.nativeId) return "The cloud session is still starting";
-    if ((this.kind === "codex" || this.kind === "claude") && this.child) return "A turn is already running";
+    if (this.claudeLike && this.term && !this.nativeId) return "The cloud session is still starting";
+    if ((this.kind === "codex" || this.claudeLike) && this.child) return "A turn is already running";
+    // A relay turn runs inside one prompt of the Claude session: the next waits until it has come back.
+    if (this.kind === "relay" && this.following) return "A turn is already running";
     return undefined;
   }
 
@@ -336,8 +386,9 @@ class CloudSession implements DriverSession {
     this.screen = "";
     let mine: TerminalHandle | undefined;
     let exited = false;
+    const cli = this.cli;
     const term = await this.ctx.terminal(
-      { command: this.ctx.profile.command, args },
+      { command: cli.command, args, ...(this.kind === "relay" ? { env: cli.env } : {}) },
       {
         onData: (d) => {
           this.screen = (this.screen + screenText(d)).slice(-TAIL);
@@ -359,8 +410,13 @@ class CloudSession implements DriverSession {
     if (show) this.setCloud({ terminal: term.id });
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, images?: ImageAttachment[]): Promise<void> {
     if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
+    if (this.kind === "relay") {
+      if (images?.length) this.notice("warning", "Images don't reach cloud sessions");
+      const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), text);
+      return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
+    }
     if (this.kind === "codex") return this.codexTurn(text);
     return this.terminalSend(text);
   }
@@ -371,6 +427,9 @@ class CloudSession implements DriverSession {
   }
 
   private claudeLaunchArgs(): string[] {
+    // A relay session's model, mode and effort are the agent's (they travel in the request); Claude's
+    // own model doesn't run there.
+    if (this.kind === "relay") return [...this.cli.args];
     const args = [...this.ctx.profile.args, "--permission-mode", this.claudeMode()];
     if (this.ctx.model) args.push("--model", this.ctx.model);
     if (this.ctx.effort) args.push("--effort", this.ctx.effort);
@@ -432,7 +491,7 @@ class CloudSession implements DriverSession {
   }
 
   private async claudeMessage(text: string): Promise<void> {
-    const out = await this.run([...this.ctx.profile.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
+    const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
       try {
@@ -512,7 +571,7 @@ class CloudSession implements DriverSession {
 
   /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
   async sync(): Promise<boolean> {
-    if (!this.nativeId || this.kind !== "claude") return false;
+    if (!this.nativeId || !this.claudeLike) return false;
     if (this.syncing) {
       await this.syncing;
       return false;
@@ -539,6 +598,10 @@ class CloudSession implements DriverSession {
         return;
       }
       if (!records || this.closed) return;
+      if (this.kind === "relay") {
+        finished = this.relaySync(records, waited);
+        return;
+      }
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
@@ -559,12 +622,12 @@ class CloudSession implements DriverSession {
 
   /** Records of a fresh local copy of the cloud conversation (the copy itself is deleted). */
   private async teleportCopy(): Promise<any[] | undefined> {
-    const dirs = claudeProjectDirs(this.ctx.env, this.ctx.cwd);
+    const dirs = claudeProjectDirs(this.cli.env, this.ctx.cwd);
     const before = new Set(dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))));
     const settings = syncSettingsFile();
     // --strict-mcp-config: a copy needs no MCP servers, and the user's (plugins' uvx/python servers) open
     // terminal windows on Windows on every poll.
-    const out = await this.run([...this.ctx.profile.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--strict-mcp-config", "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
+    const out = await this.run([...this.cli.args, "-p", "--teleport", this.nativeId!, "--settings", settings, "--strict-mcp-config", "--output-format", "json", "x"], "", undefined, { ELECTRON_RUN_AS_NODE: "1" });
     // Only a copy of this cloud session counts: another session in the folder may write meanwhile.
     const fresh: { file: string; text: string; t: number }[] = [];
     for (const file of dirs.flatMap((d) => listJsonl(d).map((f) => path.join(d, f))).filter((x) => !before.has(x))) {
@@ -586,10 +649,47 @@ class CloudSession implements DriverSession {
     }
   }
 
+  private relayTurns = new Set<string>();
+  private relayWarned = false;
+
+  /**
+   * A relay session's copy: the agent's turns (each the reason of a blocked prompt) become its
+   * transcript. True when every message Somnio sent has its turn back (or, while the cloud starts, the
+   * same allowance as a Claude session).
+   */
+  private relaySync(records: any[], waited: number): boolean {
+    const { results, missing } = relayResults(cloudRecords(records));
+    for (const r of results) {
+      if (this.closed) return true;
+      applyRelayResult(this.ctx, r);
+      if (this.relayTurns.has(r.turn)) continue;
+      this.relayTurns.add(r.turn);
+      // A turn read for the first time also brings the agent's state: its session, mode and model.
+      if (r.nativeId && r.nativeId !== this.cloud.agentSession) this.setCloud({ agentSession: r.nativeId });
+      const patch: { mode?: string; model?: string } = {};
+      if (r.mode) patch.mode = this.mode = r.mode;
+      if (r.model) patch.model = this.model = r.model;
+      if (patch.mode || patch.model) this.ctx.patchSummary(patch);
+    }
+    if (missing) {
+      if (!this.relayWarned) this.notice("error", "This cloud environment has no Somnio relay: add the setup script to it");
+      this.relayWarned = true;
+      return true;
+    }
+    const sent = (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
+    if (results.length >= sent) return true;
+    this.sameCopies = results.length === this.relaySeen ? this.sameCopies + 1 : 0;
+    this.relaySeen = results.length;
+    return this.sameCopies >= 6 && waited / cloudPolling.scale >= CLOUD_STARTUP_MS;
+  }
+
+  private relaySeen = -1;
+
   /** Run the CLI to completion with text on stdin. */
   private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-      const child = spawnAgent(this.ctx.profile.command, args, { cwd: this.ctx.cwd, env: extraEnv ? { ...this.ctx.env, ...extraEnv } : this.ctx.env });
+      const cli = this.cli;
+      const child = spawnAgent(cli.command, args, { cwd: this.ctx.cwd, env: extraEnv ? { ...cli.env, ...extraEnv } : cli.env });
       // A background copy of the transcript is not a turn: it neither blocks a send nor is interrupted.
       const track = !extraEnv;
       if (track) this.child = child;
@@ -704,9 +804,16 @@ class CloudSession implements DriverSession {
     this.ctx.patchSummary({ status: "idle" });
   }
 
-  async setModel(): Promise<void> {}
-  async setMode(): Promise<void> {}
-  async setEffort(): Promise<void> {}
+  // A relay session's choices go with its next message; the others are set on the vendor's page.
+  async setModel(model: string): Promise<void> {
+    this.model = model;
+  }
+  async setMode(mode: string): Promise<void> {
+    this.mode = mode;
+  }
+  async setEffort(effort: string): Promise<void> {
+    this.effort = effort;
+  }
   async setConfig(): Promise<void> {}
 
   async close(): Promise<void> {
@@ -716,7 +823,7 @@ class CloudSession implements DriverSession {
     if (this.child) killTree(this.child);
     if (this.copying) killTree(this.copying);
     // A cloud session that is still starting keeps its terminal: closing it would cancel the start.
-    if (this.term && (this.kind !== "claude" || this.nativeId)) this.term.close();
+    if (this.term && (!this.claudeLike || this.nativeId)) this.term.close();
   }
 }
 

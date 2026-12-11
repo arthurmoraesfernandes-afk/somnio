@@ -63,10 +63,22 @@ export function githubSignedIn(env: Record<string, string>): Promise<boolean> {
   return run(gh, ["auth", "status", "--hostname", "github.com"], { env }).then((r) => r.code === 0);
 }
 
-/** What stops a cloud session of this agent from starting now, if anything. */
-export async function cloudNeed(profile: AgentProfile, env: Record<string, string>, repo: boolean): Promise<CloudNeed | undefined> {
+/** The Claude profile that carries relay cloud sessions (agents without a cloud of their own). */
+export function relayClaude(agents: AgentProfile[]): AgentProfile | undefined {
+  return agents.find((a) => a.driver === "claude" && a.enabled) ?? agents.find((a) => a.driver === "claude");
+}
+
+/**
+ * What stops a cloud session of this agent from starting now, if anything. A relay session runs in
+ * a Claude Code cloud container: what it needs is Claude Code's (claude: that profile and its environment).
+ */
+export async function cloudNeed(profile: AgentProfile, env: Record<string, string>, repo: boolean, claude?: { profile: AgentProfile; env: Record<string, string> }): Promise<CloudNeed | undefined> {
   const kind = cloudKind(profile);
   if (!kind) return { kind: "unsupported", text: `${profile.name} has no cloud mode` };
+  if (kind === "relay") {
+    if (!claude) return { kind: "missing", text: `${profile.name} cloud sessions run on Claude Code: add a Claude Code agent` };
+    return cloudNeed(claude.profile, claude.env, repo);
+  }
   if (repo && !resolveCommand("gh", env)) return { kind: "missing", text: "Install the GitHub CLI (gh)" };
   if (repo && !(await githubSignedIn(env))) return { kind: "github", text: "Sign in to GitHub" };
   const file = resolveCommand(profile.command, env);
@@ -87,6 +99,7 @@ export async function cloudNeed(profile: AgentProfile, env: Record<string, strin
 export function cloudFix(profile: AgentProfile, need: CloudNeed["kind"], env: Record<string, string>): { command: string; args: string[]; env: Record<string, string> } | undefined {
   if (need === "github") return { command: "gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], env };
   const kind = cloudKind(profile);
+  if (kind === "relay") return undefined;
   if (need === "signin" && kind === "claude") return { command: profile.command, args: ["auth", "login", "--claudeai"], env: cloudEnv(profile, env) };
   if (need === "signin" && kind === "codex") return { command: profile.command, args: ["login"], env };
   if (need === "update" && kind === "codex") return { command: profile.command, args: ["update"], env };

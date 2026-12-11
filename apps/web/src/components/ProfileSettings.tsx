@@ -1,4 +1,4 @@
-import { Brain, Github, Plug, Puzzle, Sparkles, type LucideIcon } from "lucide-react";
+import { Brain, Cloud, Github, Plug, Puzzle, Sparkles, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { cloudKind, type AgentProfile, type AppSettings, type ImportKind, type ImportOption, type VendorHome } from "@somnio/protocol";
@@ -43,7 +43,14 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
   const github = useProfile((s) => s.github);
   useEffect(loadGithub, []);
   // Cloud sessions clone and push with the vendor's own GitHub connection.
-  const clouds = agents.filter((a) => a.enabled && cloudKind(a));
+  const clouds = agents.filter((a) => a.enabled && cloudKind(a) && cloudKind(a) !== "relay");
+  // Agents without a cloud of their own run in a Claude Code cloud environment set up with the relay script.
+  const relayed = agents.some((a) => a.enabled && cloudKind(a) === "relay");
+  const copyRelaySetup = () =>
+    void rpc.call("cloud.relaySetup", {}).then(
+      (r) => navigator.clipboard.writeText(r.script).then(() => toast([r.hosts.join(" "), r.secrets.join(", ")].filter(Boolean).join(" · ") || "Copied")),
+      (e: Error) => toast(e.message),
+    );
 
   return (
     <div className="panel">
@@ -73,6 +80,15 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
               {cloudKind(a) === "claude" && <TextButton onClick={() => window.open("https://claude.ai/customize/plugins", "_blank", "noreferrer")}>Cloud plugins</TextButton>}
             </div>
           ))}
+          {relayed && (
+            <div className="home-row">
+              <Cloud size={20} />
+              <span className="mono home-path">relay</span>
+              <span className="home-state" />
+              <TextButton onClick={copyRelaySetup}>Copy setup script</TextButton>
+              <TextButton onClick={() => window.open("https://claude.ai/code", "_blank", "noreferrer")}>Environments</TextButton>
+            </div>
+          )}
         </div>
       </Field>
       <div className="homes">
