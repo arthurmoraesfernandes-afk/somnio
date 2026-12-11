@@ -2910,6 +2910,25 @@ export class SessionManager extends EventEmitter {
         await this.interrupt(target.summary.id);
         return `Stopped ${target.summary.id}'s current turn. It stays open; anything already queued there runs next.`;
       }
+      case "archive_session": {
+        const id = str("session_id");
+        if (!id) throw new Error("session_id is required");
+        const archived = !(a.archived === false || a.archived === "false");
+        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        // The app's own archive: it only hides the session from the main list; nothing is removed.
+        const u = this.update(sid, { archived });
+        return archived ? `Archived ${u.id}. It is hidden from the main list; archive_session with archived=false restores it.` : `Restored ${u.id} to the main list.`;
+      }
+      case "delete_session": {
+        const id = str("session_id");
+        if (!id) throw new Error("session_id is required");
+        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        if (!this.sessions.has(sid) && !this.history.has(sid)) throw new Error(`Unknown session ${sid}`);
+        const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
+        // The app's own delete: stops it, removes it from Somnio (and a cloud checkout), keeps the vendor's history files.
+        await this.delete(sid);
+        return `Deleted ${sid} from Somnio.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
+      }
       case "detach_session": {
         const id = str("session_id") ?? "self";
         const target = this.get(id === "self" ? callerId : id);
@@ -3213,6 +3232,23 @@ const SESSION_TOOLS: McpTool[] = [
     name: "stop_session",
     description: "Stop a session's current turn (like pressing stop). It stays open.",
     inputSchema: { type: "object", properties: { session_id: { type: "string" } }, required: ["session_id"] },
+  },
+  {
+    name: "archive_session",
+    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Any session, including sessions of other agents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." },
+        archived: { type: "boolean", description: "true (default) archives; false restores it to the main list." },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "delete_session",
+    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Sessions nested under it stay as top-level sessions. Not reversible; use archive_session to keep it restorable.",
+    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." } }, required: ["session_id"] },
   },
   {
     name: "detach_session",
