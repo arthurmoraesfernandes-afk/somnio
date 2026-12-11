@@ -282,6 +282,16 @@ export interface AgentProbe {
   resolvedPath?: string;
   version?: string;
   error?: string;
+  /** true / false when the CLI can tell whether it is signed in; absent when unknown. */
+  signedIn?: boolean;
+}
+
+/** Whether an agent can run on this machine. */
+export interface AgentReadiness {
+  /** The agent's command is found (Claude Code runs from the SDK's own copy). */
+  installed: boolean;
+  /** true / false when the CLI can tell whether it is signed in; absent when unknown or not installed. */
+  signedIn?: boolean;
 }
 
 // ---------------------------------------------------------------------------
