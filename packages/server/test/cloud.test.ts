@@ -155,7 +155,15 @@ describe("cloud sessions", () => {
     // No stop reason: ended once a copy comes back unchanged.
     const noStop = [recs[1], { ...recs[3], message: { content: [{ type: "text", text: "PONG" }] } }];
     expect(claudeTurnEnded(noStop, 0)).toBe(false);
-    expect(claudeTurnEnded(noStop, 0, true)).toBe(true);
+    expect(claudeTurnEnded(noStop, 0, 1)).toBe(false);
+    expect(claudeTurnEnded(noStop, 0, 2)).toBe(true);
+    // A send that never shows up ends the wait only after a longer quiet spell.
+    expect(claudeTurnEnded(recs.slice(0, 4), 1, 3)).toBe(false);
+    expect(claudeTurnEnded(recs.slice(0, 4), 1, 4)).toBe(true);
+    // A short send doesn't swallow a longer turn typed elsewhere.
+    const short = await claudeCloudItems([{ type: "user", uuid: "o", message: { role: "user", content: "is it ok to ship" } }], [{ type: "user", id: "u_6", text: "ok", at: 0 }]);
+    expect(short.unseen).toBe(1);
+    expect(short.items).toHaveLength(1);
     // Wrapped sends (a nested session's framing, a peer's message) count as Somnio's own.
     const wrapped = await claudeCloudItems([{ type: "user", uuid: "w", message: { role: "user", content: "<somnio-message from=x>do it</somnio-message>" } }], [{ type: "user", id: "u_3", text: "do it", at: 0 }]);
     expect(wrapped).toEqual({ items: [], unseen: 0 });

@@ -179,12 +179,12 @@ function contentText(content: unknown): string {
 }
 
 /**
- * True when the cloud conversation's last turn has ended: every send Somnio made is in it (unseen 0)
- * and it ends with an assistant message that isn't waiting on a tool. Without a stop reason on that
- * message, it counts once the copy came back unchanged (same).
+ * True when the cloud conversation's last turn has ended: it ends with an assistant message that isn't
+ * waiting on a tool, and either that message has a stop reason or the copy came back unchanged twice in
+ * a row (same: how many times). While some of Somnio's sends aren't in it yet (unseen), it takes four
+ * unchanged copies: a send that never arrived (or arrived rewritten) must not keep the wait going.
  */
-export function claudeTurnEnded(records: any[], unseen: number, same = false): boolean {
-  if (unseen > 0) return false;
+export function claudeTurnEnded(records: any[], unseen: number, same = 0): boolean {
   const conv = cloudRecords(records).filter((r) => r.type !== "system");
   const last = conv[conv.length - 1];
   if (!last || last.type !== "assistant") return false;
@@ -192,7 +192,8 @@ export function claudeTurnEnded(records: any[], unseen: number, same = false): b
   if (content.some((c) => c?.type === "tool_use")) return false;
   const stop = last.message?.stop_reason;
   if (stop === "tool_use") return false;
-  return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same;
+  if (unseen > 0) return same >= 4;
+  return stop === "end_turn" || stop === "stop_sequence" || stop === "max_tokens" || same >= 2;
 }
 
 /**
@@ -216,7 +217,10 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       // then any that follow it in the same turn.
       let start = -1;
       for (let j = k; j < sent.length; j++) {
-        if (t.includes(sent[j]!)) {
+        // A short send ("ok") counts only as the whole turn or inside Somnio's own framing, so it can't
+        // hide a turn typed elsewhere that happens to contain it.
+        const s0 = sent[j]!;
+        if (t === s0 || t.startsWith(`${s0} `) || ((s0.length >= 16 || t.startsWith("<")) && t.includes(s0))) {
           start = j;
           break;
         }
@@ -428,7 +432,14 @@ class CloudSession implements DriverSession {
   /** Poll the cloud transcript until its last turn has ended. */
   private follow(): void {
     if (this.following?.timer) clearTimeout(this.following.timer);
+    // Only Somnio's own checkout of the repository can take a --teleport copy (it checks out branches).
+    if (!this.cloud.repo) {
+      this.ctx.patchSummary({ status: "idle" });
+      return;
+    }
     this.following = { tries: 0 };
+    this.failures = 0;
+    this.sameCopies = 0;
     this.ctx.patchSummary({ status: "running" });
     this.schedule(6_000);
   }
@@ -460,6 +471,7 @@ class CloudSession implements DriverSession {
   }
 
   private lastCopy = "";
+  private sameCopies = 0;
   private failures = 0;
 
   /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
@@ -488,8 +500,9 @@ class CloudSession implements DriverSession {
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
       const key = JSON.stringify(items);
-      finished = claudeTurnEnded(records, unseen, key === this.lastCopy);
+      this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
       this.lastCopy = key;
+      finished = claudeTurnEnded(records, unseen, this.sameCopies);
       for (const it of items) if (!this.closed) this.ctx.upsert(it);
     })();
     this.syncing = job;
