@@ -192,6 +192,10 @@ describe("cloud sessions", () => {
       { tool: "y", arguments: {} },
     ]);
     expect(cloudRequests("<somnio-request>nope</somnio-request>")).toEqual([{ tool: "", arguments: { error: "not valid JSON" } }]);
+    // A reply that names the tag in prose keeps the real request after it.
+    expect(cloudRequests('ending a reply with `<somnio-request>` blocks.\n\n<somnio-request>{"tool":"tools/list","arguments":{}}</somnio-request>')).toEqual([
+      { tool: "tools/list", arguments: {} },
+    ]);
   });
 
   it("waits out a cloud session that is slow to start instead of failing", async () => {
