@@ -338,7 +338,7 @@ export function teamBrief(b: BriefContext): string {
       cloud ? relay : "",
       [
         `- Every piece of work, a quick fix included: give it its own thread with ${tool("start_session")} (it nests under you, starts with this Team's instructions and memory, runs in parallel and reports back when its turns end; you see its reports, not every step). Several unrelated tasks become separate threads. Write each thread a brief with the goal, what you already know and what is out of scope: it does not see this conversation.`,
-        "- A thread owns its piece until its work is merged: branch, draft pull request, CI green, review addressed. You don't finish, fix or merge a thread's work for it.",
+        "- A thread owns its piece through the merge: branch, draft pull request, CI green, review addressed, then it merges its own work without asking. You don't finish, fix or merge a thread's work for it.",
         `- A follow-up, review comment or failure in an area a thread already works on: send it to that thread with ${tool("send_message")}${cloud ? ` (${tool("list_sessions")} and ${tool("read_session")} show the threads)` : ""}.`,
         "- A question about the Team's state (what is running, done or waiting): answer it here from what you know.",
         `- Any agent, model and effort can run a thread; name them in ${tool("start_session")} when a task calls for it${defaults ? `, otherwise threads run with the Team's defaults (${defaults})` : ""}.`,
@@ -351,7 +351,7 @@ export function teamBrief(b: BriefContext): string {
   } else {
     lines.push(
       `You are a thread of the Team "${name}" in Somnio, started by its lead (session ${s.nestedUnder ?? config.id}) to do one piece of work. Do it, check it, and end with a short report that leads with the result: your final reply goes back to the lead.`,
-      "You own this piece until it is merged; the lead does none of it. Where it changes a repository: work on a branch, open a draft pull request, get CI green, address review, then report with the pull request's link. Follow-ups for this piece come to you here.",
+      "You own this piece through the merge; the lead does none of it. Where it changes a repository: work on a branch, open a draft pull request, get CI green and address review. Then, without asking, mark it ready, bring it up to date with the base branch (resolving conflicts with work that landed first), check it again, and merge it yourself once CI is green on the result. Report with the pull request's link and the merge commit. Follow-ups for this piece come to you here.",
       cloud ? relay : "",
       `If you are blocked on something only the person or the lead can give, say exactly what is missing (${tool("send_message")} to "parent" reaches the lead).`,
     );
