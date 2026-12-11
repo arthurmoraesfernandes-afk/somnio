@@ -1,4 +1,4 @@
-import { ArrowUp, ArrowUpRight, Boxes, Gauge, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, PanelRightOpen, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Boxes, Gauge, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleSlash, FlaskConical, Layers, ListChecks, Loader2, Plus, RotateCcw, Route, ScanSearch, Square, Sparkles, Telescope, Trash2, Wand2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import type { AgentProfile, AppSettings, ChoiceOption, SeatChoice, SwarmPattern, SwarmRecipe, SwarmRun, SwarmSettings, SwarmTask } from "@somnio/protocol";
@@ -7,6 +7,7 @@ import { rpc } from "../rpc";
 import { act, openSession, useStore } from "../store";
 import { duration } from "./Subagents";
 import { Markdown } from "./Transcript";
+import { countText, PopHead, StateWord } from "./BranchKit";
 import { AgentMark, IconButton, relTime } from "./ui";
 import { AgentSelect, Choice, Field, ModelSelect, NumberChoice, TextButton } from "./SettingsKit";
 
@@ -189,34 +190,21 @@ export function SwarmBranch({ id, paneOpen, onPane }: { id: string; paneOpen: bo
   const recipes = useRecipes();
   return (
     <div className="subagents sw-branch" role="list">
-      <div className="sa-pop-head">
-        <Boxes size={13} />
-        <span className="sa-count">{live ? `${live}/${list.length}` : list.length}</span>
-        <span className="grow" />
-        <IconButton icon={PanelRightOpen} label="Side pane" size={14} active={paneOpen} onClick={onPane} />
-      </div>
+      <PopHead text={countText(live, list.length, ["swarm", "swarms"])} paneOpen={paneOpen} onPane={onPane} />
       <StartForm sessionId={id} compact />
       {list.slice(0, 8).map((r) => {
         const rec = recipes.find((x) => x.id === r.recipe) ?? { id: r.recipe, pattern: r.pattern };
-        const Icon = recipeIcon(rec);
         return (
           <button key={r.id} role="listitem" className="sub-row" title={r.task} onClick={onPane}>
-            <span className="sb-mark">
-              <Icon size={14} />
-            </span>
             <span className="sub-text">
               <span className="sub-line">
-                <RunState r={r} size={12} />
                 <span className={`sub-title ${swarmLive(r) ? "busy" : ""}`}>{r.task.split("\n")[0]}</span>
+                <StateWord state={r.state} />
               </span>
               <span className="sa-meta">
+                <span className="sa-chip">{"name" in rec ? rec.name : rec.id}</span>
                 <Progress r={r} />
-                {r.rounds > 1 && (
-                  <span className="sa-chip" title={`${r.round}/${r.rounds}`}>
-                    <RotateCcw size={11} />
-                    {r.round}/{r.rounds}
-                  </span>
-                )}
+                {r.rounds > 1 && <span className="sa-chip">{`round ${r.round} of ${r.rounds}`}</span>}
                 <span className="sa-chip">{relTime(r.updatedAt)}</span>
               </span>
             </span>
