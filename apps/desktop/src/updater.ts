@@ -41,13 +41,26 @@ export function onUpdateStatus(cb: (s: UpdateStatus) => void): void {
   statusListeners.add(cb);
 }
 
-/** A manual check: does nothing while one is running, a download is under way, or an update waits for a restart. */
+/** A manual check: does nothing while one is running or a download is under way. With an update waiting, it looks for a newer one. */
 export async function checkForUpdatesNow(): Promise<UpdateStatus> {
-  if (status.state !== "checking" && status.state !== "downloading" && status.state !== "ready" && status.state !== "unavailable") await checkNow();
+  if (status.state !== "checking" && status.state !== "downloading" && status.state !== "unavailable") await checkNow();
   return status;
 }
 
 let installer: (() => Promise<void>) | null = null;
+let newerThanReady: () => Promise<boolean> = async () => false;
+let installing = false;
+
+/** a > b for release versions like 0.1.33 (a prerelease suffix is ignored). */
+function newer(a: string, b: string): boolean {
+  const pa = a.split("-")[0]!.split(".").map(Number);
+  const pb = b.split("-")[0]!.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0;
+  }
+  return false;
+}
 /** Restarts into the downloaded update, when there is one. */
 export async function installUpdate(): Promise<void> {
   await installer?.();
@@ -94,6 +107,11 @@ function broadcast(version: string | null): void {
 export async function initUpdater(beforeInstall: () => Promise<void>): Promise<void> {
   installer = async () => {
     if (!ready) return;
+    // A release published since this one was downloaded: fetch that instead, the restart is offered again when it is in.
+    if (await Promise.race([newerThanReady(), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))])) return;
+    if (!ready) return;
+    // A check still running past the timeout must not swap the installer out from under the restart.
+    installing = true;
     // Some installers start the new build at once (the Linux AppImage): this one has to be closed first.
     await beforeInstall();
     autoUpdater.quitAndInstall(true, true);
@@ -142,6 +160,7 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
     if (!ready && status.state === "downloading" && percent !== status.percent) setStatus({ ...status, percent });
   });
   autoUpdater.on("update-downloaded", (info) => {
+    autoUpdater.autoInstallOnAppQuit = true;
     pending = info.version;
     settle();
   });
@@ -165,14 +184,43 @@ export async function initUpdater(beforeInstall: () => Promise<void>): Promise<v
   });
 
   let configured = false;
-  const check = async () => {
-    if (ready) return;
+  const configure = async () => {
+    if (configured) return;
+    const token = await githubToken();
+    if (token) autoUpdater.setFeedURL({ provider: "github", owner: OWNER, repo: REPO, private: true, token });
+    configured = true;
+  };
+  // The feed always names the latest release, so a check finds the newest build, never just the next
+  // one. With an update already downloaded, a newer release replaces it: the waiting one is dropped
+  // (its installer file goes with the new download) and the restart is offered again for the newest.
+  newerThanReady = async () => {
+    if (!ready) return false;
     try {
-      if (!configured) {
-        const token = await githubToken();
-        if (token) autoUpdater.setFeedURL({ provider: "github", owner: OWNER, repo: REPO, private: true, token });
-        configured = true;
-      }
+      await configure();
+      autoUpdater.autoDownload = false;
+      const result = await autoUpdater.checkForUpdates().finally(() => (autoUpdater.autoDownload = true));
+      if (installing || !ready || !result?.isUpdateAvailable || !newer(result.updateInfo.version, ready)) return false;
+      ready = null;
+      pending = null;
+      verified = process.platform !== "darwin";
+      broadcast(null);
+      setStatus({ state: "downloading", version: result.updateInfo.version, percent: 0 });
+      // The new download clears the old installer, which quitting would otherwise still try to run
+      // (the AppImage one deletes the running app first). macOS hands a download to Squirrel only with it on.
+      if (process.platform !== "darwin") autoUpdater.autoInstallOnAppQuit = false;
+      void autoUpdater.downloadUpdate().catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const check = async () => {
+    if (ready) {
+      await newerThanReady();
+      return;
+    }
+    try {
+      await configure();
       await autoUpdater.checkForUpdates();
     } catch {
       // Reported through the "error" event; the next interval retries.
