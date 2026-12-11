@@ -63,6 +63,19 @@ export interface AgentProfile {
   login?: string[];
   /** Somnio's own harness layer: system prompt, tool rules and reminders, applied through the CLI's own mechanism where it has one. */
   harness?: AgentHarness;
+  /**
+   * Arguments that run this CLI's own cloud session in a terminal (for CLIs whose cloud mode is
+   * interactive only); `{prompt}` becomes the first message and `{env}` the cloud environment or
+   * project. Claude Code and Codex have built-in cloud sessions and ignore it.
+   */
+  cloud?: string[];
+}
+
+/** How an agent runs cloud sessions: Claude Code and Codex natively, others through their `cloud` arguments. */
+export function cloudKind(p: Pick<AgentProfile, "driver" | "cloud">): "claude" | "codex" | "terminal" | undefined {
+  if (p.driver === "claude") return "claude";
+  if (p.driver === "codex") return "codex";
+  return p.cloud?.length ? "terminal" : undefined;
 }
 
 /**
@@ -292,6 +305,12 @@ export type SessionStatus =
   | "closed"
   | "history"; // read from disk, not attached to a live process
 
+export interface SessionCloud {
+  env?: string;
+  url?: string;
+  terminal?: string;
+}
+
 export interface SessionSummary {
   /** Somnio id (stable across restarts). */
   id: string;
@@ -339,6 +358,11 @@ export interface SessionSummary {
   task?: string;
   /** The git worktree Somnio made for this session: its branch and the main checkout it came from. */
   worktree?: { branch: string; repo: string; root: string };
+  /**
+   * A session that runs on the vendor's cloud, not this machine: the cloud environment or project
+   * it was started in, its page, and the terminal showing the CLI's own cloud screen (if any).
+   */
+  cloud?: SessionCloud;
   /** The kind of work the first prompt asks for, as a helper classifier tagged it (bugfix, feature, question...). */
   topic?: string;
   /** Set on a session Somnio started as a reviewer or judge seat for another session's work (or for the council). */
@@ -1324,6 +1348,17 @@ export interface CreateSessionParams {
   worktree?: boolean;
   /** The scheduled task starting it. */
   task?: string;
+  /** Run it on the vendor's cloud (see cloudKind); env names the cloud environment or project. */
+  cloud?: { env?: string };
+}
+
+/** The GitHub sign-in of the `gh` CLI on this machine, which cloud sessions and Somnio's git features use. */
+export interface GithubStatus {
+  /** gh is installed. */
+  installed: boolean;
+  /** Signed-in account, when gh reports one. */
+  login?: string;
+  host?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -1638,6 +1673,8 @@ export interface RpcMethods {
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
+  /** Pull a cloud session into a local CLI session (Claude Code's --teleport), in a terminal in the session's folder. */
+  "sessions.teleport": { params: { id: string; cols?: number; rows?: number }; result: TerminalInfo };
   /** The whole conversation as Markdown. */
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
@@ -1735,6 +1772,11 @@ export interface RpcMethods {
   /** Opens a terminal that runs the CLI's sign-in in Somnio's home for it. */
   "profile.login": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
   "profile.imports": { params: void; result: ImportOption[] };
+  "github.status": { params: void; result: GithubStatus };
+  /** Opens a terminal that signs gh in to GitHub (its own browser or device-code flow). */
+  "github.login": { params: { cols?: number; rows?: number }; result: TerminalInfo };
+  /** Opens a terminal that hands gh's GitHub access to a vendor's cloud (Claude Code's /web-setup). */
+  "github.connect": { params: { agentId: string; cols?: number; rows?: number }; result: TerminalInfo };
   /** Copies items (all when omitted) from the usual home; existing names are kept. */
   "profile.import": { params: { vendor: string; kind: ImportKind; items?: string[] }; result: { imported: string[] } };
   "system.openers": { params: void; result: Opener[] };

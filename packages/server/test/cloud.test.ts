@@ -1,0 +1,113 @@
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { claudeCloudSession, cloudArgs, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { parseGhStatus } from "../src/github.js";
+import { SessionManager } from "../src/sessions.js";
+import { TerminalManager } from "../src/terminals.js";
+import { fixtures, tempStore, waitFor } from "./helpers.js";
+
+const fake = path.join(fixtures, "fake-cloud.mjs");
+
+let mgr: SessionManager | undefined;
+let terms: TerminalManager | undefined;
+afterEach(async () => {
+  await mgr?.shutdown();
+  terms?.shutdown();
+  mgr = undefined;
+  terms = undefined;
+});
+
+function setup(agent: Parameters<ReturnType<typeof tempStore>["saveAgent"]>[0]) {
+  const store = tempStore();
+  store.saveAgent(agent);
+  mgr = new SessionManager(store);
+  terms = new TerminalManager(() => undefined);
+  mgr.terminals = terms;
+  return mgr;
+}
+
+const items = async (id: string) => (await mgr!.open(id)).items;
+
+describe("cloud sessions", () => {
+  it("reads the session a Claude Code screen names", () => {
+    const screen = screenText("\u001b[1mSent\u001b[0m\r\nSession ID: session_01ABCdefGHIjk\r\nView: \u001b]8;;x\u0007https://claude.ai/code/session_01ABCdefGHIjk?from=cli&m=0\r\n");
+    expect(claudeCloudSession(screen)).toEqual({ id: "session_01ABCdefGHIjk", url: "https://claude.ai/code/session_01ABCdefGHIjk?from=cli&m=0" });
+    expect(claudeCloudSession("Session ID: cse_0123456789ab")).toEqual({ id: "cse_0123456789ab" });
+    expect(claudeCloudSession("nothing yet")).toBeUndefined();
+  });
+
+  it("fills a profile's cloud arguments, dropping flags left without a value", () => {
+    const t = ["--remote-agent", "--project", "{env}", "-i", "{prompt}"];
+    expect(cloudArgs(t, "fix it", "web")).toEqual(["--remote-agent", "--project", "web", "-i", "fix it"]);
+    expect(cloudArgs(t, "fix it", undefined)).toEqual(["--remote-agent", "-i", "fix it"]);
+    expect(cloudArgs(t, "", undefined)).toEqual(["--remote-agent"]);
+  });
+
+  it("maps Codex exec items", () => {
+    expect(codexExecItem({ type: "command_execution", command: "ls", aggregated_output: "x", exit_code: 2, status: "completed" }, "i", true)).toMatchObject({ type: "tool", kind: "execute", status: "error", output: "x" });
+    expect(codexExecItem({ type: "file_change", changes: [{ path: "a.ts", kind: "update" }], status: "completed" }, "i", true)).toMatchObject({ type: "tool", kind: "edit", locations: ["a.ts"], status: "done" });
+    expect(codexExecItem({ type: "todo_list", items: [{ text: "a", completed: true }, { text: "b", completed: false }] }, "i", false)).toMatchObject({ type: "plan", entries: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] });
+    expect(codexExecItem({ type: "something_new" }, "i", true)).toBeUndefined();
+  });
+
+  it("reads gh's signed-in account", () => {
+    const json = JSON.stringify({ hosts: { "github.com": [{ state: "success", active: true, host: "github.com", login: "octo" }], "ghe.io": [{ state: "error", active: true, login: "x" }] } });
+    expect(parseGhStatus(json)).toEqual({ login: "octo", host: "github.com" });
+    expect(parseGhStatus(JSON.stringify({ hosts: { "github.com": [{ state: "error", active: true, login: "" }] } }))).toEqual({});
+    expect(parseGhStatus("not json")).toEqual({});
+  });
+
+  it("runs Codex turns on the cloud and resumes the cloud thread", async () => {
+    const m = setup({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: {}, enabled: true });
+    const s = await m.create({ agentId: "codex", cwd: process.cwd(), prompt: "hello", model: "gpt-x", cloud: { env: "env_1" } });
+    expect(s.cloud).toEqual({ env: "env_1" });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const first = (await items(s.id)).find((i) => i.type === "assistant") as { text: string };
+    expect(first.text).toBe(`echo:hello|${JSON.stringify(["exec", "--cloud", "--json", "--env", "env_1", "-m", "gpt-x", "-"])}`);
+    expect((await items(s.id)).find((i) => i.type === "tool")).toMatchObject({ title: "ls", status: "done", output: "a\n" });
+    expect((await m.open(s.id)).summary.nativeId).toBe("th_cloud_1");
+    // Somnio's own prompt layers stay out of what the cloud receives (the echo is exactly what was typed).
+    await m.send(s.id, "again");
+    await waitFor(async () => (await items(s.id)).filter((i) => i.type === "assistant").length === 2);
+    const second = (await items(s.id)).filter((i) => i.type === "assistant")[1] as { text: string };
+    expect(second.text).toBe(`echo:again|${JSON.stringify(["exec", "resume", "--cloud", "--json", "-m", "gpt-x", "th_cloud_1", "-"])}`);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "FAIL");
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("cloud said no")));
+  });
+
+  it("starts a Claude Code cloud session in its terminal, then queues messages into it", async () => {
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: {}, enabled: true });
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: {} });
+    const opened = await waitFor(async () => (await m.open(s.id)).summary.nativeId);
+    expect(opened).toBe("session_01TESTabcdEFGH");
+    const sum = (await m.open(s.id)).summary;
+    expect(sum.cloud?.url).toBe("https://claude.ai/code/session_01TESTabcdEFGH?from=cli");
+    // The CLI's screen closes once it has started the session.
+    await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+    await m.send(s.id, "and add a test");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await items(s.id)).filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["fix the bug", "and add a test"]);
+    await m.send(s.id, "FAIL");
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
+  });
+
+  it("types messages into a CLI's own cloud screen", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: {}, enabled: true });
+    const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: "plan it", cloud: {} });
+    const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+    await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "-i", "plan it"])}`));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "next step");
+    await waitFor(() => terms!.attach(tid).buffer.includes("got:next step"));
+    await m.send(s.id, "bye");
+    await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+  });
+
+  it("refuses a cloud session for an agent without a cloud mode", async () => {
+    const m = setup({ id: "kimi", name: "Kimi Code", driver: "acp", command: process.execPath, args: [], env: {}, enabled: true });
+    await expect(m.create({ agentId: "kimi", cwd: process.cwd(), prompt: "x", cloud: {} })).rejects.toThrow(/no cloud mode/);
+  });
+});

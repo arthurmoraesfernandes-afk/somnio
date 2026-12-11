@@ -60,7 +60,8 @@ export class TerminalManager {
   }
 
   /** run: a program to start instead of the user's shell (it closes the terminal when it exits). */
-  async create(p: { cwd?: string; owner?: string; cols?: number; rows?: number; env: Record<string, string>; run?: { command: string; args: string[] } }): Promise<TerminalInfo> {
+  /** tap: also hear the program's output and exit (a driver watching a CLI's own screen). */
+  async create(p: { cwd?: string; owner?: string; cols?: number; rows?: number; env: Record<string, string>; run?: { command: string; args: string[] }; tap?: { onData?(d: string): void; onExit?(code: number): void } }): Promise<TerminalInfo> {
     const pty = await loadPty();
     if (!pty) throw new Error("Terminal unavailable on this platform");
     let cwd = p.cwd ? path.resolve(p.cwd) : os.homedir();
@@ -81,7 +82,13 @@ export class TerminalManager {
     const info: TerminalInfo = { id, owner: p.owner, cwd, shell: p.run ? path.basename(p.run.command) : path.basename(shell.file).replace(/\.exe$/i, ""), pid: proc.pid };
     const term: Term = { info, pty: proc, buffer: "" };
     this.terms.set(id, term);
+    const tap = p.tap;
     proc.onData((d) => {
+      try {
+        tap?.onData?.(d);
+      } catch {
+        // A listener's failure never stops the terminal.
+      }
       term.buffer = (term.buffer + d).slice(-SCROLLBACK);
       this.pending.set(id, (this.pending.get(id) ?? "") + d);
       this.flushTimer ??= setTimeout(() => this.flush(), 16);
@@ -90,6 +97,11 @@ export class TerminalManager {
       this.flush();
       this.terms.delete(id);
       this.emit("terminal.exit", { id, code: exitCode });
+      try {
+        tap?.onExit?.(exitCode);
+      } catch {
+        // As above.
+      }
     });
     return info;
   }

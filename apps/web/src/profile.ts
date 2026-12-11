@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import type { AgentProfile, VendorHome } from "@somnio/protocol";
+import type { AgentProfile, GithubStatus, TerminalInfo, VendorHome } from "@somnio/protocol";
 
 import { rpc } from "./rpc";
 import { act } from "./store";
@@ -8,10 +8,12 @@ import { act } from "./store";
 /** Each CLI's Somnio home and sign-in state, and the sign-in terminal on screen. */
 interface ProfileState {
   homes: VendorHome[] | null;
+  /** agentId "github": gh's own sign-in. */
   login: { terminal: string; agentId: string } | null;
+  github: GithubStatus | null;
 }
 
-let state: ProfileState = { homes: null, login: null };
+let state: ProfileState = { homes: null, login: null, github: null };
 const listeners = new Set<() => void>();
 function set(p: Partial<ProfileState>): void {
   state = { ...state, ...p };
@@ -59,17 +61,29 @@ export async function startLogin(agent: AgentProfile): Promise<void> {
   if (t) set({ login: { terminal: t.id, agentId: agent.id } });
 }
 
+/** Shows a sign-in style terminal (gh's sign-in, a vendor's GitHub connection) over the app. */
+export async function openSignInTerminal(started: Promise<TerminalInfo>, agentId: string): Promise<void> {
+  const t = await act(started);
+  if (t) set({ login: { terminal: t.id, agentId } });
+}
+
+export function loadGithub(): void {
+  void rpc.call("github.status").then((github) => set({ github }), () => set({ github: { installed: false } }));
+}
+
 export function closeLogin(): void {
   const l = state.login;
   set({ login: null });
   if (l) void rpc.call("terminal.close", { id: l.terminal }).catch(() => undefined);
   void loadHomes();
+  if (l?.agentId === "github") loadGithub();
 }
 
 rpc.on((event, data: any) => {
   // The sign-in finished: the terminal stays open a moment so its last lines can be read.
   if (event === "terminal.exit" && state.login?.terminal === data.id) {
     const id = data.id;
+    if (state.login?.agentId === "github") loadGithub();
     setTimeout(() => state.login?.terminal === id && set({ login: null }), 1500);
   }
 });

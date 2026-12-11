@@ -153,6 +153,14 @@ export function harnessSpecs(profile: AgentProfile, env: Record<string, string |
       proj("agent", path.join(".grok", "agents"), MD);
       break;
     }
+    case "antigravity": {
+      // Antigravity CLI keeps its settings under ~/.gemini/antigravity-cli and its MCP servers beside them.
+      user("settings", path.join(home, ".gemini", "antigravity-cli", "settings.json"));
+      user("mcp", path.join(home, ".gemini", "config", "mcp_config.json"));
+      proj("instructions", "AGENTS.md");
+      proj("instructions", "GEMINI.md");
+      break;
+    }
     case "kimi": {
       const dir = env.KIMI_CODE_HOME || path.join(home, ".kimi-code");
       user("instructions", path.join(dir, "AGENTS.md"));

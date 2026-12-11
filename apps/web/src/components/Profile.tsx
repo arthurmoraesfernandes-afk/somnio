@@ -1,4 +1,4 @@
-import { LogIn, X } from "lucide-react";
+import { Github, LogIn, X } from "lucide-react";
 import { useEffect } from "react";
 
 import type { AgentProfile } from "@somnio/protocol";
@@ -32,9 +32,9 @@ export function LoginDialog() {
   if (!login) return null;
   return (
     <div className="shortcuts-backdrop">
-      <div className="login-dialog" role="dialog" aria-label={agent ? `Sign in to ${agent.name}` : "Sign in"}>
+      <div className="login-dialog" role="dialog" aria-label={login.agentId === "github" ? "GitHub" : agent ? `Sign in to ${agent.name}` : "Sign in"}>
         <header>
-          <AgentMark agent={agent} id={login.agentId} size={18} />
+          {login.agentId === "github" ? <Github size={18} /> : <AgentMark agent={agent} id={login.agentId} size={18} />}
           <LogIn size={14} />
           <div className="grow" />
           <IconButton icon={X} label="Close" size={14} onClick={closeLogin} />

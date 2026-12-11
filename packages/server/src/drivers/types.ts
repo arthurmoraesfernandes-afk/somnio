@@ -6,6 +6,7 @@ import type {
   ImageAttachment,
   PermissionRequest,
   QuestionRequest,
+  SessionCloud,
   SessionOptions,
   SessionSummary,
   TranscriptItem,
@@ -51,6 +52,10 @@ export interface DriverContext extends Sink {
   readonly library?: LaunchLibrary;
   /** True when the session already shows its conversation, so a vendor replay of it would duplicate it. */
   readonly hasTranscript?: boolean;
+  /** Set for a session that runs on the vendor's cloud (the cloud driver). */
+  readonly cloud?: SessionCloud;
+  /** A terminal in the session's folder and environment, shown in its terminal panel, running one program. */
+  terminal?(run: { command: string; args: string[] }, hooks: { onData?(data: string): void; onExit?(code: number): void }): Promise<TerminalHandle>;
   /** The CLI's own sign-in command (run in its Somnio home), for agents that ask for sign-in without naming one. */
   signInCommand?(): { command: string; args: string[]; env: Record<string, string> } | undefined;
   setOptions(patch: Partial<SessionOptions>): void;
@@ -61,6 +66,12 @@ export interface DriverContext extends Sink {
   log(message: string): void;
   /** Cancel every request this driver asked that is still open (e.g. its process was replaced). */
   retireRequests?(): void;
+}
+
+export interface TerminalHandle {
+  id: string;
+  write(data: string): void;
+  close(): void;
 }
 
 export interface DriverSession {

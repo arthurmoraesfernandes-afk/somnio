@@ -1,7 +1,7 @@
-import { Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import { EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
+import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
@@ -91,6 +91,14 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
     [id],
   );
   const hideTerm = useCallback(() => setTermOpen(false), [setTermOpen]);
+  // A cloud session's own screen (or a pull-down into this folder) opens in the terminal panel.
+  const [termKey, setTermKey] = useState(0);
+  const cloudTerm = summary?.cloud?.terminal;
+  useEffect(() => {
+    if (!cloudTerm) return;
+    setTermKey((k) => k + 1);
+    setTermOpen(true);
+  }, [cloudTerm, setTermOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -220,6 +228,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           </h1>
         )}
         <OriginIcon origin={summary.origin} detail={summary.originDetail} size={14} />
+        {summary.cloud && (summary.cloud.url ? <IconButton icon={Cloud} label={summary.cloud.env ? `Open in the cloud (${summary.cloud.env})` : "Open in the cloud"} size={14} onClick={() => window.open(summary.cloud!.url, "_blank", "noreferrer")} /> : <Cloud size={14} className="cloud-mark" aria-label="Cloud" />)}
         {summary.cwd && (
           <button className={`cwd ${folderFilter && sameFolder(folderFilter, summary.cwd) ? "on" : ""}`} title={summary.cwd} onClick={() => setListQuery({ cwd: folderFilter && sameFolder(folderFilter, summary.cwd) ? undefined : summary.cwd })}>
             <FolderOpen size={13} />
@@ -253,6 +262,17 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
               if (!s) return;
               if (secondary) void openSession(id);
               openSplit(s.id);
+            }}
+          />
+        )}
+        {summary.cloud && summary.nativeId && cloudKind(agent ?? { driver: "acp" }) === "claude" && (
+          <IconButton
+            icon={CloudDownload}
+            label="Continue here"
+            onClick={async () => {
+              if (!(await act(rpc.call("sessions.teleport", { id, cols: 120, rows: 32 })))) return;
+              setTermKey((k) => k + 1);
+              setTermOpen(true);
             }}
           />
         )}
@@ -328,7 +348,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 />
               </div>
             )}
-            {termOpen && <TerminalPanel owner={id} onHide={hideTerm} />}
+            {termOpen && <TerminalPanel key={termKey} owner={id} onHide={hideTerm} />}
           </div>
           {filesOpen && cwd && !changesOpen && <FilesPane cwd={cwd} selected={viewing} onOpenFile={setViewing} onClose={() => setFilesOpen(false)} />}
           {changesOpen && coding && cwd && <Changes cwd={cwd} sessionId={id} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
