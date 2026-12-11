@@ -81,3 +81,16 @@ export function firstLine(text: string, max = 80): string {
   const line = text.slice(0, 4000).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }
+
+/**
+ * True for the filler Claude Code writes into a copy of a session (`--teleport`, a fork) for a tool call
+ * whose result the original hadn't recorded yet: {type: "tool_result", is_error: true, content:
+ * "[Tool call result not in this copy: ...]"}. It carries no marker of its own (Claude Code itself tells
+ * it by this opening), and it is not a result: the call may still be running where the copy came from.
+ */
+export function isCopyPlaceholder(block: any): boolean {
+  if (block?.type !== "tool_result") return false;
+  const c = block.content;
+  const text = typeof c === "string" ? c : Array.isArray(c) && c.length === 1 && c[0]?.type === "text" ? c[0].text : undefined;
+  return typeof text === "string" && text.trimStart().startsWith("[Tool call result not in this copy");
+}

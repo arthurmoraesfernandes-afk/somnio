@@ -38,7 +38,8 @@ describe("nested sessions and messaging", () => {
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
     await m.send(a.id, `mcp start_session {"agent":"beta","prompt":"hello child","title":"Child"}`);
-    const reply = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("session_id") && lastAssistant((await m.open(a.id)).items)!.text);
+    // The JSON result, not the event turn that may follow it at once.
+    const reply = await waitFor(async () => (await m.open(a.id)).items.find((i): i is Extract<TranscriptItem, { type: "assistant" }> => i.type === "assistant" && i.text.startsWith("{") && i.text.includes("session_id"))?.text);
     const childId = JSON.parse(reply).session_id as string;
 
     const child = await waitFor(async () => {
@@ -85,7 +86,7 @@ describe("nested sessions and messaging", () => {
       return t?.includes("<somnio-session-event>") ? t : undefined;
     });
     expect(wire).toContain(`Busy = ${busy} (Beta, running)`);
-    expect(wire).not.toContain("None of the sessions you started is working");
+    expect(wire).toContain("1 of the sessions you started is still working");
     // The one still working reports when its own turn ends.
     await m.interrupt(busy);
     await waitFor(async () => (await events()).some((e) => e.text.includes(`The session "Busy" (${busy}`)));
@@ -158,11 +159,78 @@ describe("nested sessions and messaging", () => {
     expect(JSON.parse(await m.mcpHost.call(a.id, "list_models", { agent: "Gamma", query: "large" }))).toMatchObject({ agent: "gamma", models: [{ id: "g-large", name: "G Large" }] });
   });
 
+  it("keeps a nested session that could not start, with its error, and says so in start_session's result", async () => {
+    const m = await setup();
+    const store = (m as unknown as { store: Store }).store;
+    store.saveAgent({ id: "ghost", name: "Ghost", driver: "acp", command: "somnio-no-such-cli", args: [], env: {}, enabled: true });
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // list_agents tells an agent whose CLI is missing from one that can start.
+    const agents = JSON.parse(await m.mcpHost.call(a.id, "list_agents", {}));
+    expect(agents.find((x: any) => x.id === "ghost")).toMatchObject({ enabled: true, installed: false });
+    expect(agents.find((x: any) => x.id === "alpha")).toMatchObject({ enabled: true, installed: true });
+
+    const res = JSON.parse(await m.mcpHost.call(a.id, "start_session", { agent: "ghost", prompt: "probe", title: "Ghost probe" }));
+    expect(res).toMatchObject({ status: "error", title: "Ghost probe", nested_under: a.id });
+    expect(res.error).toMatch(/somnio-no-such-cli is not installed/);
+    expect(res.note).toMatch(/could not start/);
+
+    // Kept: listed, readable, on disk, with its error and the undelivered prompt handed back.
+    const o = await m.open(res.session_id);
+    expect(o.summary).toMatchObject({ status: "error", nestedUnder: a.id, error: expect.stringMatching(/not installed/) });
+    expect(o.items.some((i) => i.type === "notice" && i.level === "error")).toBe(true);
+    expect(o.draft?.text).toBe("probe");
+    const listed = JSON.parse(await m.mcpHost.call(a.id, "list_sessions", { scope: "nested" }));
+    expect(listed.sessions).toEqual([expect.objectContaining({ id: res.session_id, status: "error" })]);
+    expect(await m.mcpHost.call(a.id, "read_session", { session_id: res.session_id })).toContain('"status": "error"');
+    store.flush();
+    expect(store.loadSessions().find((s) => s.summary.id === res.session_id)?.summary.status).toBe("error");
+
+    // The result told the caller, so no second report of the same failure follows.
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await m.open(a.id)).items.filter((i) => i.type === "user" && i.from?.kind === "event").map((i) => (i as any).text)).toEqual([]);
+  });
+
+  it("reports a nested session that could not start at once, while its siblings still work", async () => {
+    const m = await setup();
+    const store = (m as unknown as { store: Store }).store;
+    store.saveAgent({ id: "ghost", name: "Ghost", driver: "acp", command: "somnio-no-such-cli", args: [], env: {}, enabled: true });
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // A sibling that keeps working: no report waits for it.
+    const busy = await m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: a.id, prompt: "hang", title: "Busy" }, { wakeParent: true });
+    await waitFor(async () => (await m.open(busy.id)).summary.status === "running");
+
+    const ghost = await m.create({ agentId: "ghost", cwd: process.cwd(), nestedUnder: a.id, prompt: "probe", title: "Ghost probe" }, { wakeParent: true });
+    const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
+    expect((event as any).text).toContain(`The session "Ghost probe" (${ghost.id}, Ghost) you started could not start (somnio-no-such-cli is not installed`);
+    const wire = await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("<somnio-session-event>") && lastAssistant((await m.open(a.id)).items)!.text);
+    expect(wire).toContain("1 of the sessions you started is still working");
+    expect((await m.open(busy.id)).summary.status).toBe("running");
+    expect((await m.open(ghost.id)).summary.status).toBe("error");
+    await m.interrupt(busy.id);
+  });
+
   it("gives Codex sessions the same tools through their thread config", async () => {
     const m = await setup();
     const c = await m.create({ agentId: "gamma", cwd: process.cwd(), prompt: "mcp-tools" });
     await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text.includes("start_session"));
     expect(lastAssistant((await m.open(c.id)).items)!.text.split(",")).toEqual(expect.arrayContaining(["send_message", "read_session", "list_sessions", "detach_session"]));
+  });
+
+  it("archives, restores and deletes sessions through the tools", async () => {
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    const b = await m.create({ agentId: "beta", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(b.id)).summary.status === "idle");
+    expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id })).toMatch(/Archived/);
+    expect((await m.open(b.id)).summary.archived).toBe(true);
+    expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id, archived: false })).toMatch(/Restored/);
+    expect((await m.open(b.id)).summary.archived).toBeFalsy();
+    expect(await m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).toMatch(/Deleted/);
+    await expect(m.open(b.id)).rejects.toThrow();
+    await expect(m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).rejects.toThrow(/Unknown session/);
+    await expect(m.mcpHost.call(a.id, "delete_session", {})).rejects.toThrow(/required/);
   });
 
   it("refuses MCP calls without a live session token", async () => {
