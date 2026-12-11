@@ -209,6 +209,7 @@ describe("TeamStore", () => {
     // A cloud lead reaches the same tools through its replies, by their plain names.
     expect(cloud).toContain('<somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request>');
     expect(cloud).not.toContain("mcp__somnio__");
+    for (const t of ["swarm", "council", "ready for reviews", "tools/list"]) expect(cloud).toContain(t);
     for (const t of ["start_session", "send_message", "read_session", "list_sessions", "team_resolve_thread"]) expect(cloud).toContain(t);
     // Threads own their piece until merged and reach the lead the same way.
     for (const text of [brief({ id: "s_2", nestedUnder: "s_1" }), brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })]) {

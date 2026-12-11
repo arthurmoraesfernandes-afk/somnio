@@ -328,7 +328,7 @@ export function teamBrief(b: BriefContext): string {
   // In a request block a tool goes by its plain name.
   const tool = cloud ? (n: string) => n : b.tool;
   const relay =
-    'This session runs on the vendor\'s cloud. Somnio\'s tools reach it through your replies: end a reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them on the person\'s computer and sends the results as your next message. The tools named here are called that way.';
+    'This session runs on the vendor\'s cloud. Somnio\'s tools reach it through your replies: end a reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them on the person\'s computer and sends the results as your next message. The tools named here are called that way, and so are Somnio\'s others (swarm, council, ready for reviews): "tools/list" shows all with their arguments.';
   const d = config.threads;
   const defaults = [d.agentId && `agent ${d.agentId}`, d.model && `model ${d.model}`, d.effort && `effort ${d.effort}`, d.mode && `permission mode ${d.mode}`, d.cloud && "on the vendor's cloud"].filter(Boolean).join(", ");
   const lines: string[] = [];
