@@ -123,7 +123,7 @@ export function killTree(child: ChildProcess | undefined): void {
   const pid = child.pid;
   if (!POSIX) {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => undefined);
+    execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => undefined);
     return;
   }
   if (ownedGroups.get(pid) !== child) {
