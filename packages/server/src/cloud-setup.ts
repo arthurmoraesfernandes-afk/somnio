@@ -223,10 +223,17 @@ export interface RemoteChange {
 
 const BRANCH = /^[A-Za-z0-9._/-]+$/;
 
-/** Read a pushed branch's change through gh's own sign-in: the compare with the default branch, and its open PR. */
-export async function githubChange(repo: string, branch: string, env: Record<string, string>): Promise<RemoteChange> {
+/**
+ * Read cloud work's change through gh's own sign-in. A pull request (named, or the open one from the
+ * branch) is read as GitHub shows it, against its own base; a branch without one is compared with the
+ * default branch.
+ */
+export async function githubChange(repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>): Promise<RemoteChange> {
   if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
-  if (!BRANCH.test(branch) || branch.includes("..")) throw new Error(`Not a branch name: ${branch}`);
+  const branch = ref.branch;
+  if (branch !== undefined && (!BRANCH.test(branch) || branch.includes(".."))) throw new Error(`Not a branch name: ${branch}`);
+  if (ref.pr !== undefined && !(Number.isInteger(ref.pr) && ref.pr > 0)) throw new Error(`Not a pull request number: ${ref.pr}`);
+  if (!branch && !ref.pr) throw new Error("No branch or pull request to read");
   const gh = resolveCommand("gh", env);
   if (!gh) throw new Error("GitHub CLI (gh) is not installed");
   const api = async (p: string) => {
@@ -234,16 +241,33 @@ export async function githubChange(repo: string, branch: string, env: Record<str
     if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/).pop() || `gh api ${p} failed`);
     return JSON.parse(r.stdout) as unknown;
   };
+  type File = { filename?: string; previous_filename?: string; status?: string; patch?: string };
+  const asDiff = (list: File[]) =>
+    list
+      .filter((f) => f.filename)
+      .map((f) => `diff --git a/${f.previous_filename ?? f.filename} b/${f.filename}\n${f.status ? `# ${f.status}\n` : ""}${f.patch ?? "(no patch from GitHub: binary or too large; read the file)"}`)
+      .join("\n");
+  let pr = ref.pr;
+  if (!pr && branch) {
+    const [owner] = repo.split("/");
+    const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
+    pr = pulls[0]?.number;
+  }
+  if (pr) {
+    const p = (await api(`repos/${repo}/pulls/${pr}`)) as { head?: { ref?: string; sha?: string }; base?: { ref?: string } };
+    const list: File[] = [];
+    // GitHub lists at most 3000 files, 100 a page.
+    for (let page = 1; page <= 30; page++) {
+      const got = (await api(`repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`)) as File[];
+      list.push(...got);
+      if (got.length < 100) break;
+    }
+    return { repo, branch: p.head?.ref || branch || `pull/${pr}`, base: p.base?.ref || "main", head: p.head?.sha, pr, files: list.map((f) => f.filename).filter((f): f is string => !!f), diff: asDiff(list) };
+  }
   const info = (await api(`repos/${repo}`)) as { default_branch?: string };
   const base = info.default_branch || "main";
   const enc = (b: string) => b.split("/").map(encodeURIComponent).join("/");
-  const cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch)}`)) as { commits?: { sha?: string }[]; files?: { filename?: string; previous_filename?: string; status?: string; patch?: string }[] };
+  const cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch!)}`)) as { commits?: { sha?: string }[]; files?: File[] };
   const files = (cmp.files ?? []).map((f) => f.filename).filter((f): f is string => !!f);
-  const diff = (cmp.files ?? [])
-    .filter((f) => f.filename)
-    .map((f) => `diff --git a/${f.previous_filename ?? f.filename} b/${f.filename}\n${f.status ? `# ${f.status}\n` : ""}${f.patch ?? "(no patch from GitHub: binary or too large; read the file)"}`)
-    .join("\n");
-  const [owner] = repo.split("/");
-  const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
-  return { repo, branch, base, head: cmp.commits?.at(-1)?.sha, pr: pulls[0]?.number, files, diff };
+  return { repo, branch: branch!, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []) };
 }

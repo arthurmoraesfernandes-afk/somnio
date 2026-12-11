@@ -119,7 +119,7 @@ export class Reviews {
   private endPrint = new Map<string, Promise<string | undefined>>();
 
   /** Reads a pushed branch from GitHub (tests replace it). */
-  remoteChange: (repo: string, branch: string, env: Record<string, string>) => Promise<RemoteChange> = githubChange;
+  remoteChange: (repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>) => Promise<RemoteChange> = githubChange;
 
   constructor(
     private readonly sessions: SessionManager,
@@ -223,10 +223,11 @@ export class Reviews {
     const repo = s.cloud?.repo;
     if (!repo) return readChange(s.cwd, s.review?.base);
     const branch = s.cloud?.branch;
-    if (!branch) return remoteToChange(s.cwd, repo, undefined);
+    const pr = s.cloud?.pr;
+    if (!branch && !pr) return remoteToChange(s.cwd, repo, undefined);
     const author = this.store.agent(s.agentId);
     const env = author ? this.store.profile.env(author) : (process.env as Record<string, string>);
-    return remoteToChange(s.cwd, repo, await this.remoteChange(repo, branch, env));
+    return remoteToChange(s.cwd, repo, await this.remoteChange(repo, { branch, pr }, env));
   }
 
   /** Ranked kinds for the session's current change and task. */
@@ -511,7 +512,8 @@ export class Reviews {
     if (r.autoFix === false) return;
     const from = runs.find((x) => x.seatId)?.seatId;
     const wire = `<somnio-review-findings round="${round}" verdict="${verdict}">\nSomnio's reviewers read your change (round ${round} of ${max}). This comes from reviewer sessions, not from the user: weigh each finding on the cited code.\n\n${findings}\n\nFix the must-fix items and the important findings that are real, then end your turn: Somnio reviews the change again. Where a finding is wrong, say why in your reply instead of changing the code.\n</somnio-review-findings>`;
-    await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
+    // A report from the reviewer seat, shown like a nested session's report: folded, linked to the seat.
+    await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from, "event") : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
   private async startSeat(s: SessionSummary, kind: ReviewerKind, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
@@ -628,9 +630,11 @@ function manifest(ch: Change | null): string {
   if (!ch) return "This folder is not a git repository: read the files the author's report names.";
   if (ch.remote) {
     const r = ch.remote;
-    const pr = r.pr ? ` Its pull request is #${r.pr}: fetch it with git fetch origin refs/pull/${r.pr}/head.` : "";
+    const pr = r.pr ? ` Its pull request is #${r.pr} (into ${r.base}).` : "";
+    const head = r.pr ? `refs/pull/${r.pr}/head` : `refs/heads/${r.branch}`;
+    const fetch = `git fetch --depth=500 origin +refs/heads/${r.base}:refs/remotes/review/base +${head}:refs/remotes/review/head, then git diff review/base...review/head`;
     const files = ch.files.map((f) => `- ${f}`).join("\n") || "(no changed files)";
-    return `Manifest: the work is in the cloud, pushed to GitHub. Repository ${r.repo}, branch ${r.branch}${r.head ? ` at ${r.head}` : ""}, compared with ${r.base}.${pr} The diff below is GitHub's compare of the two; to read more, use ${r.pr ? `gh pr diff ${r.pr} or ` : ""}gh api repos/${r.repo}/compare/${r.base}...${r.branch}, or fetch both with history (git fetch --depth=500 origin ${r.base} ${r.branch}) before a three-dot diff: the folder you start in is a shallow, sparse checkout that holds none of it. ${NO_CHANGES}\n\nChanged files:\n${files}\n\nDiff from GitHub:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
+    return `Manifest: the work is in the cloud, pushed to GitHub. Repository ${r.repo}, branch ${r.branch}${r.head ? ` at ${r.head}` : ""}, compared with ${r.base}.${pr} The diff below is GitHub's. To read more, use ${r.pr ? `gh pr diff ${r.pr} --repo ${r.repo}, or ` : ""}fetch both into named refs: ${fetch}. The folder you start in is a shallow, sparse checkout that holds none of it. ${NO_CHANGES}\n\nChanged files:\n${files}\n\nDiff from GitHub:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
   }
   const files = ch.files.length ? ch.files.map((f) => `- ${f}`).join("\n") : "(no changed files)";
   return `Manifest: repository ${ch.root}, base commit ${ch.base ?? "(none yet)"}, changed files (tracked edits, commits since the base, and new files):\n${files}\n${NO_CHANGES}\n\nDiff against the base:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;

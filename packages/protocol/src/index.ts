@@ -391,6 +391,8 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** The pull request the cloud session opened, when it names one. */
+  pr?: number;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
   agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */

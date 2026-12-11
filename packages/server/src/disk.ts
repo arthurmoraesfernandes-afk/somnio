@@ -37,7 +37,8 @@ export function diskLimits(s: DiskSettings | undefined): DiskLimits {
 export function within(dir: string, child: string): boolean {
   const fold = process.platform === "win32" || process.platform === "darwin" ? (p: string) => p.toLowerCase() : (p: string) => p;
   const rel = path.relative(fold(path.resolve(dir)), fold(path.resolve(child)));
-  return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+  // "..cache" is a name inside; only ".." itself or "../…" climbs out.
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /** Free bytes on the disk that holds `dir` (its nearest existing ancestor); undefined when unknown. */

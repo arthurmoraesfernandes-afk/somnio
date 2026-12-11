@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 
 import { CLONE_FLAGS, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
-import { cloudPolling } from "../src/drivers/cloud.js";
-import { diskLimits, diskProbe, freeBytes, guardFreeSpace } from "../src/disk.js";
+import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
+import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
 import { Reviews, saysNoChanges } from "../src/reviews.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -58,6 +58,22 @@ describe("disk limits", () => {
     diskProbe.free = async () => 1024 ** 3;
     await expect(guardFreeSpace(os.tmpdir(), diskLimits({ minFreeGb: 5 }), "a checkout")).rejects.toThrow(/Not enough disk space for a checkout: 1 GB free, Somnio keeps at least 5 GB/);
     await expect(guardFreeSpace(os.tmpdir(), diskLimits({ minFreeGb: 0 }), "a checkout")).resolves.toBeUndefined();
+  });
+});
+
+describe("paths and pushes", () => {
+  it("tell a folder inside from one beside it", () => {
+    const root = path.join(os.tmpdir(), "co");
+    expect(within(root, root)).toBe(true);
+    expect(within(root, path.join(root, "..cache"))).toBe(true);
+    expect(within(root, path.join(root, "a", "b"))).toBe(true);
+    expect(within(root, path.join(root, "..", "co2"))).toBe(false);
+    expect(within(root, `${root}2`)).toBe(false);
+  });
+
+  it("find the PR and branch a cloud output names", () => {
+    expect(pushedIn('{"text":"Opened https://github.com/octo/repo/pull/12 and https://github.com/octo/repo/pull/13"}', "octo/repo")).toEqual({ pr: 13, branch: undefined });
+    expect(pushedIn('{"head_branch":"codex/fix-it","url":"https://github.com/other/repo/pull/9"}', "octo/repo")).toEqual({ pr: undefined, branch: "codex/fix-it" });
   });
 });
 
@@ -230,8 +246,8 @@ describe("reviews of cloud work", () => {
       (reviews as unknown as { refreshSignIn: () => Promise<void> }).refreshSignIn = async () => undefined;
       let remote: RemoteChange = { repo: "octo/repo", branch: "feat", base: "main", head: "abc", pr: 7, files: [], diff: "" };
       const asked: string[] = [];
-      reviews.remoteChange = async (repo, branch) => {
-        asked.push(`${repo}@${branch}`);
+      reviews.remoteChange = async (repo, ref) => {
+        asked.push(`${repo}@${ref.branch}#${ref.pr ?? ""}`);
         return remote;
       };
       const s = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo" } });
@@ -241,7 +257,7 @@ describe("reviews of cloud work", () => {
       rec.patch(rec.sessions.get(s.id), { cloud: { repo: "octo/repo", branch: "feat" } });
       // A branch with nothing on it.
       expect(await reviews.request(s.id, { force: true })).toEqual({ started: false, why: "No changes on feat against main" });
-      expect(asked).toEqual(["octo/repo@feat"]);
+      expect(asked).toEqual(["octo/repo@feat#"]);
       // A real change: a cloud reviewer reads the branch and its PR.
       remote = { ...remote, files: ["src/a.ts"], diff: "diff --git a/src/a.ts b/src/a.ts\n+x" };
       expect(await reviews.request(s.id, { force: true })).toEqual({ started: true });
@@ -249,7 +265,8 @@ describe("reviews of cloud work", () => {
       expect(seat.cloud?.repo).toBe("octo/repo");
       const brief = await waitFor(async () => (await m.open(seat.id)).items.find((i) => i.type === "user") as { text: string } | undefined);
       expect(brief.text).toContain("branch feat at abc, compared with main");
-      expect(brief.text).toContain("refs/pull/7/head");
+      expect(brief.text).toContain("+refs/pull/7/head:refs/remotes/review/head");
+      expect(brief.text).toContain("+refs/heads/main:refs/remotes/review/base");
       expect(brief.text).toContain("src/a.ts");
       expect(brief.text).toContain("NO CHANGES");
     } finally {
