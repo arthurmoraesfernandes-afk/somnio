@@ -129,8 +129,10 @@ async function main() {
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
   const tail = () => { const t = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n"); return t ? "\n" + t : ""; };
-  child.on("error", (e) => finish({ error: e && e.code === "ENOENT" ? name + " (" + req.command + ") is not installed in this cloud environment" : String(e && e.message) }));
-  child.on("exit", (code) => setTimeout(() => finish({ error: name + " exited" + (code ? " with code " + code : "") + tail() }), 100));
+  const missing = () => name + " (" + req.command + ") is not installed in this cloud environment";
+  child.on("error", (e) => finish({ error: e && e.code === "ENOENT" ? missing() : String(e && e.message) }));
+  // Through a shell (Windows) a missing program is the shell's error, not ENOENT.
+  child.on("exit", (code) => setTimeout(() => finish({ error: /not recognized as an internal or external command|command not found/i.test(stderr) ? missing() : name + " exited" + (code ? " with code " + code : "") + tail() }), 100));
   child.stdin.on("error", () => undefined);
 
   let nextId = 1;
