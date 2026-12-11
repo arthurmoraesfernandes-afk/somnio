@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { claudeAccount, sendClaudeCloudImages } from "../cloud-claude-api.js";
 import { cloudImagesNote, imageFiles, pushCloudImages, removeCloudImages } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { parseClaudeTranscript } from "../history/claude.js";
@@ -29,9 +30,11 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * Claude Code and Codex keep the profile's own arguments in front of the cloud ones.
  *
  * Images sent with a message: Codex takes them itself (`-i`, on `exec` and `exec resume`). Claude
- * Code's cloud commands and a typed-into screen take text only, so the images are pushed to the
- * session's repository and the message says where they are (see cloud-images.ts). When that can't be
- * done the send fails; images are never left out quietly.
+ * Code's cloud commands take text only; its session takes image blocks through the events endpoint
+ * those commands use, called with the CLI's own account sign-in (see cloud-claude-api.ts). Where that
+ * can't be done, and for a typed-into screen, the images are pushed to the session's repository and
+ * the message says where they are (see cloud-images.ts). When no way works the send fails; images are
+ * never left out quietly.
  */
 
 // eslint-disable-next-line no-control-regex
@@ -228,6 +231,7 @@ export function claudeTurnEnded(records: any[], unseen: number, same = 0, waited
 export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records));
   const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
+  let imageSends = local.filter((it) => it.type === "user" && !it.id.startsWith("cl-") && it.images?.length).length;
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
@@ -235,8 +239,8 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const id = it.type === "tool" ? it.id : `cl-${n++}`;
     if (it.type === "user") {
       const t = norm(it.text);
-      // A send that was images only: the cloud's copy of it is just Somnio's note on where they are.
-      if (!t && it.text.includes("<somnio-note>")) continue;
+      // A send that was images only: the cloud's copy of it has no words, or just Somnio's note on where they are.
+      if (!t && (it.text.includes("<somnio-note>") || imageSends-- > 0)) continue;
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
       let start = -1;
@@ -369,9 +373,35 @@ class CloudSession implements DriverSession {
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
     if (this.kind === "codex") return this.codexTurn(text, images);
+    if (this.kind === "claude" && images?.length) return this.claudeWithImages(text, images);
     if (images?.length) text = await this.withImages(text, images);
     if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
     return this.terminalSend(text);
+  }
+
+  /** A Claude message with images: as image blocks the cloud agent sees, else through the repository. */
+  private async claudeWithImages(text: string, images: ImageAttachment[]): Promise<void> {
+    if (this.nativeId) {
+      if (await this.postImages(text, images)) return this.follow();
+      return this.claudeMessage(await this.withImages(text, images));
+    }
+    // The CLI creates the session from the words; the images follow as a message of their own.
+    if (!text.trim() || !claudeAccount(this.ctx.env)) return this.claudeCreate(await this.withImages(text, images));
+    await this.claudeCreate(text);
+    if (!(await this.postImages("", images))) await this.claudeMessage(await this.withImages("", images));
+  }
+
+  /** Queue the message with its images into the cloud session. False when that couldn't be done here. */
+  private async postImages(text: string, images: ImageAttachment[]): Promise<boolean> {
+    const account = claudeAccount(this.ctx.env);
+    if (!account || !this.nativeId) return false;
+    try {
+      await sendClaudeCloudImages(account, this.nativeId, text, images);
+      return true;
+    } catch (e) {
+      this.ctx.log(`cloud images: ${(e as Error).message}`);
+      return false;
+    }
   }
 
   /** Refs on the repository that hold images of the turn in flight. */
