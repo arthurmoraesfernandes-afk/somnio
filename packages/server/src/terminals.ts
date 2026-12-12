@@ -28,6 +28,19 @@ function loadPty(): Promise<PtyModule | null> {
   return ptyModule;
 }
 
+/**
+ * On Windows, node-pty's kill() closes the pseudoconsole, then lists the console's processes from a
+ * forked helper and process.kill()s each pid. By then the shell (whose handle node-pty closed on exit)
+ * and the helper itself (it attaches to the console, so it is in its own list) may be gone and their
+ * pids handed to unrelated processes, which are ended with exit code 1. Closing the pseudoconsole
+ * already ends every process attached to it, so the pid list is left empty: nothing is killed by pid.
+ */
+export function disarmPidKill(pty: unknown, platform = process.platform): void {
+  if (platform !== "win32") return;
+  const agent = (pty as { _agent?: { _getConsoleProcessList?: unknown } } | null)?._agent;
+  if (agent && typeof agent._getConsoleProcessList === "function") agent._getConsoleProcessList = () => Promise.resolve([]);
+}
+
 /** The user's shell: $SHELL on POSIX; PowerShell 7, then Windows PowerShell, then cmd on Windows. */
 export function defaultShell(env: Record<string, string | undefined> = process.env): { file: string; args: string[] } {
   if (process.platform === "win32") {
@@ -79,6 +92,7 @@ export class TerminalManager {
       cwd,
       env: { ...p.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Somnio" },
     });
+    disarmPidKill(proc);
     const info: TerminalInfo = { id, owner: p.owner, cwd, shell: p.run ? path.basename(p.run.command) : path.basename(shell.file).replace(/\.exe$/i, ""), pid: proc.pid };
     const term: Term = { info, pty: proc, buffer: "" };
     this.terms.set(id, term);

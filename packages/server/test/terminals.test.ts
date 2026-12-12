@@ -2,7 +2,7 @@ import os from "node:os";
 
 import { describe, expect, it } from "vitest";
 
-import { defaultShell, TerminalManager } from "../src/terminals.js";
+import { defaultShell, disarmPidKill, TerminalManager } from "../src/terminals.js";
 
 describe("terminals", () => {
   it("picks the user's shell", () => {
@@ -30,5 +30,16 @@ describe("terminals", () => {
     expect(events.find((e) => e.event === "terminal.exit")?.data.id).toBe(t.id);
     expect(tm.list()).toEqual([]);
     expect(() => tm.write(t.id, "x")).toThrow(/closed/);
+  });
+
+  it("never ends a Windows terminal's processes by pid, which may by then belong to another process", async () => {
+    const listed = [4242, 4343];
+    const fake = { _agent: { _getConsoleProcessList: () => Promise.resolve(listed) } };
+    disarmPidKill(fake, "linux");
+    expect(await fake._agent._getConsoleProcessList()).toEqual(listed);
+    disarmPidKill(fake, "win32");
+    expect(await fake._agent._getConsoleProcessList()).toEqual([]);
+    expect(() => disarmPidKill({}, "win32")).not.toThrow();
+    expect(() => disarmPidKill(null, "win32")).not.toThrow();
   });
 });
