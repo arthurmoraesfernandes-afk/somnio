@@ -417,6 +417,8 @@ export interface SessionCloud {
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** The existing branch it was started on (a pull request's head): it is told to push there, not to a new branch. */
+  startBranch?: string;
   /** The pull request the cloud session opened, when it names one. */
   pr?: number;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
@@ -1594,7 +1596,8 @@ export interface CreateSessionParams {
    * checkout the CLI starts from, and cwd is ignored); env names the cloud environment or project.
    */
   /** session: an existing cloud session to follow instead of starting one (a claude.ai/code link or its id). */
-  cloud?: { repo?: string; env?: string; session?: string };
+  /** branch: an existing branch (a pull request's head) to start on and push to, instead of a new one. */
+  cloud?: { repo?: string; env?: string; session?: string; branch?: string };
   /** Start it as a Team (see SessionSummary.team): top-level only, and only when it starts. */
   team?: boolean;
 }
