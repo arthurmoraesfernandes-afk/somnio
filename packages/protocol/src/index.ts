@@ -120,6 +120,8 @@ export interface CloudRelayRequest {
   effort?: string;
   /** The agent's session id to continue. */
   resume?: string;
+  /** Unique per message sent, so the same text sent again is a new relay run. */
+  nonce?: string;
 }
 
 export interface CloudRelayResult {
@@ -423,7 +425,12 @@ export interface SessionCloud {
   pr?: number;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
   agentSession?: string;
-  /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
+  /** Relay sessions: how many messages reached the cloud session (each gets one relay turn back). */
+  relaySent?: number;
+  /**
+   * The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. The transcript carries
+   * each block as a tool item ("cl-N-q0", named mcp__somnio__<tool>) and its result as that item's output.
+   */
   handled?: number;
   /** The reply ("cl-N" position) whose request results haven't gone out yet. */
   answering?: number;

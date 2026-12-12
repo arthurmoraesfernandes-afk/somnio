@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, imagesKey, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -16,7 +16,7 @@ import { claudeAccountSignedIn, cloudEnv, cloudFix, removeCloudCheckout, validRe
 import { PassiveMemory } from "../src/memory.js";
 import { SessionManager } from "../src/sessions.js";
 import { McpServer } from "../src/mcp.js";
-import { cloudRequests } from "../src/inbox.js";
+import { cloudReply, cloudRequests, cloudResult, cloudResults } from "../src/inbox.js";
 import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS } from "../src/defaults.js";
@@ -294,6 +294,61 @@ describe("cloud sessions", () => {
     ]);
   });
 
+  it("doesn't run an imported cloud session's requests, and says so on them", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["ASK_SOMNIO started on the web"] }));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const link = "https://claude.ai/code/session_01WEBabcdEFGH";
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: link, cloud: { repo: "octo/repo", session: link } });
+    const call = await waitFor(async () => (await items(s.id)).find((i) => i.type === "tool" && i.status !== "pending"));
+    expect(call).toMatchObject({ id: "cl-1-q0", status: "error", output: expect.stringMatching(/^Not run: this conversation was imported/) });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    // Nothing went to the cloud, and re-reading keeps the call settled.
+    expect(JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts).toHaveLength(1);
+    expect((await items(s.id)).find((i) => i.type === "tool")).toMatchObject({ status: "error" });
+  });
+
+  it("settles an imported cloud session's requests a later turn came after", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["ASK_SOMNIO started on the web", "typed on the web"] }));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const link = "https://claude.ai/code/session_01WEBabcdEFGH";
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: link, cloud: { repo: "octo/repo", session: link } });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:typed on the web"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await items(s.id)).filter((i) => i.type === "tool")).toMatchObject([{ id: "cl-1-q0", status: "error", output: "Not run: no result came back for this request." }]);
+    expect(JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts).toHaveLength(2);
+  });
+
+  it("settles a cloud request that was running when Somnio stopped", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    let m = (mgr = new SessionManager(store));
+    m.terminals = terms = new TerminalManager(() => undefined);
+    const mcp = new McpServer(m.mcpHost, "1");
+    m.mcp = mcp;
+    // The request never finishes before Somnio quits.
+    const handle = mcp.handle.bind(mcp);
+    mcp.handle = (caller, msg) => ((msg as { method?: string }).method === "tools/call" ? new Promise(() => undefined) : handle(caller, msg));
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO which agents are there?", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "tool" && i.status === "running"));
+    await m.shutdown();
+    m = mgr = new SessionManager(store);
+    const call = (await m.open(s.id)).items.find((i) => i.type === "tool");
+    expect(call).toMatchObject({ id: "cl-1-q0", status: "error", output: "Not run: no result came back for this request." });
+  });
+
   it("runs a cloud session's Somnio requests on this computer and sends the results back once", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
@@ -305,16 +360,47 @@ describe("cloud sessions", () => {
     const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
     await waitFor(() => state().length >= 1);
     expect(state()[0]).toContain("<somnio-note>");
-    const result = await waitFor(async () => (await items(s.id)).find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")));
-    expect((result as { text: string }).text).toContain("[1] list_agents\n");
-    expect((result as { text: string }).text).toContain("claude");
+    // The request shows as a call of Somnio's tool with its result, not as text or a message.
+    const call = await waitFor(async () => (await items(s.id)).find((i) => i.type === "tool" && i.status === "done"));
+    expect(call).toMatchObject({ id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", input: {} });
+    expect((call as { output: string }).output).toContain("claude");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text.startsWith("reply:<somnio-result>")));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
+    // The cloud got the same message as before; here it is the call's result (the same after re-reading the conversation).
+    expect(state()[1]).toBe(`<somnio-result>\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
+    const all = await items(s.id);
+    expect(all.map((i) => i.type)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(all[1]).toMatchObject({ text: "On it." });
+    expect(all[2]).toEqual({ ...call, at: all[2]!.at });
     // Ran once: re-reading the conversation doesn't repeat it.
-    expect((await items(s.id)).filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"))).toHaveLength(1);
     expect(state()).toHaveLength(2);
   });
+
+  it("sends a cloud session's results after a turn that started meanwhile, still without a message", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const mcp = new McpServer(m.mcpHost, "1");
+    m.mcp = mcp;
+    // The person sends something while the request runs: the result waits for that turn.
+    const handle = mcp.handle.bind(mcp);
+    let id = "";
+    mcp.handle = async (caller, msg) => {
+      await m.send(id, "meanwhile");
+      return handle(caller, msg);
+    };
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    id = (await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO which agents are there?", cloud: { repo: "octo/repo" } })).id;
+    await waitFor(async () => (await items(id)).some((i) => i.type === "assistant" && i.text.startsWith("reply:<somnio-result>")), 30_000);
+    await waitFor(async () => (await m.open(id)).summary.status === "idle");
+    expect(state().map((p) => p.split("\n")[0])).toEqual(["ASK_SOMNIO which agents are there?", "meanwhile", "<somnio-result>"]);
+    const all = await items(id);
+    expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string; from?: unknown }).from ?? (i as { text: string }).text)).toEqual(["ASK_SOMNIO which agents are there?", "meanwhile"]);
+    expect(all.filter((i) => i.type === "tool")).toMatchObject([{ id: "cl-1-q0", status: "done" }]);
+    expect(all.some((i) => "text" in i && typeof i.text === "string" && i.type !== "assistant" && i.text.includes("<somnio-result>"))).toBe(false);
+  }, 40_000);
 
   it("records a cloud session's Final Message from its reply without answering it, and asks for one in Focus", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
@@ -357,7 +443,8 @@ describe("cloud sessions", () => {
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "MIXED_SOMNIO do both", cloud: { repo: "octo/repo" } });
     sid = s.id;
     const final = await waitFor(async () => (await items(s.id)).find((i) => i.type === "final"));
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "user" && i.text.startsWith("<somnio-result>")));
+    const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    await waitFor(() => state().some((p) => p.startsWith("<somnio-result>")));
     const all = await items(s.id);
     const users = all.filter((i) => i.type === "user");
     expect(turnsBefore).toBe(1);
@@ -366,10 +453,16 @@ describe("cloud sessions", () => {
     const reply = all.find((i) => i.type === "assistant" && i.text.startsWith("Working."))!;
     expect(final).toMatchObject({ by: "agent", text: "Mixed turn done.", turn: users[0]!.id, sources: [reply.id] });
     expect(all.filter((i) => i.type === "final")).toHaveLength(1);
-    // Both requests are answered, in order.
-    const result = all.find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")) as { text: string };
-    expect(result.text).toContain("[1] list_agents\n");
-    expect(result.text).toContain("[2] final_message\nRecorded as this turn's Final Message.");
+    // Both requests are answered, in order; the transcript shows the answers as the calls' results.
+    const result = state().find((p) => p.startsWith("<somnio-result>"))!;
+    expect(result).toContain("[1] list_agents\n");
+    expect(result).toContain("[2] final_message\nRecorded as this turn's Final Message.");
+    expect(users.some((i) => i.text.startsWith("<somnio-result>"))).toBe(false);
+    await waitFor(async () => (await items(s.id)).filter((i) => i.type === "tool" && i.status === "done").length === 2);
+    expect((await items(s.id)).filter((i) => i.type === "tool").map((i) => [(i as { name: string }).name, (i as { output?: string }).output?.slice(0, 40)])).toMatchObject([
+      ["mcp__somnio__list_agents", expect.any(String)],
+      ["mcp__somnio__final_message", "Recorded as this turn's Final Message."],
+    ]);
   });
 
   it("stops answering a cloud session that keeps asking", async () => {
@@ -379,13 +472,244 @@ describe("cloud sessions", () => {
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     m.cloudClone = async () => clone;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
-    const results = async () => (await items(s.id)).filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"));
-    await waitFor(async () => (await results()).some((i) => (i as { text: string }).text.includes("Not run")), 30_000);
+    const results = async () => (await items(s.id)).filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool" && i.status !== "pending");
+    await waitFor(async () => (await results()).some((i) => i.status === "error" && i.output!.includes("Not run")), 30_000);
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 500));
-    // 20 answered rounds, one notice, then nothing more.
-    expect(await results()).toHaveLength(21);
+    // 20 answered rounds, one notice, then nothing more: the last request says it didn't run, sending nothing.
+    expect(await results()).toHaveLength(22);
+    const last = (await results()).at(-1)!;
+    expect(last).toMatchObject({ status: "error", output: "Not run: 20 rounds of requests in a row. Ask the user to continue." });
+    expect((await items(s.id)).filter((i) => i.type === "tool" && i.status === "pending")).toHaveLength(0);
+    expect((await items(s.id)).some((i) => i.type === "user" && i.text.includes("<somnio-result>"))).toBe(false);
   }, 40_000);
+
+  it("reads requests whose JSON mentions the tag", () => {
+    const ask = (prompt: string) => `<somnio-request>${JSON.stringify({ tool: "start_session", arguments: { agent: "claude", prompt } })}</somnio-request>`;
+    // The opening tag alone, a whole example block, a closing tag, and braces and quotes inside the string.
+    for (const prompt of [
+      "Reach Somnio by ending a reply with <somnio-request> blocks.",
+      'End with <somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request> and stop.',
+      "the closing tag is </somnio-request>, then } and \" and \\",
+    ]) {
+      expect(cloudRequests(`Starting it.\n${ask(prompt)}`)).toEqual([{ tool: "start_session", arguments: { agent: "claude", prompt } }]);
+      expect(cloudReply(`Starting it.\n\n${ask(prompt)}\n`)).toEqual({ text: "Starting it.", requests: [{ tool: "start_session", arguments: { agent: "claude", prompt } }] });
+    }
+    // Two such requests in a row, the second fenced.
+    expect(cloudRequests(`${ask("say <somnio-request>")}\n<somnio-request>\n\`\`\`json\n{"tool":"list_agents"}\n\`\`\`\n</somnio-request>`).map((r) => r.tool)).toEqual(["start_session", "list_agents"]);
+    // Prose that names the tag is no request, with or without a closing tag after it.
+    expect(cloudRequests("I would end with <somnio-request> and then </somnio-request>, per the note: <somnio-request>")).toEqual([{ tool: "", arguments: { error: "not valid JSON" } }]);
+    expect(cloudRequests("The <somnio-request> tag starts a block.")).toEqual([]);
+    expect(cloudReply("The <somnio-request> tag starts a block.")).toEqual({ text: "The <somnio-request> tag starts a block.", requests: [] });
+    // JSON that never closes can't run.
+    expect(cloudRequests('<somnio-request>{"tool":"x","arguments":{"a":"</somnio-request>')).toEqual([{ tool: "", arguments: { error: "not valid JSON" } }]);
+  });
+
+  it("reads a result message back into its sections", () => {
+    const text = cloudResult([
+      { tool: "list_agents", ok: true, text: "[]\n\n[2] other\nnot a section" },
+      { tool: "send_message", ok: false, text: "No session s_1" },
+      { tool: "", ok: false, text: "not valid JSON" },
+      { tool: "list_sessions", ok: true, text: "" },
+    ]);
+    expect(text).toBe("<somnio-result>\n[1] list_agents\n[]\n\n[2] other\nnot a section\n\n[2] send_message (failed)\nNo session s_1\n\n[3] ? (failed)\nnot valid JSON\n\n[4] list_sessions\n\n</somnio-result>");
+    const back = cloudResults(text, ["list_agents", "send_message", "", "list_sessions"])!;
+    expect(back).toEqual([
+      { ok: true, text: "[]\n\n[2] other\nnot a section" },
+      { ok: false, text: "No session s_1" },
+      { ok: false, text: "not valid JSON" },
+      { ok: true, text: "" },
+    ]);
+    expect(cloudResults("<somnio-result>\nNot run: 20 rounds.\n</somnio-result>", ["a", "b"])).toEqual([
+      { ok: false, text: "Not run: 20 rounds." },
+      { ok: false, text: "Not run: 20 rounds." },
+    ]);
+    expect(cloudResults("please read <somnio-result>", ["a"])).toBeUndefined();
+  });
+
+  it("shows a cloud conversation's requests and results as tool calls", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const start = { tool: "start_session", arguments: { agent: "codex", prompt: 'End with <somnio-request>{"tool":"x"}</somnio-request>.' } };
+    const started = JSON.stringify({ session_id: "s_new", agent: "codex", title: "t" }, null, 1);
+    const recs = [
+      user("u1", "go"),
+      reply("a1", `Two things.\n\n<somnio-request>${JSON.stringify(start)}</somnio-request>\n<somnio-request>{"tool":"send_message","arguments":{"session_id":"s_0","message":"hi"}}</somnio-request>`),
+      user("u2", cloudResult([{ tool: "start_session", ok: true, text: started }, { tool: "send_message", ok: false, text: "No session s_0" }])),
+      reply("a2", "Started. The syntax is `<somnio-request>`."),
+      user("u3", "more"),
+      reply("a3", '<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>'),
+    ];
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }, { type: "user", id: "u_2", text: "more", at: 0 }];
+    const { items: got, unseen } = await claudeCloudItems(recs, mine);
+    expect(unseen).toBe(0);
+    expect(got.map((i) => [i.type, i.id])).toEqual([
+      ["assistant", "cl-1"],
+      ["tool", "cl-1-q0"],
+      ["tool", "cl-1-q1"],
+      ["assistant", "cl-3"],
+      ["tool", "cl-5-q0"],
+    ]);
+    expect(got[0]).toMatchObject({ text: "Two things." });
+    expect(got[1]).toMatchObject({ name: "mcp__somnio__start_session", title: "somnio · start_session", kind: "other", input: start.arguments, status: "done", output: started });
+    expect(got[2]).toMatchObject({ name: "mcp__somnio__send_message", input: { session_id: "s_0", message: "hi" }, status: "error", output: "No session s_0" });
+    expect(got[3]).toMatchObject({ text: "Started. The syntax is `<somnio-request>`." });
+    // Not answered yet: it waits. Once Somnio ran it, its result stands and the result message counts as on its way.
+    expect(got[4]).toMatchObject({ name: "mcp__somnio__list_agents", status: "pending" });
+    const sentResult = cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]);
+    const ran = await claudeCloudItems(recs, [...mine, ...got.slice(0, 4), { ...(got[4] as Extract<TranscriptItem, { type: "tool" }>), status: "done", output: "[]" }], { relayed: [sentResult] });
+    expect(ran.items[4]).toMatchObject({ status: "done", output: "[]" });
+    expect(ran.unseen).toBe(1);
+    // The cloud copy then shows the message: the same view, nothing waited for.
+    const shown = await claudeCloudItems([...recs, user("u4", sentResult), reply("a4", "None.")], [...mine, ...ran.items], { relayed: [sentResult] });
+    expect(shown.unseen).toBe(0);
+    expect(shown.items.slice(4).map((i) => [i.type, i.id, (i as { status?: string }).status])).toEqual([
+      ["tool", "cl-5-q0", "done"],
+      ["assistant", "cl-7", undefined],
+    ]);
+    // The cloud merged the result with a send that waited behind it, or with a turn typed elsewhere: never a message.
+    const next: TranscriptItem[] = [...mine, { type: "user", id: "u_3", text: "and then this", at: 0 }];
+    const merged = await claudeCloudItems([...recs, user("u4", `${sentResult}\n\nand then this`), reply("a4", "None.")], next, { relayed: [sentResult] });
+    expect(merged.unseen).toBe(0);
+    expect(merged.items.map((i) => i.type)).toEqual(["assistant", "tool", "tool", "assistant", "tool", "assistant"]);
+    const typed = await claudeCloudItems([...recs, user("u4", `typed on the web\n\n${sentResult}`)], mine, { relayed: [sentResult] });
+    expect(typed.items.filter((i) => i.type === "user")).toMatchObject([{ id: "cl-6", text: "typed on the web" }]);
+    expect(typed.items[4]).toMatchObject({ status: "done", output: "[]" });
+    // A transcript recorded the old way (raw blocks, the result as a message from the session itself) loads as the same items.
+    const old: TranscriptItem[] = [
+      mine[0]!,
+      { type: "assistant", id: "cl-1", text: (recs[1] as any).message.content[0].text },
+      { type: "user", id: "u_r1", text: (recs[2] as any).message.content, from: { sessionId: "s_1", agentId: "claude", title: "Somnio" } },
+      { type: "assistant", id: "cl-3", text: "Started. The syntax is `<somnio-request>`." },
+    ];
+    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4)]);
+    expect(relayRecorded(mine)).toBe(mine);
+    // A reply that only quotes a block that can't run stays as written.
+    const quoted = await claudeCloudItems([reply("q", "Like <somnio-request>...</somnio-request>.")], []);
+    expect(quoted.items).toMatchObject([{ type: "assistant", text: "Like <somnio-request>...</somnio-request>." }]);
+  });
+
+  it("counts result messages with the same text one by one", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const ask = '<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>';
+    const r = cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]);
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    const recs = [user("u1", "go"), reply("a1", ask), user("u2", r), reply("a2", ask)];
+    // Two identical results sent, the copy shows one: one is still on its way.
+    expect((await claudeCloudItems(recs, mine, { relayed: [r, r] })).unseen).toBe(1);
+    expect((await claudeCloudItems([...recs, user("u3", r), reply("a3", "Done.")], mine, { relayed: [r, r] })).unseen).toBe(0);
+  });
+
+  it("settles requests Somnio won't run", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const ask = '<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>';
+    // More than RELAY_MAX (50) in one round: the rest are errors that say why.
+    const { items: got } = await claudeCloudItems([user("u1", "go"), reply("a1", Array(52).fill(ask).join("\n"))], [{ type: "user", id: "u_1", text: "go", at: 0 }]);
+    const calls = got.filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool");
+    expect(calls.map((c) => c.status)).toEqual([...Array(50).fill("pending"), "error", "error"]);
+    expect(calls[50]!.output).toBe("Not run: at most 50 requests are run per reply. Send it again in your next reply.");
+    // An old transcript: a round no result was recorded for, once handled, didn't run; one not handled yet waits.
+    const from = { sessionId: "s_1", agentId: "claude", title: "Somnio" };
+    const old: TranscriptItem[] = [
+      { type: "user", id: "u_1", text: "go", at: 0 },
+      { type: "assistant", id: "cl-1", text: ask, at: 0 },
+      { type: "user", id: "u_r1", text: cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]), from, at: 0 },
+      { type: "assistant", id: "cl-3", text: ask, at: 0 },
+    ];
+    const tools = (items: TranscriptItem[]) => items.filter((i) => i.type === "tool").map((i) => [(i as { status: string }).status, (i as { output?: string }).output]);
+    expect(tools(relayRecorded(old, 3))).toEqual([["done", "[]"], ["error", "Not run: no result came back for this request."]]);
+    expect(tools(relayRecorded(old, 1))).toEqual([["done", "[]"], ["pending", undefined]]);
+    // A round answered after a later one started (its result lost) didn't run either.
+    const lost: TranscriptItem[] = [...old.slice(0, 2), { type: "user", id: "u_2", text: "more", at: 0 }, { type: "assistant", id: "cl-3", text: ask, at: 0 }, { ...old[2]!, id: "u_r2" }];
+    expect(tools(relayRecorded(lost, 3))).toEqual([["error", "Not run: no result came back for this request."], ["done", "[]"]]);
+    // A round a later turn came after (typed on the web, or another round): only the newest turn's
+    // requests run, so it didn't unless Somnio has it (ran it, or runs it now); a result that comes later still counts.
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    const typed = [user("u1", "go"), reply("a1", ask), user("u2", "typed on the web"), reply("a2", "ok")];
+    const live = async (recs: object[], local: TranscriptItem[] = mine) => tools((await claudeCloudItems(recs, local)).items);
+    expect(await live(typed)).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(await live([user("u1", "go"), reply("a1", ask), user("u2", "more"), reply("a3", ask)])).toEqual([["error", "Not run: no result came back for this request."], ["pending", undefined]]);
+    const running = { type: "tool", id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", kind: "other", input: {}, status: "running", at: 0 } as const;
+    expect(await live(typed, [...mine, running])).toEqual([["running", undefined]]);
+    expect(await live([...typed, user("u3", cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]))], [...mine, running])).toEqual([["done", "[]"]]);
+    // Saved items in today's shape: a call whose reply Somnio handled with no result (it quit midway),
+    // one running when it stopped, or one a later turn came after, are settled on load; one not handled yet waits.
+    const saved: TranscriptItem[] = [...mine, { type: "assistant", id: "cl-1", text: "On it.", at: 0 }, { ...running, status: "pending" }];
+    expect(relayRecorded(saved, -1)).toBe(saved);
+    expect(tools(relayRecorded(saved, 1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(saved[2]).toMatchObject({ status: "pending" });
+    expect(tools(relayRecorded([...saved.slice(0, 2), running], -1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(tools(relayRecorded([...saved, { type: "user", id: "u_2", text: "more", at: 0 }], -1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    const answered: TranscriptItem[] = [...saved.slice(0, 2), { ...running, status: "done", output: "[]" }];
+    expect(relayRecorded(answered, 1)).toBe(answered);
+  });
+
+  it("gives a late result to its own round, not a later one", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const ask = (tool: string) => `<somnio-request>{"tool":"${tool}","arguments":{}}</somnio-request>`;
+    const tools = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool").map((i) => [i.name.replace(/^mcp__somnio__/, ""), i.status, i.output]);
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    const running = { type: "tool", id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", kind: "other", input: {}, status: "running", at: 0 } as const;
+    // Round R (list_agents) runs; the person sends more meanwhile and the reply asks for list_sessions
+    // (R2); R's result reaches the cloud only after that.
+    const late = cloudResult([{ tool: "list_agents", ok: true, text: "agents" }]);
+    const recs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions")), user("u3", late)];
+    expect(tools((await claudeCloudItems(recs, [...mine, running])).items)).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "pending", undefined],
+    ]);
+    // Then R2's own result lands on R2.
+    const next = cloudResult([{ tool: "list_sessions", ok: true, text: "sessions" }]);
+    expect(tools((await claudeCloudItems([...recs, user("u4", next)], [...mine, running])).items)).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "done", "sessions"],
+    ]);
+    // Same tools in both rounds: the one Somnio is running gets it, else the newest.
+    const same = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_agents")), user("u3", late)];
+    expect(tools((await claudeCloudItems(same, [...mine, running])).items).map((t) => t[1])).toEqual(["done", "pending"]);
+    expect(tools((await claudeCloudItems(same, [...mine, { ...running, id: "cl-3-q0" }])).items).map((t) => t[1])).toEqual(["error", "done"]);
+    // Reloaded after Somnio settled the first round as not run and ran the second: the result stays on the second.
+    const notRunYet = { ...running, status: "error", output: "Not run: no result came back for this request." } as const;
+    expect(tools((await claudeCloudItems(same, [...mine, notRunYet, { ...running, id: "cl-3-q0", status: "done", output: "agents" }])).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not run: no result came back for this request."],
+      ["done", "agents"],
+    ]);
+    // Both rounds ran: answers go out round by round, so the first result is the older round's.
+    const one = cloudResult([{ tool: "list_agents", ok: true, text: "ONE" }]);
+    const two = cloudResult([{ tool: "list_agents", ok: true, text: "TWO" }]);
+    const both = [...mine, { ...running, status: "done", output: "ONE" }, { ...running, id: "cl-3-q0", status: "done", output: "TWO" }] as TranscriptItem[];
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", one), user("u4", two)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
+    // A round a later turn passed stays to run while Somnio hasn't handled its reply (it runs every
+    // reply since the last one handled), and is settled once it has.
+    const passedRecs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions"))];
+    const states = async (handled?: number) => (await claudeCloudItems(passedRecs, mine, { handled })).items.filter((i) => i.type === "tool").map((i) => (i as { status: string }).status);
+    expect(await states(0)).toEqual(["pending", "pending"]);
+    expect(await states(1)).toEqual(["error", "pending"]);
+    expect(await states()).toEqual(["error", "pending"]);
+    expect((await claudeCloudItems(passedRecs, mine, { handled: 0 })).rounds).toEqual([["cl-1-q0"], ["cl-3-q0"]]);
+    // A result after Somnio's note on an earlier answer it lost still lands on its round; the note alone answers none.
+    const note = "Not answered: Somnio stopped before the results of your earlier requests went out.";
+    const withNote = `<somnio-result>\n${note}\n\n[1] list_agents\nagents\n</somnio-result>`;
+    const first = [user("u1", "go"), reply("a1", ask("list_agents"))];
+    expect(tools((await claudeCloudItems([...first, user("u2", withNote)], [...mine, running])).items)).toEqual([["list_agents", "done", "agents"]]);
+    expect(tools((await claudeCloudItems([...first, user("u2", `<somnio-result>\n${note}\n</somnio-result>`)], [...mine, running])).items)).toEqual([["list_agents", "running", undefined]]);
+    // A saved transcript (results recorded as messages) loads the same way.
+    const from = { sessionId: "s_1", agentId: "claude", title: "Somnio" };
+    const saved: TranscriptItem[] = [
+      ...mine,
+      { type: "assistant", id: "cl-1", text: ask("list_agents"), at: 0 },
+      { type: "user", id: "u_2", text: "meanwhile", at: 0 },
+      { type: "assistant", id: "cl-3", text: ask("list_sessions"), at: 0 },
+      { type: "user", id: "u_r", text: late, from, at: 0 },
+    ];
+    expect(tools(relayRecorded(saved, -1))).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "pending", undefined],
+    ]);
+  });
 
   it("reads Somnio requests out of a reply", () => {
     expect(cloudRequests('a <somnio-request>{"tool":"x","arguments":{"a":1}}</somnio-request> b <somnio-request>\n```json\n{"tool":"y"}\n```\n</somnio-request>')).toEqual([
@@ -459,10 +783,10 @@ describe("cloud sessions", () => {
     expect(short.items).toHaveLength(1);
     // Wrapped sends (a nested session's framing, a peer's message) count as Somnio's own.
     const wrapped = await claudeCloudItems([{ type: "user", uuid: "w", message: { role: "user", content: "<somnio-message from=x>do it</somnio-message>" } }], [{ type: "user", id: "u_3", text: "do it", at: 0 }]);
-    expect(wrapped).toEqual({ items: [], unseen: 0 });
+    expect(wrapped).toEqual({ items: [], unseen: 0, rounds: [] });
     // A send the cloud never got doesn't hide the ones after it.
     const skipped = await claudeCloudItems([{ type: "user", uuid: "s", message: { role: "user", content: "second" } }], [{ type: "user", id: "u_4", text: "first", at: 0 }, { type: "user", id: "u_5", text: "second", at: 0 }]);
-    expect(skipped).toEqual({ items: [], unseen: 0 });
+    expect(skipped).toEqual({ items: [], unseen: 0, rounds: [] });
   });
 
   it("matches a send of images alone by its images, not by any message of images", async () => {
@@ -854,8 +1178,12 @@ describe("cloud sessions", () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
     fs.writeFileSync(script, RELAY_SCRIPT);
+    // The container's home: the setup script allowed the relay to run the fake agent (node with its script).
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-home-"));
+    fs.mkdirSync(path.join(home, ".somnio"));
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([{ command: "node", args: [path.join(fixtures, "fake-acp.mjs")], env: {} }]));
     const store = tempStore();
-    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...GIT_LOCAL } });
+    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, HOME: home, USERPROFILE: home, ...GIT_LOCAL } });
     store.saveAgent({ id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { ...GIT_LOCAL }, enabled: true });
     mgr = new SessionManager(store);
     terms = new TerminalManager(() => undefined);

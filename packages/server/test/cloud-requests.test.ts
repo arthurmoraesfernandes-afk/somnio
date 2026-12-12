@@ -56,7 +56,8 @@ describe("cloud session requests", () => {
       ...Array.from({ length: CLOUD_REQUESTS - 16 + 2 }, () => block("list_agents")),
     ];
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Archiving.\n${blocks.join("\n")}`, cloud: { repo: "octo/repo" } });
-        const result = (await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")), 20_000)) as { text: string };
+    // The answers go to the cloud as one message; here they are the calls' results.
+    const result = { text: await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 20_000) };
     const heads = [...result.text.matchAll(/^\[(\d+)\] (\S+)( \(failed\))?$/gm)].map((x) => [Number(x[1]), x[2], !!x[3]]);
     expect(heads).toHaveLength(CLOUD_REQUESTS + 2);
     expect(heads.map((h) => h[0])).toEqual(Array.from({ length: CLOUD_REQUESTS + 2 }, (_, i) => i + 1));
@@ -65,6 +66,11 @@ describe("cloud session requests", () => {
     expect(heads.slice(CLOUD_REQUESTS).every((h) => h[1] === "list_agents" && h[2])).toBe(true);
     expect(result.text.match(/Restored /g)).toHaveLength(16);
     expect(result.text.match(/Not run: at most 50 requests/g)).toHaveLength(2);
+    const calls = (await m.open(s.id)).items.filter((i) => i.type === "tool") as { status: string; output?: string }[];
+    expect(calls).toHaveLength(CLOUD_REQUESTS + 2);
+    expect(calls.slice(0, CLOUD_REQUESTS).every((c) => c.status === "done")).toBe(true);
+    expect(calls.slice(CLOUD_REQUESTS).every((c) => c.status === "error" && c.output?.startsWith("Not run: at most 50 requests"))).toBe(true);
+    expect((await m.open(s.id)).items.some((i) => i.type === "user" && i.text.startsWith("<somnio-result>"))).toBe(false);
   }, 30_000);
 
   it("accepts session and session_id for a session, and names both when neither is given", async () => {
@@ -123,16 +129,16 @@ describe("cloud session requests", () => {
     const live = (m as any).sessions.get(s.id);
     (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: live.summary.cloud.handled ?? 0 } }, false);
     await (m as any).runCloudRequests(live);
-    const result = (await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")))) as { text: string };
-    expect(result.text).toContain("Not answered: Somnio stopped");
+    const result = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")));
+    expect(result).toContain("Not answered: Somnio stopped");
     await waitFor(async () => (await m.open(s.id)).summary.cloud?.answering === undefined);
   }, 20_000);
 
   it("holds answers past the round cap for the next message instead of dropping them", async () => {
     const m = cloudManager({ FAKE_LOOP: "1" });
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
-    const results = async () => (await m.open(s.id)).items.filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"));
-    await waitFor(async () => (await results()).some((i) => (i as { text: string }).text.includes("Not run: 20 rounds")), 30_000);
+    const results = async () => m.sentToCloud().filter((p) => p.startsWith("<somnio-result>"));
+    await waitFor(async () => (await results()).some((p) => p.includes("Not run: 20 rounds")), 30_000);
     // The capped round's reply asks again: its answer is held, not sent and not lost.
     await waitFor(() => ((m as any).sessions.get(s.id).cloudHeld?.length ?? 0) > 0, 10_000);
     expect(await results()).toHaveLength(21);
@@ -153,7 +159,9 @@ describe("cloud session requests", () => {
     const b = await m.create({ agentId: "claude2", cwd: process.cwd(), prompt: "SAY:ready", cloud: { repo: "octo/repo" } });
     for (const id of [a.id, b.id]) await waitFor(async () => (await m.open(id)).summary.status === "idle" && (await m.open(id)).items.some((i) => i.type === "assistant"));
     await m.mcpHost.call(a.id, "send_message", { session_id: b.id, message: "ping" });
-    const results = async (id: string) => (await m.open(id)).items.filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>")).map((i) => (i as { text: string }).text);
+    // What each cloud got from Somnio as answers (each fake keeps its conversation in its config folder).
+    const confs = { [a.id]: (m as any).store.agents().find((p: { id: string }) => p.id === "claude").env.CLAUDE_CONFIG_DIR, [b.id]: conf };
+    const results = async (id: string) => (JSON.parse(fs.readFileSync(path.join(confs[id]!, "fake-cloud-state.json"), "utf8")).prompts as string[]).filter((p) => p.startsWith("<somnio-result>"));
     // The peer messages never reset the count: one of them hits the cap and stops passing it on.
     await waitFor(async () => [...(await results(a.id)), ...(await results(b.id))].some((t) => t.includes("Not run: 20 rounds")), 50_000);
     await new Promise((r) => setTimeout(r, 1500));

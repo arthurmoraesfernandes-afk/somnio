@@ -19,6 +19,10 @@ const fakeCodex = path.join(fixtures, "fake-codex.mjs");
 cloudPolling.scale = 0.01;
 const relayScript = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
 fs.writeFileSync(relayScript, RELAY_SCRIPT);
+// The container's home: the setup script allowed the relay to run the fake agent (node with its script).
+const relayHome = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-home-"));
+fs.mkdirSync(path.join(relayHome, ".somnio"));
+fs.writeFileSync(path.join(relayHome, ".somnio", "relay-allow.json"), JSON.stringify([{ command: "node", args: [fakeAcp], env: {} }]));
 
 let mgr: SessionManager | undefined;
 let terms: TerminalManager | undefined;
@@ -143,7 +147,7 @@ describe("model picker in nested sessions", () => {
   it("keeps a relay cloud session's pick when its turns are read again", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup([
-      { id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: relayScript }, enabled: true },
+      { id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: relayScript, HOME: relayHome, USERPROFILE: relayHome }, enabled: true },
       { id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [fakeAcp], env: {}, enabled: true },
     ]);
     const from = await parent(m);

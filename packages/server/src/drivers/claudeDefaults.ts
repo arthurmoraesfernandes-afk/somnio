@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AgentDefaults, ChoiceOption } from "@somnio/protocol";
 
 type Json = Record<string, any>;
-type Layer = { scope: "user" | "project" | "local" | "managed"; data: Json };
+export type Layer = { scope: "user" | "project" | "local" | "managed"; data: Json };
 
 function readJson(file: string): Json | undefined {
   try {
