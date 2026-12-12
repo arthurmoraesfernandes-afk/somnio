@@ -13,7 +13,23 @@ const readAll = () =>
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+
+// What the cloud agent does with Somnio's note on attached images: fetch the ref it names from the
+// repository and read the files ("name=base64,..."), or say why it couldn't.
+const NOTE = /\s*<somnio-note>(?:Images attached|This message has images)[\s\S]*?<\/somnio-note>/g;
+const fetchImages = (text) => {
+  const ref = /refs\/somnio\/attachments\/[a-z0-9]+/.exec(text)?.[0];
+  if (!ref) return undefined;
+  try {
+    const git = (...a) => execFileSync("git", a, { stdio: ["ignore", "pipe", "pipe"] });
+    git("fetch", "--quiet", "origin", ref);
+    const names = String(git("ls-tree", "--name-only", "FETCH_HEAD")).split(/\r?\n/).filter(Boolean);
+    return names.map((n) => `${n}=${git("cat-file", "blob", `FETCH_HEAD:${n}`).toString("base64")}`).join(",");
+  } catch (e) {
+    return `unreadable:${e.message}`;
+  }
+};
 
 // Claude: the conversation so far lives in a state file in the config dir, so `-p --teleport` can copy it.
 const conf = process.env.CLAUDE_CONFIG_DIR;
@@ -30,6 +46,8 @@ const remember = (text) => {
   const s = state();
   const blocked = hook(text);
   s.prompts.push(blocked === undefined ? text : { text, blocked });
+  const seen = fetchImages(text);
+  if (seen) (s.images ??= {})[s.prompts.length - 1] = seen;
   fs.mkdirSync(conf, { recursive: true });
   fs.writeFileSync(stateFile, JSON.stringify(s));
 };
@@ -61,6 +79,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const base = Number(fs.readFileSync(baseFile, "utf8"));
   const at = (i) => new Date(base + i).toISOString();
   const recs = [{ type: "data-flow-incomplete", v: 1, sessionId: sid, codes: [] }];
+  const images = st.images ?? {};
   // What Claude Code writes into a copy for a tool call whose result the cloud hasn't recorded yet.
   const placeholder = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
   // Counted in a file of its own: a send may write the state file meanwhile.
@@ -82,7 +101,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
       recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: [running ? { type: "tool_result", tool_use_id: id, is_error: true, content: placeholder } : { type: "tool_result", tool_use_id: id, content: "built" }] } });
       if (slow && running) return;
     }
-    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: p.includes("MIXED_SOMNIO") ? 'Working.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>\n<somnio-request>{"tool":"final_message","arguments":{"text":"Mixed turn done."}}</somnio-request>' : p.includes("FINAL_SOMNIO") ? 'Done.\n<somnio-request>{"tool":"final_message","arguments":{"text":"All done in the cloud."}}</somnio-request>' : p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p}` }], stop_reason: "end_turn" } });
+    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: p.includes("MIXED_SOMNIO") ? 'Working.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>\n<somnio-request>{"tool":"final_message","arguments":{"text":"Mixed turn done."}}</somnio-request>' : p.includes("FINAL_SOMNIO") ? 'Done.\n<somnio-request>{"tool":"final_message","arguments":{"text":"All done in the cloud."}}</somnio-request>' : p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p.replace(NOTE, "")}${images[i] ? ` images:${images[i]}` : ""}` }], stop_reason: "end_turn" } });
   });
   recs.push({ type: "user", isMeta: true, uuid: randomUUID(), sessionId: sid, timestamp: at(99), message: { role: "user", content: "This session is being continued from another machine." } });
   fs.writeFileSync(path.join(dir, `${sid}.jsonl`), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
@@ -99,7 +118,11 @@ if (args.includes("--teleport") && args.includes("-p")) {
   }
   out({ type: "item.started", item: { id: "item_0", type: "command_execution", command: "ls", aggregated_output: "", exit_code: null, status: "in_progress" } });
   out({ type: "item.completed", item: { id: "item_0", type: "command_execution", command: "ls", aggregated_output: "a\n", exit_code: 0, status: "completed" } });
-  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: `echo:${input.trim()}|${JSON.stringify(args)}` } });
+  // Image files (-i) are read while they exist; the echo names them without their temporary folder.
+  const files = args.flatMap((a, i) => (args[i - 1] === "-i" ? [a] : []));
+  const shown = args.map((a, i) => (args[i - 1] === "-i" ? path.basename(a) : a));
+  const img = files.length ? `|img:${files.map((f) => fs.readFileSync(f).toString("base64")).join(",")}|dir:${path.dirname(files[0])}` : "";
+  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: `echo:${input.trim()}|${JSON.stringify(shown)}${img}` } });
   out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 } else if (args.includes("--cloud") && args.includes("-p")) {
   const input = await readAll();

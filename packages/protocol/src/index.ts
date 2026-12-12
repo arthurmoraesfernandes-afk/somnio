@@ -426,6 +426,8 @@ export interface SessionCloud {
   /** Claude sessions: the model and effort the cloud session was last given (at creation, or with /model and /effort); "" is the CLI's default. */
   model?: string;
   effort?: string;
+  /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
+  imageRefs?: string[];
 }
 
 export interface SessionSummary {

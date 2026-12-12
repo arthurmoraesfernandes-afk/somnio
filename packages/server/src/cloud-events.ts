@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -211,4 +212,40 @@ export class CloudEventsFeed {
     if (tail) this.last = tail;
     return added;
   }
+}
+
+/**
+ * Queue a user message, its words and its images together, into a cloud session through the same
+ * endpoint (`POST /v1/sessions/<id>/events`), the one the CLI's own `-p --cloud` send goes through: the
+ * cloud agent sees the images directly. The CLI itself takes text only there. Throws a CloudEventsError:
+ * status 0 when no answer came (the message may or may not have arrived). The answer's body is never
+ * kept: only its status and error type, which are safe to log.
+ */
+export async function postCloudMessage(account: ClaudeAccount, sessionId: string, text: string, images: readonly { mediaType: string; data: string }[]): Promise<void> {
+  if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new CloudEventsError(400, "not a cloud session id");
+  const content: unknown[] = [];
+  if (text.trim()) content.push({ type: "text", text });
+  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
+  const event = { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } };
+  const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
+  if (account.org) headers["x-organization-uuid"] = account.org;
+  let res: Response;
+  try {
+    // No redirects: the token is for this host only.
+    res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}/events`, { method: "POST", headers, body: JSON.stringify({ events: [event] }), redirect: "error", signal: AbortSignal.timeout(120_000) });
+  } catch {
+    throw new CloudEventsError(0, "no answer");
+  }
+  if (res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    return;
+  }
+  let type: string | undefined;
+  try {
+    const t = JSON.parse(await res.text())?.error?.type;
+    if (typeof t === "string" && /^[a-z_]{1,40}$/.test(t)) type = t;
+  } catch {
+    /* not JSON */
+  }
+  throw new CloudEventsError(res.status, `${res.status}${type ? ` ${type}` : ""}`);
 }

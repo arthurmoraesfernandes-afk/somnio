@@ -64,6 +64,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
+import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
@@ -2331,7 +2332,7 @@ export class SessionManager extends EventEmitter {
     // Ordered with other starts; a close or delete meanwhile (life changes) cancels the restart.
     await this.lock(s, async () => {
       if (!this.current(s) || s.life !== life || !s.driver || !s.summary.live || !s.summary.nativeId) return;
-      await this.stopDriver(s);
+      await this.stopDriver(s, true);
       if (!this.current(s) || s.life !== life) return;
       await this.startDriver(s, { resume: s.summary.nativeId });
     });
@@ -2373,7 +2374,24 @@ export class SessionManager extends EventEmitter {
    * Detach and close the driver. Everything up to the first await runs synchronously, so the
    * old driver is retired (and its sinks go stale) before any other operation can interleave.
    */
-  private async stopDriver(s: Session): Promise<void> {
+  /** Take a cloud session's left images (SessionCloud.imageRefs) off its repository, without starting it. */
+  private async dropLeftImages(x: SessionSummary): Promise<boolean> {
+    const refs = (x.cloud?.imageRefs ?? []).filter((r) => IMAGES_REF.test(r));
+    if (!refs.length || !x.cwd) return refs.length === 0;
+    try {
+      const profile = this.store.agent(x.agentId);
+      const env = profile ? cloudEnv(profile, this.store.profile.env(profile, x.env)) : (process.env as Record<string, string>);
+      const to = await verifiedRemote(x.cwd, env, x.cloud?.repo);
+      await removeCloudImages(x.cwd, env, refs.map((ref) => ({ ref, to })), 30_000);
+      return true;
+    } catch (e) {
+      console.warn(`[somnio] could not take the images of session ${x.id} off its repository: ${errorText(e)}`);
+      return false;
+    }
+  }
+
+  /** keep: the session goes on (Somnio stopping, or restarting it); a person's close or delete passes nothing. */
+  private async stopDriver(s: Session, keep = false): Promise<void> {
     const d = s.driver;
     s.driver = undefined;
     this.mcp?.revoke(s.mcpToken);
@@ -2383,7 +2401,7 @@ export class SessionManager extends EventEmitter {
     // The driver's sink is now stale, so retire any live sign-in card here.
     for (const it of s.items) if (it.type === "signin" && it.state === "active") this.upsertItem(s, { ...it, state: "cancelled", text: "" });
     if (!d) return;
-    const closing = d.close().catch(() => undefined);
+    const closing = d.close(keep ? { keep } : undefined).catch(() => undefined);
     const prev = s.closing;
     const all = (s.closing = Promise.all([prev, closing]).then(() => undefined));
     await closing;
@@ -2396,7 +2414,7 @@ export class SessionManager extends EventEmitter {
    */
   async close(id: string): Promise<void> {
     const s = this.get(id);
-    s.life++;
+    const life = ++s.life;
     // Closed by the person: not followed again at the next start.
     this.cloudResume = this.cloudResume.filter((x) => x !== id);
     // A closed session holds no worktree slot, even while its start is still unwinding.
@@ -2415,6 +2433,11 @@ export class SessionManager extends EventEmitter {
     }
     this.returnDraft(s);
     await stopping;
+    // Its images leave the repository (the driver took them off; the state it saved them in is cleared here).
+    if (s.summary.cloud?.imageRefs && s.life === life && (await this.dropLeftImages(s.summary)) && s.life === life) {
+      const { imageRefs: _gone, ...cloud } = s.summary.cloud;
+      this.patch(s, { cloud });
+    }
   }
 
   private descendants(s: Session): Session[] {
@@ -2501,6 +2524,8 @@ export class SessionManager extends EventEmitter {
             return x.summary.worktree?.root === root || (x.summary.cwd && !rel.startsWith("..") && !path.isAbsolute(rel));
           });
         for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
+        // Images a session left on its repository (Somnio stopped mid-turn, or a removal failed) go with it, while its checkout is still there.
+        await Promise.all(gone.map((x) => this.dropLeftImages(x.summary)));
         // So does a cloud session's checkout of its repository, unless a fork still works in it.
         for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => !!y.summary.cwd && within(x.summary.cwd, y.summary.cwd))) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
@@ -3632,7 +3657,7 @@ export class SessionManager extends EventEmitter {
     // So are the ones still waiting to be followed again from the last start.
     const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
     for (const id of this.cloudResume) following.add(id);
-    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
+    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s, true)));
     for (const s of this.sessions.values()) {
       if (following.has(s.summary.id)) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, reattach: true } };
       if (s.summary.live) s.summary = { ...s.summary, live: false, status: "closed" };

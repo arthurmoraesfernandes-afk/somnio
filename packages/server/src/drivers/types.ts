@@ -108,7 +108,8 @@ export interface DriverSession {
   setConfig(configId: string, value: string): Promise<Published>;
   /** The agent's own breakdown of its context window, where it offers one. */
   contextUsage?(): Promise<ContextUsage | undefined>;
-  close(): Promise<void>;
+  /** keep: the session goes on after this (Somnio stopping, a restart for new env vars), so work that outlives this run may stay. */
+  close(opts?: { keep?: boolean }): Promise<void>;
 }
 
 export interface Driver {
