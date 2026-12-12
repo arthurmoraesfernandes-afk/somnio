@@ -545,9 +545,14 @@ class CloudSession implements DriverSession {
       const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), text);
       // Sessions from before the count started: every earlier message but this one counts as delivered.
       const before = this.cloud.relaySent ?? Math.max(0, (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length - 1);
-      await (this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire));
-      // Only a message the cloud took waits for a turn back: a failed send doesn't.
-      this.setCloud({ relaySent: before + 1 });
+      this.sending++;
+      try {
+        await (this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire));
+        // Only a message the cloud took waits for a turn back: a failed send doesn't.
+        this.setCloud({ relaySent: before + 1 });
+      } finally {
+        this.sending--;
+      }
       return;
     }
     if (this.kind === "codex") return this.codexTurn(text);
@@ -1003,9 +1008,15 @@ class CloudSession implements DriverSession {
   /** Relay sessions: the index of the first message sent with the latest model and mode picks. */
   private picked = { model: 0, mode: 0 };
 
-  /** Messages the cloud session took so far (each relay message has one turn back; a failed send has none). */
+  /** Relay messages being sent now. */
+  private sending = 0;
+
+  /**
+   * Messages the cloud session took so far, and any being sent (each relay message has one turn back;
+   * a failed send has none). A pick made while a message is on its way goes with the next one.
+   */
   private sentCount(): number {
-    return this.cloud.relaySent ?? (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
+    return this.cloud.relaySent === undefined ? (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length : this.cloud.relaySent + this.sending;
   }
 
   /** Run the CLI to completion with text on stdin. */
