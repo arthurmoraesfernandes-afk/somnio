@@ -43,11 +43,11 @@ Stay within your piece. Work you notice outside it, or that another thread owns,
 
 If you are blocked on something only the person or the lead can give, say exactly what is missing ({{tool:send_message}} to "parent" reaches the lead).`,
 
-  shared: `{{if:cloud}}Somnio's Team memory and output folders are on the person's computer, reached the same way. Team memory holds notes every thread reads, one file per subject, with {{index}} as the index: read it with {{tool:team_memory_read}}, and save lasting requirements, decisions, preferences and pitfalls as you learn them with {{tool:team_memory_write}}, keeping {{index}} pointing at each file.[[{{if:passiveMemory}} {{tool:memory_search}} finds what earlier sessions of any agent learned.]]
+  shared: `{{if:cloud}}Somnio's Team memory and output folders are on the person's computer, reached the same way. Team memory holds notes every thread reads, one file per subject, with {{index}} as the index: read it with {{tool:team_memory_read}}, and save lasting requirements, decisions, preferences and pitfalls as you learn them with {{tool:team_memory_write}}, which adds a new file's line to {{index}}; say there what each file holds.[[{{if:passiveMemory}} {{tool:memory_search}} finds what earlier sessions of any agent learned.]]
 
 {{if:cloud}}Team output: save files the person should receive with {{tool:team_output_write}}, or put them in the repository.
 
-{{if:local}}Team memory: {{memoryDir}} holds notes every thread reads, one file per subject, with {{index}} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them ({{tool:team_memory_write}}, or your own file tools), and keep {{index}} pointing at each file.
+{{if:local}}Team memory: {{memoryDir}} holds notes every thread reads, one file per subject, with {{index}} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them ({{tool:team_memory_write}} adds a new file's line to {{index}}; with your own file tools, add it yourself), and say in {{index}} what each file holds.
 
 {{if:local}}Team output: put files the person should receive in {{outputsDir}} (or use {{tool:team_output_write}}).
 
