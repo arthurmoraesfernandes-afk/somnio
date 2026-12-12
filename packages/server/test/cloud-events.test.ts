@@ -222,7 +222,7 @@ describe("cloud sessions read from their events", () => {
     expect(again.id).toBe(s.id);
     await waitFor(async () => (await m.open(s.id)).summary.live);
     expect(m.list().filter((x) => x.nativeId === "session_01TESTabcdEFGH")).toHaveLength(1);
-    expect((await m.open(s.id)).summary.title).not.toMatch(/^cloud session$/i);
+    expect((await m.open(s.id)).summary.title).toBe("made here");
   }, 30_000);
 
   it("lets a session attach a cloud session by its link, without a repository, and only once", async () => {

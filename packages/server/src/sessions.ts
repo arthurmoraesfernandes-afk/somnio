@@ -1493,10 +1493,13 @@ export class SessionManager extends EventEmitter {
   async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
     // A lone claude.ai/code link is that cloud session to attach, whatever the composer's toggles said:
     // never a first prompt for a new session.
-    if (!params.cloud?.session && !params.images?.length && params.prompt && cloudSessionId(params.prompt)) {
+    const linked = !params.cloud?.session && !params.images?.length && !internal.role && !internal.council && !internal.swarm && params.prompt ? cloudSessionId(params.prompt) : undefined;
+    if (linked) {
       const picked = this.store.agent(params.agentId);
-      const claude = picked && cloudKind(picked) === "claude" ? picked : this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude");
-      if (claude) params = { ...params, agentId: claude.id, worktree: undefined, cloud: { repo: params.cloud?.repo, env: params.cloud?.env, session: params.prompt.trim() } };
+      const same = !!picked && cloudKind(picked) === "claude";
+      const claude = same ? picked : this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude");
+      // Another agent's model, mode and effort don't carry over to Claude Code.
+      if (claude) params = { ...params, ...(same ? {} : { model: undefined, mode: undefined, effort: undefined }), agentId: claude.id, worktree: undefined, cloud: { ...params.cloud, session: linked } };
     }
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;

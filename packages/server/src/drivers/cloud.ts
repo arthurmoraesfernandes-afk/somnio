@@ -782,6 +782,7 @@ class CloudSession implements DriverSession {
   }
 
   private named = false;
+  private nameTries = 0;
 
   /** An attached session still named "Cloud session" takes its own title, or its first message's. */
   private async nameImported(records: any[]): Promise<void> {
@@ -794,7 +795,8 @@ class CloudSession implements DriverSession {
       title = first ? promptTitle(withoutCloudNote(contentText(first.message.content))) || undefined : undefined;
     }
     if (!title) {
-      this.named = false;
+      // Tried again on a later read, a few times.
+      if (++this.nameTries < 5) this.named = false;
       return;
     }
     if (!this.closed && IMPORT_TITLE.test(this.ctx.title?.() ?? "")) this.ctx.patchSummary({ title });
