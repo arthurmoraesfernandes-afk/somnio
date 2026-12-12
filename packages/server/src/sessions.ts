@@ -2157,6 +2157,8 @@ export class SessionManager extends EventEmitter {
   /** Apply a setting through the live driver; a stale answer (older request, other generation, deleted) is dropped. */
   private async setting(id: string, key: "model" | "mode" | "effort", value: string, apply: (d: DriverSession) => Promise<Published>): Promise<void> {
     const s = this.get(id);
+    // A setting the session can't change any more (its driver said so) isn't shown as changed either.
+    if (s.options.fixed?.includes(key) && !(s.driver && s.summary.live)) throw Object.assign(new Error(`This session keeps the ${key === "mode" ? "permission mode" : key} it started with`), { bare: true });
     const seq = (s.setSeq[key] = (s.setSeq[key] ?? 0) + 1);
     const gen = s.gen;
     const published = s.driver && s.summary.live ? await apply(s.driver) : undefined;
