@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { idLikeTitle, TEAM_RESOLVE_AFTER_MS, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
+import { idLikeTitle, TEAM_RESOLVE_AFTER_MS, teamPrOwned, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
 
 import { groupThreads, isThread, threadLatest, threadName, withoutResolvedThreads } from "../src/teamThreads";
 
@@ -22,6 +22,10 @@ describe("Team thread states", () => {
     expect(teamThreadState(thread(), pr({ autoMerge: true }), NOW)).toBe("landing");
     expect(teamThreadState(thread(), pr({ autoMerge: true, review: "review_required" }), NOW)).toBe("review");
     expect(teamThreadState(thread(), pr({ autoMerge: true, review: "changes_requested" }), NOW)).toBe("review");
+    // Auto-merge can't land over failing checks: that needs a look, however approved it is.
+    expect(teamThreadState(thread(), pr({ autoMerge: true, review: "approved", summary: "fail" }), NOW)).toBe("review");
+    expect(teamThreadState(thread({ status: "awaiting" }), pr({ autoMerge: true, review: "approved", summary: "fail" }), NOW)).toBe("waiting");
+    expect(teamThreadState(thread(), pr({ autoMerge: true, review: "approved", summary: "pending" }), NOW)).toBe("landing");
     expect(teamThreadState(thread(), pr({ state: "merged" }), NOW)).toBe("resolved");
     expect(teamThreadState(thread(), pr({ state: "closed" }), NOW)).toBe("resolved");
   });
@@ -42,9 +46,32 @@ describe("Team thread states", () => {
     const tree = thread({ cwd: "/work/shared", worktree: { branch: "somnio/a", repo: "/work/shared", root: "/work" } });
     const done = thread({ cwd: "/work/done", archived: true });
     const t = teamPrTargets([cloud, cloudNoBranch, alone, sharedA, sharedB, tree, done]);
-    expect(t).toEqual({ [cloud.id]: { repo: "o/r", branch: "claude/x" }, [alone.id]: { cwd: "/work/alone" }, [tree.id]: { cwd: "/work/shared" } });
+    expect(t).toEqual({
+      [cloud.id]: { repo: "o/r", branch: "claude/x" },
+      [alone.id]: { cwd: "/work/alone", since: alone.createdAt },
+      [tree.id]: { cwd: "/work/shared", branch: "somnio/a", since: tree.createdAt },
+    });
     // A resolved thread no longer holds the folder.
-    expect(teamPrTargets([sharedA, { ...sharedB, archived: true }])).toEqual({ [sharedA.id]: { cwd: "/work/shared" } });
+    expect(teamPrTargets([sharedA, { ...sharedB, archived: true }])).toEqual({ [sharedA.id]: { cwd: "/work/shared", since: sharedA.createdAt } });
+  });
+
+  it("takes a checkout's pull request only when it is the thread's own", () => {
+    const since = NOW - 1000;
+    const plain = { cwd: "/work/alone", since };
+    // The checkout's branch already had a pull request before the thread started: merged last week, or still open.
+    expect(teamPrOwned(plain, pr({ state: "merged", branch: "old", createdAt: since - 7 * 86_400_000 }))).toBe(false);
+    expect(teamPrOwned(plain, pr({ branch: "other", createdAt: since - 1 }))).toBe(false);
+    // One opened since belongs to the folder's only thread, whatever the branch; an undated one is not trusted.
+    expect(teamPrOwned(plain, pr({ branch: "feature", createdAt: since }))).toBe(true);
+    expect(teamPrOwned(plain, pr({ branch: "feature" }))).toBe(false);
+    // A worktree thread owns its worktree's branch and nothing else the folder gets switched to.
+    const tree = { cwd: "/work/tree", branch: "somnio/a", since };
+    expect(teamPrOwned(tree, pr({ branch: "somnio/a", createdAt: since + 5 }))).toBe(true);
+    expect(teamPrOwned(tree, pr({ branch: "main-fix", createdAt: since + 5 }))).toBe(false);
+    expect(teamPrOwned(tree, pr({ createdAt: since + 5 }))).toBe(false);
+    expect(teamPrOwned(tree, pr({ branch: "somnio/a", createdAt: since - 5 }))).toBe(false);
+    // A cloud thread asked for its branch by name.
+    expect(teamPrOwned({ repo: "o/r", branch: "claude/x" }, pr())).toBe(true);
   });
 
   it("groups threads in the tab's order, newest first, without empty groups", () => {

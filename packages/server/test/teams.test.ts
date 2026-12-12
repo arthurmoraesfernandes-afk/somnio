@@ -221,11 +221,21 @@ describe("Team thread pull requests", () => {
     const t = await m.create({ agentId: "beta", cwd: dir, nestedUnder: lead.id, title: "Own folder" });
     expect(t.team).toBe(lead.id);
     expect(await m.teamPrs(lead.id)).toEqual({});
-    prs.set(t.cwd, pr());
+    prs.set(t.cwd, pr({ createdAt: t.createdAt + 1 }));
     // Cached: no second lookup, so the pull request shows only once the cache is stale.
     expect(await m.teamPrs(t.id)).toEqual({});
     expect(prLookups).toEqual([t.cwd]);
-    m.threadPrs = new ThreadPrs(async () => ({ pr: pr({ autoMerge: true, review: "approved" }) }));
+    // The pull request the checkout's branch had before the thread started is not the thread's:
+    // merged, it must not resolve the thread; open, it must not put it under review.
+    for (const old of [pr({ state: "merged", createdAt: t.createdAt - 7 * 86_400_000 }), pr({ createdAt: t.createdAt - 1 }), pr()]) {
+      m.threadPrs = new ThreadPrs(async () => ({ pr: old }));
+      expect(await m.teamPrs(lead.id)).toEqual({});
+      expect(m.threadPrs.peek(m.teamThreads(lead.id))).toEqual({});
+    }
+    await waitFor(async () => (await m.open(t.id)).summary.status === "idle" || undefined);
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).threads[0]).toMatchObject({ id: t.id, state: "idle" });
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).threads[0].pr).toBeUndefined();
+    m.threadPrs = new ThreadPrs(async () => ({ pr: pr({ autoMerge: true, review: "approved", createdAt: t.createdAt + 1 }) }));
     expect(await m.teamPrs(lead.id)).toMatchObject({ [t.id]: { number: 7 } });
     await waitFor(async () => (await m.open(t.id)).summary.status === "idle" || undefined);
     const info = JSON.parse(await m.mcpHost.call(lead.id, "team_info", {}));
@@ -274,5 +284,27 @@ describe("Team thread pull requests", () => {
     expect(calls.length).toBe(40);
     expect(calls).toContain("o/r#b59");
     expect(calls).not.toContain("o/r#b0");
+  });
+
+  it("gives a local thread only its own pull request", async () => {
+    const answers = new Map<string, GitPullRequest>();
+    const cache = new ThreadPrs(async (t) => ({ pr: ("cwd" in t && answers.get(t.cwd)) || null }), () => 1_000_000);
+    const thread = (id: string, p: Partial<SessionSummary>): SessionSummary => ({ id, agentId: "alpha", title: id, cwd: "", origin: "somnio", kind: "top", createdAt: 5000, updatedAt: 5000, status: "idle", live: false, ...p });
+    const tree = thread("tree", { cwd: "/wt/a", worktree: { branch: "somnio/a", repo: "/repo", root: "/wt" } });
+    const moved = thread("moved", { cwd: "/wt/b", worktree: { branch: "somnio/b", repo: "/repo", root: "/wt" } });
+    const stale = thread("stale", { cwd: "/repo2" });
+    const unrelated = thread("unrelated", { cwd: "/repo3" });
+    const fresh = thread("fresh", { cwd: "/repo4" });
+    answers.set("/wt/a", pr({ number: 1, branch: "somnio/a", createdAt: 6000 }));
+    // The worktree was switched to another branch, which has a pull request of its own.
+    answers.set("/wt/b", pr({ number: 2, branch: "release", createdAt: 6000 }));
+    // The checkout's branch merged its pull request before the thread started; another's is still open.
+    answers.set("/repo2", pr({ number: 3, state: "merged", branch: "feature", createdAt: 1000 }));
+    answers.set("/repo3", pr({ number: 4, branch: "feature", createdAt: 4999 }));
+    answers.set("/repo4", pr({ number: 5, branch: "feature", createdAt: 5000 }));
+    const all = [tree, moved, stale, unrelated, fresh];
+    const got = await cache.get(all);
+    expect(Object.fromEntries(Object.entries(got).map(([id, p]) => [id, p.number]))).toEqual({ tree: 1, fresh: 5 });
+    expect(cache.peek(all)).toEqual(got);
   });
 });

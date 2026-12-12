@@ -1397,6 +1397,10 @@ export interface GitPullRequest {
   review?: string;
   /** Auto-merge is on: it merges by itself once its requirements are met. */
   autoMerge?: boolean;
+  /** Its head branch. */
+  branch?: string;
+  /** When it was opened (epoch ms). */
+  createdAt?: number;
   checks: GitCheck[];
   summary: "pass" | "fail" | "pending" | "none";
 }
@@ -1547,7 +1551,8 @@ export const TEAM_RESOLVE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * A thread's state from its session and its pull request (when it has one). Marked resolved wins;
  * then what needs the person or is still running; then the pull request: merged or closed is
- * resolved, approved with auto-merge is landing, open awaits review; then a week of silence.
+ * resolved, auto-merge with nothing failing or asked for is landing, open awaits review; then a
+ * week of silence.
  */
 export function teamThreadState(s: SessionSummary, pr?: GitPullRequest | null, now = Date.now()): TeamThreadState {
   if (s.archived) return "resolved";
@@ -1555,7 +1560,7 @@ export function teamThreadState(s: SessionSummary, pr?: GitPullRequest | null, n
   if (s.status === "running" || s.status === "starting") return "working";
   if (pr) {
     if (pr.state !== "open") return "resolved";
-    if (pr.autoMerge && !pr.draft && pr.review !== "changes_requested" && pr.review !== "review_required") return "landing";
+    if (pr.autoMerge && !pr.draft && pr.summary !== "fail" && pr.review !== "changes_requested" && pr.review !== "review_required") return "landing";
     return "review";
   }
   if (now - s.updatedAt > TEAM_RESOLVE_AFTER_MS) return "resolved";
@@ -1575,14 +1580,19 @@ export function idLikeTitle(title: string | undefined): boolean {
   return /\d/.test(t) || (t !== raw && /^s_/i.test(t));
 }
 
-/** Where a thread's pull request is looked up: its cloud branch, or the checkout it works in. */
-export type TeamPrTarget = { repo: string; branch: string } | { cwd: string };
+/**
+ * Where a thread's pull request is looked up: its cloud branch, or the checkout it works in. A
+ * checkout answers with the pull request of whatever branch it is on, so the thread takes it only
+ * when it is on `branch` (the thread's own worktree branch) and was opened no earlier than `since`.
+ */
+export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; branch?: string; since: number };
 
 /**
  * The pull request lookups for a Team's threads, by thread id. A cloud thread owns its branch. A
- * local thread owns its folder's branch only when it has its own worktree or no other open thread
- * works in that folder: a shared checkout's pull request belongs to no single thread. Threads
- * marked resolved are left out.
+ * local thread with its own worktree owns that worktree's branch. Any other local thread is looked
+ * up only when no other open thread works in its folder (a shared checkout's pull request belongs
+ * to no single thread), and then owns only a pull request opened after it started: the checkout's
+ * branch may carry one from before the thread existed. Threads marked resolved are left out.
  */
 export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrTarget> {
   const out: Record<string, TeamPrTarget> = {};
@@ -1590,11 +1600,22 @@ export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrT
   for (const t of open) {
     if (t.cloud) {
       if (t.cloud.repo && t.cloud.branch) out[t.id] = { repo: t.cloud.repo, branch: t.cloud.branch };
-    } else if (t.cwd && (t.worktree || !open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd)))) {
-      out[t.id] = { cwd: t.cwd };
+    } else if (!t.cwd) {
+      continue;
+    } else if (t.worktree) {
+      out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
+    } else if (!open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+      out[t.id] = { cwd: t.cwd, since: t.createdAt };
     }
   }
   return out;
+}
+
+/** Whether the pull request a lookup answered with is the thread's own (see TeamPrTarget). Unknown counts as not. */
+export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
+  if (!("cwd" in target)) return true;
+  if (target.branch && pr.branch !== target.branch) return false;
+  return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
 export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;

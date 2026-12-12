@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPrTarget, type TeamView } from "@somnio/protocol";
+import { teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 
@@ -445,7 +445,8 @@ export class ThreadPrs {
     const out: Record<string, GitPullRequest> = {};
     for (const [id, t] of Object.entries(teamPrTargets(threads))) {
       const pr = this.cache.get(this.key(t))?.pr;
-      if (pr) out[id] = pr;
+      // A checkout answers for whatever branch it is on: only the thread's own pull request counts.
+      if (pr && teamPrOwned(t, pr)) out[id] = pr;
     }
     return out;
   }

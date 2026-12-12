@@ -47,6 +47,8 @@ export function parsePr(json: string): GitPullRequest {
     draft: !!p.isDraft || undefined,
     review: p.reviewDecision ? String(p.reviewDecision).toLowerCase() : undefined,
     autoMerge: p.autoMergeRequest ? true : undefined,
+    branch: p.headRefName ? String(p.headRefName) : undefined,
+    createdAt: Date.parse(String(p.createdAt ?? "")) || undefined,
     checks,
     summary: checks.some((c) => c.state === "fail") ? "fail" : checks.some((c) => c.state === "pending") ? "pending" : checks.length ? "pass" : "none",
   };
@@ -65,7 +67,7 @@ export function prOfBranch(repo: string, branch: string): Promise<{ pr: GitPullR
   return prView(os.homedir(), [branch, "--repo", repo]);
 }
 
-const PR_FIELDS = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup";
+const PR_FIELDS = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefName,createdAt";
 
 async function prView(cwd: string, target: string[]): Promise<{ pr: GitPullRequest | null } | null> {
   let r = await gh(cwd, ["pr", "view", ...target, "--json", `${PR_FIELDS},autoMergeRequest`]);
