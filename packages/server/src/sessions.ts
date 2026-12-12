@@ -64,6 +64,7 @@ import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
+import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
 import { toolArgs } from "./tool-args.js";
@@ -1007,7 +1008,13 @@ export class SessionManager extends EventEmitter {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
       if (item.type === "assistant") this.labelCalls(s);
-    } else s.items[i] = item;
+    } else {
+      // A driver that reads its transcript again (a cloud copy, a relay replay, a reopen) brings the
+      // call without the label it was given: the label stays, so it is never asked for twice.
+      const cur = s.items[i]!;
+      if (item.type === "tool" && cur.type === "tool" && cur.summary && !item.summary) item = { ...item, summary: cur.summary };
+      s.items[i] = item;
+    }
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
@@ -1181,6 +1188,12 @@ export class SessionManager extends EventEmitter {
     return conversationText(s.items, max);
   }
 
+  /** A session that runs on a vendor's cloud, or a subagent of one. */
+  private inCloud(s: Session): boolean {
+    for (let x: Session | undefined = s, n = 0; x && n < 16; x = x.summary.parentId ? this.sessions.get(x.summary.parentId) : undefined, n++) if (x.summary.cloud) return true;
+    return false;
+  }
+
   /** Helper-model labels waiting or running, and the calls they cover. */
   private labelling = new Set<string>();
   private labelQueue: Promise<void> = Promise.resolve();
@@ -1195,7 +1208,9 @@ export class SessionManager extends EventEmitter {
     const h = this.helpers;
     const settings = this.store.settings();
     if (!h || !h.automation("toolLabels") || settings.toolSummaries === false || s.ephemeral) return;
-    if (this.store.agent(s.summary.agentId)?.driver === "claude") return;
+    // Claude Code labels its own calls locally (its driver asks the CLI); a cloud run's transcript has
+    // no such labels, so its calls (and its subagents') get the helper's like every other vendor's.
+    if (this.store.agent(s.summary.agentId)?.driver === "claude" && !this.inCloud(s)) return;
     let i = s.items.length - 1;
     while (i >= 0 && (s.items[i]!.type === "assistant" || s.items[i]!.type === "result")) i--;
     const batch: Extract<TranscriptItem, { type: "tool" }>[] = [];
@@ -2382,7 +2397,7 @@ export class SessionManager extends EventEmitter {
     // Ordered with other starts; a close or delete meanwhile (life changes) cancels the restart.
     await this.lock(s, async () => {
       if (!this.current(s) || s.life !== life || !s.driver || !s.summary.live || !s.summary.nativeId) return;
-      await this.stopDriver(s);
+      await this.stopDriver(s, true);
       if (!this.current(s) || s.life !== life) return;
       await this.startDriver(s, { resume: s.summary.nativeId });
     });
@@ -2424,7 +2439,24 @@ export class SessionManager extends EventEmitter {
    * Detach and close the driver. Everything up to the first await runs synchronously, so the
    * old driver is retired (and its sinks go stale) before any other operation can interleave.
    */
-  private async stopDriver(s: Session): Promise<void> {
+  /** Take a cloud session's left images (SessionCloud.imageRefs) off its repository, without starting it. */
+  private async dropLeftImages(x: SessionSummary): Promise<boolean> {
+    const refs = (x.cloud?.imageRefs ?? []).filter((r) => IMAGES_REF.test(r));
+    if (!refs.length || !x.cwd) return refs.length === 0;
+    try {
+      const profile = this.store.agent(x.agentId);
+      const env = profile ? cloudEnv(profile, this.store.profile.env(profile, x.env)) : (process.env as Record<string, string>);
+      const to = await verifiedRemote(x.cwd, env, x.cloud?.repo);
+      await removeCloudImages(x.cwd, env, refs.map((ref) => ({ ref, to })), 30_000);
+      return true;
+    } catch (e) {
+      console.warn(`[somnio] could not take the images of session ${x.id} off its repository: ${errorText(e)}`);
+      return false;
+    }
+  }
+
+  /** keep: the session goes on (Somnio stopping, or restarting it); a person's close or delete passes nothing. */
+  private async stopDriver(s: Session, keep = false): Promise<void> {
     const d = s.driver;
     s.driver = undefined;
     this.mcp?.revoke(s.mcpToken);
@@ -2434,7 +2466,7 @@ export class SessionManager extends EventEmitter {
     // The driver's sink is now stale, so retire any live sign-in card here.
     for (const it of s.items) if (it.type === "signin" && it.state === "active") this.upsertItem(s, { ...it, state: "cancelled", text: "" });
     if (!d) return;
-    const closing = d.close().catch(() => undefined);
+    const closing = d.close(keep ? { keep } : undefined).catch(() => undefined);
     const prev = s.closing;
     const all = (s.closing = Promise.all([prev, closing]).then(() => undefined));
     await closing;
@@ -2447,7 +2479,7 @@ export class SessionManager extends EventEmitter {
    */
   async close(id: string): Promise<void> {
     const s = this.get(id);
-    s.life++;
+    const life = ++s.life;
     // Closed by the person: not followed again at the next start.
     this.cloudResume = this.cloudResume.filter((x) => x !== id);
     // A closed session holds no worktree slot, even while its start is still unwinding.
@@ -2466,6 +2498,11 @@ export class SessionManager extends EventEmitter {
     }
     this.returnDraft(s);
     await stopping;
+    // Its images leave the repository (the driver took them off; the state it saved them in is cleared here).
+    if (s.summary.cloud?.imageRefs && s.life === life && (await this.dropLeftImages(s.summary)) && s.life === life) {
+      const { imageRefs: _gone, ...cloud } = s.summary.cloud;
+      this.patch(s, { cloud });
+    }
   }
 
   private descendants(s: Session): Session[] {
@@ -2552,6 +2589,8 @@ export class SessionManager extends EventEmitter {
             return x.summary.worktree?.root === root || (x.summary.cwd && !rel.startsWith("..") && !path.isAbsolute(rel));
           });
         for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
+        // Images a session left on its repository (Somnio stopped mid-turn, or a removal failed) go with it, while its checkout is still there.
+        await Promise.all(gone.map((x) => this.dropLeftImages(x.summary)));
         // So does a cloud session's checkout of its repository, unless a fork still works in it.
         for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => !!y.summary.cwd && within(x.summary.cwd, y.summary.cwd))) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
@@ -2992,7 +3031,7 @@ export class SessionManager extends EventEmitter {
 
   /**
    * A session an agent may archive or delete through its tools: itself, or one in its own tree (nested
-   * under it at any depth, or its forks and subagents); a Team lead also its Team's threads. The person's
+   * under it at any depth, or its subagents; not a side chat the person opened); a Team lead also its Team's threads. The person's
    * other sessions, history, the caller's parent and other Teams are only theirs to change, in the app.
    */
   private ownedTarget(callerId: string, id: string, verb: string): string {
@@ -3004,8 +3043,20 @@ export class SessionManager extends EventEmitter {
       if (this.history.has(sid)) throw new Error(`${sid} is not a session you started: only the person can ${verb} it, in the app`);
       throw new Error(`Unknown session ${sid}`);
     }
-    const lead = caller.summary.team === callerId && target.summary.team === callerId;
-    const mine = lead || this.membersUnder(callerId).includes(target) || this.descendants(caller).includes(target);
+    const lead = caller.summary.team === callerId && target.summary.team === callerId && !target.summary.side;
+    // Up the tree to the caller; a side chat on the way is one the person opened in the app, so it stays theirs.
+    let under = false;
+    let cur: Session | undefined = target;
+    for (let depth = 0; cur && depth < 32; depth++) {
+      if (cur.summary.side) break;
+      const up: string | undefined = cur.summary.nestedUnder ?? cur.summary.parentId;
+      if (up === callerId) {
+        under = true;
+        break;
+      }
+      cur = up ? this.sessions.get(up) : undefined;
+    }
+    const mine = lead || under;
     if (!mine) throw new Error(`${sid} is not this session or one nested under it: only the person can ${verb} it, in the app`);
     return sid;
   }
@@ -3676,7 +3727,7 @@ export class SessionManager extends EventEmitter {
     // So are the ones still waiting to be followed again from the last start.
     const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
     for (const id of this.cloudResume) following.add(id);
-    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
+    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s, true)));
     for (const s of this.sessions.values()) {
       if (following.has(s.summary.id)) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, reattach: true } };
       if (s.summary.live) s.summary = { ...s.summary, live: false, status: "closed" };
