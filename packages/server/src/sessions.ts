@@ -49,6 +49,7 @@ import {
   type SlashCommand,
   type TranscriptItem,
   type UserResponse,
+  TeamPatch,
   peerAttr,
 } from "@somnio/protocol";
 
@@ -2901,7 +2902,14 @@ export class SessionManager extends EventEmitter {
       }
       case "team_update": {
         if (!lead) throw new Error("Only the Team's lead changes its instructions");
-        const patch: { instructions?: string; name?: string } = {};
+        const patch: TeamPatch = {};
+        const cur = teams.get(team).threads;
+        const threads = { ...cur };
+        const keys = { agent: "agentId", model: "model", effort: "effort", mode: "mode" } as const;
+        for (const [arg, key] of Object.entries(keys)) if (str(arg) !== undefined) threads[key as "agentId"] = str(arg)!.trim() || undefined;
+        if (threads.agentId && str("agent") !== undefined) threads.agentId = this.findAgent(threads.agentId).id;
+        if (a.cloud !== undefined) threads.cloud = a.cloud === true || a.cloud === "true" || undefined;
+        if (Object.keys(threads).some((k) => threads[k as keyof typeof threads] !== cur[k as keyof typeof cur])) patch.threads = threads;
         if (str("instructions") !== undefined) patch.instructions = str("instructions");
         if (str("name")?.trim()) patch.name = str("name")!.trim();
         if (!Object.keys(patch).length) throw new Error("Nothing to change");
