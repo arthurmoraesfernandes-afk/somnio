@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { resolveAutoMode } from "@somnio/protocol";
 import type { AgentDefaults, AgentProfile, ChoiceOption, ConfigOption, ImageAttachment, TranscriptItem } from "@somnio/protocol";
 
 import { JsonRpcPeer } from "../jsonrpc.js";
@@ -298,8 +299,24 @@ export class AcpMapper {
       }
       config.push({ id: o.id, label: o.name ?? o.id, value, options, description: o.description });
     }
-    this.ctx.setOptions({ config, ...(models ? { models } : {}), ...(modes ? { modes } : {}) });
+    this.ctx.setOptions({ config, ...(models ? { models } : {}), ...(modes ? { modes: this.withAuto(modes) } : {}) });
     if (Object.keys(patch).length) this.ctx.patchSummary(patch);
+  }
+
+  /** The modes the agent advertises, as it named them. */
+  advertisedModes: ChoiceOption[] = [];
+
+  /** The picker's modes: the agent's own, plus "auto" when this vendor has an equivalent (shown with what it stands for). */
+  withAuto(modes: ChoiceOption[]): ChoiceOption[] {
+    this.advertisedModes = modes;
+    const native = this.autoMode();
+    if (!native || native.id === "auto") return modes;
+    return [{ id: "auto", label: "Auto", description: `Same as ${native.label || native.id}` }, ...modes];
+  }
+
+  /** The agent's own mode that "auto" stands for, if it has one. */
+  autoMode(): ChoiceOption | undefined {
+    return resolveAutoMode(this.ctx.profile, this.advertisedModes) as ChoiceOption | undefined;
   }
 }
 
@@ -553,7 +570,8 @@ class AcpSession implements DriverSession {
       }
     };
     await apply("model", ctx.model, (v) => this.setModel(v));
-    await apply("mode", ctx.mode, (v) => this.setMode(v));
+    // "auto" on a vendor without an equivalent leaves its own mode (already shown by applySessionState).
+    if (ctx.mode !== "auto" || this.mapper.advertisedModes.some((m) => m.id === "auto") || this.mapper.autoMode()) await apply("mode", ctx.mode, (v) => this.setMode(v));
     await apply("effort", ctx.effort, (v) => this.setEffort(v));
     // A setter failure is only logged, so confirm the agent survived setup before reporting ready.
     check();
@@ -562,7 +580,7 @@ class AcpSession implements DriverSession {
 
   private applySessionState(res: any): void {
     if (res?.modes) {
-      this.ctx.setOptions({ modes: (res.modes.availableModes ?? []).map((m: any) => ({ id: m.id, label: m.name ?? m.id, description: m.description })) });
+      this.ctx.setOptions({ modes: this.mapper.withAuto((res.modes.availableModes ?? []).map((m: any) => ({ id: m.id, label: m.name ?? m.id, description: m.description }))) });
       this.ctx.patchSummary({ mode: res.modes.currentModeId });
     }
     if (res?.models) {
@@ -799,7 +817,14 @@ class AcpSession implements DriverSession {
     return this.setByCategory("model", model, () => this.live().request("session/set_model", { sessionId: this.sessionId, modelId: model }, { timeoutMs: SET_TIMEOUT }));
   }
 
-  setMode(mode: string): Promise<Published> {
+  setMode(requested: string): Promise<Published> {
+    let mode = requested;
+    if (requested === "auto" && !this.mapper.advertisedModes.some((m) => m.id === "auto")) {
+      // This vendor's own mode for "auto"; without one the CLI's configuration stays as it is.
+      const native = this.mapper.autoMode();
+      if (!native) return Promise.reject(new Error(`${this.ctx.profile.name} has no auto mode`));
+      mode = native.id;
+    }
     return this.setByCategory("mode", mode, () => this.live().request("session/set_mode", { sessionId: this.sessionId, modeId: mode }, { timeoutMs: SET_TIMEOUT }));
   }
 
