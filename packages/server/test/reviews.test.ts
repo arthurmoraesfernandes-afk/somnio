@@ -75,6 +75,8 @@ describe("review before ready", () => {
       console.log(JSON.stringify((await m.open(a.id)).summary, null, 1), JSON.stringify((await m.open(a.id)).items.map((i: any) => [i.type, i.text?.slice(0, 200)])));
       throw e;
     });
+    // Shown like a nested session's report: folded, from the reviewer seat.
+    expect(findings.from).toMatchObject({ kind: "event", title: expect.stringMatching(/^Review/) });
     const after = (await m.open(a.id)).summary;
     expect(after.review).toMatchObject({ state: "changes", verdict: "FAIL", round: 1, streak: 1 });
     const run = after.review!.runs![0]!;
