@@ -172,6 +172,8 @@ interface Session {
   holdNotes?: boolean;
   /** Cloud request answers held back after too many rounds in a row: they go with the next message it gets. */
   cloudHeld?: string[];
+  /** Sends carrying request answers that haven't been accepted or refused yet. */
+  cloudSending?: number;
   /** The cloud requests being run now (one round at a time, in order). */
   cloudRun?: Promise<void>;
   /** Set while reports that land close together are gathered into one turn. */
@@ -2098,13 +2100,22 @@ export class SessionManager extends EventEmitter {
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
     // Request answers held back (too many rounds in a row) go with the next message.
     const held = s.summary.cloud && s.cloudHeld?.length ? s.cloudHeld : undefined;
-    if (held) {
-      s.cloudHeld = undefined;
-      if (extra.cloudAnswer === undefined) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
-    }
+    const owed = s.summary.cloud?.answering;
+    if (held) s.cloudHeld = undefined;
     const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
     const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, body)) : this.harnessWire(s, body);
-    driver.send(wire.text, images, wire.context).catch((e) => {
+    const settled = extra.cloudAnswer ?? (held ? owed : undefined);
+    const answers = extra.cloudAnswer !== undefined || !!held;
+    if (answers) s.cloudSending = (s.cloudSending ?? 0) + 1;
+    driver.send(wire.text, images, wire.context).then(() => {
+      if (answers) s.cloudSending = (s.cloudSending ?? 1) - 1;
+      // Delivered: the reply these answers (results, or ones held back) are for is owed nothing more.
+      // Until then it stays owed, so an answer a rejected send lost is reported as not answered.
+      if (settled !== undefined && this.current(s) && s.summary.cloud?.answering === settled && !s.cloudHeld?.length) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
+    }, (e) => {
+      if (answers) s.cloudSending = (s.cloudSending ?? 1) - 1;
+      // Not delivered: held answers wait for the next message again.
+      if (held) s.cloudHeld = [...held, ...(s.cloudHeld ?? [])];
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
@@ -2152,7 +2163,7 @@ export class SessionManager extends EventEmitter {
     const turnId = turnsOf(s.items).at(-1)?.id;
     const answering = s.summary.cloud?.answering;
     // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
-    const lost = answering !== undefined && !s.cloudHeld?.length && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
+    const lost = answering !== undefined && !s.cloudHeld?.length && !s.cloudSending && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
     if (!replies.length && !lost) return;
     const newest = replies.length ? Math.max(...replies.map((it) => cloudIndex(it.id))) : done;
     // An imported conversation's past requests were someone else's to run.
@@ -2186,14 +2197,14 @@ export class SessionManager extends EventEmitter {
       }
     }
     if (!asks && !lost) return;
-    // Rounds answered in a row are capped, so two replies can't keep each other going: a round counts
-    // only when Somnio's own answer started its turn (a person's or another session's message starts afresh).
+    // Rounds answered in a row are capped, so two replies (or two sessions messaging each other) can't
+    // keep each other going: only a person's message starts the count afresh.
     let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
     if (asks) {
       const first = replies.length ? s.index.get(replies[0]!.id) : undefined;
       let prompt: TranscriptItem | undefined;
       for (let i = (first ?? 0) - 1; first !== undefined && i >= 0 && !prompt; i--) if (s.items[i]!.type === "user") prompt = s.items[i];
-      rounds = prompt?.type === "user" && prompt.text.startsWith("<somnio-result>") ? rounds + 1 : 1;
+      rounds = prompt?.type === "user" && !prompt.from ? 1 : rounds + 1;
       this.cloudRounds.set(s.summary.id, rounds);
     }
     const capped = asks && rounds > CLOUD_ROUNDS;
@@ -2842,8 +2853,6 @@ export class SessionManager extends EventEmitter {
       s.inbox!.unshift(next);
       return false;
     }
-    // A cloud session's results went out: nothing is left to answer for that reply.
-    if (next.cloudAnswer !== undefined && s.summary.cloud?.answering === next.cloudAnswer) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
     return true;
   }
 

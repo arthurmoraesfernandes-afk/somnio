@@ -786,8 +786,11 @@ class CloudSession implements DriverSession {
     if (!ended && grew) this.follow();
     else {
       // A whole turn started elsewhere and ended between two reads: it still ends a turn here (its
-      // replies' Somnio requests run, a parent hears of it).
-      if (grew && eventRecords(this.feed!.events.slice(before)).some((r) => r.type === "assistant")) {
+      // replies' Somnio requests run, a parent hears of it). It starts with a prompt of its own: replies
+      // alone are a followed turn's events the endpoint returned late, whose end was already reported.
+      const fresh = grew ? eventRecords(this.feed!.events.slice(before)) : [];
+      const prompted = fresh.some((r) => r.type === "user" && !r.isMeta && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
+      if (prompted && fresh.some((r) => r.type === "assistant")) {
         this.ctx.patchSummary({ status: "running" });
         this.ctx.patchSummary({ status: "idle" });
       }

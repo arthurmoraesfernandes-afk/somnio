@@ -143,4 +143,35 @@ describe("cloud session requests", () => {
     await waitFor(() => m.sentToCloud().some((p) => p.includes("Not run: 20 rounds") && p.includes("SAY:go on")), 10_000);
     expect((m as any).sessions.get(s.id).cloudHeld).toBeUndefined();
   }, 60_000);
+
+  it("stops two cloud sessions that keep messaging each other", async () => {
+    const m = cloudManager({ FAKE_PING: "1" });
+    // A second Claude Code with a cloud of its own (the fake keeps one conversation per config folder).
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    (m as any).store.saveAgent({ id: "claude2", name: "Claude Code 2", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_PING: "1" }, enabled: true });
+    const a = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:ready", cloud: { repo: "octo/repo" } });
+    const b = await m.create({ agentId: "claude2", cwd: process.cwd(), prompt: "SAY:ready", cloud: { repo: "octo/repo" } });
+    for (const id of [a.id, b.id]) await waitFor(async () => (await m.open(id)).summary.status === "idle" && (await m.open(id)).items.some((i) => i.type === "assistant"));
+    await m.mcpHost.call(a.id, "send_message", { session_id: b.id, message: "ping" });
+    const results = async (id: string) => (await m.open(id)).items.filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>")).map((i) => (i as { text: string }).text);
+    // The peer messages never reset the count: one of them hits the cap and stops passing it on.
+    await waitFor(async () => [...(await results(a.id)), ...(await results(b.id))].some((t) => t.includes("Not run: 20 rounds")), 50_000);
+    await new Promise((r) => setTimeout(r, 1500));
+    const settled = (await results(a.id)).length + (await results(b.id)).length;
+    await new Promise((r) => setTimeout(r, 1500));
+    expect((await results(a.id)).length + (await results(b.id)).length).toBe(settled);
+  }, 70_000);
+
+  it("keeps held answers, and what they owe, when the send carrying them is refused", async () => {
+    const m = cloudManager();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.some((i) => i.type === "assistant"));
+    const live = (m as any).sessions.get(s.id);
+    (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: 0 } }, false);
+    live.cloudHeld = ["[1] list_agents (failed)\nNot run: 20 rounds of requests in a row. Ask the user to continue."];
+    live.driver.send = () => Promise.reject(new Error("refused"));
+    await m.send(s.id, "SAY:go on").catch(() => undefined);
+    await waitFor(() => live.cloudHeld?.length === 1);
+    expect(live.summary.cloud.answering).toBe(0);
+  }, 20_000);
 });
