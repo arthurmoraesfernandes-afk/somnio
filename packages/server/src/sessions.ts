@@ -2963,7 +2963,7 @@ export class SessionManager extends EventEmitter {
 
   /**
    * A session an agent may archive or delete through its tools: itself, or one in its own tree (nested
-   * under it at any depth, or its forks and subagents); a Team lead also its Team's threads. The person's
+   * under it at any depth, or its subagents; not a side chat the person opened); a Team lead also its Team's threads. The person's
    * other sessions, history, the caller's parent and other Teams are only theirs to change, in the app.
    */
   private ownedTarget(callerId: string, id: string, verb: string): string {
@@ -2975,8 +2975,20 @@ export class SessionManager extends EventEmitter {
       if (this.history.has(sid)) throw new Error(`${sid} is not a session you started: only the person can ${verb} it, in the app`);
       throw new Error(`Unknown session ${sid}`);
     }
-    const lead = caller.summary.team === callerId && target.summary.team === callerId;
-    const mine = lead || this.membersUnder(callerId).includes(target) || this.descendants(caller).includes(target);
+    const lead = caller.summary.team === callerId && target.summary.team === callerId && !target.summary.side;
+    // Up the tree to the caller; a side chat on the way is one the person opened in the app, so it stays theirs.
+    let under = false;
+    let cur: Session | undefined = target;
+    for (let depth = 0; cur && depth < 32; depth++) {
+      if (cur.summary.side) break;
+      const up: string | undefined = cur.summary.nestedUnder ?? cur.summary.parentId;
+      if (up === callerId) {
+        under = true;
+        break;
+      }
+      cur = up ? this.sessions.get(up) : undefined;
+    }
+    const mine = lead || under;
     if (!mine) throw new Error(`${sid} is not this session or one nested under it: only the person can ${verb} it, in the app`);
     return sid;
   }
