@@ -27,4 +27,4 @@ One desktop app for every coding agent CLI (Claude, Codex, Gemini, OpenCode, Gro
 - Keep session origins distinct: desktop, CLI, IDE, SDK, cloud, Somnio; and top-level vs subagent sessions (subagents nest under their parent).
 - Somnio's profile: each CLI runs from its own home under `<dataDir>/homes/<vendor>` (`packages/server/src/profile.ts`, via the CLI's home variable). Usual homes are only read: first-run settings copy, "Import your settings", and history, which scans both homes.
 - History scans must stay bounded and cached: real machines have tens of thousands of session files.
-- Tests use the fake agents in `packages/server/test/fixtures`, never real CLIs or network.
+- Tests use the fake agents in `packages/server/test/fixtures`, never real CLIs or network. `packages/server/test/isolation.ts` (vitest setup) hides every built-in agent CLI from PATH and fails a test that starts one; opt in with `allowRealAgents()` or `SOMNIO_TEST_REAL_AGENTS=1`.
