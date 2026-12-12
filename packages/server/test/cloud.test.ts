@@ -16,6 +16,7 @@ import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.j
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS } from "../src/defaults.js";
 import { Store } from "../src/store.js";
+import { Helpers, type Fetch } from "../src/helper-models.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
 cloudPolling.scale = 0.01;
@@ -39,6 +40,23 @@ function setup(agent: Parameters<ReturnType<typeof tempStore>["saveAgent"]>[0]) 
 }
 
 const items = async (id: string) => (await mgr!.open(id)).items;
+
+/** Helper models on, answered by a fake network that labels every batch of calls; the asks are recorded. */
+function withHelpers(m: SessionManager): { asks: string[] } {
+  const asks: string[] = [];
+  m["store"].saveSettings({ helpers: { enabled: true, free: false } });
+  const fetch: Fetch = async (_url, init) => {
+    const content = String(JSON.parse(init.body).messages?.[0]?.content ?? "");
+    const label = /what these tool calls accomplished/.test(content);
+    if (label) asks.push(content);
+    const text = JSON.stringify({ choices: [{ message: { content: label ? "Ran the build." : "Title" } }] });
+    return { ok: true, status: 200, text: async () => text, headers: { get: () => null } };
+  };
+  m.helpers = new Helpers(() => m["store"].settings().helpers, () => ({ PATH: "", OPENROUTER_API_KEY: "o" }), fetch);
+  return { asks };
+}
+
+const firstTool = async (id: string) => (await items(id)).find((i) => i.type === "tool") as Extract<TranscriptItem, { type: "tool" }> | undefined;
 
 describe("cloud sessions", () => {
   it("reads the session a Claude Code screen names", () => {
@@ -395,6 +413,46 @@ describe("cloud sessions", () => {
       ["running", undefined],
     ]);
   }, 20_000);
+
+  it("labels a Claude cloud session's calls with the helper model, once, and keeps the label when the call is read again", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const { asks } = withHelpers(m);
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "TOOL_SLOW build it", cloud: { repo: "octo/repo" } });
+    const tool = await waitFor(async () => {
+      const t = await firstTool(s.id);
+      return t?.summary ? t : null;
+    });
+    expect(tool).toMatchObject({ status: "done", summary: "Ran the build" });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toContain("make");
+    // A later read of the cloud transcript (a reopen, a relay replay) brings the call without its label.
+    const live = m["sessions"].get(s.id)!;
+    const { summary: _drop, ...bare } = tool;
+    m["upsertItem"](live, bare);
+    expect((await firstTool(s.id))?.summary).toBe("Ran the build");
+    // The next turn labels nothing again: the call already has its label.
+    await m.send(s.id, "and add a test");
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:and add a test"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(asks).toHaveLength(1);
+  }, 20_000);
+
+  it("labels a Codex cloud session's calls with the helper model", async () => {
+    const m = setup({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: {}, enabled: true });
+    const { asks } = withHelpers(m);
+    const s = await m.create({ agentId: "codex", cwd: process.cwd(), prompt: "hello", cloud: { env: "env_1" } });
+    const tool = await waitFor(async () => {
+      const t = await firstTool(s.id);
+      return t?.summary ? t : null;
+    });
+    expect(tool).toMatchObject({ title: "ls", summary: "Ran the build" });
+    expect(asks).toHaveLength(1);
+  });
 
   it("types messages into a CLI's own cloud screen", async () => {
     const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "--project", "{env}", "--conversation", "{id}", "-i", "{prompt}"], env: {}, enabled: true });
