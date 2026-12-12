@@ -1419,6 +1419,12 @@ export interface GitPullRequest {
   draft?: boolean;
   /** approved, changes_requested, review_required. */
   review?: string;
+  /** Auto-merge is on: it merges by itself once its requirements are met. */
+  autoMerge?: boolean;
+  /** Its head branch. */
+  branch?: string;
+  /** When it was opened (epoch ms). */
+  createdAt?: number;
   checks: GitCheck[];
   summary: "pass" | "fail" | "pending" | "none";
 }
@@ -1554,6 +1560,86 @@ export interface TeamView {
   dirs: Record<TeamArea, string>;
   memory: TeamFile[];
   outputs: TeamFile[];
+}
+
+/**
+ * Where a Team's thread stands, as the Team pane groups them (a Claude project's Overview):
+ * its pull request awaits review, it waits on the person (or failed), it is working, its pull
+ * request is landing by itself, it finished with nothing pending, or it is resolved.
+ */
+export type TeamThreadState = "review" | "waiting" | "working" | "landing" | "idle" | "resolved";
+export const TEAM_THREAD_STATES: TeamThreadState[] = ["review", "waiting", "working", "landing", "idle", "resolved"];
+/** A thread with no activity for this long counts as resolved. */
+export const TEAM_RESOLVE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * A thread's state from its session and its pull request (when it has one). Marked resolved wins;
+ * then what needs the person or is still running; then the pull request: merged or closed is
+ * resolved, auto-merge with nothing failing or asked for is landing, open awaits review; then a
+ * week of silence.
+ */
+export function teamThreadState(s: SessionSummary, pr?: GitPullRequest | null, now = Date.now()): TeamThreadState {
+  if (s.archived) return "resolved";
+  if (s.status === "awaiting" || s.status === "error" || s.turnState?.state === "blocked" || s.turnState?.state === "failed") return "waiting";
+  if (s.status === "running" || s.status === "starting") return "working";
+  if (pr) {
+    if (pr.state !== "open") return "resolved";
+    if (pr.autoMerge && !pr.draft && pr.summary !== "fail" && pr.review !== "changes_requested" && pr.review !== "review_required") return "landing";
+    return "review";
+  }
+  if (now - s.updatedAt > TEAM_RESOLVE_AFTER_MS) return "resolved";
+  return "idle";
+}
+
+/**
+ * A title that is only an identifier (a Somnio session id, a vendor session id, a UUID), whole or
+ * cut short: ids are internal and never stand in for a session's name.
+ */
+export function idLikeTitle(title: string | undefined): boolean {
+  const raw = (title ?? "").trim();
+  const t = raw.replace(/(…|\.{3})$/, "");
+  if (!t) return true;
+  if (!/^(s_[a-z0-9]{4,}|(session|cse|sess|thread|task)_[a-z0-9_-]{6,}|[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{0,12})?)$/i.test(t)) return false;
+  // A plain word after the prefix ("session_store") is a name; digits, or an id cut short, are not.
+  return /\d/.test(t) || (t !== raw && /^s_/i.test(t));
+}
+
+/**
+ * Where a thread's pull request is looked up: its cloud branch, or the checkout it works in. A
+ * checkout answers with the pull request of whatever branch it is on, so the thread takes it only
+ * when it is on `branch` (the thread's own worktree branch) and was opened no earlier than `since`.
+ */
+export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; branch?: string; since: number };
+
+/**
+ * The pull request lookups for a Team's threads, by thread id. A cloud thread owns its branch. A
+ * local thread with its own worktree owns that worktree's branch. Any other local thread is looked
+ * up only when no other open thread works in its folder (a shared checkout's pull request belongs
+ * to no single thread), and then owns only a pull request opened after it started: the checkout's
+ * branch may carry one from before the thread existed. Threads marked resolved are left out.
+ */
+export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrTarget> {
+  const out: Record<string, TeamPrTarget> = {};
+  const open = threads.filter((t) => !t.archived);
+  for (const t of open) {
+    if (t.cloud) {
+      if (t.cloud.repo && t.cloud.branch) out[t.id] = { repo: t.cloud.repo, branch: t.cloud.branch };
+    } else if (!t.cwd) {
+      continue;
+    } else if (t.worktree) {
+      out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
+    } else if (!open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+      out[t.id] = { cwd: t.cwd, since: t.createdAt };
+    }
+  }
+  return out;
+}
+
+/** Whether the pull request a lookup answered with is the thread's own (see TeamPrTarget). Unknown counts as not. */
+export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
+  if (!("cwd" in target)) return true;
+  if (target.branch && pr.branch !== target.branch) return false;
+  return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
 export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
@@ -2061,6 +2147,8 @@ export interface RpcMethods {
   "team.update": { params: { id: string; patch: TeamPatch }; result: TeamConfig };
   /** The Team's threads: every session nested under its lead (at any depth), newest first. */
   "team.threads": { params: { id: string }; result: SessionSummary[] };
+  /** The pull requests of the Team's open threads, by thread id (see teamPrTargets); cached, read through `gh`. */
+  "team.prs": { params: { id: string }; result: Record<string, GitPullRequest> };
   "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
   "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
   "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
