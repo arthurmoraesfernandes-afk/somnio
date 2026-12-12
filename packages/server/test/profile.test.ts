@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { dropJsonKeys, dropTomlTables, dropYamlKeys, parseJsonc, vendorOf } from "../src/profile.js";
 import { SessionManager } from "../src/sessions.js";
-import { tempStore } from "./helpers.js";
+import { fixtures, tempStore } from "./helpers.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-profile-"));
 const write = (p: string, text: string) => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, text));
@@ -93,6 +93,16 @@ describe("Somnio profile", () => {
     expect((await store.profile.homes([grok]))[0]?.signedIn).toBeUndefined();
     write(path.join(store.profile.env(grok).GROK_HOME!, "auth.json"), "{}");
     expect((await store.profile.homes([grok]))[0]).toMatchObject({ vendor: "grok", signedIn: true });
+  });
+
+  it("asks the fake Codex for its sign-in the way the driver starts it (profile arguments first)", async () => {
+    const store = tempStore();
+    const codex = { ...store.agent("codex")!, command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")] };
+    store.saveAgent(codex);
+    expect((await store.profile.homes([store.agent("codex")!]))[0]).toMatchObject({ vendor: "codex", signedIn: true });
+    expect(store.profile.login(store.agent("codex")!).args).toEqual([path.join(fixtures, "fake-codex.mjs"), "login"]);
+    store.saveAgent({ ...codex, env: { FAKE_CODEX_SIGNED_OUT: "1", OPENAI_API_KEY: "", CODEX_API_KEY: "" } });
+    expect((await store.profile.homes([store.agent("codex")!]))[0]).toMatchObject({ vendor: "codex", signedIn: false });
   });
 
   it("copies settings on first run, never plugins, skills, MCP servers, memory or sign-ins", () => {
