@@ -400,6 +400,8 @@ export interface SessionCloud {
   handled?: number;
   /** Somnio was following it when it last stopped: it follows it again when it starts. */
   reattach?: boolean;
+  /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
+  imageRefs?: string[];
 }
 
 export interface SessionSummary {

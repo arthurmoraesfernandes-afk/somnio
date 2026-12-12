@@ -351,13 +351,15 @@ describe("cloud sessions", () => {
     const note = { type: "user", uuid: "n", message: { role: "user", content: "<somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref refs/somnio/attachments/abc123.</somnio-note>" } };
     const other = { type: "user", uuid: "x", message: { role: "user", content: "<somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref refs/somnio/attachments/zzz999.</somnio-note>" } };
     const notes = new Map([["abc123", imagesKey([{ data: PNG }])]]);
-    expect((await claudeCloudItems([start, other], local, notes)).unseen).toBe(1);
-    expect((await claudeCloudItems([start, other, note], local, notes)).unseen).toBe(0);
+    expect((await claudeCloudItems([start, other], local, { notes })).unseen).toBe(1);
+    expect((await claudeCloudItems([start, other, note], local, { notes })).unseen).toBe(0);
     // A first message whose images follow it: only its own images count as them.
     const first: TranscriptItem[] = [{ type: "user", id: "u_1", text: "look", images: [{ mediaType: "image/png", data: PNG }], at: 0 }];
     const words = { type: "user", uuid: "w", message: { role: "user", content: "look\n\n<somnio-note>This message has images, which arrive as the next message. Wait for them before you start.</somnio-note>" } };
     expect((await claudeCloudItems([words, older], first)).unseen).toBe(1);
     expect(await claudeCloudItems([words, older, mine], first)).toMatchObject({ unseen: 0, items: [{ images: [{ data: JPG }] }] });
+    // Images that couldn't follow it aren't waited for.
+    expect((await claudeCloudItems([words], first, { lost: new Set([imagesKey([{ data: PNG }])]) })).unseen).toBe(0);
   });
 
   const PLACEHOLDER = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
@@ -726,6 +728,64 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await waitFor(() => repo.refs().length === 0);
   }, 20_000);
+
+  it("keeps a running turn's images on the repository through a restart, and takes them off once it ends", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    await cloudApi(conf);
+    const store = tempStore();
+    store.saveAgent(claudeAgent(conf));
+    const repo = clonedRepo();
+    const first = new SessionManager(store);
+    first.terminals = new TerminalManager(() => undefined);
+    first.cloudClone = async () => repo.clone;
+    const s = await first.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await first.open(s.id)).summary.status === "idle");
+    // The cloud refuses image blocks: the images go through the repository, and the turn runs on.
+    editState(conf, (st) => (st.postStatus = 403));
+    await first.send(s.id, "HOLD look at this", [png]);
+    const ref = await waitFor(() => repo.refs()[0]);
+    await waitFor(async () => (await first.open(s.id)).summary.cloud?.imageRefs?.[0] === ref);
+    await waitFor(() => (first as any).sessions.get(s.id).driver?.following);
+    // Somnio stops before the cloud agent is done: the images stay, and the session remembers them.
+    await first.shutdown();
+    first.terminals.shutdown();
+    expect(repo.refs()).toEqual([ref]);
+    expect(store.loadSessions().find((x) => x.summary.id === s.id)!.summary.cloud).toMatchObject({ imageRefs: [ref], reattach: true });
+    // At the next start the session is followed again, and once its turn has ended the images go.
+    editState(conf, (st) => (st.release = true));
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    mgr.resumeCloud(0);
+    await waitFor(() => repo.refs().length === 0, 15_000);
+    await waitFor(async () => (await mgr!.open(s.id)).summary.cloud?.imageRefs === undefined);
+  }, 30_000);
+
+  it("takes images left by a crash off the repository when a session without a turn to wait for starts", async () => {
+    const agy = { id: "agy", name: "Antigravity", driver: "acp" as const, command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true };
+    const store = tempStore();
+    store.saveAgent(agy);
+    const repo = clonedRepo();
+    const before = new SessionManager(store);
+    before.terminals = new TerminalManager(() => undefined);
+    const s = await before.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
+    await waitFor(async () => (await before.open(s.id)).summary.status === "idle");
+    await before.shutdown();
+    before.terminals.shutdown();
+    // What a crash leaves: a ref on the remote that the session's state still names, and one that never got there.
+    const env = { ...(process.env as Record<string, string>), ...GIT_LOCAL };
+    const left = await pushCloudImages(repo.clone, env, [png], { repo: "octo/repo" });
+    const saved = store.loadSessions().find((x) => x.summary.id === s.id)!;
+    store.saveSession(s.id, () => ({ ...saved, summary: { ...saved.summary, cloud: { ...saved.summary.cloud, imageRefs: [left.ref, "refs/somnio/attachments/neverpushed"] } } }));
+    store.flush();
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    // Opened again, it takes them off: nothing of its is left on the repository or in its state.
+    await mgr.send(s.id, "again");
+    await waitFor(() => repo.refs().length === 0);
+    await waitFor(async () => (await mgr!.open(s.id)).summary.cloud?.imageRefs === undefined);
+  });
 
   it("doesn't send images another way when the cloud's answer is unknown", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));

@@ -204,12 +204,20 @@ export async function pushCloudImages(cwd: string, env: Record<string, string>, 
   return pushed;
 }
 
-/** Take pushed images off the remote they went to again. */
-export async function removeCloudImages(cwd: string, env: Record<string, string>, pushed: readonly PushedImages[], timeout = 60_000): Promise<void> {
+/** Take pushed images off the remote they went to again. Resolves once none of the refs is there (one that never got there counts). */
+export async function removeCloudImages(cwd: string, env: Record<string, string>, pushed: readonly { ref: string; to: { url: string } }[], timeout = 60_000): Promise<void> {
   const by = new Map<string, string[]>();
   for (const p of pushed) by.set(p.to.url, [...(by.get(p.to.url) ?? []), p.ref]);
-  for (const [url, refs] of by) await git([...ghAuth(env), "push", "--quiet", url, ...refs.map((r) => `:${r}`)], { cwd, env, timeout });
+  for (const [url, refs] of by) {
+    // Only the refs the remote has: deleting one it doesn't have fails the whole push.
+    const there = new Set(lines(await git([...ghAuth(env), "ls-remote", url, ...refs], { cwd, env, timeout })).map((l) => l.split(/\s+/)[1]));
+    const gone = refs.filter((r) => there.has(r));
+    if (gone.length) await git([...ghAuth(env), "push", "--quiet", url, ...gone.map((r) => `:${r}`)], { cwd, env, timeout });
+  }
 }
+
+/** A ref Somnio pushes a message's images to. */
+export const IMAGES_REF = /^refs\/somnio\/attachments\/[A-Za-z0-9]+$/;
 
 /** What the cloud agent reads with the message: which repository the images are in and how to get them (one line). */
 export function cloudImagesNote(p: PushedImages): string {
