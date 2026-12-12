@@ -12,7 +12,7 @@ import { Worker } from "node:worker_threads";
 // One worker per child (CommonJS: eval workers are scripts). Messages keep the pipes' order.
 const WORKER = `
 const { parentPort, workerData } = require("node:worker_threads");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { file, args, opts } = workerData;
 function start() {
   let child;
@@ -36,6 +36,14 @@ function start() {
     if (m.t === "in") child.stdin.write(Buffer.from(m.d));
     else if (m.t === "end") child.stdin.end();
     else if (m.t === "kill") { try { child.kill(m.signal); } catch {} }
+    else if (m.t === "kill-tree") {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // taskkill runs synchronously here: this thread holds the child's handle until its loop sees the
+      // exit, so the pid can't be freed and handed to another process (a test worker, say) meanwhile.
+      if (process.platform === "win32" && child.pid) {
+        try { execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 15000 }); } catch {}
+      } else { try { child.kill("SIGTERM"); } catch {} }
+    }
   });
 }
 start();
@@ -93,6 +101,18 @@ export class ThreadChild extends EventEmitter {
     if (this.ended || this.exitCode !== null || this.signalCode !== null) return false;
     this.killed = true;
     this.worker.postMessage({ t: "kill", signal });
+    return true;
+  }
+
+  /**
+   * Stop the program and everything it started (taskkill /T on Windows), from the thread that started it.
+   * Its exit reaches this thread only after that thread saw it, so a pid taken from here may already
+   * belong to another process: killing a tree by pid from here could end an unrelated one.
+   */
+  killTree(): boolean {
+    if (this.ended || this.exitCode !== null || this.signalCode !== null) return false;
+    this.killed = true;
+    this.worker.postMessage({ t: "kill-tree" });
     return true;
   }
 

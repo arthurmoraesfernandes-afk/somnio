@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 
 let sessionCwd = process.cwd();
 
+// FAKE_ACP_MODELS_FILE: a JSON list of { modelId, name } read for every new session (a newly launched model shows up).
+
 // Terminal sign-in: with FAKE_ACP_LOGIN_FILE set, the agent needs a login until that file exists,
 // and `--login` runs a device-code style sign-in that creates it.
 const loginFile = process.env.FAKE_ACP_LOGIN_FILE;
@@ -54,7 +56,7 @@ rl.on("line", async (line) => {
       if (params.cwd) sessionCwd = params.cwd;
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
-      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: process.env.FAKE_ACP_MODES ? JSON.parse(process.env.FAKE_ACP_MODES) : [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
+      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: process.env.FAKE_ACP_MODES ? JSON.parse(process.env.FAKE_ACP_MODES) : [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: process.env.FAKE_ACP_MODELS_FILE ? JSON.parse(fs.readFileSync(process.env.FAKE_ACP_MODELS_FILE, "utf8")) : [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
     }
     case "session/fork":
       return send({ id, result: { sessionId: `${params.sessionId}-fork` } });

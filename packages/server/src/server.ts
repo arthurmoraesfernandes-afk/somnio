@@ -11,7 +11,7 @@ import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntr
 import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
-import { Council, councilTools, sessionSeats } from "./council.js";
+import { Council, CouncilModels, councilTools, sessionSeats } from "./council.js";
 import { cachedDefaults, cachedModels, catalogSource, fetchCatalog, mergeModels, persistModels } from "./catalog.js";
 import { defaultDataDir } from "./defaults.js";
 import { createHarness, deleteHarness, harnessSpecs, listHarness, newItemPath, readHarness, resolveFolder, resolveTarget, template, writeHarness, type HarnessTarget, type Spec } from "./harness.js";
@@ -175,8 +175,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const manager = new SessionManager(store);
   /** Models an agent offers: its CLI's own list, the vendor catalog and the user's extra ids. */
   const prices = new PriceIndex();
-  const ranks = new RankIndex();
-  async function agentModels(id: string, folder: unknown) {
+  // SOMNIO_RANKINGS=off keeps the public leaderboard unread (tests stay off the network).
+  const ranks = new RankIndex(process.env.SOMNIO_RANKINGS === "off" ? () => Promise.reject(new Error("Rankings are off")) : undefined);
+  async function agentModels(id: string, folder: unknown, force = false) {
     const agent = store.agent(id);
     if (!agent) throw new Error("Unknown agent");
     const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
@@ -185,7 +186,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const cwd = (typeof folder === "string" && folder) || store.settings().defaultCwd || os.homedir();
     const source = catalogSource(agent, env);
     const [live, catalog] = await Promise.all([
-      d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id))) : [],
+      d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id)), undefined, force) : [],
       source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
     ]);
     let models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
@@ -322,9 +323,27 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return list;
   };
   swarm.available = available;
+  /** The council's models: each available agent's live list (the picker's), ranked by the live leaderboard. */
+  const councilModels = new CouncilModels({
+    available,
+    modelsOf: (agent, force) => agentModels(agent.id, undefined, force),
+    score: async (id, label) => {
+      await ranks.ready();
+      return ranks.find(id, label)?.index;
+    },
+    onChange: (list) => broadcast("council.models", list),
+  });
+  /** An agent was added, changed or removed: the council's list is built again (now, while the council is on). */
+  const agentsChanged = () => {
+    availableMemo = null;
+    councilModels.invalidate();
+    if (store.settings().council?.enabled) void councilModels.get().catch(() => undefined);
+  };
   const council = new Council(dataDir, {
     agents: () => store.agents(),
     available,
+    models: (refresh, waitMs) => councilModels.get(refresh, waitMs),
+    cachedModels: () => councilModels.peek(),
     settings: () => store.settings().council,
     summary: (id) => manager.summaryOf(id),
     items: async (id) => (await manager.open(id, 400)).items,
@@ -460,23 +479,32 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         broadcast("settings.changed", store.saveSettings({ lastPicks: rest }));
       }
       const agents = store.saveAgent(p);
-      availableMemo = null;
+      agentsChanged();
       broadcast("agents.changed", agents);
       return agents;
     },
     "agents.delete": ({ id }) => {
       const agents = store.deleteAgent(id);
-      availableMemo = null;
+      agentsChanged();
       broadcast("agents.changed", agents);
       return agents;
     },
     "agents.probe": ({ id }) => probe(id),
     "council.lineup": (p) => council.lineup(p?.use),
+    "council.models": (p) => council.models(!!p?.refresh),
     "council.list": (p) => council.list(p?.sessionId),
     "council.start": (p) => council.start(p),
     "council.stop": ({ id }) => council.stop(id),
     "council.delete": ({ id }) => council.delete(id),
-    "agents.models": ({ id, cwd: folder }) => agentModels(id, folder),
+    "agents.models": async ({ id, cwd: folder, refresh }) => {
+      const models = await agentModels(id, folder, !!refresh);
+      // A refreshed list may carry new models: the council's list follows.
+      if (refresh) {
+        councilModels.invalidate();
+        if (store.settings().council?.enabled) void councilModels.get().catch(() => undefined);
+      }
+      return models;
+    },
     "agents.defaults": async ({ id, cwd: folder }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
@@ -515,7 +543,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         }
         next = { ...agent, env };
         const agents = store.saveAgent(next);
-        availableMemo = null;
+        agentsChanged();
         broadcast("agents.changed", agents);
       }
       return readVendorState(next, store.profile.env(next), buildEnv(store.settings().env));
@@ -569,6 +597,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "settings.get": () => store.settings(),
     "prompt.get": () => manager.prompts.list(),
     "prompt.save": ({ sections }) => manager.prompts.save(sections),
+    "teamPrompts.get": () => manager.teamPrompts.list(),
+    "teamPrompts.save": ({ id, text }) => manager.teamPrompts.save(id, text),
     "prompt.preview": (p) => manager.previewPrompt(p),
     "prompt.agent": (p) => runPromptAgent(p, (prompt) => helpers.local(prompt)),
     "settings.save": (p) => {
@@ -1066,6 +1096,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   scan();
   const rescan = setInterval(scan, 60_000);
   rescan.unref();
+  // App start: the council's list is built once the app has settled (lists from the last launch come from disk).
+  const warmCouncil = setTimeout(() => {
+    if (store.settings().council?.enabled) void councilModels.get().catch(() => undefined);
+  }, 15_000);
+  warmCouncil.unref();
 
   return {
     url: `http://${opts.host && opts.host !== "0.0.0.0" ? opts.host : "127.0.0.1"}:${port}`,
@@ -1075,6 +1110,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     swarm,
     async close() {
       clearInterval(rescan);
+      clearTimeout(warmCouncil);
       inbox.stop();
       scheduler.stop();
       council.shutdown();

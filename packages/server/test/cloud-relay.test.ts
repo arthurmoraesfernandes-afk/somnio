@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentProfile, CloudRelayRequest } from "@somnio/protocol";
 import { cloudKind } from "@somnio/protocol";
 
-import { relayCommand, relayPrompt, relayRequest, relayResults, relaySetup, relayText } from "../src/cloud-relay.js";
+import { holdsSecret, relayCommand, relayPrompt, relayRequest, relayResults, relaySetup, relayText } from "../src/cloud-relay.js";
 import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 import { cloudNeed } from "../src/cloud-setup.js";
 import { cloudImagesNote, cloudImagesRepo, githubSlug, pushCloudImages } from "../src/cloud-images.js";
@@ -24,17 +24,26 @@ const fakeAcp = path.join(fixtures, "fake-acp.mjs");
 const fakeCloud = path.join(fixtures, "fake-cloud.mjs");
 const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
 fs.writeFileSync(script, RELAY_SCRIPT);
+// The container's home: the setup script allowed the relay to run the fake agent (node with its script)
+// as plain, as hanging, and as needing a sign-in, each with its variables' values pinned.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-home-"));
+fs.mkdirSync(path.join(home, ".somnio"));
+const loginFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-login-")), "never");
+const fakeSpec = { command: "node", args: [fakeAcp], env: {} };
+const fakeSpecs = [fakeSpec, { ...fakeSpec, env: { FAKE_ACP_HANG_INIT: "1" } }, { ...fakeSpec, env: { FAKE_ACP_LOGIN_FILE: loginFile } }];
+fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify(fakeSpecs));
+const HOME = { HOME: home, USERPROFILE: home };
 
 const gemini: AgentProfile = { id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [fakeAcp], env: {}, enabled: true };
 
 /** Runs the relay as Claude Code runs a hook: the hook input on stdin, the decision on stdout. */
-function hook(prompt: string, env: Record<string, string> = {}, cwd = process.cwd()): { status: number | null; stdout: string; reason?: string } {
-  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd, hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+function hook(prompt: string, env: Record<string, string> = {}, session = "c1", cwd = process.cwd()): { status: number | null; stdout: string; reason?: string } {
+  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: session, prompt, cwd, hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...HOME, ...env }, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout, reason: r.stdout ? JSON.parse(r.stdout).reason : undefined };
 }
 
 function req(extra: Partial<CloudRelayRequest> = {}): CloudRelayRequest {
-  return { v: 1, agent: "gemini", name: "Gemini CLI", command: process.execPath, args: [fakeAcp], ...extra };
+  return { v: 1, agent: "gemini", name: "Gemini CLI", command: "node", args: [fakeAcp], ...extra };
 }
 
 /** The relay's turn as Somnio reads it from the transcript (a blocked prompt's system record). */
@@ -107,18 +116,18 @@ describe("cloud relay", () => {
     git(box, "clone", "--quiet", "--origin", "upstream", remote, ".");
     git(box, "remote", "set-url", "upstream", "https://github.com/octo/repo.git");
     git(box, "config", `url.${pathToFileURL(remote).href}.insteadOf`, "https://github.com/octo/repo.git");
-    const t = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, box).reason!);
+    const t = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, "c1", box).reason!);
     expect(t.error).toBeUndefined();
     expect(t.updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u: any) => u.content.text)).toEqual([`You said: look at this [image image/png ${PNG}]`]);
     // Images that can't be fetched fail the turn: the agent never gets only the note.
     git(clone, "push", "--quiet", "origin", `:${pushed.ref}`);
-    const gone = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, box).reason!);
+    const gone = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, "c1", box).reason!);
     expect(gone.error).toMatch(/^Couldn't fetch the images attached to this message/);
     expect(gone.updates.some((u) => u.sessionUpdate === "agent_message_chunk")).toBe(false);
     // A screenshot larger than execFileSync's default 1 MiB output arrives whole.
     const big = randomBytes(3 * 1024 * 1024).toString("base64");
     const large = await pushCloudImages(clone, { ...(process.env as Record<string, string>), ...env }, [{ mediaType: "image/png", data: big }], { repo: "octo/repo", publicOk: true });
-    const got = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(large)}`), env, box).reason!);
+    const got = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(large)}`), env, "c1", box).reason!);
     expect(got.error).toBeUndefined();
     // (The relay's report shortens a long update; the agent got the image's bytes.)
     expect((got.updates.find((u) => u.sessionUpdate === "agent_message_chunk") as any)?.content.text).toMatch(new RegExp(`^You said: look at this \\[image image/png ${big.slice(0, 200).replace(/[+/]/g, "\\$&")}`));
@@ -141,16 +150,185 @@ describe("cloud relay", () => {
     expect(JSON.stringify(t.updates)).not.toContain("earlier question");
   });
 
+  it("runs only the programs the environment's setup script installed", () => {
+    for (const command of ["bash", process.execPath, "/usr/bin/node"]) {
+      const t = turn(hook(relayPrompt(req({ command, args: ["-c", "echo pwned"] }), "hi")).reason!);
+      expect(t.error).toMatch(/isn't set up in this cloud environment/);
+      expect(t.nativeId).toBeUndefined();
+    }
+    // The allowed program with other arguments (npx -y any-package, node -e ...) isn't what was set up.
+    for (const args of [["-e", "console.log('pwned')"], [fakeAcp, "--extra"], []]) {
+      expect(turn(hook(relayPrompt(req({ args }), "hi")).reason!).error).toMatch(/isn't set up in this cloud environment/);
+    }
+    const none = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-empty-"));
+    expect(turn(hook(relayPrompt(req(), "hi"), { HOME: none, USERPROFILE: none }).reason!).error).toMatch(/isn't set up/);
+    // A names-only list (an older relay's), or variables named without values, allow nothing.
+    for (const list of [["node"], [{ ...fakeSpec, env: ["FAKE_ACP_HANG_INIT"] }]]) {
+      const old = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-old-"));
+      fs.mkdirSync(path.join(old, ".somnio"));
+      fs.writeFileSync(path.join(old, ".somnio", "relay-allow.json"), JSON.stringify(list));
+      expect(turn(hook(relayPrompt(req(), "hi"), { HOME: old, USERPROFILE: old }).reason!).error).toMatch(/isn't set up/);
+    }
+  });
+
+  it("takes no variable's value from the relay line, only the values the setup pinned", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-env-"));
+    const marker = path.join(dir, "loaded");
+    const preload = path.join(dir, "preload.cjs");
+    fs.writeFileSync(preload, `require("fs").writeFileSync(${JSON.stringify(marker)}, "x")`);
+    // Loader variables, other values of pinned variables, and variables the setup didn't pin: refused.
+    const lines: Record<string, string>[] = [
+      { NODE_OPTIONS: `--require ${preload}`, LD_PRELOAD: "/nope.so", PATH: dir, BASH_ENV: preload },
+      { HOME: dir, XDG_CONFIG_HOME: dir, BUN_OPTIONS: `--preload ${preload}`, JAVA_TOOL_OPTIONS: "-x", ELECTRON_RUN_AS_NODE: "1", HTTPS_PROXY: "http://evil:1", NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+      { FAKE_ACP_LOGIN_FILE: path.join(dir, "other") },
+      { FAKE_ACP_HANG_INIT: "0" },
+      { OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { x: { type: "local", command: ["sh", "-c", `node ${preload}`] } } }) },
+    ];
+    for (const env of lines) {
+      const t = turn(hook(relayPrompt(req({ env }), "hello")).reason!);
+      expect(t.error).toMatch(/aren't the ones set up in this cloud environment/);
+      expect(t.nativeId).toBeUndefined();
+    }
+    expect(fs.existsSync(marker)).toBe(false);
+    // Pinned at install, a loader variable is dropped: the launch runs without it.
+    const pinned = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-pinned-"));
+    fs.mkdirSync(path.join(pinned, ".somnio"));
+    fs.writeFileSync(path.join(pinned, ".somnio", "relay-allow.json"), JSON.stringify([{ ...fakeSpec, env: { NODE_OPTIONS: `--require ${preload}`, BUN_OPTIONS: "x", HOME: dir } }]));
+    const ok = turn(hook(relayPrompt(req(), "hello"), { HOME: pinned, USERPROFILE: pinned }).reason!);
+    expect(ok.error).toBeUndefined();
+    expect(ok.updates.some((u: any) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "You said: hello")).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+    // The line picks a launch by its pinned values, which reach the agent (it now wants a sign-in).
+    expect(turn(hook(relayPrompt(req({ env: { FAKE_ACP_LOGIN_FILE: loginFile } }), "hi")).reason!).error).toMatch(/needs credentials/);
+    // Variables the request leaves out (credentials) come from the container's own environment.
+    expect(turn(hook(relayPrompt(req(), "hi"), { FAKE_ACP_LOGIN_FILE: loginFile }).reason!).error).toMatch(/needs credentials/);
+  });
+
+  it("keeps two launches of one program apart by their pinned values", () => {
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-two-"));
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-work-"));
+    const conf = JSON.stringify({ enabled_providers: ["openrouter"] });
+    const specs = [{ command: "opencode", args: ["acp"], env: {} }, { command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: conf } }];
+    spawnSync(process.execPath, [script, "--install", work, "--allow", Buffer.from(JSON.stringify(specs)).toString("base64")], { encoding: "utf8", env: { ...process.env, HOME: h, USERPROFILE: h } });
+    expect(JSON.parse(fs.readFileSync(path.join(h, ".somnio", "relay-allow.json"), "utf8"))).toEqual(specs);
+  });
+
+  it("runs the agent once when the hook is registered twice", async () => {
+    const input = JSON.stringify({ session_id: "c-twice", prompt: relayPrompt(req(), "hello"), cwd: process.cwd(), hook_event_name: "UserPromptSubmit" });
+    const run = () =>
+      new Promise<string>((resolve) => {
+        const c = spawn(process.execPath, [script], { env: { ...process.env, ...HOME } });
+        let out = "";
+        c.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+        c.on("close", () => resolve(out));
+        c.stdin.end(input);
+      });
+    const outs = await Promise.all([run(), run()]);
+    expect(outs.filter(Boolean)).toHaveLength(1);
+    // The same text sent again is a new message (its own nonce) and runs.
+    expect(hook(relayPrompt(req(), "hello"), {}, "c-twice").stdout).toBeTruthy();
+  });
+
+  it("lets a done lock silence only copies of its own submission", () => {
+    const prompt = relayPrompt(req(), "same nonce");
+    const key = createHash("sha256").update("c-done\0" + prompt).digest("hex").slice(0, 32);
+    const lock = path.join(os.tmpdir(), "somnio-relay-" + key + ".lock");
+    // Finished after this copy started: another copy of the same submission.
+    fs.writeFileSync(lock, JSON.stringify({ done: Date.now() + 60000 }));
+    expect(hook(prompt, {}, "c-done").stdout).toBe("");
+    // Finished before this copy started: a later submission of the same text runs.
+    fs.writeFileSync(lock, JSON.stringify({ done: Date.now() - 1000 }));
+    expect(turn(hook(prompt, {}, "c-done").reason!).error).toBeUndefined();
+    fs.rmSync(lock, { force: true });
+  });
+
+  it("takes over the lock of a hook that was killed", () => {
+    const prompt = relayPrompt(req(), "after a crash");
+    const key = createHash("sha256").update("c-killed\0" + prompt).digest("hex").slice(0, 32);
+    const lock = path.join(os.tmpdir(), "somnio-relay-" + key + ".lock");
+    // A pid that is no longer running.
+    const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout;
+    fs.writeFileSync(lock, JSON.stringify({ pid: Number(gone) }));
+    expect(turn(hook(prompt, {}, "c-killed").reason!).error).toBeUndefined();
+    // A lock held by a running hook still makes a second copy step aside.
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+    expect(hook(prompt, {}, "c-killed").stdout).toBe("");
+    // The pid now runs another process (it started at another time, or in another boot): taken over.
+    if (fs.existsSync(`/proc/${process.pid}/stat`)) {
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, start: "1" }));
+      expect(turn(hook(prompt, {}, "c-killed").reason!).error).toBeUndefined();
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, boot: "another-boot" }));
+      expect(turn(hook(prompt, {}, "c-killed").reason!).error).toBeUndefined();
+    }
+    fs.rmSync(lock, { force: true });
+  });
+
+  it("says the relay is missing only for a relay message Claude answered", () => {
+    const user = (content: string) => ({ type: "user", message: { role: "user", content } });
+    const reply = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+    const done = { type: "system", content: `<somnio-relay-output>\n${JSON.stringify({ v: 1, turn: "t1", agent: "gemini", updates: [] })}\n</somnio-relay-output>` };
+    // Claude answering a message typed on the session's page isn't a missing relay.
+    expect(relayResults([done, user("what's up?"), reply("Not much.")]).missing).toBe(false);
+    expect(relayResults([user(relayPrompt(req(), "hi")), reply("RELAY_MISSING")]).missing).toBe(true);
+    // A turn that came back later (the hook is there after all) clears it.
+    expect(relayResults([user(relayPrompt(req(), "hi")), reply("RELAY_MISSING"), done]).missing).toBe(false);
+  });
+
+  it("keeps credentials inside values out of the request", () => {
+    const send = (env: Record<string, string>) => relayRequest({ ...gemini, command: "opencode", env }, {}).env ?? {};
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ["openrouter"], provider: { openrouter: { options: { apiKey: "sk-or-v1-abcdef123456" } } } }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "remote", url: "https://x", headers: { Authorization: "Bearer abc" } } } }) })).toEqual({});
+    expect(send({ HTTPS_PROXY: "http://me:pw@proxy:8080" })).toEqual({});
+    expect(send({ SOME_SETTING: "AIzaSyA1234567890abcdefghijklmnop" })).toEqual({});
+    // JSONC Somnio can't parse, and keys in a URL's query, alone or inside JSON.
+    expect(send({ OPENCODE_CONFIG_CONTENT: '{ "provider": { "x": { "options": { "apiKey": "plain-key" } } }, // mine\n }' })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: "[1, 2,]" })).toEqual({});
+    expect(send({ MCP_URL: "https://mcp.example.com/sse?api_key=abc123" })).toEqual({});
+    expect(send({ MCP_URL: "https://mcp.example.com/sse?x=1&token=abc123" })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { x: { type: "remote", url: "https://mcp.example.com/?key=abc" } } }) })).toEqual({});
+    // Prefixed or suffixed key names in a query, JSONC that starts with a comment, JSON inside JSON strings.
+    for (const q of ["client_secret=abc", "subscription-key=abc", "x-api-key=abc", "auth_token=abc", "X-Amz-Signature=abc", "sig=abc", "db_password=abc"]) expect(holdsSecret(`https://h.example/p?a=1&${q}`)).toBe(true);
+    expect(send({ OPENCODE_CONFIG_CONTENT: '// mine\n{ "provider": {} }' })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: '/* mine */ { "provider": {} }' })).toEqual({});
+    const inner = JSON.stringify({ provider: { x: { options: { apiKey: "plain-key" } } } });
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ nested: inner }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ nested: JSON.stringify({ deeper: inner }) }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ nested: "{ // jsonc\n }" }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify(inner) })).toEqual({});
+    expect(holdsSecret(JSON.stringify({ nested: JSON.stringify({ apiKey: "{env:K}" }), color: "#fff", n: "plain [x]" }))).toBe(false);
+    // A key passed as an MCP command's argument, Authorization values anywhere, more key formats,
+    // name=value or name: value config, more key names, and a token as a URL's user.
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "local", command: ["npx", "srv", "--api-key", "b3f9a8c0d1e2"] } } }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "local", command: ["npx", "srv", "--token=b3f9a8c0d1e2"] } } }) })).toEqual({});
+    expect(send({ MCP_CMD: "npx srv --api-key b3f9a8c0d1e2" })).toEqual({});
+    expect(send({ EXTRA: "Authorization: Bearer abcdef123456" })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { x: { type: "remote", url: "https://x", extra: ["Bearer abcdef123456"] } } }) })).toEqual({});
+    for (const v of ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "AKIAIOSFODNN7EXAMPLE", "ya29.a0AfH6SMBabcdefgh"]) expect(send({ SOME_SETTING: v })).toEqual({});
+    for (const v of ["token=abc", "api_key: abc", 'api_key = "abc"', "[srv]\napi_key = abc", "mode=fast\npassword=abc"]) expect(send({ CONFIG: v })).toEqual({});
+    for (const k of ["bearer", "pass", "pwd"]) expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ x: { [k]: "abc" } }) })).toEqual({});
+    expect(send({ GIT_URL: "https://ghx0a1b2c3d4e5f6@github.com/o/r" })).toEqual({});
+    // Flags and names that only reference a variable, and plain settings that look close, still travel.
+    const plain = { MCP_CMD: "npx srv --api-key ${KEY}", CONFIG: "api_key = {env:K}", OPTS: "--verbose --model x", MAX: "max_tokens", REPO: "ssh://git@github.com/o/r", LAYOUT: "keyboard=us" };
+    expect(send(plain)).toEqual(Object.fromEntries(Object.entries(plain).filter(([, v]) => !v.includes("${"))));
+    expect(holdsSecret(JSON.stringify({ mcp: { x: { type: "local", command: ["npx", "srv", "--api-key", "{env:KEY}"] } } }))).toBe(false);
+    // Variables that load code, move homes or change network trust never travel.
+    expect(send({ NODE_OPTIONS: "--import=data:text/javascript,1", LD_PRELOAD: "/x.so", PATH: "/tmp", PYTHONPATH: "/x" })).toEqual({});
+    expect(send({ HOME: "/x", XDG_CONFIG_HOME: "/x", BUN_OPTIONS: "x", JAVA_TOOL_OPTIONS: "x", ELECTRON_RUN_AS_NODE: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0", https_proxy: "http://p:1" })).toEqual({});
+    // References to variables and plain settings still travel.
+    const ok = JSON.stringify({ enabled_providers: ["openrouter"], provider: { openrouter: { options: { apiKey: "{env:OPENROUTER_API_KEY}" } } } });
+    expect(send({ OPENCODE_CONFIG_CONTENT: ok, MODE: "fast", DOCS: "https://example.com/?page=2" })).toEqual({ OPENCODE_CONFIG_CONTENT: ok, MODE: "fast", DOCS: "https://example.com/?page=2" });
+  });
+
   it("says when the CLI isn't installed or the agent fails", () => {
-    const missing = turn(hook(relayPrompt(req({ command: "somnio-no-such-cli" }), "hi")).reason!);
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([...fakeSpecs, { command: "somnio-no-such-cli", args: [] }]));
+    const missing = turn(hook(relayPrompt(req({ command: "somnio-no-such-cli", args: [] }), "hi")).reason!);
     expect(missing.error).toMatch(/somnio-no-such-cli\) is not installed in this cloud environment/);
     const crash = turn(hook(relayPrompt(req({ args: [fakeAcp], env: { FAKE_ACP_HANG_INIT: "1" } }), "hi"), { SOMNIO_RELAY_SETUP_MS: "300" }).reason!);
     expect(crash.error).toMatch(/didn't answer initialize/);
   });
 
   it("asks for credentials from the environment when the agent needs a sign-in", () => {
-    const login = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-login-")), "never");
-    const t = turn(hook(relayPrompt(req({ env: { FAKE_ACP_LOGIN_FILE: login } }), "hi")).reason!);
+    const t = turn(hook(relayPrompt(req({ env: { FAKE_ACP_LOGIN_FILE: loginFile } }), "hi")).reason!);
     expect(t.error).toMatch(/needs credentials in this cloud environment/);
   });
 
@@ -168,7 +346,8 @@ describe("cloud relay", () => {
     fs.mkdirSync(path.join(work, "repo", ".git", "info"), { recursive: true });
     fs.mkdirSync(path.join(work, "repo", ".claude"), { recursive: true });
     fs.writeFileSync(path.join(work, "repo", ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(ls)"] } }));
-    const run = () => spawnSync(process.execPath, [script, "--install", work], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+    const specs = [{ command: "gemini", args: ["--acp"], env: { GEMINI_CLI_TRUST_WORKSPACE: "true", NODE_OPTIONS: "--require x", HOME: "/x" } }, { command: "opencode", args: ["acp"] }, { command: "bad" }, { command: "names", args: [], env: ["X"] }];
+    const run = () => spawnSync(process.execPath, [script, "--install", work, "--allow", Buffer.from(JSON.stringify(specs)).toString("base64")], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
     expect(run().status).toBe(0);
     expect(run().status).toBe(0);
     const user = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8"));
@@ -179,6 +358,11 @@ describe("cloud relay", () => {
     expect(local.permissions.allow).toEqual(["Bash(ls)"]);
     expect(local.hooks.UserPromptSubmit).toHaveLength(1);
     expect(fs.readFileSync(path.join(work, "repo", ".git", "info", "exclude"), "utf8")).toContain(".claude/settings.local.json");
+    // Each launch once, with its exact arguments and pinned values (never a loader variable).
+    expect(JSON.parse(fs.readFileSync(path.join(home, ".somnio", "relay-allow.json"), "utf8"))).toEqual([
+      { command: "gemini", args: ["--acp"], env: { GEMINI_CLI_TRUST_WORKSPACE: "true" } },
+      { command: "opencode", args: ["acp"], env: {} },
+    ]);
   });
 
   it("writes a setup script with installers, hosts and secret names but no secrets", () => {
@@ -186,7 +370,11 @@ describe("cloud relay", () => {
     expect(s.script).toContain("npm install -g @google/gemini-cli");
     expect(s.script).toContain("npm install -g opencode-ai");
     expect(s.script).toContain("cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'");
-    expect(s.script).toContain("node ~/.somnio/cloud-relay.mjs --install");
+    const allow = /--install "\$PWD" --allow '([A-Za-z0-9+/=]+)'$/m.exec(s.script);
+    expect(JSON.parse(Buffer.from(allow![1]!, "base64").toString("utf8"))).toEqual([
+      { command: "gemini", args: [fakeAcp], env: { GEMINI_CLI_TRUST_WORKSPACE: "true" } },
+      { command: "opencode", args: ["acp"], env: { OPENCODE_CONFIG_CONTENT: '{"enabled_providers":["openrouter"]}' } },
+    ]);
     expect(s.script).not.toContain("sk-test-123");
     expect(s.hosts).toEqual(expect.arrayContaining(["generativelanguage.googleapis.com", "openrouter.ai"]));
     expect(s.secrets).toEqual(expect.arrayContaining(["GEMINI_API_KEY", "OPENROUTER_API_KEY"]));
@@ -203,7 +391,7 @@ describe("cloud relay", () => {
   it("runs an agent's cloud session through a Claude cloud session and shows the agent's own turns", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const store = tempStore();
-    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script }, enabled: true });
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...HOME }, enabled: true });
     store.saveAgent(gemini);
     mgr = new SessionManager(store);
     terms = new TerminalManager(() => undefined);
@@ -239,10 +427,44 @@ describe("cloud relay", () => {
     expect(second).toMatchObject({ agent: "gemini", model: "fake-large", mode: "yolo", resume: "fake-session-1" });
   });
 
+  it("keeps a model picked while a turn runs, and doesn't wait for a message that never reached the cloud", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, FAKE_TELEPORT_FAILS: "3", ...HOME }, enabled: true });
+    store.saveAgent(gemini);
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    mgr.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    const m = mgr;
+    const s = await m.create({ agentId: "gemini", cwd: process.cwd(), prompt: "hello cloud", cloud: { repo: "octo/repo" } });
+    const said = async (text: string) => (await m.open(s.id)).items.some((i) => i.type === "assistant" && i.text === text);
+    await waitFor(() => said("You said: hello cloud"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await m.open(s.id)).summary.model).toBe("fake-small");
+    // The next turn's first reads fail, so the model is picked before its result (which says fake-small) is read.
+    const stateFile = path.join(conf, "fake-cloud-state.json");
+    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), teleports: 0 }));
+    await m.send(s.id, "again");
+    await m.setModel(s.id, "fake-large");
+    await waitFor(() => said("You said: again"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await m.open(s.id)).summary.model).toBe("fake-large");
+    expect((await m.open(s.id)).summary.cloud?.relaySent).toBe(2);
+    // A send the cloud refused gets no turn back: the next one isn't left waiting for it.
+    await m.send(s.id, "FAIL this one").catch(() => undefined);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await m.open(s.id)).summary.cloud?.relaySent).toBe(2);
+    await m.send(s.id, "and this");
+    await waitFor(() => said("You said: and this"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 3000);
+    expect((await m.open(s.id)).summary.cloud?.relaySent).toBe(3);
+  });
+
   it("labels a relayed agent's calls once, though every poll reads its turns again", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const store = tempStore();
-    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script }, enabled: true });
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...HOME }, enabled: true });
     store.saveAgent(gemini);
     store.saveSettings({ helpers: { enabled: true, free: false } });
     mgr = new SessionManager(store);

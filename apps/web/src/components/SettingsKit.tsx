@@ -84,7 +84,8 @@ export function Choice({ value, options, onChange, empty, label, className = "",
 const modelLists = new Map<string, Promise<ChoiceOption[]>>();
 // An agent saved with other models (or another command or catalog) lists them afresh.
 rpc.on((event) => {
-  if (event === "agents.changed") modelLists.clear();
+  // The council's list changing means a CLI listed new models: pickers ask again (the server has them cached).
+  if (event === "agents.changed" || event === "council.models") modelLists.clear();
 });
 
 /** The models an agent's CLI lists (cached per agent for this window). */

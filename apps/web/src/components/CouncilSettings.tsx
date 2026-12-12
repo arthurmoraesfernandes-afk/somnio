@@ -4,7 +4,7 @@ import { COUNCIL_USES, type AppSettings, type CouncilLineup, type CouncilSeat, t
 
 import { rpc } from "../rpc";
 import { act, useStore } from "../store";
-import { USE_LABEL } from "./Council";
+import { USE_LABEL, useCouncilModelsVersion } from "./Council";
 import { Toggle } from "./Settings";
 import { AgentSelect, EffortSelect, Field, ModeSelect, ModelSelect, NumberChoice, TextButton } from "./SettingsKit";
 
@@ -40,6 +40,13 @@ function Seat({ seat, onChange, onRemove }: { seat: CouncilSeat; onChange: (s: C
 
 function Seats({ seats, lineup, onChange }: { seats: CouncilSeat[]; lineup: CouncilLineup | null; onChange: (s: CouncilSeat[]) => void }) {
   const agents = useStore((s) => s.agents);
+  const [refreshing, setRefreshing] = useState(false);
+  // Asks every CLI for its models again; the lineup follows through the council.models event.
+  const refresh = () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    void act(rpc.call("council.models", { refresh: true })).finally(() => setRefreshing(false));
+  };
   // Empty: the automatic lineup shows as suggestions; editing one makes the list explicit.
   const shown = seats.length ? seats : lineup?.members.map(({ agentId, model, effort, mode }) => ({ agentId, model, effort, mode })) ?? [];
   return (
@@ -54,6 +61,9 @@ function Seats({ seats, lineup, onChange }: { seats: CouncilSeat[]; lineup: Coun
             Use the strongest available
           </TextButton>
         )}
+        <TextButton onClick={refresh} title="Ask each agent for its models again">
+          {refreshing ? "Refreshing…" : "Refresh models"}
+        </TextButton>
       </div>
     </div>
   );
@@ -67,13 +77,14 @@ function UseEditor({ use, us, council, save }: { use: CouncilUse; us: CouncilUse
   const [prompt, setPrompt] = useState(us.prompt ?? "");
   useEffect(() => setPrompt(us.prompt ?? ""), [us.prompt]);
   const [lineup, setLineup] = useState<CouncilLineup | null>(null);
+  const models = useCouncilModelsVersion();
   useEffect(() => {
     let live = true;
     void rpc.call("council.lineup", { use }).then((l) => live && setLineup(l), () => undefined);
     return () => {
       live = false;
     };
-  }, [use, us.members, council.members]);
+  }, [use, us.members, council.members, models]);
   return (
     <div className="cn-use-body">
       {CAN_AUTO.includes(use) && (
@@ -117,13 +128,14 @@ export function CouncilSettingsPanel({ settings }: { settings: AppSettings }) {
   const [lineup, setLineup] = useState<CouncilLineup | null>(null);
   const [openUse, setOpenUse] = useState<CouncilUse | null>(null);
   const agents = useStore((s) => s.agents);
+  const models = useCouncilModelsVersion();
   useEffect(() => {
     let live = true;
     void rpc.call("council.lineup", {}).then((l) => live && setLineup(l), () => undefined);
     return () => {
       live = false;
     };
-  }, [c.members, c.chair, agents]);
+  }, [c.members, c.chair, agents, models]);
   const save = (p: Partial<CouncilSettings>) => void act(rpc.call("settings.save", { council: { ...c, ...p } }));
   const saveUse = (use: CouncilUse, us: CouncilUseSettings) => save({ uses: { ...c.uses, [use]: us } });
   return (

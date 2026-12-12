@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { killTree } from "../src/proc.js";
 import { spawnOnThread } from "../src/thread-spawn.js";
@@ -33,6 +33,19 @@ describe("spawnOnThread", () => {
     const [code, sig] = await done(child);
     expect(code !== 0 || sig !== null).toBe(true);
     expect(child.killed).toBe(true);
+  });
+
+  it("ends a running program's tree from its own thread, never by a pid that may be stale here", async () => {
+    const child = spawnOnThread(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env });
+    await new Promise<void>((r) => child.once("spawn", () => r()));
+    const viaThread = vi.spyOn(child, "killTree");
+    killTree(child as never);
+    expect(viaThread).toHaveBeenCalledTimes(1);
+    const [code, sig] = await done(child);
+    expect(code !== 0 || sig !== null).toBe(true);
+    expect(child.killed).toBe(true);
+    // Gone: nothing is sent, so no pid is looked up again.
+    expect(child.killTree()).toBe(false);
   });
 
   it("stops on an abort signal", async () => {

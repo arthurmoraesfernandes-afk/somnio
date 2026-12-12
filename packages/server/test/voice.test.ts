@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { openrouterAudioModel, pickEngine, transcribe } from "../src/voice.js";
+import * as proc from "../src/proc.js";
+import { openrouterAudioModel, pickEngine, runCommand, transcribe } from "../src/voice.js";
+
+vi.mock("../src/proc.js", async (orig) => {
+  const real = await orig<typeof import("../src/proc.js")>();
+  return { ...real, killTree: vi.fn(real.killTree) };
+});
 
 describe("dictation", () => {
   it("picks the first engine with a key, in a fixed order", () => {
@@ -44,5 +50,16 @@ describe("dictation", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("stops a whisper command with everything it started", async () => {
+    const abort = new AbortController();
+    const script = "setInterval(() => {}, 1000); process.stdout.write('started')";
+    const run = runCommand(process.execPath, ["-e", script], { ...process.env } as Record<string, string>, abort.signal);
+    await new Promise((r) => setTimeout(r, 300));
+    abort.abort(new Error("stopped"));
+    await expect(run).rejects.toThrow("stopped");
+    // The tree kill, not the child alone: taskkill /T on Windows, where a .cmd runs under cmd.exe.
+    expect(proc.killTree).toHaveBeenCalledTimes(1);
   });
 });

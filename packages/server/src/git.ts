@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -313,7 +314,8 @@ export async function createWorktree(cwd: string, baseDir: string, name: string,
   const dir = folder(cwd);
   const repo = path.normalize((await git(dir, ["rev-parse", "--show-toplevel"])).trim());
   const sub = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(dir));
-  const tag = Date.now().toString(36).slice(-5);
+  // Time plus random bytes: starts made in the same millisecond with the same name get their own branch and folder.
+  const tag = `${Date.now().toString(36).slice(-4)}${randomBytes(2).toString("hex")}`;
   const named = branchName?.startsWith("somnio/") ? slug(branchName.slice(7)) : "";
   const base = `${named || slug(name)}-${tag}`;
   const branch = `somnio/${base}`;
@@ -321,10 +323,41 @@ export async function createWorktree(cwd: string, baseDir: string, name: string,
   fs.mkdirSync(baseDir, { recursive: true });
   const hasHead = await git(repo, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
   if (!hasHead) throw new Error("The repository has no commits yet");
-  await git(repo, ["worktree", "add", "-b", branch, root, "HEAD"], { timeout: 300_000 });
+  await worktreeAdd(repo, ["worktree", "add", "-b", branch, root, "HEAD"]);
   await copyIncluded(repo, root);
   const inner = sub && !sub.startsWith("..") ? path.join(root, sub) : root;
   return { cwd: fs.existsSync(inner) ? inner : root, root, branch, repo };
+}
+
+/** `git worktree add` runs one at a time per repository: parallel ones contend for its config, ref and index locks. */
+const worktreeAdds = new Map<string, Promise<unknown>>();
+
+/** Git's lock-file errors ("Unable to create '….lock'", "could not lock config file"): another git held the lock. */
+export function isGitLockError(e: unknown): boolean {
+  return /\.lock'?:? File exists|Unable to create '[^']*\.lock'|could not lock|cannot lock ref|Another git process seems to be running/i.test(String((e as Error)?.message ?? e));
+}
+
+/** Run `git worktree add` after the repository's earlier ones; a lock another git process holds is retried a few times. */
+export function worktreeAdd(repo: string, args: string[], retries = [200, 500, 1000, 2000]): Promise<string> {
+  const key = path.normalize(repo).toLowerCase();
+  const run = async (): Promise<string> => {
+    for (let i = 0; ; i++) {
+      try {
+        return await git(repo, args, { timeout: 300_000 });
+      } catch (e) {
+        if (i >= retries.length || !isGitLockError(e)) throw e;
+        await new Promise((r) => setTimeout(r, retries[i]));
+      }
+    }
+  };
+  const prev = worktreeAdds.get(key) ?? Promise.resolve();
+  const next = prev.then(run, run);
+  const tail = next.catch(() => undefined);
+  worktreeAdds.set(key, tail);
+  void tail.then(() => {
+    if (worktreeAdds.get(key) === tail) worktreeAdds.delete(key);
+  });
+  return next;
 }
 
 /** Copy the paths `.worktreeinclude` lists (one per line, # comments) from the main checkout. */
