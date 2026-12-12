@@ -7,6 +7,7 @@ import { loadGithub, loadHomes, openSignInTerminal, startLogin, useProfile } fro
 import { rpc } from "../rpc";
 import { act, toast, useStore } from "../store";
 import { Toggle } from "./Settings";
+import { GithubAccessPanel } from "./GithubAccess";
 import { Field, TextButton } from "./SettingsKit";
 import { AgentMark } from "./ui";
 
@@ -56,7 +57,8 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
       <Field label="Somnio profile" hint="Each CLI runs from its own home folder inside Somnio, so Somnio's settings, sign-ins and plugins don't touch your usual CLI setup. Off: CLIs use their usual homes.">
         <Toggle on={on} onChange={(v) => act(rpc.call("settings.save", { profile: v ? "somnio" : "shared" }))} label="Somnio profile" />
       </Field>
-      <Field label="GitHub" hint="Somnio's git features and the CLIs use the GitHub CLI's sign-in. Cloud sessions reach your repositories through each vendor's own GitHub connection.">
+      <Field label="GitHub" hint="One GitHub sign-in in Somnio for every agent: git, gh and Somnio's GitHub tools in every session, under your rules.">
+        <GithubAccessPanel settings={settings} />
         <div className="homes">
           <div className="home-row">
             <Github size={20} />
