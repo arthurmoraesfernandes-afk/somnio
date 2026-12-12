@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { GithubSettings, SessionSummary } from "@somnio/protocol";
 
 import type { SecretProtector } from "../src/github-auth.js";
-import { GITHUB_PREFIXES, MAX_COMMANDS, parseCommands, pkt, refusal, repoOfPath, RUN_HEADER } from "../src/github-git.js";
+import { advertiseNoThin, GITHUB_PREFIXES, MAX_COMMANDS, parseCommands, pkt, refusal, repoOfPath, RUN_HEADER } from "../src/github-git.js";
 import { branchMatches, demand, isWorkflowPath, policyFor, repoOfRemote, validBranch } from "../src/github-rules.js";
 import { GithubService } from "../src/github-service.js";
 import { GithubTools } from "../src/github-tools.js";
@@ -39,7 +40,7 @@ function listen(handler: http.RequestListener): Promise<string> {
   return new Promise((resolve) => s.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
 }
 
-function run(cmd: string, args: string[], cwd: string, env: Record<string, string>, input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+function run(cmd: string, args: string[], cwd: string, env: Record<string, string>, input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = execFile(cmd, args, { cwd, env, timeout: 30_000 }, (err, stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout: String(stdout), stderr: String(stderr) }));
     if (input !== undefined) child.stdin!.end(input);
@@ -138,6 +139,8 @@ const cmd = (ref: string, caps = "") => pkt(`${Z} ${A} ${ref}${caps ? `\0${caps}
 /** A fake github.com for git's smart HTTP: advertises one ref for fetches, accepts every push, records what it got. */
 async function fakeGitHost() {
   const seen: { method: string; url: string; auth?: string; run?: string; encoding?: string; body: Buffer }[] = [];
+  /** Branches the fake receive-pack advertises (name to commit id). */
+  const heads: Record<string, string> = {};
   const url = await listen((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
@@ -148,7 +151,9 @@ async function fakeGitHost() {
         res.end(Buffer.concat([pkt("# service=git-upload-pack\n"), Buffer.from("0000"), pkt(`${A} HEAD\0multi_ack ofs-delta symref=HEAD:refs/heads/main agent=fake\n`), pkt(`${A} refs/heads/main\n`), Buffer.from("0000")]));
       } else if (req.method === "GET") {
         res.writeHead(200, { "content-type": "application/x-git-receive-pack-advertisement" });
-        res.end(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${Z} capabilities^{}\0report-status side-band-64k delete-refs ofs-delta agent=fake\n`), Buffer.from("0000")]));
+        const caps = "report-status side-band-64k delete-refs ofs-delta agent=fake";
+        const refs = Object.entries(heads).map(([b, id], i) => pkt(`${id} refs/heads/${b}${i ? "" : `\0${caps}`}\n`));
+        res.end(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), ...(refs.length ? refs : [pkt(`${Z} capabilities^{}\0${caps}\n`)]), Buffer.from("0000")]));
       } else {
         const refs = parseCommands(Buffer.concat(chunks)).updates.map((u) => u.ref);
         res.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
@@ -156,7 +161,7 @@ async function fakeGitHost() {
       }
     });
   });
-  return { url, seen, posts: () => seen.filter((s) => s.method === "POST") };
+  return { url, seen, heads, posts: () => seen.filter((s) => s.method === "POST") };
 }
 
 async function gatewayFor(settings: GithubSettings) {
@@ -293,6 +298,58 @@ describe("GitHub in local sessions", () => {
     expect(pushes.map((e) => [e.target, e.ok])).toEqual([["feat", true], ["main", false]]);
   }, 60_000);
 
+  it("asks for whole packs and refuses pushes that change workflows where branches are protected", async () => {
+    expect(advertiseNoThin(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${A} refs/heads/main\0report-status ofs-delta\n`), pkt(`${A} refs/heads/x\n`), Buffer.from("0000")])).toString()).toBe(
+      Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${A} refs/heads/main\0report-status ofs-delta no-thin\n`), pkt(`${A} refs/heads/x\n`), Buffer.from("0000")]).toString(),
+    );
+    const { gh, base, host, post } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    const home = tmp();
+    const env = gitEnv(home, gh.sessionEnv({}, base, RUN));
+    const repo = await checkout(home, env);
+    const big = Array.from({ length: 2000 }, (_, i) => `line ${i} of a file long enough to be sent as a delta`).join("\n");
+    fs.writeFileSync(path.join(repo, "a.txt"), big);
+    await run("git", ["commit", "-qam", "big"], repo, env);
+    const c1 = (await run("git", ["rev-parse", "HEAD"], repo, env)).stdout.trim();
+    host.heads.main = c1;
+    fs.writeFileSync(path.join(repo, "a.txt"), `${big}\nmore`);
+    await run("git", ["commit", "-qam", "more"], repo, env);
+    const c2 = (await run("git", ["rev-parse", "HEAD"], repo, env)).stdout.trim();
+
+    // An ordinary change goes through, as a whole pack (no deltas against GitHub's objects).
+    const ok = await run("git", ["push", "origin", "HEAD:feat"], repo, env);
+    expect(ok.code, ok.stderr).toBe(0);
+    const sent = host.posts()[0].body;
+    const scratch = path.join(tmp(), "s.git");
+    await run("git", ["init", "--bare", "-q", scratch], home, env);
+    const indexed = await run("git", [`--git-dir=${scratch}`, "index-pack", "--stdin"], home, env, sent.subarray(parseCommands(sent).length));
+    expect(indexed.code, indexed.stderr).toBe(0);
+
+    // Adding or changing a workflow is refused, on any branch.
+    fs.mkdirSync(path.join(repo, ".github", "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".github", "workflows", "x.yml"), "on: push\n");
+    await run("git", ["add", "."], repo, env);
+    await run("git", ["commit", "-qm", "wf"], repo, env);
+    const wf = await run("git", ["push", "origin", "HEAD:other"], repo, env);
+    expect(wf.code).not.toBe(0);
+    expect(wf.stderr).toMatch(/may not change \.github\/workflows/);
+    expect(host.posts()).toHaveLength(1);
+
+    // A thin pack, from a client that ignores no-thin, can't be read whole: refused.
+    const thin = await new Promise<Buffer>((resolve) => {
+      const child = execFile("git", ["pack-objects", "--thin", "--stdout", "--revs"], { cwd: repo, env, encoding: "buffer" }, (_e, stdout) => resolve(stdout as unknown as Buffer));
+      child.stdin!.end(`${c2}\n^${c1}\n`);
+    });
+    const r = await post("o/r", Buffer.concat([pkt(`${c1} ${c2} refs/heads/thin\0report-status\n`), Buffer.from("0000"), thin]));
+    expect(Buffer.from(await r.arrayBuffer()).toString()).toMatch(/could not read the pack/);
+    expect(host.posts()).toHaveLength(1);
+
+    // Without such rules, workflows go through and the advertisement is GitHub's own.
+    const free = await gatewayFor({});
+    const env2 = gitEnv(home, free.gh.sessionEnv({}, free.base, RUN));
+    const pushed = await run("git", ["push", "origin", "HEAD:other"], repo, env2);
+    expect(pushed.code, pushed.stderr).toBe(0);
+  }, 60_000);
+
   it("refuses a push whose ref updates it can't read to the end", async () => {
     const { post, host } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
     // No flush packet: the list never ends.
@@ -314,7 +371,10 @@ describe("GitHub in local sessions", () => {
   it("checks every receive-pack request for write access and reads compressed pushes", async () => {
     const { post, host, gh } = await gatewayFor({ rules: [{ repo: "o/ro", access: "read" }, { repo: "o/r", protected: ["main"] }] });
     const zip = (b: Buffer) => zlib.gzipSync(b);
-    const feat = Buffer.concat([cmd("refs/heads/feat", "report-status"), Buffer.from("0000PACK")]);
+    // An empty pack: header, version 2, no objects, and its SHA-1.
+    const head = Buffer.from("PACK\0\0\0\x02\0\0\0\0", "latin1");
+    const empty = Buffer.concat([head, createHash("sha1").update(head).digest()]);
+    const feat = Buffer.concat([cmd("refs/heads/feat", "report-status"), Buffer.from("0000"), empty]);
     // Read-only: refused before the body is looked at, compressed or not.
     expect((await post("o/ro", zip(feat), { "content-encoding": "gzip" })).status).toBe(403);
     expect((await post("o/ro", feat)).status).toBe(403);

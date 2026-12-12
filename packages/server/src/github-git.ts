@@ -1,9 +1,15 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 import type http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 
 import type { RepoPolicy } from "./github-rules.js";
-import { isProtected } from "./github-rules.js";
+import { guarded, isProtected } from "./github-rules.js";
 
 /**
  * Somnio's GitHub access for git, the same for every agent's process, without touching the
@@ -149,6 +155,122 @@ export function pushRefusal(policy: RepoPolicy, repo: string, updates: RefUpdate
   return hit ? `${hit.ref.slice("refs/heads/".length)} is protected in Somnio's GitHub rules` : undefined;
 }
 
+/**
+ * The receive-pack advertisement with `no-thin` added to its capabilities, so git sends a pack
+ * that holds every object it needs (no deltas against objects only GitHub has) and Somnio can
+ * read it whole.
+ */
+export function advertiseNoThin(buf: Buffer): Buffer {
+  const out: Buffer[] = [];
+  let i = 0;
+  let done = false;
+  while (i + 4 <= buf.length) {
+    const len = Number.parseInt(buf.subarray(i, i + 4).toString("ascii"), 16);
+    if (!Number.isFinite(len)) break;
+    const size = len === 0 ? 4 : len;
+    const line = buf.subarray(i, i + size);
+    i += size;
+    const nul = len > 4 ? line.indexOf(0, 4) : -1;
+    if (!done && nul >= 0) {
+      done = true;
+      const text = line.subarray(4).toString("latin1").replace(/\n$/, "");
+      const caps = text.slice(nul - 3).split(" ").filter((c) => c && c !== "no-thin");
+      out.push(pkt(Buffer.from(`${text.slice(0, nul - 4)}\0${[...caps, "no-thin"].join(" ")}\n`, "latin1")));
+    } else out.push(line);
+  }
+  out.push(buf.subarray(i));
+  return Buffer.concat(out);
+}
+
+/** git in Somnio's own process on a scratch repository: none of Somnio's GIT_* variables. */
+function scratchGit(gitDir: string, args: string[], input?: NodeJS.ReadableStream | Buffer): Promise<Buffer> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (typeof v === "string" && !k.startsWith("GIT_")) env[k] = v;
+  Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" });
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [`--git-dir=${gitDir}`, "-c", `core.hooksPath=${os.devNull}`, ...args], { env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    const timer = setTimeout(() => child.kill(), 600_000);
+    child.stdout.on("data", (c: Buffer) => out.push(c));
+    child.stderr.on("data", (c: Buffer) => err.push(c));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(Buffer.concat(out));
+      else reject(new Error(Buffer.concat(err).toString("utf8").trim().split(/\r?\n/).slice(-3).join(" ") || `git exited with ${code}`));
+    });
+    child.stdin.on("error", () => undefined);
+    if (Buffer.isBuffer(input)) child.stdin.end(input);
+    else if (input) input.pipe(child.stdin);
+    else child.stdin.end();
+  });
+}
+
+/** Objects by id from `git cat-file --batch`, for the ids present. */
+async function catBatch(gitDir: string, ids: string[]): Promise<Map<string, Buffer>> {
+  const found = new Map<string, Buffer>();
+  if (!ids.length) return found;
+  const buf = await scratchGit(gitDir, ["cat-file", "--batch"], Buffer.from(`${ids.join("\n")}\n`));
+  let i = 0;
+  while (i < buf.length) {
+    const nl = buf.indexOf(10, i);
+    if (nl < 0) break;
+    const head = buf.subarray(i, nl).toString("latin1").split(" ");
+    i = nl + 1;
+    if (head[1] === "missing" || head.length < 3) continue;
+    const size = Number(head[2]);
+    found.set(head[0], buf.subarray(i, i + size));
+    i += size + 1;
+  }
+  return found;
+}
+
+/** Entries of a raw tree object: mode, name and object id. */
+function treeEntries(raw: Buffer, idLength: number): { mode: string; name: string; id: string }[] {
+  const out: { mode: string; name: string; id: string }[] = [];
+  let i = 0;
+  while (i < raw.length) {
+    const sp = raw.indexOf(32, i);
+    const nul = raw.indexOf(0, sp);
+    if (sp < 0 || nul < 0) break;
+    out.push({ mode: raw.subarray(i, sp).toString("latin1"), name: raw.subarray(sp + 1, nul).toString("utf8"), id: raw.subarray(nul + 1, nul + 1 + idLength).toString("hex") });
+    i = nul + 1 + idLength;
+  }
+  return out;
+}
+
+/**
+ * Reads a push's pack in a scratch repository and names a commit in it that brings a new
+ * `.github/workflows` tree, if any. Objects GitHub already has aren't in the pack, so a
+ * workflow tree in it is one the push adds or changes. A pack Somnio can't read whole (a thin
+ * pack, from a client that ignored `no-thin`) is an error.
+ */
+export async function packWorkflowChange(pack: NodeJS.ReadableStream): Promise<string | undefined> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-pack-"));
+  try {
+    await scratchGit(dir, ["init", "--bare", "-q", dir]);
+    await scratchGit(dir, ["index-pack", "--stdin"], pack);
+    const listed = (await scratchGit(dir, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])).toString("latin1").split("\n").filter(Boolean);
+    const inPack = new Map(listed.map((l) => l.split(" ") as [string, string]));
+    const idLength = (listed[0]?.split(" ")[0].length ?? 40) / 2;
+    const commits = [...inPack].filter(([, t]) => t === "commit").map(([id]) => id);
+    const roots = new Map<string, string>();
+    for (const [id, raw] of await catBatch(dir, commits)) {
+      const tree = raw.toString("latin1").match(/^tree ([0-9a-f]+)/)?.[1];
+      if (tree && inPack.get(tree) === "tree") roots.set(tree, id);
+    }
+    const dotGithub = new Map<string, string>();
+    for (const [tree, raw] of await catBatch(dir, [...roots.keys()]))
+      for (const e of treeEntries(raw, idLength)) if (e.name.toLowerCase() === ".github" && inPack.get(e.id) === "tree") dotGithub.set(e.id, roots.get(tree)!);
+    for (const [tree, raw] of await catBatch(dir, [...dotGithub.keys()]))
+      for (const e of treeEntries(raw, idLength)) if (e.name.toLowerCase() === "workflows" && inPack.has(e.id)) return dotGithub.get(tree);
+    return undefined;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The most a push's command list may take before the pack; past it the push is refused. */
 export const MAX_COMMANDS = 1024 * 1024;
 
@@ -240,6 +362,7 @@ export class GitGateway {
 
     let body: ReadableStream<Uint8Array> | undefined;
     let target: string | undefined;
+    let scratch: string | undefined;
     if (method === "POST" && !push) {
       // A fetch's request is forwarded as it is, compressed or not.
       if (typeof req.headers["content-encoding"] === "string") headers["content-encoding"] = req.headers["content-encoding"];
@@ -278,7 +401,31 @@ export class GitGateway {
         if (unread) return text(400, reason);
         return void res.writeHead(200, { "content-type": "application/x-git-receive-pack-result", "cache-control": "no-cache" }).end(refusal(parsed.updates, parsed.caps, reason));
       }
-      body = streamOf(source, head);
+      if (guarded(policy) && parsed.updates.some((u) => !/^0+$/.test(u.new))) {
+        // Protected branches could be walked around by a workflow pushed to another branch: the
+        // pack is read whole first, and a push that adds or changes .github/workflows is refused.
+        scratch = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-push-"));
+        const file = path.join(scratch, "request");
+        let why: string | undefined;
+        try {
+          await pipeline(Readable.from(rest(source, head)), fs.createWriteStream(file));
+          const start = packStart(file, parsed.length, parsed.caps);
+          if (start === undefined) why = "push refused: unreadable push options";
+          else {
+            const commit = await packWorkflowChange(fs.createReadStream(file, { start }));
+            if (commit) why = `${repo} has protected branches in Somnio's GitHub rules, so pushes may not change .github/workflows (commit ${commit.slice(0, 12)})`;
+          }
+        } catch (e) {
+          why = `push refused: Somnio could not read the pack (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`;
+        }
+        if (why) {
+          fs.rmSync(scratch, { recursive: true, force: true });
+          this.host.audit({ sessionId: who.caller, action, repo, target, ok: false, error: why });
+          who.minted?.pushes.push({ repo, ok: false });
+          return void res.writeHead(200, { "content-type": "application/x-git-receive-pack-result", "cache-control": "no-cache" }).end(refusal(parsed.updates, parsed.caps, why));
+        }
+        body = streamOf(fs.createReadStream(file)[Symbol.asyncIterator]() as AsyncIterator<Buffer>, []);
+      } else body = streamOf(source, head);
     }
     try {
       // Redirects aren't followed: a renamed repository would leave the rules for its old name.
@@ -302,6 +449,11 @@ export class GitGateway {
         if (v) pass[h] = v;
       }
       if (!push && method === "GET" && up.ok) this.logFetch(who.caller, repo);
+      if (push && method === "GET" && up.ok && guarded(policy)) {
+        // git is asked for a whole pack, which Somnio reads before passing it on.
+        const adv = advertiseNoThin(Buffer.from(await up.arrayBuffer()));
+        return void res.writeHead(up.status, pass).end(adv);
+      }
       res.writeHead(up.status, pass);
       if (!up.body) return void res.end();
       for await (const chunk of up.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
@@ -314,8 +466,35 @@ export class GitGateway {
       }
       if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
       res.end(`Somnio: GitHub is not reachable: ${error}\n`);
+    } finally {
+      if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
     }
   }
+}
+
+/** Where the pack starts in a saved receive-pack request: after the commands and any push options. */
+function packStart(file: string, commandsEnd: number, caps: string[]): number | undefined {
+  if (!caps.includes("push-options")) return commandsEnd;
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    const n = fs.readSync(fd, buf, 0, buf.length, commandsEnd);
+    let i = 0;
+    while (i + 4 <= n) {
+      const len = Number.parseInt(buf.subarray(i, i + 4).toString("ascii"), 16);
+      if (!Number.isFinite(len) || (len > 0 && len < 4)) return undefined;
+      if (len === 0) return commandsEnd + i + 4;
+      i += len;
+    }
+    return undefined;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function* rest(it: AsyncIterator<Buffer>, head: Buffer[]): AsyncGenerator<Buffer> {
+  yield* head;
+  for (let next = await it.next(); !next.done; next = await it.next()) yield next.value;
 }
 
 function streamOf(it: AsyncIterator<Buffer>, head: Buffer[]): ReadableStream<Uint8Array> {
