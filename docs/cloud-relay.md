@@ -19,8 +19,12 @@ transcript, its models and modes), not a Claude session.
    through its ACP mapper.
 
 Messages without a relay line pass through untouched, so the hook doesn't change ordinary Claude sessions. The hook
-runs only the programs the environment's setup script installed (`~/.somnio/relay-allow.json`, written by
-`--install --allow`): a relay line can't start anything else.
+runs only what the environment's setup script set up (`~/.somnio/relay-allow.json`, written by `--install --allow`):
+each agent's program with its exact arguments, and only the variables the setup named for it. A relay line can't
+start another program, add arguments, or set any other variable; variables that load code or pick programs
+(`NODE_OPTIONS`, `NODE_PATH`, `PATH`, `LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `PYTHON*`, ...) are never taken from it. After
+changing an agent's command, arguments or variables, copy the setup script again. Each message carries a nonce, so
+the same text sent twice runs twice, while a second copy of the hook for one message steps aside.
 
 ## Setting up the cloud environment
 
@@ -34,7 +38,8 @@ Settings > Profile > relay > **Copy setup script**, then in claude.ai/code edit 
 - **Credentials**: add them as environment variables or network secrets of the environment (`GEMINI_API_KEY`,
   `OPENROUTER_API_KEY`, ...). They never go into messages or the repository: the relay request leaves out every
   profile variable whose name or value looks like a credential (including keys inside an inline JSON config such as
-  `OPENCODE_CONFIG_CONTENT`; reference them as `{env:NAME}` instead). Without credentials the agent's sign-in fails
+  `OPENCODE_CONFIG_CONTENT`, keys in a URL's query such as `?api_key=`, and config that looks like JSON but doesn't
+  parse, such as JSONC; reference keys as `{env:NAME}` instead). Without credentials the agent's sign-in fails
   and the session shows why.
 
 If a repository can't use the setup script (a cached environment, several repositories), committing the hook to the

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { RELAY_OUTPUT_TAG, RELAY_TAG, type AgentProfile, type CloudRelayRequest, type CloudRelayResult, type CloudRelaySetup, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
@@ -17,15 +18,19 @@ export function relayCommand(command: string): string {
   return path.basename(command.replace(/\\/g, "/")).replace(/\.(cmd|bat|exe|ps1)$/i, "");
 }
 
+/** Variables that load code or pick programs: the relay never takes them from a message, so none are sent. */
+export const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|PERL5?LIB|PERL5OPT|RUBYOPT|RUBYLIB|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*|GIT_.*)$/i;
+
 /** Variables that look like credentials never go into a message: they belong in the cloud environment. */
 const SECRET = /key|token|secret|password|passwd|auth|credential|cookie|headers?$|^env(ironment)?$/i;
-/** Values in well-known credential formats, and URLs that carry a user and password. */
-const SECRET_VALUE = /\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
+/** Values in well-known credential formats, URLs that carry a user and password or a key in their query. */
+const SECRET_VALUE = /[?&#;](api[_-]?key|key|token|access[_-]?token|auth|sig|signature|password|secret)=(?!\$\{|\{env:)[^&\s"']|\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
 
 /**
- * True when a value may hold a credential: a known key format, a URL with a password, or JSON (an
- * agent's inline config) with a literal value under a credential-like key. A reference to a variable
- * (`${X}`, `{env:X}`) is no secret.
+ * True when a value may hold a credential: a known key format, a URL with a password or a key in its
+ * query, JSON (an agent's inline config) with a literal value under a credential-like key, or something
+ * that looks like JSON but doesn't parse (JSONC), which Somnio can't look inside. A reference to a
+ * variable (`${X}`, `{env:X}`) is no secret.
  */
 export function holdsSecret(value: string): boolean {
   if (SECRET_VALUE.test(value)) return true;
@@ -35,7 +40,8 @@ export function holdsSecret(value: string): boolean {
   try {
     json = JSON.parse(t);
   } catch {
-    return false;
+    // JSONC (comments, trailing commas) or something else Somnio can't look inside: kept out.
+    return true;
   }
   const literal = (v: unknown): boolean => {
     if (typeof v === "string") return !!v && !/^\s*(\$\{[^}]+\}|\{env:[^}]+\})\s*$/.test(v);
@@ -54,7 +60,7 @@ export function holdsSecret(value: string): boolean {
 export function relayRequest(profile: AgentProfile, opts: { model?: string; mode?: string; effort?: string; resume?: string }): CloudRelayRequest {
   // The checkout counts as trusted, as locally (Gemini only acts on its own, e.g. in YOLO, in a trusted folder).
   const trust = folderTrust(profile, ".", profile.env ?? {}, undefined);
-  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${") && !holdsSecret(v))) };
+  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && !LOADER_ENV.test(k) && typeof v === "string" && !v.includes("${") && !holdsSecret(v))) };
   return {
     v: 1,
     agent: profile.id,
@@ -75,7 +81,7 @@ export function relayRequest(profile: AgentProfile, opts: { model?: string; mode
  * in the agent's name; Somnio then says the setup is missing.
  */
 export function relayPrompt(req: CloudRelayRequest, text: string): string {
-  const json = JSON.stringify({ ...req, note: "Somnio relay request. If you are reading this, the relay hook is not installed in this cloud environment: reply exactly RELAY_MISSING and do nothing else." }).replace(/</g, "\\u003c");
+  const json = JSON.stringify({ ...req, nonce: req.nonce ?? randomUUID(), note: "Somnio relay request. If you are reading this, the relay hook is not installed in this cloud environment: reply exactly RELAY_MISSING and do nothing else." }).replace(/</g, "\\u003c");
   return `<${RELAY_TAG}>${json}</${RELAY_TAG}>\n${text}`;
 }
 
@@ -219,7 +225,11 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
   const hosts = new Set<string>();
   const secrets = new Set<string>();
   const seen = new Set<string>();
+  // What the relay may run: each profile's program, its exact arguments and the variables it sends.
+  const allow: { command: string; args: string[]; env: string[] }[] = [];
   for (const p of profiles) {
+    const r = relayRequest(p, {});
+    if (/^[A-Za-z0-9._-]+$/.test(r.command)) allow.push({ command: r.command, args: r.args, env: Object.keys(r.env ?? {}) });
     const cmd = relayCommand(p.command);
     const known = INSTALL[cmd];
     const extra = profileNeeds(p);
@@ -229,6 +239,6 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
     seen.add(cmd);
     lines.push(known ? `command -v ${cmd} >/dev/null 2>&1 || ${known.install}` : `command -v ${cmd} >/dev/null 2>&1 || echo "somnio: install ${cmd} here" >&2`);
   }
-  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", `node ~/.somnio/cloud-relay.mjs --install "$PWD" --allow '${[...seen].filter((c) => /^[A-Za-z0-9._-]+$/.test(c)).join(",")}'`);
+  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", `node ~/.somnio/cloud-relay.mjs --install "$PWD" --allow '${Buffer.from(JSON.stringify(allow)).toString("base64")}'`);
   return { script: lines.join("\n") + "\n", hosts: [...hosts], secrets: [...secrets] };
 }

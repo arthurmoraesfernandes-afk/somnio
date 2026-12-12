@@ -117,6 +117,8 @@ export interface CloudRelayRequest {
   effort?: string;
   /** The agent's session id to continue. */
   resume?: string;
+  /** Unique per message sent, so the same text sent again is a new relay run. */
+  nonce?: string;
 }
 
 export interface CloudRelayResult {

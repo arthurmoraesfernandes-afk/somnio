@@ -25,25 +25,32 @@ const TURN_MS = Number(process.env.SOMNIO_RELAY_TURN_MS || 55 * 60000);
 const SETUP_MS = Number(process.env.SOMNIO_RELAY_SETUP_MS || 120000);
 const HOOK_SECONDS = 3600;
 
-// The commands this environment's setup script installed: the hook runs nothing else.
+// What this environment's setup script installed: each agent's program, its exact arguments and the
+// names of the variables a relay line may set for it. The hook runs nothing else.
 const ALLOW_FILE = path.join(os.homedir(), ".somnio", "relay-allow.json");
-const programName = (c) => path.basename(String(c || "").replace(/\\/g, "/")).replace(/\.(cmd|bat|exe|ps1)$/i, "");
+// Variables that load code or pick programs: never taken from a relay line.
+const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|PERL5?LIB|PERL5OPT|RUBYOPT|RUBYLIB|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*|GIT_.*)$/i;
+const spec = (x) => x && typeof x === "object" && typeof x.command === "string" && x.command && Array.isArray(x.args) && x.args.every((a) => typeof a === "string")
+  ? { command: x.command, args: x.args, env: (Array.isArray(x.env) ? x.env : []).filter((k) => typeof k === "string" && !LOADER_ENV.test(k)) }
+  : undefined;
+const readAllow = () => { try { const a = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); return Array.isArray(a) ? a.map(spec).filter(Boolean) : []; } catch { return []; } };
 
 if (process.argv.includes("--install")) {
   const rest = process.argv.slice(process.argv.indexOf("--install") + 1);
   const at = rest.indexOf("--allow");
-  const allow = at >= 0 ? String(rest[at + 1] || "").split(",").map(programName).filter(Boolean) : [];
-  install(at >= 0 ? rest.slice(0, at).concat(rest.slice(at + 2)) : rest, allow);
+  let allow = [];
+  try { allow = at >= 0 ? JSON.parse(Buffer.from(String(rest[at + 1] || ""), "base64").toString("utf8")) : []; } catch {}
+  install(at >= 0 ? rest.slice(0, at).concat(rest.slice(at + 2)) : rest, (Array.isArray(allow) ? allow : []).map(spec).filter(Boolean));
 }
 else main().catch((e) => finish({ error: String((e && e.message) || e) }));
 
 // --- install: add the hook to ~/.claude/settings.json and to each checkout's .claude/settings.local.json ---
 
 function install(dirs, allow) {
-  let had = [];
-  try { had = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); } catch {}
+  const specs = new Map();
+  for (const x of readAllow().concat(allow)) specs.set(JSON.stringify([x.command, x.args]), x);
   fs.mkdirSync(path.dirname(ALLOW_FILE), { recursive: true });
-  fs.writeFileSync(ALLOW_FILE, JSON.stringify([...new Set([].concat(Array.isArray(had) ? had : [], allow))]) + "\n");
+  fs.writeFileSync(ALLOW_FILE, JSON.stringify([...specs.values()]) + "\n");
   const self = path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   const command = "node \"" + self + "\"";
   const add = (file) => {
@@ -105,7 +112,7 @@ function finish(extra) {
   const body = JSON.stringify(result).replace(/</g, "\\u003c");
   process.stdout.write(JSON.stringify({ decision: "block", reason: "<" + OUT + ">\n" + body + "\n</" + OUT + ">" }));
   try { if (child && child.exitCode === null) child.kill(); } catch {}
-  try { if (lock) fs.rmSync(lock, { force: true }); } catch {}
+  try { if (lock) fs.writeFileSync(lock, "done"); } catch {}
   setTimeout(() => process.exit(0), 50);
 }
 
@@ -133,15 +140,19 @@ async function main() {
   const m = /^\s*<somnio-relay>([\s\S]*?)<\/somnio-relay>[ \t]*\r?\n?/.exec(prompt);
   if (!m) process.exit(0);
   // The hook may be registered in more than one settings file: only the first copy runs the agent, the
-  // others step aside (the first one's block decision stands for the prompt).
+  // others step aside (the first one's block decision stands for the prompt). Each message carries its
+  // own nonce, so a message sent again is a new key; the lock outlives the run (marked done) so a late
+  // copy of the hook doesn't run the agent twice, and a lock whose hook was killed is taken over.
   const key = createHash("sha256").update(String(input.session_id || "") + "\0" + prompt).digest("hex").slice(0, 32);
   const file = path.join(os.tmpdir(), "somnio-relay-" + key + ".lock");
   try {
     fs.writeFileSync(file, String(process.pid), { flag: "wx" });
   } catch {
+    let held = "";
     let age = Infinity;
-    try { age = Date.now() - fs.statSync(file).mtimeMs; } catch {}
-    if (age < HOOK_SECONDS * 1000) process.exit(0);
+    try { held = fs.readFileSync(file, "utf8").trim(); age = Date.now() - fs.statSync(file).mtimeMs; } catch {}
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === "EPERM"; } };
+    if (held === "done" ? age < HOOK_SECONDS * 1000 : /^\d+$/.test(held) ? alive(Number(held)) : age < 5000) process.exit(0);
     try { fs.writeFileSync(file, String(process.pid)); } catch {}
   }
   lock = file;
@@ -150,14 +161,23 @@ async function main() {
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const name = req.name || req.agent || "agent";
   if (!req.command) return finish({ error: "Somnio relay: no command for " + name });
-  let allowed = [];
-  try { allowed = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); } catch {}
-  // Only what the environment's owner set up runs: a relay line can't start any other program.
-  if (!Array.isArray(allowed) || !allowed.includes(programName(req.command)) || programName(req.command) !== req.command) return finish({ error: name + " (" + req.command + ") isn't set up in this cloud environment: add it to the environment's setup script" });
+  // Only what the environment's owner set up runs: a relay line can't start any other program, pass
+  // other arguments, or set variables the setup didn't name.
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const args = Array.isArray(req.args) ? req.args : [];
+  const match = readAllow().filter((x) => x.command === req.command && same(x.args, args));
+  if (!match.length) return finish({ error: name + " (" + [req.command].concat(args).join(" ") + ") isn't set up in this cloud environment: add it to the environment's setup script" });
+  const names = new Set([].concat(...match.map((x) => x.env)));
+  const env = Object.assign({}, process.env);
+  const skipped = [];
+  for (const [k, v] of Object.entries(req.env && typeof req.env === "object" ? req.env : {})) {
+    if (names.has(k) && !LOADER_ENV.test(k) && typeof v === "string") env[k] = v;
+    else skipped.push(k);
+  }
 
   // --- ACP over the agent's stdio ---
   let stderr = "";
-  child = spawn(req.command, Array.isArray(req.args) ? req.args : [], { cwd, env: Object.assign({}, process.env, req.env || {}), stdio: ["pipe", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true });
+  child = spawn(req.command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
   const tail = () => { const t = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n"); return t ? "\n" + t : ""; };
@@ -242,6 +262,7 @@ async function main() {
   }
 
   const notice = (level, message) => collect({ sessionUpdate: "notice", level, message });
+  if (skipped.length) notice("warning", name + ": " + skipped.join(", ") + " isn't set up in this cloud environment: add it to the environment's setup script");
   const isAuth = (e) => e && (e.code === -32000 || /auth/i.test(String(e.message)));
 
   const init = await request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "somnio-relay", title: "Somnio relay", version: "1" } }, SETUP_MS);
