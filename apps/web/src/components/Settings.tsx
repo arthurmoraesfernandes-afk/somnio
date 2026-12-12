@@ -793,7 +793,7 @@ function AgentEditor({ agent, onDeleted, jump }: { agent: AgentProfile; onDelete
               <input className="mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="…" spellCheck={false} />
             </div>
           </Field>
-          {/* Claude Code and Codex start cloud sessions themselves; other CLIs name how their cloud mode starts ({prompt}, {env}). */}
+          {/* Claude Code and Codex start cloud sessions themselves; other CLIs name how their cloud mode starts ({prompt}, {env}, {id}). */}
           {draft.driver === "acp" && (
             <Field icon={Cloud} label="Cloud session arguments">
               <input className="mono" value={cloudText} onChange={(e) => setCloudText(e.target.value)} placeholder="—" spellCheck={false} />

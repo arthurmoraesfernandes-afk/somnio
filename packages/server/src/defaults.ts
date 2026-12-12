@@ -3,6 +3,11 @@ import path from "node:path";
 
 import type { AgentProfile, AppSettings, HistoryFormat } from "@somnio/protocol";
 
+/** Antigravity's remote-agent screen: a new conversation in a project, or (with {id}) the same conversation again. */
+export const ANTIGRAVITY_CLOUD = ["--remote-agent", "--project", "{env}", "--conversation", "{id}", "-i", "{prompt}"];
+/** What builtin Antigravity profiles saved before {id} existed hold; they move to ANTIGRAVITY_CLOUD. */
+export const ANTIGRAVITY_CLOUD_V1 = ["--remote-agent", "--project", "{env}", "-i", "{prompt}"];
+
 const GEMINI_MODELS = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
 
 /**
@@ -15,8 +20,9 @@ export const BUILTIN_AGENTS: AgentProfile[] = [
   { id: "codex", name: "Codex", driver: "codex", command: "codex", args: [], env: {}, enabled: true, color: "#10a37f", historyFormat: "codex", builtin: true },
   // The Gemini API lists every model the key can use; the CLI itself offers only a handful.
   { id: "gemini", glyph: "Ge", name: "Gemini CLI", driver: "acp", command: "gemini", args: ["--acp"], env: {}, enabled: true, color: "#4285f4", historyFormat: "gemini", modelsUrl: GEMINI_MODELS, modelsHeaders: { "x-goog-api-key": "${GEMINI_API_KEY}" }, builtin: true },
-  // Google's Antigravity CLI (Gemini CLI's successor) speaks ACP; its remote agents (Google's cloud) run only in its own screen.
-  { id: "antigravity", glyph: "Ag", name: "Antigravity", driver: "acp", command: "agy", args: ["acp"], env: {}, enabled: true, color: "#3186ff", cloud: ["--remote-agent", "--project", "{env}", "-i", "{prompt}"], builtin: true },
+  // Google's Antigravity CLI (Gemini CLI's successor) speaks ACP; its remote agents (Google's cloud) run only in its own screen
+  // (`--remote-agent` refuses --print, and `agy acp` has no remote mode), reopened by conversation id for later messages.
+  { id: "antigravity", glyph: "Ag", name: "Antigravity", driver: "acp", command: "agy", args: ["acp"], env: {}, enabled: true, color: "#3186ff", cloud: ANTIGRAVITY_CLOUD, builtin: true },
   { id: "opencode", glyph: "Oc", name: "OpenCode", driver: "acp", command: "opencode", args: ["acp"], env: {}, enabled: true, color: "#f5a623", historyFormat: "opencode", builtin: true },
   // OpenRouter runs through OpenCode (any OpenRouter model, with OpenCode's own tools and permissions),
   // limited to its OpenRouter provider; OpenCode reads OPENROUTER_API_KEY. The picker adds the live catalog.
