@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,8 @@ import { resolveCommand } from "../src/proc.js";
 import { fixtures } from "./helpers.js";
 import { isolationViolations, realAgent, takeViolations } from "./isolation.js";
 
-describe("test isolation", () => {
+// With SOMNIO_TEST_REAL_AGENTS=1 the run opted into real CLIs: there is nothing to isolate.
+describe.skipIf(process.env.SOMNIO_TEST_REAL_AGENTS === "1")("test isolation", () => {
   it("finds no built-in agent's CLI on PATH", () => {
     for (const a of BUILTIN_AGENTS) expect(resolveCommand(a.command), a.command).toBeNull();
   });
@@ -20,6 +21,18 @@ describe("test isolation", () => {
     expect(() => spawnSync(process.execPath, [sdkCli])).toThrow(/test isolation/);
     expect(() => spawn("/usr/local/bin/gemini", ["--acp"])).toThrow(/test isolation/);
     expect(isolationViolations()).toHaveLength(2);
+    takeViolations();
+  });
+
+  it("looks past node's options and at every command of a shell line", () => {
+    const sdkCli = path.join(process.cwd(), "node_modules", "@anthropic-ai", "claude-agent-sdk", "cli.js");
+    const fake = path.join(fixtures, "fake-codex.mjs");
+    expect(realAgent(process.execPath, ["--import", fake, sdkCli])).toBeTruthy();
+    expect(realAgent(process.execPath, ["--import", sdkCli, fake])).toBeTruthy();
+    expect(realAgent(process.execPath, ["--import", fake, fake])).toBeUndefined();
+    expect(realAgent("/bin/sh", ["-c", "cd /x && FOO=1 gemini --acp"])).toBeTruthy();
+    expect(() => execSync("true; claude --version")).toThrow(/test isolation/);
+    expect(isolationViolations()).toHaveLength(1);
     takeViolations();
   });
 

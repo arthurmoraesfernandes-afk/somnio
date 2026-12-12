@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import workerThreads from "node:worker_threads";
 
-import { afterEach } from "vitest";
+import { afterAll, afterEach, expect } from "vitest";
 
 import { BUILTIN_AGENTS } from "../src/defaults.js";
 
@@ -29,7 +29,7 @@ const isWin = process.platform === "win32";
 interface IsolationState {
   allowed: boolean;
   originalPath?: string;
-  violations: string[];
+  violations: { msg: string; test?: string }[];
 }
 const KEY = Symbol.for("somnio.test.isolation");
 const g = globalThis as unknown as Record<symbol, IsolationState | undefined>;
@@ -43,12 +43,12 @@ export function allowRealAgents(): void {
 
 /** What the guard refused so far (cleared after each test). */
 export function isolationViolations(): string[] {
-  return [...state.violations];
+  return state.violations.map((v) => v.msg);
 }
 
 /** Clears what the guard refused, for a test that checks the guard itself. */
 export function takeViolations(): string[] {
-  return state.violations.splice(0);
+  return state.violations.splice(0).map((v) => v.msg);
 }
 
 const pathKey = (): string => (isWin ? (Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") ?? "Path") : "PATH");
@@ -113,8 +113,15 @@ function shadowPath(): void {
       if (isAgentEntry(e)) continue;
       const from = path.join(dir, e);
       const to = path.join(shadow, e);
+      let isDir = false;
       try {
-        fs.symlinkSync(from, to);
+        isDir = fs.statSync(from).isDirectory();
+      } catch {
+        /* a dangling link: linked as a file */
+      }
+      try {
+        // Folders as junctions: Windows makes those without the right to create symlinks.
+        fs.symlinkSync(from, to, isDir ? "junction" : "file");
       } catch {
         try {
           fs.linkSync(from, to);
@@ -138,6 +145,17 @@ const tmpRoot = real(os.tmpdir()) + path.sep;
 const fakeRoots = [real(fixturesDir) + path.sep, tmpRoot, path.resolve(os.tmpdir()) + path.sep];
 
 /** Why starting this file (with these arguments) would reach a real agent CLI, or undefined. */
+/** Node options that take the next argument as their value (a file node loads, for some). */
+const NODE_VALUE_OPTS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--input-type", "--title", "--inspect-port"]);
+
+/** The program of each command in a command line (split at ; & | && || and newlines). */
+function commandLine(line: string): string[] {
+  return line
+    .split(/&&|\|\||[;&|\n]/)
+    .map((c) => c.trim().replace(/^(\w+=\S*\s+)*/, "").split(/\s+/)[0]?.replace(/^["']|["']$/g, "") ?? "")
+    .filter(Boolean);
+}
+
 export function realAgent(file: string, args: readonly string[] = []): string | undefined {
   const check = (f: string): string | undefined => {
     if (!f) return undefined;
@@ -149,11 +167,30 @@ export function realAgent(file: string, args: readonly string[] = []): string | 
   };
   const hit = check(file);
   if (hit) return hit;
-  // A script run by node (or a shell's first word).
-  const script = args.find((a) => !a.startsWith("-"));
   const base = stem(file);
-  if (script && (base === "node" || file === process.execPath)) return check(script);
-  if (script && ["sh", "bash", "zsh", "cmd", "pwsh", "powershell"].includes(base)) return check(script.trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, "") ?? "");
+  if (base === "node" || file === process.execPath) {
+    // The script node runs: the first argument that is neither an option nor an option's value.
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "--") return check(args[i + 1] ?? "");
+      if (NODE_VALUE_OPTS.has(a)) {
+        const hit2 = check(args[++i] ?? "");
+        if (hit2) return hit2;
+        continue;
+      }
+      if (/^-(e|p|-eval|-print)$/.test(a)) return undefined;
+      if (a.startsWith("-")) continue;
+      return check(a);
+    }
+    return undefined;
+  }
+  // A shell runs a command line: each command in it.
+  if (["sh", "bash", "zsh", "dash", "cmd", "pwsh", "powershell"].includes(base)) {
+    for (const a of args) for (const c of commandLine(a)) {
+      const hit2 = check(c);
+      if (hit2) return hit2;
+    }
+  }
   return undefined;
 }
 
@@ -161,8 +198,15 @@ function refuse(file: string, args: readonly string[]): void {
   if (state.allowed) return;
   const hit = realAgent(file, args);
   if (!hit) return;
-  const msg = `test isolation: refused to start a real agent CLI (${hit}). Use the fakes in packages/server/test/fixtures, or call allowRealAgents().`;
-  state.violations.push(msg);
+  const from = (new Error().stack ?? "").split("\n").slice(3, 9).join("\n");
+  const msg = `test isolation: refused to start a real agent CLI (${hit}). Use the fakes in packages/server/test/fixtures, or call allowRealAgents().\nStarted from:\n${from}`;
+  let test: string | undefined;
+  try {
+    test = expect.getState().currentTestName;
+  } catch {
+    /* outside a test */
+  }
+  state.violations.push({ msg, test });
   throw new Error(msg);
 }
 
@@ -179,7 +223,7 @@ function guard(): void {
       const [file, args] = pick(a);
       const shell = a.find((x) => x && typeof x === "object" && !Array.isArray(x))?.shell;
       // With shell: true the command is a command line.
-      if (shell && typeof file === "string" && !args.length) refuse(...shellWords(file));
+      if (shell && typeof file === "string") for (const c of commandLine([file, ...args].join(" "))) refuse(c, []);
       else refuse(file, args);
       return orig.apply(this, a);
     };
@@ -187,7 +231,13 @@ function guard(): void {
   const fileArgs = (a: any[]): [string, string[]] => [String(a[0] ?? ""), Array.isArray(a[1]) ? a[1].map(String) : []];
   for (const n of ["spawn", "spawnSync", "execFile", "execFileSync"]) wrap(n, fileArgs);
   wrap("fork", (a) => [process.execPath, [String(a[0] ?? "")]]);
-  for (const n of ["exec", "execSync"]) wrap(n, (a) => shellWords(String(a[0] ?? "")));
+  for (const n of ["exec", "execSync"]) {
+    const orig = cp[n];
+    cp[n] = function (this: unknown, ...a: any[]) {
+      for (const c of commandLine(String(a[0] ?? ""))) refuse(c, []);
+      return orig.apply(this, a);
+    };
+  }
   syncBuiltinESMExports();
 
   // Windows probes start their child on a worker (execQuiet, spawnOnThread): check what it is given.
@@ -224,7 +274,15 @@ if (!gg[GUARDED]) {
   guard();
 }
 
+const fail = (v: { msg: string }[]): void => {
+  if (v.length && !state.allowed) throw new Error([...new Set(v.map((x) => x.msg))].join("\n"));
+};
+// A test fails for a start made while it ran; one made outside any test fails the file. Work an earlier
+// test left running is blamed on the test that is running then: the message carries where it started.
 afterEach(() => {
-  const v = state.violations.splice(0);
-  if (v.length && !state.allowed) throw new Error([...new Set(v)].join("\n"));
+  const name = expect.getState().currentTestName;
+  const mine = state.violations.filter((v) => v.test === name);
+  state.violations = state.violations.filter((v) => v.test !== name);
+  fail(mine);
 });
+afterAll(() => fail(state.violations.splice(0)));
