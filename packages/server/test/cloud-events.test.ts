@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeAccount, claudeCloudApi, eventRecords, eventsTurnEnded } from "../src/cloud-events.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
+import { McpServer } from "../src/mcp.js";
 import { Store } from "../src/store.js";
 import { TerminalManager } from "../src/terminals.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
@@ -242,5 +243,32 @@ describe("cloud sessions read from their events", () => {
     expect(again.session_id).toBe(out.session_id);
     await waitFor(async () => (await m.open(out.session_id)).summary.live);
     expect(m.list().filter((x) => x.nativeId === "session_01WEBabcdEFGH")).toHaveLength(1);
+  }, 30_000);
+
+  it("runs the requests of a turn that started and ended elsewhere between two reads", async () => {
+    const { m, edit } = await setup();
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "hello", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).some((t) => t.startsWith("reply:hello")));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // A turn the cloud ran on its own (its page, a background task) that asks Somnio for something.
+    edit((st) => st.prompts.push("ASK_SOMNIO from the app"));
+    const result = await waitFor(async () => (await texts(s.id, "user")).find((t) => t.startsWith("<somnio-result>")), 15_000);
+    expect(result).toContain("[1] list_agents\n");
+  }, 30_000);
+
+  it("starts cloud sessions from an attached session on the repository its cloud record names", async () => {
+    const { m, edit } = await setup();
+    m.mcp = new McpServer(m.mcpHost, "1");
+    edit((st) => {
+      st.prompts.push("lead from the web");
+      st.repo = "octo/lead";
+    });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "https://claude.ai/code/session_01AB3vVzftPSLaR4rps1sMmr" });
+    expect(lead.cloud?.repo).toBeUndefined();
+    await waitFor(async () => (await m.open(lead.id)).summary.cloud?.sourceRepo === "octo/lead");
+    const out = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { agent: "claude", prompt: "a thread", cloud: true }));
+    expect(out.error).toBeUndefined();
+    expect((await m.open(out.session_id)).summary.cloud?.repo).toBe("octo/lead");
   }, 30_000);
 });

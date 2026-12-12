@@ -11,7 +11,7 @@ import { byteSize } from "../media.js";
 import { cloudImagesNote, IMAGES_FOLLOW_NOTE, IMAGES_REF, imageFiles, type ImagesRemote, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages, verifiedRemote } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle, postCloudMessage } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudMessage } from "../cloud-events.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
@@ -1031,7 +1031,18 @@ class CloudSession implements DriverSession {
     if (this.closed || this.following || this.paused) return;
     const grew = (this.feed?.events.length ?? 0) > before;
     if (!ended && grew) this.follow();
-    else this.watch(grew);
+    else {
+      // A whole turn started elsewhere and ended between two reads: it still ends a turn here (its
+      // replies' Somnio requests run, a parent hears of it). It starts with a prompt of its own: replies
+      // alone are a followed turn's events the endpoint returned late, whose end was already reported.
+      const fresh = grew ? eventRecords(this.feed!.events.slice(before)) : [];
+      const prompted = fresh.some((r) => r.type === "user" && !r.isMeta && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
+      if (prompted && fresh.some((r) => r.type === "assistant")) {
+        this.ctx.patchSummary({ status: "running" });
+        this.ctx.patchSummary({ status: "idle" });
+      }
+      this.watch(grew);
+    }
   }
 
   private stopWatch(): void {
@@ -1119,13 +1130,28 @@ class CloudSession implements DriverSession {
 
   private named = false;
   private nameTries = 0;
+  private sourced = false;
+  private sourceTries = 0;
 
-  /** An attached session still named "Cloud session" takes its own title, or its first message's. */
+  /**
+   * An attached session still named "Cloud session" takes its own title, or its first message's; one
+   * Somnio didn't start with a repository learns the repository its cloud session runs on (sessions it
+   * starts default to it).
+   */
   private async nameImported(records: any[]): Promise<void> {
-    if (this.named || !IMPORT_TITLE.test(this.ctx.title?.() ?? "")) return;
-    this.named = true;
+    const name = !this.named && IMPORT_TITLE.test(this.ctx.title?.() ?? "");
+    const source = !this.sourced && this.kind === "claude" && !this.cloud.repo && !this.cloud.sourceRepo;
+    if (!name && !source) return;
+    if (name) this.named = true;
+    if (source) this.sourced = true;
     const account = this.account();
-    let title = account ? await fetchCloudSessionTitle(account, this.nativeId!) : undefined;
+    const info = account ? await fetchCloudSession(account, this.nativeId!) : undefined;
+    if (source) {
+      if (info?.repo && !this.closed && !this.cloud.repo) this.setCloud({ sourceRepo: info.repo });
+      else if (!info?.repo && ++this.sourceTries < 5) this.sourced = false;
+    }
+    if (!name) return;
+    let title = info?.title;
     if (!title) {
       const first = cloudRecords(records).find((r) => r.type === "user" && !r.isMeta && contentText(r.message?.content).trim() && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
       title = first ? promptTitle(withoutCloudNote(contentText(first.message.content))) || undefined : undefined;
