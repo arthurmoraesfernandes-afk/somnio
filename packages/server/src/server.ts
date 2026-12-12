@@ -1004,6 +1004,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const loopback = !opts.host || ["0.0.0.0", "::", "localhost"].includes(opts.host) ? "127.0.0.1" : opts.host;
   mcp.url = `http://${loopback.includes(":") ? `[${loopback}]` : loopback}:${port}${MCP_PATH}`;
 
+  // Cloud sessions that went on while Somnio was closed are followed again.
+  manager.resumeCloud();
+
   const scan = () => void manager.refreshHistory().then(broadcastChanges, (e) => console.warn(`[somnio] history scan: ${e?.message ?? e}`));
   scan();
   const rescan = setInterval(scan, 60_000);
