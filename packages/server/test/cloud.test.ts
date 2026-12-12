@@ -367,9 +367,10 @@ describe("cloud sessions", () => {
     expect(unseen).toBe(0);
     // Two sends the cloud merged into one turn are already shown; a turn typed elsewhere is new; nothing after the hand-off note.
     expect(got.map((i) => [i.id, i.type, (i as { text?: string }).text])).toEqual([
-      ["cl-1", "thinking", "hm"],
-      ["cl-2", "assistant", "PONG"],
-      ["cl-3", "user", "typed on the web"],
+      // Thinking is numbered apart, so a read with it and one without give the rest the same ids.
+      ["cl-th-0", "thinking", "hm"],
+      ["cl-1", "assistant", "PONG"],
+      ["cl-2", "user", "typed on the web"],
     ]);
     expect(claudeTurnEnded(recs.slice(0, 4), 0)).toBe(true);
     // A filler Claude Code adds to a copy that ends on a user turn is not an answer.

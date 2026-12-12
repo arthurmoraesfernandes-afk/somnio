@@ -73,7 +73,8 @@ export interface AgentProfile {
 
 /** The Claude Code cloud session a claude.ai/code link (or a bare session id) names. */
 export function cloudSessionId(text: string): string | undefined {
-  const m = /^\s*(?:https:\/\/claude\.ai\/code\/)?((?:session|cse)_[A-Za-z0-9]{8,})(?:[/?#]\S*)?\s*$/.exec(text);
+  // Pasted forms: with or without the scheme or www, wrapped in <> or quotes, trailing query or slash.
+  const m = /^\s*[<"'`]?(?:(?:https?:\/\/)?(?:www\.)?claude\.ai\/code\/)?((?:session|cse)_[A-Za-z0-9]{8,})(?:[/?#][^\s>"'`]*)?[>"'`]?\s*$/.exec(text);
   return m?.[1];
 }
 
@@ -400,6 +401,8 @@ export interface SessionCloud {
    * each block as a tool item ("cl-N-q0", named mcp__somnio__<tool>) and its result as that item's output.
    */
   handled?: number;
+  /** Somnio was following it when it last stopped: it follows it again when it starts. */
+  reattach?: boolean;
 }
 
 export interface SessionSummary {

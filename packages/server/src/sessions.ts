@@ -346,6 +346,13 @@ export class SessionManager extends EventEmitter {
       const summary = { ...s.summary };
       // A cloud session's terminal ended with the run that had it.
       if (summary.cloud?.terminal) summary.cloud = { ...summary.cloud, terminal: undefined };
+      // A cloud session runs on without Somnio: one it was following (and not closed by the person) is
+      // followed again once the server is up (see resumeCloud).
+      if (summary.cloud && (summary.cloud.reattach || summary.live || ["running", "starting", "awaiting", "idle"].includes(summary.status)) && !summary.archived) this.cloudResume.push(summary.id);
+      if (summary.cloud?.reattach) {
+        const { reattach: _r, ...cloud } = summary.cloud;
+        summary.cloud = cloud;
+      }
       if (summary.live || ["running", "starting", "awaiting", "idle"].includes(summary.status)) {
         summary.live = false;
         summary.status = "closed";
@@ -1324,6 +1331,7 @@ export class SessionManager extends EventEmitter {
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
+        title: () => s.summary.title,
         transcript: () => s.items,
         relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
         terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
@@ -1486,6 +1494,16 @@ export class SessionManager extends EventEmitter {
   }
 
   async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
+    // A lone claude.ai/code link is that cloud session to attach, whatever the composer's toggles said:
+    // never a first prompt for a new session.
+    const linked = !params.cloud?.session && !params.images?.length && !internal.role && !internal.council && !internal.swarm && params.prompt ? cloudSessionId(params.prompt) : undefined;
+    if (linked) {
+      const picked = this.store.agent(params.agentId);
+      const same = !!picked && cloudKind(picked) === "claude";
+      const claude = same ? picked : this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude");
+      // Another agent's model, mode and effort don't carry over to Claude Code.
+      if (claude) params = { ...params, ...(same ? {} : { model: undefined, mode: undefined, effort: undefined }), agentId: claude.id, worktree: undefined, cloud: { ...params.cloud, session: linked } };
+    }
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1495,12 +1513,19 @@ export class SessionManager extends EventEmitter {
     if (params.cloud && !cloudKind(profile)) throw new Error(`${profile.name} has no cloud mode`);
     // Somnio reads a Claude cloud conversation back with --teleport, which checks out the cloud's
     // branch: that only ever happens in a checkout Somnio made for the session.
-    if (params.cloud && (cloudKind(profile) === "claude" || cloudKind(profile) === "relay") && !params.cloud.repo?.trim()) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
+    // Following an existing session reads it from its events with the account sign-in, so a link needs no repository.
+    if (params.cloud && (cloudKind(profile) === "claude" || cloudKind(profile) === "relay") && !params.cloud.repo?.trim() && !params.cloud.session) throw Object.assign(new Error("Pick a GitHub repository for a Claude cloud session"), { bare: true });
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     const imported = params.cloud?.session ? cloudSessionId(params.cloud.session) : undefined;
     if (params.cloud?.session && (!imported || cloudKind(profile) !== "claude")) throw Object.assign(new Error("Only a Claude Code cloud session link (claude.ai/code/session_...) can be imported"), { bare: true });
-    if (imported) params = { ...params, prompt: undefined, images: undefined, title: params.title || "Cloud session" };
+    if (imported) {
+      // A session Somnio already has is attached again (and followed now), never listed twice.
+      const known = [...this.sessions.values()].find((x) => !x.removed && !x.ephemeral && x.summary.cloud && x.summary.nativeId === imported);
+      if (known) return this.reattachCloud(known);
+      // Named "Cloud session" until its own title is read (the cloud driver).
+      params = { ...params, prompt: undefined, images: undefined, title: params.title || "Cloud session" };
+    }
     if (params.cloud && this.cloudPreflight) {
       const need = await this.cloudPreflight(profile, !!repo);
       if (need) throw Object.assign(new Error(need.text), { cloudNeed: need });
@@ -2215,6 +2240,8 @@ export class SessionManager extends EventEmitter {
   async close(id: string): Promise<void> {
     const s = this.get(id);
     s.life++;
+    // Closed by the person: not followed again at the next start.
+    this.cloudResume = this.cloudResume.filter((x) => x !== id);
     // A closed session holds no worktree slot, even while its start is still unwinding.
     this.worktreeStarting.delete(s);
     // Messages still waiting are dropped with the run; senders can ask read_session what happened.
@@ -2626,8 +2653,20 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
-  async startNested(fromId: string, params: { agent?: string; prompt: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string }): Promise<SessionSummary> {
+  async startNested(fromId: string, params: { agent?: string; prompt?: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string; session?: string }): Promise<SessionSummary> {
     const from = this.get(fromId);
+    if (params.session) {
+      // An existing Claude Code cloud session, attached by its link: followed, nothing sent to it.
+      if (!cloudSessionId(params.session)) throw new Error("session must be a Claude Code cloud session link (https://claude.ai/code/session_...) or its id");
+      const agent = params.agent || this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude")?.id;
+      if (!agent) throw new Error("Following a Claude Code cloud session needs a Claude Code agent");
+      const p = this.threadParams(from, { ...params, agent, cloud: true });
+      if (!p.cloud || cloudKind(this.profile(p.agentId)) !== "claude") throw new Error("Only a Claude Code agent follows a Claude Code cloud session");
+      return this.create(
+        { ...p, cloud: { ...p.cloud, session: params.session }, title: params.title, nestedUnder: from.summary.id },
+        { from: this.sender(from), wakeParent: params.wakeWhenDone !== false, watchStart: true },
+      );
+    }
     if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
     const p = this.threadParams(from, params);
     return this.create(
@@ -2926,10 +2965,11 @@ export class SessionManager extends EventEmitter {
       case "start_session": {
         const agent = str("agent");
         const prompt = str("prompt");
-        if (!prompt) throw new Error("prompt is required");
+        const link = str("session");
+        if (!prompt && !link) throw new Error("prompt is required");
         const wake = a.wake_when_done !== false && a.wake_when_done !== "false";
         const cloud = a.cloud === true || a.cloud === "true" ? true : a.cloud === false || a.cloud === "false" ? false : undefined;
-        const started = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud, repo: str("repo") });
+        const started = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud, repo: str("repo"), session: link });
         const created = (await this.startOutcome(started.id)) ?? started;
         const failed = created.status === "error";
         return JSON.stringify(
@@ -3293,10 +3333,57 @@ export class SessionManager extends EventEmitter {
   /** Set by shutdown: bounded waits (read_session) end early. */
   private stopped = false;
 
+  /** Attach a known cloud session again: brought back to the list, and its conversation read and followed now. */
+  private async reattachCloud(s: Session): Promise<SessionSummary> {
+    if (s.summary.archived) this.patch(s, { archived: false });
+    if (s.driver && s.summary.live) s.driver.reattach?.();
+    else await this.ensureStarted(s);
+    return s.summary;
+  }
+
+  /** Cloud sessions to follow again once the server is up (the ones followed when Somnio last stopped). */
+  private cloudResume: string[] = [];
+  private resumeTimer: NodeJS.Timeout | undefined;
+
+  /** A Claude Code cloud session (or a relay one) Somnio reads back: it can be followed from its id alone. */
+  private followsCloud(x: SessionSummary): boolean {
+    if (!x.cloud || !x.nativeId || x.kind !== "top") return false;
+    const profile = this.store.agent(x.agentId);
+    const kind = profile && cloudKind(profile);
+    return kind === "claude" || kind === "relay";
+  }
+
+  /**
+   * Follow again the cloud sessions Somnio was following when it stopped (or crashed): they went on in
+   * the cloud. One at a time, a moment apart, so a restart doesn't start every read at once.
+   */
+  resumeCloud(gapMs = 2_000): void {
+    const next = () => {
+      this.resumeTimer = undefined;
+      while (!this.stopped && this.cloudResume.length) {
+        const s = this.sessions.get(this.cloudResume.shift()!);
+        if (!s || s.removed || s.summary.live || s.summary.status !== "closed" || !this.followsCloud(s.summary)) continue;
+        this.ensureStarted(s).catch((e) => console.warn(`[somnio] could not follow cloud session ${s.summary.id}: ${errorText(e)}`));
+        if (this.cloudResume.length) {
+          this.resumeTimer = setTimeout(next, gapMs);
+          this.resumeTimer.unref?.();
+        }
+        return;
+      }
+    };
+    next();
+  }
+
   async shutdown(): Promise<void> {
     this.stopped = true;
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
+    // So are the ones still waiting to be followed again from the last start.
+    const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
+    for (const id of this.cloudResume) following.add(id);
     await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
     for (const s of this.sessions.values()) {
+      if (following.has(s.summary.id)) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, reattach: true } };
       if (s.summary.live) s.summary = { ...s.summary, live: false, status: "closed" };
       if (s.summary.cloud?.terminal) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, terminal: undefined } };
       this.persist(s);
@@ -3402,8 +3489,12 @@ const SESSION_TOOLS: McpTool[] = [
         title: { type: "string", description: "Title shown in Somnio." },
         cloud: { type: "boolean", description: "Run it on the vendor's cloud (agents with a cloud mode); in a Team it defaults to the Team's thread setting." },
         repo: { type: "string", description: "GitHub repository (owner/name) for a cloud session (in a Team: its first repository by default)." },
+        session: {
+          type: "string",
+          description: "An existing Claude Code cloud session to attach instead of starting one: its claude.ai/code link or session id. Somnio follows its conversation and you can message it; nothing is sent to it, so prompt is not needed. A session Somnio already has is attached again, not listed twice.",
+        },
       },
-      required: ["prompt"],
+      required: [],
     },
   },
   {
