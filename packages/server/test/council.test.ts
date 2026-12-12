@@ -3,10 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { AgentProfile, CouncilRun, CouncilSettings, TranscriptItem } from "@somnio/protocol";
+import type { AgentProfile, CouncilLineup, CouncilModel, CouncilRun, CouncilSettings, TranscriptItem } from "@somnio/protocol";
 
-import { Council, combine, firstPrompt, lineup, parseAnswer, parseDissent, reviewPrompt, type CouncilHost, type SeatRunner } from "../src/council.js";
+import { COUNCIL_RANKING, Council, CouncilModels, combine, councilRanking, firstPrompt, lineup, parseAnswer, parseDissent, reviewPrompt, type CouncilHost, type SeatRunner } from "../src/council.js";
 import { startServer, type RunningServer } from "../src/server.js";
+import { codexDriver } from "../src/drivers/codex.js";
 import { Store } from "../src/store.js";
 import { fixtures, waitFor } from "./helpers.js";
 
@@ -26,10 +27,12 @@ const fake = (id: string, verdict: string, dissent?: string): AgentProfile => ({
   enabled: true,
 });
 
-async function setup(council: CouncilSettings, agents: AgentProfile[]) {
+async function setup(council: CouncilSettings, agents: AgentProfile[], onlyThese = false) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-"));
   const store = new Store(dataDir);
   store.saveSettings({ scanHistory: false, council });
+  // onlyThese: the built-in agents are off, so a CLI installed on this machine is never started.
+  if (onlyThese) for (const a of store.agents()) if (!agents.some((x) => x.id === a.id)) store.saveAgent({ ...a, enabled: false });
   for (const a of agents) store.saveAgent(a);
   store.flush();
   server = await startServer({ dataDir, port: 0 });
@@ -209,6 +212,95 @@ describe("council lineup", () => {
   it("keeps chosen members, a use's own first", () => {
     const lu = lineup({ members: [{ agentId: "claude" }, { agentId: "codex" }, { agentId: "grok" }], chair: { agentId: "codex", model: "x" } }, { members: [{ agentId: "gemini", model: "gemini-4-carbon" }] }, [claude, codex, gemini, grok]);
     expect(lu).toMatchObject({ mode: "judges", members: [{ agentId: "gemini", model: "gemini-4-carbon", label: "Gemini 4 Carbon" }] });
+  });
+});
+
+describe("council models", () => {
+  const p = (id: string, driver: AgentProfile["driver"] = "acp"): AgentProfile => ({ id, name: id, driver, command: id, args: [], env: {}, enabled: true });
+
+  it("lists an agent's newly launched model and seats it in the lineup", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-models-"));
+    const file = path.join(dir, "models.json");
+    fs.writeFileSync(file, JSON.stringify([{ modelId: "gpt-6.2-astra", name: "GPT-6.2 Astra" }, { modelId: "gpt-6.2-sol", name: "GPT-6.2 Sol" }]));
+    const omega = fake("omega", "PASS 8");
+    omega.env = { ...omega.env, FAKE_ACP_MODELS_FILE: file };
+    const { url } = await setup({ enabled: true }, [omega, fake("alpha", "PASS 8")], true);
+    const before = await rpc<CouncilModel[]>(url, "council.models", {});
+    expect(before.filter((m) => m.agentId === "omega").map((m) => m.model)).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+    // Every available agent's live list is on it, and nothing else.
+    expect(before.filter((m) => m.agentId === "alpha").map((m) => m.model)).toEqual(["fake-small", "fake-large"]);
+    expect(new Set(before.map((m) => m.agentId))).toEqual(new Set(["omega", "alpha"]));
+
+    // A model launches: a refresh asks the CLI again and the council's list and lineup follow.
+    fs.writeFileSync(file, JSON.stringify([{ modelId: "gpt-6.3-astra", name: "GPT-6.3 Astra" }, { modelId: "gpt-6.2-astra", name: "GPT-6.2 Astra" }]));
+    const after = await rpc<CouncilModel[]>(url, "council.models", { refresh: true });
+    expect(after.find((m) => m.model === "gpt-6.3-astra")).toMatchObject({ agentId: "omega", label: "GPT-6.3 Astra", score: 62.5 });
+    expect(after.map((m) => m.model).indexOf("gpt-6.3-astra")).toBeLessThan(after.map((m) => m.model).indexOf("gpt-6.2-astra"));
+    const lu = await rpc<CouncilLineup>(url, "council.lineup", {});
+    expect(lu.members.find((m) => m.agentId === "omega")).toMatchObject({ model: "gpt-6.3-astra", label: "GPT-6.3 Astra" });
+    expect(lu.models?.some((m) => m.model === "gpt-6.3-astra")).toBe(true);
+    // The model picker shows it too: the same list.
+    expect((await rpc<{ id: string }[]>(url, "agents.models", { id: "omega" })).map((m) => m.id)).toContain("gpt-6.3-astra");
+  });
+
+  it("lists what Codex's app-server model/list reports", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-council-codex-"));
+    const file = path.join(dir, "models.json");
+    fs.writeFileSync(file, JSON.stringify([{ model: "gpt-6.3-astra", displayName: "GPT-6.3 Astra" }, { model: "gpt-6.2-astra", displayName: "GPT-6.2 Astra" }]));
+    const codex: AgentProfile = { id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true };
+    const cm = new CouncilModels({ available: async () => [codex], modelsOf: (a) => codexDriver.listModels!(a, { ...process.env, FAKE_CODEX_MODELS_FILE: file } as Record<string, string>, os.tmpdir()) });
+    expect((await cm.get()).map((m) => [m.model, m.score])).toEqual([["gpt-6.3-astra", 62.5], ["gpt-6.2-astra", 62]]);
+  });
+
+  it("falls back to the built-in rows only for an agent whose discovery failed", () => {
+    const list = councilRanking([
+      { agent: p("codex", "codex"), models: [] },
+      { agent: p("claude", "claude"), models: [{ id: "opus", label: "Opus", resolved: "claude-opus-5-5" }, { id: "default", label: "Default" }, { id: "claude-opus-5-5", label: "Opus 5.5" }] },
+      { agent: p("newcli"), models: [{ id: "brand-new-1", label: "Brand New" }] },
+    ]);
+    expect(list.filter((m) => m.agentId === "codex")).toEqual(COUNCIL_RANKING.filter((r) => r.agentId === "codex").map((r) => ({ ...r, fallback: true })));
+    // An alias seats the model it stands for, once; "default" isn't a model.
+    expect(list.filter((m) => m.agentId === "claude")).toEqual([{ agentId: "claude", model: "claude-opus-5-5", label: "Claude Opus 5.5", score: 59 }]);
+    // A model nobody ranks is still listed, after the ranked ones.
+    expect(list.at(-1)).toEqual({ agentId: "newcli", model: "brand-new-1", label: "Brand New" });
+  });
+
+  it("ranks by the live leaderboard first", () => {
+    const list = councilRanking([{ agent: p("grok"), models: [{ id: "grok-4.7", label: "Grok 4.7" }, { id: "grok-5", label: "Grok 5" }] }], (id) => (id === "grok-5" ? 70 : undefined));
+    expect(list.map((m) => [m.model, m.score])).toEqual([["grok-5", 70], ["grok-4.7", 35]]);
+  });
+
+  it("caches the list, rebuilds it after the TTL or a change, and reports changes", async () => {
+    let t = 0;
+    let models = [{ id: "a-1", label: "A 1" }];
+    let asked = 0;
+    const heard: CouncilModel[][] = [];
+    const cm = new CouncilModels(
+      {
+        available: async () => [p("a")],
+        modelsOf: async () => {
+          asked++;
+          return models;
+        },
+        onChange: (l) => heard.push(l),
+      },
+      1000,
+      5000,
+      () => t,
+    );
+    expect((await cm.get()).map((m) => m.model)).toEqual(["a-1"]);
+    await cm.get();
+    expect(asked).toBe(1);
+    models = [{ id: "a-2", label: "A 2" }];
+    // Past the TTL the old list answers at once while the new one is built.
+    t = 2000;
+    expect((await cm.get()).map((m) => m.model)).toEqual(["a-1"]);
+    await waitFor(async () => (heard.length === 2 ? true : undefined), 2000);
+    expect((await cm.get()).map((m) => m.model)).toEqual(["a-2"]);
+    models = [{ id: "a-3", label: "A 3" }];
+    cm.invalidate();
+    expect((await cm.get(true)).map((m) => m.model)).toEqual(["a-3"]);
+    expect(heard.map((l) => l[0]!.model)).toEqual(["a-1", "a-2", "a-3"]);
   });
 });
 

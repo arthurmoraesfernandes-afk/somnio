@@ -1,4 +1,5 @@
 // A tiny Codex app-server used by tests (no jsonrpc field, like the real one).
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 if (process.argv[2] !== "app-server") { console.log("codex-cli 0.0.0-fake"); process.exit(0); }
@@ -19,7 +20,13 @@ rl.on("line", async (line) => {
   switch (method) {
     case "initialize": return send({ id, result: { userAgent: "fake" } });
     case "initialized": return;
-    case "model/list": return send({ id, result: { data: [{ id: "m1", model: "gpt-fake", displayName: "GPT Fake", description: "", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }] }], nextCursor: null } });
+    case "model/list":
+      // FAKE_CODEX_MODELS_FILE: a JSON list of { model, displayName } read on every call (a newly launched model shows up).
+      if (process.env.FAKE_CODEX_MODELS_FILE) {
+        const rows = JSON.parse(readFileSync(process.env.FAKE_CODEX_MODELS_FILE, "utf8"));
+        return send({ id, result: { data: rows.map((r, i) => ({ id: `m${i}`, description: "", supportedReasoningEfforts: [], ...r })), nextCursor: null } });
+      }
+      return send({ id, result: { data: [{ id: "m1", model: "gpt-fake", displayName: "GPT Fake", description: "", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "high", description: "" }] }], nextCursor: null } });
     case "skills/list": return send({ id, result: { data: [] } });
     case "thread/start":
     case "thread/resume":
