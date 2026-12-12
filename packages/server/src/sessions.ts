@@ -999,7 +999,13 @@ export class SessionManager extends EventEmitter {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
       if (item.type === "assistant") this.labelCalls(s);
-    } else s.items[i] = item;
+    } else {
+      // A driver that reads its transcript again (a cloud copy, a relay replay, a reopen) brings the
+      // call without the label it was given: the label stays, so it is never asked for twice.
+      const cur = s.items[i]!;
+      if (item.type === "tool" && cur.type === "tool" && cur.summary && !item.summary) item = { ...item, summary: cur.summary };
+      s.items[i] = item;
+    }
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
@@ -1173,6 +1179,12 @@ export class SessionManager extends EventEmitter {
     return conversationText(s.items, max);
   }
 
+  /** A session that runs on a vendor's cloud, or a subagent of one. */
+  private inCloud(s: Session): boolean {
+    for (let x: Session | undefined = s, n = 0; x && n < 16; x = x.summary.parentId ? this.sessions.get(x.summary.parentId) : undefined, n++) if (x.summary.cloud) return true;
+    return false;
+  }
+
   /** Helper-model labels waiting or running, and the calls they cover. */
   private labelling = new Set<string>();
   private labelQueue: Promise<void> = Promise.resolve();
@@ -1187,7 +1199,9 @@ export class SessionManager extends EventEmitter {
     const h = this.helpers;
     const settings = this.store.settings();
     if (!h || !h.automation("toolLabels") || settings.toolSummaries === false || s.ephemeral) return;
-    if (this.store.agent(s.summary.agentId)?.driver === "claude") return;
+    // Claude Code labels its own calls locally (its driver asks the CLI); a cloud run's transcript has
+    // no such labels, so its calls (and its subagents') get the helper's like every other vendor's.
+    if (this.store.agent(s.summary.agentId)?.driver === "claude" && !this.inCloud(s)) return;
     let i = s.items.length - 1;
     while (i >= 0 && (s.items[i]!.type === "assistant" || s.items[i]!.type === "result")) i--;
     const batch: Extract<TranscriptItem, { type: "tool" }>[] = [];
