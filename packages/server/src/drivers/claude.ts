@@ -571,10 +571,11 @@ class ClaudeSession implements DriverSession {
 
   /**
    * Images and PDFs go as the Messages API's image and document blocks. A request holds 32 MB, base64
-   * included, so a PDF above 24 MB of bytes can't go that way: it is saved for the agent to open.
+   * included, so a PDF above 24 MB of bytes can't go that way: it is saved for the agent to open. So is
+   * an image above what one image block holds.
    */
   media(): MediaSupport {
-    return { image: true, pdf: true, limit: { pdf: 24 * 1024 * 1024 } };
+    return claudeMedia(this.ctx.env);
   }
 
   async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
@@ -714,4 +715,13 @@ export const claudeDriver: Driver = {
 export function claudeBlock(att: ImageAttachment): Record<string, unknown> {
   if (mediaKind(att.mediaType) === "image") return { type: "image", source: { type: "base64", media_type: att.mediaType, data: att.data } };
   return { type: "document", source: { type: "base64", media_type: "application/pdf", data: att.data }, ...(att.name ? { title: att.name } : {}) };
+}
+
+/**
+ * What the Messages API takes in one block, in bytes before base64 (which adds a third): an image of up
+ * to 10 MB encoded (5 MB on Amazon Bedrock), a PDF within the 32 MB request.
+ */
+export function claudeMedia(env: Record<string, string | undefined>): MediaSupport {
+  const encoded = env.CLAUDE_CODE_USE_BEDROCK && env.CLAUDE_CODE_USE_BEDROCK !== "0" ? 5 : 10;
+  return { image: true, pdf: true, limit: { image: Math.floor((encoded * 1024 * 1024 * 3) / 4), pdf: 24 * 1024 * 1024 } };
 }

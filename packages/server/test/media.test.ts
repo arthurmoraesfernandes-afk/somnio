@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Attachment } from "@somnio/protocol";
 
-import { claudeBlock } from "../src/drivers/claude.js";
+import { claudeBlock, claudeMedia } from "../src/drivers/claude.js";
 import { codexImage } from "../src/drivers/codex.js";
 import { imageFileNames } from "../src/cloud-images.js";
 import { ATTACHMENTS_DIR, deliverMedia, forTranscript, needsFallback, safeName } from "../src/media.js";
 import { resolveCommand } from "../src/proc.js";
 import { SessionManager } from "../src/sessions.js";
+import { transcribe } from "../src/voice.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 /** A short 16 kHz mono WAV of a tone: real audio every engine and ffmpeg accept. */
@@ -213,6 +214,18 @@ describe("large local files, sent by their path", () => {
     expect(codexImage(image)).toEqual({ type: "image", url: `data:image/png;base64,${PNG}` });
   });
 
+  it("keeps a local Claude image within what one image block holds", async () => {
+    const support = claudeMedia({});
+    expect(support.limit?.image).toBe(7.5 * 1024 * 1024);
+    expect(claudeMedia({ CLAUDE_CODE_USE_BEDROCK: "1" }).limit?.image).toBe(3.75 * 1024 * 1024);
+    // An 8 MB screenshot (over 10 MB as base64) is saved for the agent to open, not sent as a block it would refuse.
+    const big = { mediaType: "image/png", data: Buffer.alloc(8 * 1024 * 1024, 1).toString("base64"), name: "huge.png" };
+    const small = { mediaType: "image/png", data: PNG, name: "small.png" };
+    const m = await deliverMedia([big, small], support, { cwd: tmp(), env: {} });
+    expect(m.native.map((a) => a.name)).toEqual(["small.png"]);
+    expect(m.note).toContain("huge.png");
+  });
+
   it("saves a file above the vendor's limit instead of sending it natively", async () => {
     const cwd = tmp();
     const file = onDisk("book.pdf", Buffer.alloc(4096, 1));
@@ -272,14 +285,16 @@ describe("the order and fate of messages with attachments", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let asked = 0;
-    m.transcribeAudio = async () => {
+    let signal: AbortSignal | undefined;
+    m.transcribeAudio = async (_audio, sig) => {
       asked++;
+      signal = sig;
       await gate;
       return "deploy on friday";
     };
     const s = await m.create({ agentId: "fake", cwd: tmp() });
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    return { m, id: s.id, release, asked: () => asked };
+    return { m, id: s.id, release, asked: () => asked, signal: () => signal };
   };
   const items = async (m: SessionManager, id: string) => (await m.open(id)).items;
   const replies = async (m: SessionManager, id: string) => (await items(m, id)).filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text);
@@ -323,6 +338,30 @@ describe("the order and fate of messages with attachments", () => {
     await m.send(id, "blocks? three");
     await waitFor(async () => (await replies(m, id)).length === 1);
     expect(await replies(m, id)).toEqual(["blocks: text | blocks? three"]);
+  });
+
+  it("cancels a transcription under way when the person stops", async () => {
+    const { m, id, asked, signal } = await setup();
+    await m.send(id, "blocks? one", [voice]);
+    await waitFor(() => asked() === 1);
+    expect(signal()?.aborted).toBe(false);
+    // Never released: Stop alone ends the wait, and the engine is told to stop.
+    await m.interrupt(id);
+    expect(signal()?.aborted).toBe(true);
+    await waitFor(async () => (await items(m, id)).some((i) => i.type === "notice" && i.text === "Stopped before the message was sent"));
+    await waitFor(async () => (await m.open(id)).summary.status === "idle");
+    expect(await replies(m, id)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("stops a local speech engine when its transcription is cancelled", async () => {
+    const dir = tmp();
+    const engine = path.join(dir, "slow-whisper");
+    fs.writeFileSync(engine, "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    const stop = new AbortController();
+    const started = Date.now();
+    setTimeout(() => stop.abort(), 200);
+    await expect(transcribe(Buffer.from("RIFF0000WAVE").toString("base64"), engine, { PATH: process.env.PATH ?? "" }, undefined, false, [], stop.signal)).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it("says so when the driver was replaced before the message could go", async () => {

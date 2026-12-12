@@ -21,6 +21,7 @@ import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.j
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS } from "../src/defaults.js";
 import { Store } from "../src/store.js";
+import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
 cloudPolling.scale = 0.01;
@@ -790,6 +791,44 @@ describe("cloud sessions", () => {
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
     await waitFor(() => repo.refs().length === 0);
   });
+
+  it("hands a relayed agent a message queued behind a voice note only once the turn before it has ended", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
+    fs.writeFileSync(script, RELAY_SCRIPT);
+    const store = tempStore();
+    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...GIT_LOCAL } });
+    store.saveAgent({ id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { ...GIT_LOCAL }, enabled: true });
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    const m = mgr;
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.transcribeAudio = async () => {
+      await gate;
+      return "use the staging env";
+    };
+    const s = await m.create({ agentId: "gemini", cwd: process.cwd(), prompt: "hello cloud", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 15_000);
+    // Whether the driver was still in a turn each time Somnio handed it a message.
+    const driver = (m as any).sessions.get(s.id).driver;
+    const send = driver.send.bind(driver);
+    const busy: boolean[] = [];
+    driver.send = (...a: unknown[]) => {
+      busy.push(!!driver.refuseSend());
+      return send(...a);
+    };
+    const note = { mediaType: "audio/webm", data: Buffer.from("not really audio").toString("base64"), name: "note.webm" };
+    await m.send(s.id, "listen", [note]);
+    await m.send(s.id, "and then this");
+    release();
+    const said = async (text: string) => (await m.open(s.id)).items.some((i) => i.type === "assistant" && typeof (i as { text?: string }).text === "string" && (i as { text: string }).text.startsWith(text));
+    await waitFor(() => said("You said: and then this"), 20_000);
+    expect(busy).toEqual([false, false]);
+  }, 40_000);
 
   it("takes a typed-into screen's images off the repository when the session closes", async () => {
     const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });

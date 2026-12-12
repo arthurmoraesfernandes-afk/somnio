@@ -38,7 +38,7 @@ export interface MediaDeps {
   cwd: string;
   env: Record<string, string>;
   /** Speech to text (Somnio's dictation engine): base64 audio in, text out. */
-  transcribe?(audioBase64: string): Promise<string>;
+  transcribe?(audioBase64: string, signal?: AbortSignal): Promise<string>;
   log?(message: string): void;
   /** Aborted when the message is cancelled (Stop): the steps under way end and nothing more starts. */
   signal?: AbortSignal;
@@ -273,7 +273,8 @@ export async function deliverMedia(atts: readonly Attachment[], support: MediaSu
       try {
         const wav = await speechWav(file, deps.env, () => attachmentBytes(att), deps.signal);
         if (!wav) return "";
-        return (await deps.transcribe(wav.toString("base64"))).trim();
+        // Stop ends the wait at once, whether or not the engine itself can be cut off.
+        return (await untilAborted(deps.transcribe(wav.toString("base64"), deps.signal), deps.signal)).trim();
       } catch (e) {
         if (deps.signal?.aborted) throw cancelled();
         errors.push(`not transcribed: ${(e as Error).message}`);
@@ -341,4 +342,15 @@ export async function deliverMedia(atts: readonly Attachment[], support: MediaSu
 export function withNote(text: string, note: string): string {
   if (!note) return text;
   return text.trim() ? `${text}\n\n${note}` : note;
+}
+
+/** p, or a rejection as soon as signal aborts. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(new Error("cancelled"));
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new Error("cancelled"));
+    signal.addEventListener("abort", stop, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
 }

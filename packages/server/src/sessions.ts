@@ -2167,8 +2167,15 @@ export class SessionManager extends EventEmitter {
       }
       // A driver that takes one message at a time (it refuses while its turn runs): this one waits for
       // the turn of the message handed over before it.
-      if (handed && driver.refuseSend?.()) {
-        await handed;
+      // Its send may still be under way without the driver refusing yet (a cloud send still pushing its
+      // files), and may return before the turn ends (a relayed cloud turn is followed after it): the wait
+      // lasts until that send returned and the driver takes messages again.
+      if (driver.refuseSend && (handed || driver.refuseSend())) {
+        if (handed) await handed;
+        while (driver.refuseSend()) {
+          if (off()) return;
+          await new Promise((r) => setTimeout(r, 200));
+        }
         if (off()) return;
         this.patch(s, { status: "running" });
       }
@@ -2200,7 +2207,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Speech to text for voice notes and videos; Somnio's dictation engine unless replaced (tests). */
-  transcribeAudio?: (audioBase64: string) => Promise<string>;
+  transcribeAudio?: (audioBase64: string, signal?: AbortSignal) => Promise<string>;
 
   /** Run the fallbacks for a message's attachments, then mark them on its transcript item. */
   private async withMedia(s: Session, item: Extract<TranscriptItem, { type: "user" }>, atts: ImageAttachment[], support: MediaSupport, signal?: AbortSignal): Promise<Delivered> {
@@ -2209,7 +2216,7 @@ export class SessionManager extends EventEmitter {
     const m = await deliverMedia(atts, support, {
       cwd: s.summary.cwd,
       env,
-      transcribe: this.transcribeAudio ?? (async (audio) => (await transcribe(audio, settings.dictation, env, undefined, false, vocabulary(settings.dictationWords))).text),
+      transcribe: this.transcribeAudio ?? (async (audio, signal) => (await transcribe(audio, settings.dictation, env, undefined, false, vocabulary(settings.dictationWords), signal)).text),
       log: (msg) => console.warn(`[somnio] ${msg}`),
       signal,
     });
