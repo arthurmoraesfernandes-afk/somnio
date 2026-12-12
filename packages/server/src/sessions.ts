@@ -63,6 +63,7 @@ import { cloudDriver } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
+import { toolArgs } from "./tool-args.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -165,6 +166,10 @@ interface Session {
   inbox?: InboxMessage[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
+  /** Cloud request answers held back after too many rounds in a row: they go with the next message it gets. */
+  cloudHeld?: string[];
+  /** The cloud requests being run now (one round at a time, in order). */
+  cloudRun?: Promise<void>;
   /** Set while reports that land close together are gathered into one turn. */
   noteTimer?: NodeJS.Timeout;
   /** Bumped with every new report, so a refused batch is held only when nothing newer arrived. */
@@ -202,6 +207,8 @@ interface InboxMessage {
   from: MessageSender;
   /** Set when the target closed before the message went out. */
   dropped?: boolean;
+  /** A cloud session's request results: the reply (cloud.answering) they answer. */
+  cloudAnswer?: number;
 }
 
 /** Reversible, filename-safe encoding of a driver's child key (per UTF-16 unit, so nothing collapses). */
@@ -1957,7 +1964,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; onReject?: () => void } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; cloudAnswer?: number; onReject?: () => void } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -1999,7 +2006,14 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, extra.wire ?? text)) : this.harnessWire(s, extra.wire ?? text);
+    // Request answers held back (too many rounds in a row) go with the next message.
+    const held = s.summary.cloud && s.cloudHeld?.length ? s.cloudHeld : undefined;
+    if (held) {
+      s.cloudHeld = undefined;
+      if (extra.cloudAnswer === undefined) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
+    }
+    const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
+    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, body)) : this.harnessWire(s, body);
     driver.send(wire.text, images, wire.context).catch((e) => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
@@ -2025,54 +2039,90 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Runs the <somnio-request> blocks of a cloud session's newest replies here and sends the results back
-   * as its next message. Requests run once: cloud.handled keeps the last reply whose requests ran.
+   * Runs the <somnio-request> blocks of a cloud session's new replies here and sends the results back
+   * as its next message, one round at a time, in order. Every request gets exactly one answer:
+   * cloud.handled keeps the last reply whose requests ran (so none runs twice), and cloud.answering
+   * the reply whose answer hasn't gone out yet (so an answer Somnio lost, e.g. to a restart, is
+   * reported as lost instead of never coming).
    */
-  private async runCloudRequests(s: Session): Promise<void> {
+  private runCloudRequests(s: Session): Promise<void> {
+    const run = (s.cloudRun ?? Promise.resolve()).then(() => this.runCloudRound(s)).catch((e) => console.warn(`[somnio] ${errorText(e)}`));
+    s.cloudRun = run;
+    return run;
+  }
+
+  private async runCloudRound(s: Session): Promise<void> {
     const mcp = this.mcp;
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
-    const turn = lastTurn(s.items);
-    const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
-    if (!replies.length) return;
-    const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
+    // Replies since the last one handled, wherever a later message put them; a session never handled
+    // looks at its last turn only (its older replies were never Somnio's to answer).
+    const replies = (done >= 0 ? s.items : lastTurn(s.items)).filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
+    const answering = s.summary.cloud?.answering;
+    // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
+    const lost = answering !== undefined && !s.cloudHeld?.length && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
+    if (!replies.length && !lost) return;
+    const newest = replies.length ? Math.max(...replies.map((it) => cloudIndex(it.id))) : done;
     // An imported conversation's past requests were someone else's to run.
     if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
-    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
-    // Recorded before anything runs, so a crash can't run them twice.
+    const asks = requests.some((r) => r.tool);
+    const results: string[] = [];
+    if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
+    // A reply that only quotes the syntax gets no answer.
+    if (!asks && !lost) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, answering: newest } }, false);
+    // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {
       this.persistNow(s);
     } catch (e) {
       console.warn(`[somnio] ${errorText(e)}`);
     }
-    // A reply that only quotes the syntax gets no answer; and requests answered without a person in
-    // between are capped, so two replies can't keep each other going.
-    if (!requests.some((r) => r.tool)) return;
-    const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
-    this.cloudRounds.set(s.summary.id, rounds);
-    if (rounds > CLOUD_ROUNDS + 1) return;
-    const results: string[] = [];
-    if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
-    else
-      for (const [i, r] of requests.entries()) {
-        const head = `[${i + 1}] ${r.tool || "?"}`;
-        // Every request gets its own answer, in order: one past the cap says it didn't run.
-        if (i >= CLOUD_REQUESTS) {
-          results.push(`${head} (failed)\nNot run: at most ${CLOUD_REQUESTS} requests are run per reply. Send it again in your next reply.`);
-          continue;
-        }
-        try {
-          const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
-          results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
-        } catch (e) {
-          results.push(`${head} (failed)\n${errorText(e)}`);
-        }
+    // Rounds answered in a row are capped, so two replies can't keep each other going: a round counts
+    // only when Somnio's own answer started its turn (a person's or another session's message starts afresh).
+    let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
+    if (asks) {
+      const first = replies.length ? s.index.get(replies[0]!.id) : undefined;
+      let prompt: TranscriptItem | undefined;
+      for (let i = (first ?? 0) - 1; first !== undefined && i >= 0 && !prompt; i--) if (s.items[i]!.type === "user") prompt = s.items[i];
+      rounds = prompt?.type === "user" && prompt.text.startsWith("<somnio-result>") ? rounds + 1 : 1;
+      this.cloudRounds.set(s.summary.id, rounds);
+    }
+    const capped = asks && rounds > CLOUD_ROUNDS;
+    for (const [i, r] of (asks ? requests : []).entries()) {
+      const head = `[${i + 1}] ${r.tool || "?"}`;
+      // Every request gets its own answer, in order: one Somnio doesn't run says so.
+      if (capped) {
+        results.push(`${head} (failed)\nNot run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+        continue;
       }
+      if (i >= CLOUD_REQUESTS) {
+        results.push(`${head} (failed)\nNot run: at most ${CLOUD_REQUESTS} requests are run per reply. Send it again in your next reply.`);
+        continue;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`No answer within ${CLOUD_REQUEST_MS / 60_000} minutes; it may still finish.`)), CLOUD_REQUEST_MS);
+        });
+        const res = await Promise.race([callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments), late]);
+        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+      } catch (e) {
+        results.push(`${head} (failed)\n${errorText(e)}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (!this.current(s)) return;
+    // Past the first capped round the answers wait for the next message the session gets, so they
+    // can't start another round themselves.
+    if (capped && rounds > CLOUD_ROUNDS + 1) {
+      (s.cloudHeld ??= []).push(...results);
+      return;
+    }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" } });
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, cloudAnswer: newest });
     this.drain(s);
   }
 
@@ -2665,11 +2715,13 @@ export class SessionManager extends EventEmitter {
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
     s.inbox!.shift();
     try {
-      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true });
+      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, cloudAnswer: next.cloudAnswer });
     } catch {
       s.inbox!.unshift(next);
       return false;
     }
+    // A cloud session's results went out: nothing is left to answer for that reply.
+    if (next.cloudAnswer !== undefined && s.summary.cloud?.answering === next.cloudAnswer) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
     return true;
   }
 
@@ -2976,8 +3028,9 @@ export class SessionManager extends EventEmitter {
   readonly mcpHost: McpHost<string> = {
     // Team tools only for members of a Team.
     tools: (callerId?: string) => [...SESSION_TOOLS, ...(callerId && this.teams && this.sessions.get(callerId)?.summary.team ? TEAM_TOOLS : []), ...this.toolProviders.flatMap((p) => p.tools)],
-    call: (callerId, name, raw) => {
-      const args = sessionAlias(raw);
+    call: async (callerId, name, raw) => {
+      // Aliases (session for session_id, name or file for path...) and the required arguments, named with every name they take.
+      const args = toolArgs(this.mcpHost.tools(callerId).find((t) => t.name === name), raw);
       if (TEAM_TOOLS.some((t) => t.name === name)) return this.teamTool(callerId, name, args);
       const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
       return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
@@ -3643,19 +3696,10 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
 const IMPORTED = -2;
 
 /** What a tool says when it isn't told which session: either spelling names it. */
-const SESSION_REQUIRED = 'session_id is required (accepted names: "session_id", "session")';
+const SESSION_REQUIRED = 'session_id is required (accepted names: "session_id", "session", "sessionId", "id")';
 
-/**
- * Tools name a session as session_id, and start_session names the cloud session it attaches as session:
- * either spelling works in every tool, so a caller that mixes them up still names the session.
- */
-export function sessionAlias(args: Record<string, unknown>): Record<string, unknown> {
-  const given = (v: unknown) => typeof v === "string" && v.trim() !== "";
-  if (!args || typeof args !== "object") return args;
-  if (given(args.session) && !given(args.session_id)) return { ...args, session_id: args.session };
-  if (given(args.session_id) && !given(args.session)) return { ...args, session: args.session_id };
-  return args;
-}
+/** How long one cloud request may take before its answer says it didn't finish in time. */
+const CLOUD_REQUEST_MS = 5 * 60_000;
 
 /** Requests Somnio runs from one round of a cloud session's replies; the others are answered as not run. */
 export const CLOUD_REQUESTS = 50;

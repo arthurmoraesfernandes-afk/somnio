@@ -44,7 +44,9 @@ export async function startFakeSessionsApi(conf: string): Promise<{ url: string;
       const file = path.join(conf, "fake-cloud-state.json");
       const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { message: "bad token" } });
-      return st.title ? send(200, { id: one[1], title: st.title }) : send(404, { error: { message: "no title" } });
+      // repo: the repository the cloud session runs on, as its record lists it.
+      const context = st.repo ? { session_context: { sources: [{ git_repository: { url: `https://github.com/${st.repo}`, revision: "main" } }] } } : {};
+      return st.title || st.repo ? send(200, { id: one[1], ...(st.title ? { title: st.title } : {}), ...context }) : send(404, { error: { message: "no title" } });
     }
     const m = /^\/v1\/sessions\/([A-Za-z0-9_]+)\/events$/.exec(url.pathname);
     if (!m) return send(404, { error: { message: "no route" } });

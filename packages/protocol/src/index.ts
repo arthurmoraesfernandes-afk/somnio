@@ -422,6 +422,8 @@ export interface SessionCloud {
   agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
   handled?: number;
+  /** The reply ("cl-N" position) whose request results haven't gone out yet. */
+  answering?: number;
   /** Somnio was following it when it last stopped: it follows it again when it starts. */
   reattach?: boolean;
   /** Claude sessions: the model and effort the cloud session was last given (at creation, or with /model and /effort); "" is the CLI's default. */

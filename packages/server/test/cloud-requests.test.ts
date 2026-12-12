@@ -8,6 +8,8 @@ import { cloudSessionInfo } from "../src/cloud-events.js";
 import { CLOUD_REQUESTS, SessionManager } from "../src/sessions.js";
 import { McpServer } from "../src/mcp.js";
 import { cloudRequests } from "../src/inbox.js";
+import { acceptedNames, toolArgs } from "../src/tool-args.js";
+import { TEAM_TOOLS } from "../src/teams.js";
 import { TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -24,16 +26,16 @@ afterEach(async () => {
 });
 
 /** A manager with a fake Claude Code that has a cloud, and Somnio's tools. */
-function cloudManager() {
+function cloudManager(env: Record<string, string> = {}) {
   const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
   const store = tempStore();
-  store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+  store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, ...env }, enabled: true });
   const m = (mgr = new SessionManager(store));
   m.terminals = terms = new TerminalManager(() => undefined);
   m.mcp = new McpServer(m.mcpHost, "1");
   const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
   m.cloudClone = async () => clone;
-  return m;
+  return Object.assign(m, { sentToCloud: () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[] });
 }
 
 const block = (tool: string, args: Record<string, unknown> = {}) => `<somnio-request>${JSON.stringify({ tool, arguments: args })}</somnio-request>`;
@@ -93,4 +95,52 @@ describe("cloud session requests", () => {
     expect(cloudSessionInfo({ session: { session_context: { sources: [{ git_repository: { url: "https://github.com/octo/repo.git" } }] } } })).toEqual({ repo: "octo/repo" });
     expect(cloudSessionInfo({ title: " " })).toEqual({});
   });
+
+  it("takes common names for a tool's arguments and lists them when one is missing", () => {
+    const write = TEAM_TOOLS.find((t) => t.name === "team_memory_write")!;
+    expect(toolArgs(write, { name: "a.md", text: "x" })).toMatchObject({ path: "a.md", content: "x" });
+    expect(toolArgs(write, { file: "a.md", content: "x" })).toMatchObject({ path: "a.md", content: "x" });
+    expect(() => toolArgs(write, { content: "x" })).toThrow('"path" (accepted names: "path", "name", "file", "filename", "file_path", "filePath") is required');
+    // A name a tool uses for something else stays its own: team_update's name is the Team's name.
+    const update = TEAM_TOOLS.find((t) => t.name === "team_update")!;
+    expect(toolArgs(update, { name: "T" })).toEqual({ name: "T" });
+    expect(acceptedNames(update, "name")).toEqual(["name"]);
+  });
+
+  it("takes session and text for send_message", async () => {
+    const m = cloudManager();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).items.some((i) => i.type === "assistant"));
+    // The call gets past its arguments and says why it can't run.
+    await expect(m.mcpHost.call(s.id, "send_message", { session: s.id, text: "x" })).rejects.toThrow("cannot message itself");
+  }, 20_000);
+
+  it("says so when the answer to earlier requests was lost", async () => {
+    const m = cloudManager();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.some((i) => i.type === "assistant"));
+    // As after a restart between running a round and sending its answer.
+    const live = (m as any).sessions.get(s.id);
+    (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: live.summary.cloud.handled ?? 0 } }, false);
+    await (m as any).runCloudRequests(live);
+    const result = (await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")))) as { text: string };
+    expect(result.text).toContain("Not answered: Somnio stopped");
+    await waitFor(async () => (await m.open(s.id)).summary.cloud?.answering === undefined);
+  }, 20_000);
+
+  it("holds answers past the round cap for the next message instead of dropping them", async () => {
+    const m = cloudManager({ FAKE_LOOP: "1" });
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
+    const results = async () => (await m.open(s.id)).items.filter((i) => i.type === "user" && i.text.startsWith("<somnio-result>"));
+    await waitFor(async () => (await results()).some((i) => (i as { text: string }).text.includes("Not run: 20 rounds")), 30_000);
+    // The capped round's reply asks again: its answer is held, not sent and not lost.
+    await waitFor(() => ((m as any).sessions.get(s.id).cloudHeld?.length ?? 0) > 0, 10_000);
+    expect(await results()).toHaveLength(21);
+    expect((await m.open(s.id)).summary.cloud?.answering).toBeDefined();
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // The person's next message carries it, and starts the count afresh.
+    await m.send(s.id, "SAY:go on");
+    await waitFor(() => m.sentToCloud().some((p) => p.includes("Not run: 20 rounds") && p.includes("SAY:go on")), 10_000);
+    expect((m as any).sessions.get(s.id).cloudHeld).toBeUndefined();
+  }, 60_000);
 });

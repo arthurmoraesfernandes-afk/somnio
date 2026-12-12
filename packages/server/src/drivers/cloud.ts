@@ -784,7 +784,15 @@ class CloudSession implements DriverSession {
     if (this.closed || this.following || this.paused) return;
     const grew = (this.feed?.events.length ?? 0) > before;
     if (!ended && grew) this.follow();
-    else this.watch(grew);
+    else {
+      // A whole turn started elsewhere and ended between two reads: it still ends a turn here (its
+      // replies' Somnio requests run, a parent hears of it).
+      if (grew && eventRecords(this.feed!.events.slice(before)).some((r) => r.type === "assistant")) {
+        this.ctx.patchSummary({ status: "running" });
+        this.ctx.patchSummary({ status: "idle" });
+      }
+      this.watch(grew);
+    }
   }
 
   private stopWatch(): void {
