@@ -264,6 +264,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
   github.callerOf = (t) => mcp.callerOf(t);
   github.sessionOf = (id) => manager.summaryOf(id);
+  github.base = () => (mcp.url ? mcp.url.replace(/\/mcp$/, "") : undefined);
   manager.github = github;
   setGhToken(() => github.auth.token());
   mcp.addHost(new GithubTools(github));

@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
+import os from "node:os";
 
 import { git } from "./git.js";
+import { GIT_PATH, RUN_HEADER } from "./github-git.js";
 import { demand, isProtected, repoOfRemote } from "./github-rules.js";
 import type { GithubService } from "./github-service.js";
 import type { McpHost, McpTool } from "./mcp.js";
@@ -100,7 +102,7 @@ export class GithubTools implements McpHost<string> {
   private async repo(callerId: string, args: Record<string, unknown>): Promise<string> {
     const given = typeof args.repo === "string" ? args.repo.trim() : "";
     if (given) {
-      if (!/^[\w.-]+\/[\w.-]+$/.test(given)) throw new Error("repo must be owner/name");
+      if (!/^[\w.-]+\/[\w.-]+$/.test(given) || given.split("/").some((x) => x === "." || x === "..")) throw new Error("repo must be owner/name");
       return given;
     }
     const found = await this.gh.repoOf(this.gh.sessionOf(callerId)?.cwd);
@@ -263,40 +265,45 @@ export class GithubTools implements McpHost<string> {
     throw new Error(`Unknown tool ${name}`);
   }
 
+  /**
+   * Pushes through Somnio's git gateway, like every other push: Somnio's token never enters the
+   * git process, the gateway applies the rules to the ref updates it actually receives, and the
+   * folder's hooks don't run. A push the folder's config sends elsewhere is reported as failed.
+   */
   private async push(callerId: string, a: Record<string, unknown>, setTarget: (t: string) => void, setRepo: (r: string) => void): Promise<string> {
     const cwd = this.gh.sessionOf(callerId)?.cwd;
     if (!cwd) throw new Error("This session has no folder");
-    const local = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    const base = this.gh.base();
+    if (!base) throw new Error("Somnio's git gateway is not running");
+    const local = (await safeGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
     if (!local || local === "HEAD") throw new Error("No current branch");
-    const upstream = (await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { okCodes: [0, 128] }).catch(() => "")).trim();
+    const upstream = (await safeGit(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "")).trim();
     const remote = upstream.includes("/") ? upstream.split("/")[0] : "origin";
     const remoteBranch = typeof a.branch === "string" && a.branch ? a.branch : upstream.includes("/") ? upstream.slice(remote.length + 1) : local;
-    const url = (await git(cwd, ["remote", "get-url", "--push", remote])).trim();
+    if (remoteBranch.startsWith("-") || !(await safeGit(cwd, ["check-ref-format", `refs/heads/${remoteBranch}`]).then(() => true, () => false))) throw new Error(`${remoteBranch} is not a valid branch name`);
+    const url = (await safeGit(cwd, ["remote", "get-url", "--push", remote])).trim();
     const repo = repoOfRemote(url);
     if (!repo) throw new Error(`${remote} is not a GitHub remote`);
     setRepo(repo);
     setTarget(remoteBranch);
     demand(this.gh.policy(repo), repo, "write", remoteBranch);
-    const token = this.gh.auth.token()!;
-    // Somnio's token for this one push, in the process environment (not its arguments), over https.
-    const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-    const env = {
-      GIT_CONFIG_COUNT: "2",
-      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-      GIT_CONFIG_VALUE_0: header,
-      GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
-      GIT_CONFIG_VALUE_1: "",
-      GIT_TERMINAL_PROMPT: "0",
-    };
-    const target = `https://github.com/${repo}.git`;
-    const res = await gitEnv(cwd, ["push", target, `HEAD:refs/heads/${remoteBranch}`], env);
-    // Pushed by URL, so the remote's tracking ref and the branch's upstream are set here.
-    await git(cwd, ["update-ref", `refs/remotes/${remote}/${remoteBranch}`, "HEAD"]).catch(() => "");
-    if (!upstream) {
-      await git(cwd, ["config", `branch.${local}.remote`, remote]).catch(() => "");
-      await git(cwd, ["config", `branch.${local}.merge`, `refs/heads/${remoteBranch}`]).catch(() => "");
+    const gw = `${base}${GIT_PATH}/`;
+    const { token, pushes } = this.gh.gateway.mint(callerId);
+    let res: string;
+    try {
+      // The gateway token goes in a header git sends to the gateway's URL alone.
+      res = await safeGit(cwd, ["push", "--no-verify", `${gw}${repo}.git`, `HEAD:refs/heads/${remoteBranch}`], { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${gw}.extraHeader`, GIT_CONFIG_VALUE_0: `${RUN_HEADER}: ${token}` });
+    } finally {
+      this.gh.gateway.revoke(token);
     }
-    return res.trim() || `Pushed ${local} to ${repo}:${remoteBranch}`;
+    if (!pushes.some((p) => p.ok && p.repo.toLowerCase() === repo.toLowerCase())) throw new Error("The push did not reach Somnio's git gateway: the folder's git config sends it elsewhere");
+    // Pushed by URL, so the remote's tracking ref and the branch's upstream are set here.
+    await safeGit(cwd, ["update-ref", `refs/remotes/${remote}/${remoteBranch}`, "HEAD"]).catch(() => "");
+    if (!upstream) {
+      await safeGit(cwd, ["config", `branch.${local}.remote`, remote]).catch(() => "");
+      await safeGit(cwd, ["config", `branch.${local}.merge`, `refs/heads/${remoteBranch}`]).catch(() => "");
+    }
+    return res.split(token).join("***").trim() || `Pushed ${local} to ${repo}:${remoteBranch}`;
   }
 
   private async commit(repo: string, a: Record<string, unknown>, need: (n: "read" | "write" | "merge", branch?: string) => void, setTarget: (t: string) => void): Promise<string> {
@@ -335,38 +342,113 @@ export class GithubTools implements McpHost<string> {
   }
 
   private async raw(a: Record<string, unknown>, setTarget: (t: string) => void, setRepo: (r: string) => void): Promise<string> {
+    const gh = this.gh;
     const method = String(a.method ?? "GET").toUpperCase();
     if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) throw new Error("Unsupported method");
-    const route = String(a.path ?? "").trim();
-    if (!route.startsWith("/") || route.startsWith("//") || /^\/+https?:/i.test(route)) throw new Error("path must be a GitHub API path such as /repos/owner/name");
-    const m = route.match(/^\/repos\/([\w.-]+)\/([\w.-]+)(\/[^?]*)?/);
-    const repo = m ? `${m[1]}/${m[2]}` : "";
-    if (repo) setRepo(repo);
-    setTarget(`${method} ${route.split("?")[0]}`);
-    const policy = this.gh.policy(repo);
-    const label = repo || "GitHub";
-    const sub = m?.[3] ?? "";
-    const body = (a.body && typeof a.body === "object" ? a.body : {}) as Record<string, unknown>;
-    const merge = sub.match(/^\/pulls\/(\d+)\/merge$/);
-    // GraphQL reads and writes alike: it counts as a write.
-    if (method === "GET" && route !== "/graphql") demand(policy, label, "read");
-    else if (merge) demand(policy, label, "merge", (await this.gh.api("GET", `/repos/${enc(repo)}/pulls/${merge[1]}`)).base?.ref);
-    else if (sub === "/merges") demand(policy, label, "merge", typeof body.base === "string" ? body.base : undefined);
-    else {
-      const ref = sub.match(/^\/git\/refs\/heads\/(.+)$/)?.[1] ?? (sub === "/git/refs" && typeof body.ref === "string" ? body.ref : undefined) ?? (/^\/contents\//.test(sub) && typeof body.branch === "string" ? body.branch : undefined);
-      demand(policy, label, "write", ref ? decodeURIComponent(ref) : undefined);
+    const { path: route, segments, query } = apiPath(String(a.path ?? ""));
+    setTarget(`${method} ${route}`);
+    const body = (a.body && typeof a.body === "object" && !Array.isArray(a.body) ? a.body : {}) as Record<string, unknown>;
+    if (segments[0] !== "repos" || segments.length < 3) {
+      // Calls Somnio can't tie to one repository: GraphQL and /repositories/{id} only with no
+      // limiting rule; other reads (search, users, orgs) while no repository is hidden; other
+      // writes with no limiting rule.
+      const read = method === "GET" && segments[0] !== "graphql" && segments[0] !== "repositories";
+      if (read ? gh.hidesAny() : !gh.unrestricted()) throw new Error(`Somnio's GitHub rules limit some repositories, so github_api ${read ? "reads" : "calls"} outside /repos/{owner}/{name} are not allowed`);
+    } else {
+      const [owner, name] = segments.slice(1, 3);
+      if (![owner, name].every((x) => /^[\w.-]+$/.test(x))) throw new Error("path must name a repository as /repos/{owner}/{name}");
+      const repo = `${owner}/${name}`;
+      setRepo(repo);
+      await this.check(repo, method, segments.slice(3), body);
     }
-    const r = await this.gh.api(method, route, a.body && typeof a.body === "object" ? a.body : undefined, { raw: true });
+    const r = await gh.api(method, route + query, a.body && typeof a.body === "object" ? a.body : undefined, { raw: true, noRedirect: true });
     return typeof r === "string" && r.length > 60_000 ? `${r.slice(0, 60_000)}\n[truncated]` : String(r ?? "");
+  }
+
+  /** The rules for a REST call on one repository; `sub` is the decoded path after /repos/{owner}/{name}. */
+  private async check(repo: string, method: string, sub: string[], body: Record<string, unknown>): Promise<void> {
+    const gh = this.gh;
+    const R = `/repos/${enc(repo)}`;
+    const policy = gh.policy(repo);
+    if (method === "GET") return demand(policy, repo, "read");
+    const defaultBranch = async (): Promise<string> => String((await gh.api("GET", R)).default_branch ?? "");
+    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    if (sub[0] === "pulls" && sub.length === 3 && sub[2] === "merge" && method === "PUT") return demand(policy, repo, "merge", (await gh.api("GET", `${R}/pulls/${enc(sub[1])}`)).base?.ref);
+    if (sub[0] === "merges" && sub.length === 1) return demand(policy, repo, "merge", str(body.base) ?? (await defaultBranch()));
+    demand(policy, repo, "write");
+    // The branches a write changes; each must not be protected.
+    const branches: string[] = [];
+    if (sub.length === 0 || (sub.length === 1 && sub[0] === "transfer")) {
+      // Renaming, transferring or deleting the repository would leave its rules behind.
+      const sheds = method === "DELETE" || sub[0] === "transfer" || (str(body.name) !== undefined && str(body.name)!.toLowerCase() !== repo.split("/")[1].toLowerCase());
+      if (sheds && (policy.protected.length || !policy.merge)) throw new Error(`${repo} has rules in Somnio; renaming, transferring or deleting it would leave them`);
+      if (str(body.default_branch)) branches.push(str(body.default_branch)!, await defaultBranch());
+    } else if (sub[0] === "git" && sub[1] === "refs") {
+      if (sub[2] === "heads" && sub.length > 3) branches.push(sub.slice(3).join("/"));
+      const ref = str(body.ref);
+      if (sub.length === 2 && ref?.startsWith("refs/heads/")) branches.push(ref.slice("refs/heads/".length));
+    } else if (sub[0] === "contents") {
+      // Without a branch, GitHub writes to the default branch.
+      branches.push(str(body.branch) ?? (await defaultBranch()));
+    } else if (sub[0] === "branches" && sub.length >= 2) {
+      // /branches/{branch}/... where the branch may hold slashes: every reading counts.
+      for (let k = 2; k <= sub.length; k++) branches.push(sub.slice(1, k).join("/"));
+    } else if (sub[0] === "merge-upstream") {
+      branches.push(str(body.branch) ?? (await defaultBranch()));
+    } else if (sub[0] === "pulls" && sub.length === 2 && str(body.base)) {
+      branches.push(str(body.base)!);
+    } else if (sub[0] === "pulls" && sub.length === 3 && sub[2] === "update-branch") {
+      const p = await gh.api("GET", `${R}/pulls/${enc(sub[1])}`);
+      const head = String(p.head?.repo?.full_name ?? repo);
+      if (head.toLowerCase() !== repo.toLowerCase()) return demand(gh.policy(head), head, "write", p.head?.ref);
+      branches.push(String(p.head?.ref ?? ""));
+    }
+    for (const b of branches) if (b) demand(policy, repo, "write", b);
   }
 }
 
-function gitEnv(cwd: string, args: string[], extra: Record<string, string>): Promise<string> {
+/**
+ * A REST path for github_api, decoded and checked segment by segment: no ".", "..", empty,
+ * double-encoded or backslash segments, so the path GitHub routes is the one the rules saw.
+ */
+export function apiPath(input: string): { path: string; segments: string[]; query: string } {
+  const s = input.trim();
+  const q = s.indexOf("?");
+  const raw = q >= 0 ? s.slice(0, q) : s;
+  const query = q >= 0 ? s.slice(q) : "";
+  const fail = () => new Error("path must be a GitHub API path such as /repos/owner/name/labels");
+  if (!raw.startsWith("/") || /[\\#\s]/.test(raw) || /[#\s\\]/.test(query)) throw fail();
+  const segments = raw
+    .slice(1)
+    .split("/")
+    .map((seg) => {
+      let d: string;
+      try {
+        d = decodeURIComponent(seg);
+      } catch {
+        throw fail();
+      }
+      if (!d || d === "." || d === ".." || /[%/\\]/.test(d) || /[\u0000-\u001f\u007f]/.test(d)) throw fail();
+      return d;
+    });
+  return { path: `/${segments.map(encodeURIComponent).join("/")}`, segments, query };
+}
+
+/**
+ * git in an agent's folder from Somnio's own process: no hooks (core.hooksPath at the null
+ * device), no fsmonitor, no prompts, no GIT_* variables of Somnio's, and the gateway never
+ * through a proxy.
+ */
+function safeGit(cwd: string, args: string[], extra: Record<string, string> = {}): Promise<string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (typeof v === "string" && !k.startsWith("GIT_CONFIG_")) env[k] = v;
-  Object.assign(env, extra);
+  for (const [k, v] of Object.entries(process.env)) if (typeof v === "string" && !k.startsWith("GIT_")) env[k] = v;
+  const proxyKeys = Object.keys(env).filter((k) => k.toLowerCase() === "no_proxy");
+  const noProxy = [...proxyKeys.map((k) => env[k]), "127.0.0.1", "localhost", "::1"].filter(Boolean).join(",");
+  for (const k of proxyKeys) delete env[k];
+  // Windows variables ignore case, so one name there.
+  Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", NO_PROXY: noProxy }, process.platform === "win32" ? {} : { no_proxy: noProxy }, extra);
   return new Promise((resolve, reject) =>
-    execFile("git", args, { cwd, env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile("git", ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...args], { cwd, env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(new Error(String(stderr).trim().split(/\r?\n/).slice(-6).join("\n") || err.message));
       else resolve(`${stdout}${stderr}`);
     }),

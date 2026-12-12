@@ -93,6 +93,7 @@ export function fakeGithub(opts: { token?: string; login?: string; pendingPolls?
       return json(201, {});
     }
     if (sub === "/labels") return json(200, [{ name: "bug" }]);
+    if (sub.startsWith("/contents/") && method === "PUT") return json(201, { content: { path: sub.slice("/contents/".length) } });
     return json(404, { message: "Not Found" });
   };
   return { fetch: fn as typeof fetch, calls, state };

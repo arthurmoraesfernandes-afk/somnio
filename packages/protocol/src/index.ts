@@ -1580,8 +1580,8 @@ export interface GithubRepoRule {
 export interface GithubSettings {
   rules?: GithubRepoRule[];
   /**
-   * Local sessions get Somnio's GitHub access in git (a credential helper and push gateway set
-   * through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
+   * Local sessions get Somnio's GitHub access in git (github.com URLs rewritten to Somnio's git
+   * gateway through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
    */
   sessions?: boolean;
   /** Hand GH_TOKEN to sessions. Default on; gh's own calls are then outside Somnio's rules. */
@@ -1616,7 +1616,7 @@ export interface GithubAuditEntry {
   at: number;
   sessionId?: string;
   agentId?: string;
-  /** Tool name, or "git-credential" / "git-push". */
+  /** Tool name, or "git-fetch" / "git-push". */
   action: string;
   repo?: string;
   /** PR, issue, branch or ref the action touched. */

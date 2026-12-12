@@ -6,7 +6,7 @@ import type { GithubAuditEntry, GithubSettings, GithubStatus, SessionSummary } f
 import { git } from "./git.js";
 import { GithubAuth, SOMNIO_GITHUB_CLIENT_ID, type Fetch, type SecretProtector } from "./github-auth.js";
 import { GitGateway, gitAccessEnv } from "./github-git.js";
-import { policyFor, repoOfRemote, type RepoPolicy } from "./github-rules.js";
+import { hidesAny, policyFor, repoOfRemote, unrestricted, type RepoPolicy } from "./github-rules.js";
 
 /**
  * Somnio's GitHub access in one place: the sign-in, the person's rules, the audit log, the git
@@ -32,6 +32,8 @@ export class GithubService {
   /** A session's summary, for attribution and its folder. */
   sessionOf: (id: string) => SessionSummary | undefined = () => undefined;
   readonly fetch: Fetch;
+  /** Somnio's HTTP origin, once the server listens (the git gateway lives under it). */
+  base: () => string | undefined = () => undefined;
 
   constructor(private readonly opts: GithubServiceOptions) {
     this.fetch = opts.fetch ?? ((...a: Parameters<Fetch>) => fetch(...a));
@@ -62,8 +64,18 @@ export class GithubService {
     return policyFor(this.settings().rules, repo);
   }
 
+  /** No rule limits anything, so calls Somnio can't tie to one repository may go. */
+  unrestricted(): boolean {
+    return unrestricted(this.settings().rules);
+  }
+
+  /** Some repository is hidden, so reads Somnio can't tie to one repository may not go. */
+  hidesAny(): boolean {
+    return hidesAny(this.settings().rules);
+  }
+
   /**
-   * What a local session's process gets: git's credential helper and push gateway, and GH_TOKEN
+   * What a local session's process gets: git's URL rewrite to Somnio's gateway, and GH_TOKEN
    * for gh. Nothing while signed out or turned off; variables the person set themselves win.
    */
   sessionEnv(env: Record<string, string>, base: string | undefined, runToken: string | undefined): Record<string, string> {
@@ -126,7 +138,7 @@ export class GithubService {
   }
 
   /** A GitHub REST call with Somnio's token. Errors carry GitHub's message. */
-  async api<T = any>(method: string, route: string, body?: unknown, opts: { raw?: boolean; accept?: string } = {}): Promise<T> {
+  async api<T = any>(method: string, route: string, body?: unknown, opts: { raw?: boolean; accept?: string; noRedirect?: boolean } = {}): Promise<T> {
     const token = this.auth.token();
     if (!token) throw new Error("Somnio is not signed in to GitHub");
     const url = /^https?:\/\//.test(route) ? route : `${this.auth.apiBase}${route.startsWith("/") ? "" : "/"}${route}`;
@@ -134,7 +146,7 @@ export class GithubService {
       method,
       headers: { authorization: `Bearer ${token}`, accept: opts.accept ?? "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "Somnio", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: "follow",
+      redirect: opts.noRedirect ? "manual" : "follow",
     });
     const text = await res.text();
     if (!res.ok) {

@@ -14,40 +14,28 @@ Where the token is kept: `<dataDir>/github/credentials.bin`, encrypted with the 
 
 ## Local sessions (`github-git.ts`, `github-service.ts`)
 
-Each local session of every vendor gets the same per-process variables, set in `SessionManager.startDriver`. The person's git config is never edited.
+Each local session of every vendor gets the same per-process variables, set in `SessionManager.startDriver`. The person's git config is never edited, and Somnio's GitHub token is never put in git's configuration or environment.
 
 - `GIT_CONFIG_COUNT/KEY_n/VALUE_n` (git 2.31+). If the person already set entries, Somnio's are appended after them.
-  - `credential.https://github.com.helper`: first set to empty, which resets the person's own helpers for github.com. Then Somnio's helper is added: an inline `node -e` script that asks `POST /git/credential` on Somnio's server, sending the session's run token. Repositories whose access is `none` get no answer. Grants are logged, at most once per session and repository every ten minutes.
-  - `url.<somnio>/git/<run-token>/.pushInsteadOf` for `https://github.com/`, `git@github.com:` and `ssh://git@github.com/`. This sends **every push** through Somnio's push gateway. The gateway reads the receive-pack ref updates and applies the rules. A refused push gets git's own report: `! [remote rejected] main (main is protected in Somnio's GitHub rules)`. An allowed push is streamed to GitHub with Somnio's token. Fetches go straight to GitHub.
-- `GH_TOKEN` for gh, unless the person turns it off (`settings.github.ghToken: false`) or already set `GH_TOKEN`/`GITHUB_TOKEN`. gh's own API calls are outside Somnio's rules, and the setting says so.
+  - `url.<somnio>/git/.insteadOf` for the github.com URL forms in `GITHUB_PREFIXES`: `https://github.com/` (also with `:443`, a trailing dot, `www.`, `git@` or `x-access-token@`), `http://github.com/`, `git://github.com/`, `git@github.com:`, `github.com:` and `ssh://git@github.com/` (also with `:22` and a trailing dot). This sends **every fetch, clone and push** through Somnio's git gateway.
+  - `http.<somnio>/git/.extraHeader`: `x-somnio-run: <run token>`. git sends this header only to the gateway's URL, so the run token is in no URL and in none of git's output (such as the `To <url>` line). The gateway refuses requests without a known run token.
+  - `credential.https://github.com.helper` set to empty. This clears the person's own credential helpers for github.com, so a URL form the gateway doesn't catch gets no credential from them.
+- The gateway (`GitGateway`) only serves git's smart HTTP (`info/refs`, `git-upload-pack`, `git-receive-pack`) for one `owner/name` path. It checks every request:
+  - Fetches (upload-pack) need `read` or `write` access. Repositories set to `none` are refused.
+  - Every receive-pack request (the advertisement and each POST) needs `write` access. A compressed (gzip) push is decompressed and sent on uncompressed. Other encodings are refused.
+  - The ref updates are read to the flush packet that ends them. A push is refused whole if they don't end, are malformed, are signed (`push-cert`), or take more than 1 MB. A push to a protected branch gets git's own report: `! [remote rejected] main (main is protected in Somnio's GitHub rules)`.
+  - Allowed requests go to GitHub with Somnio's token, which only Somnio's process holds. Redirects are not followed, because a renamed repository would leave the rules for its old name.
+  - Fetches are logged at most once per session and repository every ten minutes. Pushes and refusals are logged every time.
+- `GH_TOKEN` for gh, unless the person turns it off (`settings.github.ghToken: false`) or already set `GH_TOKEN`/`GITHUB_TOKEN`. **This hands Somnio's real token to the session.** gh's own calls, and anything else in the session that reads `GH_TOKEN`, are outside Somnio's rules, and the setting says so. If the rules must hold, turn `ghToken` off.
 - Nothing is added while Somnio is signed out, or when `settings.github.sessions` is `false`.
 
+What this does not cover:
+
+- URL forms that aren't in the list, such as another user name (`https://me@github.com/`) or an upper-case host. These go straight to GitHub with no Somnio credential, so private repositories and pushes fail there.
+- The person's own access. SSH keys, URL forms rewritten by the person's own `insteadOf` rules, and tokens written into a remote URL reach GitHub with the person's own credentials, outside Somnio's rules, as they would without Somnio.
+- Files on disk. A session runs as the same OS user as Somnio. Without OS keychain encryption, it could read `<dataDir>/github/credentials.json` directly.
+
 Somnio's own gh calls (the pull request pane) also use the Somnio token.
-
-## Tools (`github-tools.ts`)
-
-Every session of every vendor gets these MCP tools on Somnio's server while it is signed in:
-
-`github_repo`, `github_branches`, `github_prs`, `github_pr`, `github_pr_create`, `github_pr_update` (including draft ⇄ ready), `github_comment`, `github_review`, `github_merge`, `github_checks`, `github_ci_log`, `github_issues`, `github_issue`, `github_issue_create`, `github_issue_update`, `github_push`, `github_commit`, `github_api` (any REST call, under the same rules).
-
-A tool without a `repo` argument uses the session folder's GitHub remote. Each call is written to `<dataDir>/github/audit.jsonl` with the session id, agent, repository, target and outcome. The log is rotated at 2 MB. Settings shows it under Activity, and `github.audit` returns it.
-
-## Rules (`github-rules.ts`, `settings.github.rules`)
-
-Each rule matches `owner/name`, `owner/*` or `*`, and the most specific match wins. A rule sets:
-
-- access: `none`, `read` or `write`
-- `merge`: whether merging is allowed
-- `protected`: branch patterns, where `*` matches within one path segment and `**` matches across segments
-
-With no rules, everything the account can do is allowed. Somnio adds no prompts or blockers of its own (CLAUDE.md rules).
-
-| Path | none | read | write | merge rule | protected branches |
-|---|---|---|---|---|---|
-| github_* tools | refused | reads only | ✓ | enforced | push, commit, merge into, ref updates |
-| git fetch / clone (helper) | no credential | ✓ | ✓ | n/a | n/a |
-| git push (gateway) | refused | refused | ✓ | n/a | refused |
-| gh with GH_TOKEN | not enforced | not enforced | ✓ | not enforced | not enforced |
 
 ## Cloud sessions
 

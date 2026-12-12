@@ -4,12 +4,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { GithubSettings, SessionSummary } from "@somnio/protocol";
 
 import type { SecretProtector } from "../src/github-auth.js";
-import { gitAccessEnv, parseCommands, pkt, refusal, repoOfPath } from "../src/github-git.js";
+import { GITHUB_PREFIXES, MAX_COMMANDS, parseCommands, pkt, refusal, repoOfPath, RUN_HEADER } from "../src/github-git.js";
 import { branchMatches, demand, policyFor, repoOfRemote } from "../src/github-rules.js";
 import { GithubService } from "../src/github-service.js";
 import { GithubTools } from "../src/github-tools.js";
@@ -81,6 +82,8 @@ describe("GitHub rules", () => {
     expect(repoOfRemote("https://gitlab.com/o/r.git")).toBeUndefined();
     expect(repoOfPath("o/r.git/info/refs")).toBe("o/r");
     expect(repoOfPath("o/r.git")).toBe("o/r");
+    expect(repoOfPath("o/..")).toBeUndefined();
+    expect(repoOfPath("../r")).toBeUndefined();
   });
 });
 
@@ -120,17 +123,73 @@ describe("GitHub sign-in", () => {
   }, 10_000);
 });
 
+const Z = "0".repeat(40);
+const A = "a".repeat(40);
+const cmd = (ref: string, caps = "") => pkt(`${Z} ${A} ${ref}${caps ? `\0${caps}` : ""}\n`);
+
+/** A fake github.com for git's smart HTTP: advertises one ref for fetches, accepts every push, records what it got. */
+async function fakeGitHost() {
+  const seen: { method: string; url: string; auth?: string; run?: string; encoding?: string; body: Buffer }[] = [];
+  const url = await listen((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      seen.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, run: req.headers["x-somnio-run"] as string | undefined, encoding: req.headers["content-encoding"] as string | undefined, body: Buffer.concat(chunks) });
+      if (req.method === "GET" && req.url!.endsWith("service=git-upload-pack")) {
+        res.writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" });
+        res.end(Buffer.concat([pkt("# service=git-upload-pack\n"), Buffer.from("0000"), pkt(`${A} HEAD\0multi_ack ofs-delta symref=HEAD:refs/heads/main agent=fake\n`), pkt(`${A} refs/heads/main\n`), Buffer.from("0000")]));
+      } else if (req.method === "GET") {
+        res.writeHead(200, { "content-type": "application/x-git-receive-pack-advertisement" });
+        res.end(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${Z} capabilities^{}\0report-status side-band-64k delete-refs ofs-delta agent=fake\n`), Buffer.from("0000")]));
+      } else {
+        const refs = parseCommands(Buffer.concat(chunks)).updates.map((u) => u.ref);
+        res.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
+        res.end(Buffer.concat([pkt(Buffer.concat([Buffer.from([1]), pkt("unpack ok\n"), ...refs.map((r) => pkt(`ok ${r}\n`)), Buffer.from("0000")])), Buffer.from("0000")]));
+      }
+    });
+  });
+  return { url, seen, posts: () => seen.filter((s) => s.method === "POST") };
+}
+
+async function gatewayFor(settings: GithubSettings) {
+  const host = await fakeGitHost();
+  const s = service(settings, { webBase: host.url });
+  await s.gh.auth.useToken("gho_test", "token");
+  const base = await listen((req, res) => void s.gh.gateway.handle(req, res, new URL(req.url!, "http://x").pathname));
+  s.gh.base = () => base;
+  const post = (repo: string, body: Buffer, headers: Record<string, string> = {}) =>
+    fetch(`${base}/git/${repo}.git/git-receive-pack`, { method: "POST", headers: { [RUN_HEADER]: RUN, "content-type": "application/x-git-receive-pack-request", ...headers }, body: new Uint8Array(body) });
+  return { ...s, host, base, post };
+}
+
+/** A repository with one commit whose origin is https://github.com/o/r.git. */
+async function checkout(home: string, env: Record<string, string>): Promise<string> {
+  const repo = path.join(home, "repo");
+  expect((await run("git", ["init", "-q", "-b", "main", repo], home, env)).code).toBe(0);
+  fs.writeFileSync(path.join(repo, "a.txt"), "a");
+  await run("git", ["add", "."], repo, env);
+  expect((await run("git", ["commit", "-qm", "a"], repo, env)).code).toBe(0);
+  await run("git", ["remote", "add", "origin", "https://github.com/o/r.git"], repo, env);
+  return repo;
+}
+
 describe("GitHub in local sessions", () => {
-  it("adds git and gh access only while signed in, after the person's own variables", async () => {
+  it("adds the gateway and gh access only while signed in, after the person's own variables, with no Somnio token in git's config", async () => {
     const { gh, cfg } = service();
     expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN)).toEqual({});
     await gh.auth.useToken("gho_test", "token");
     const env = gh.sessionEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "me" }, "http://127.0.0.1:1", RUN);
-    expect(env.GIT_CONFIG_COUNT).toBe("7");
+    expect(env.GIT_CONFIG_COUNT).toBe(String(1 + 2 + GITHUB_PREFIXES.length));
     expect(env.GIT_CONFIG_KEY_0).toBeUndefined();
     expect(env.GIT_CONFIG_KEY_1).toBe("credential.https://github.com.helper");
     expect(env.GIT_CONFIG_VALUE_1).toBe("");
-    expect(env.GIT_CONFIG_KEY_4).toBe(`url.http://127.0.0.1:1/git/${RUN}/.pushInsteadOf`);
+    // The run token rides in a header for the gateway's URL only, never in a URL.
+    expect(env.GIT_CONFIG_KEY_2).toBe("http.http://127.0.0.1:1/git/.extraHeader");
+    expect(env.GIT_CONFIG_VALUE_2).toBe(`${RUN_HEADER}: ${RUN}`);
+    expect(env.GIT_CONFIG_KEY_3).toBe("url.http://127.0.0.1:1/git/.insteadOf");
+    const gitVars = Object.entries(env).filter(([k]) => k.startsWith("GIT_"));
+    expect(gitVars.some(([k, v]) => k.includes("gho_test") || v.includes("gho_test"))).toBe(false);
+    expect(gitVars.some(([k]) => k.includes(RUN))).toBe(false);
     expect(env.GH_TOKEN).toBe("gho_test");
     expect(gh.sessionEnv({ GH_TOKEN: "mine" }, "http://127.0.0.1:1", RUN).GH_TOKEN).toBeUndefined();
     cfg.current = { ghToken: false };
@@ -139,81 +198,155 @@ describe("GitHub in local sessions", () => {
     expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN)).toEqual({});
   });
 
-  it("answers git's credential helper for allowed repositories and logs the grant", async () => {
-    const { gh, cfg } = service({ rules: [{ repo: "o/secret", access: "none" }] });
-    await gh.auth.useToken("gho_test", "token");
-    const base = await listen((req, res) => void gh.gateway.handle(req, res, new URL(req.url!, "http://x").pathname));
+  it("gives git no GitHub credential and rewrites every github.com URL form to the gateway", async () => {
+    const { gh, base } = await gatewayFor({});
     const home = tmp();
-    const env = gitEnv(home, gitAccessEnv({}, base, RUN));
-    const ok = await run("git", ["credential", "fill"], home, env, "protocol=https\nhost=github.com\npath=o/r.git\n\n");
-    expect(ok.stdout).toContain("password=gho_test");
-    expect(ok.stdout).toContain("username=x-access-token");
-    const denied = await run("git", ["credential", "fill"], home, env, "protocol=https\nhost=github.com\npath=o/secret.git\n\n");
-    expect(denied.stdout).not.toContain("gho_test");
-    const other = await run("git", ["credential", "fill"], home, env, "protocol=https\nhost=example.com\n\n");
-    expect(other.stdout).not.toContain("gho_test");
-    const log = gh.auditLog();
-    expect(log.find((e) => e.repo === "o/r")).toMatchObject({ action: "git-credential", ok: true, sessionId: "s_1", agentId: "codex" });
-    expect(log.find((e) => e.repo === "o/secret")).toMatchObject({ ok: false });
-    cfg.current = {};
+    const env = gitEnv(home, gh.sessionEnv({}, base, RUN));
+    for (const input of ["protocol=https\nhost=github.com\npath=o/r.git\n\n", "protocol=https\nhost=github.com\n\n", "protocol=https\nhost=github.com\nusername=x\n\n"]) {
+      const r = await run("git", ["credential", "fill"], home, env, input);
+      expect(r.stdout).not.toContain("password=");
+      expect(r.stdout + r.stderr).not.toContain("gho_test");
+    }
+    for (const form of ["https://github.com/o/r.git", "https://github.com:443/o/r.git", "https://github.com./o/r.git", "http://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "ssh://git@github.com:22/o/r.git", "https://git@github.com/o/r.git"]) {
+      expect((await run("git", ["ls-remote", "--get-url", form], home, env)).stdout.trim()).toBe(`${base}/git/o/r.git`);
+    }
   }, 30_000);
 
-  it("reads ref updates and refuses in the client's framing", () => {
-    const z = "0".repeat(40);
-    const a = "a".repeat(40);
-    const body = Buffer.concat([pkt(`${z} ${a} refs/heads/main\0report-status side-band-64k\n`), pkt(`${z} ${a} refs/heads/feat\n`), Buffer.from("0000PACK")]);
+  it("serves fetches through the gateway under the read rules, with Somnio's token only on the way to GitHub", async () => {
+    const { gh, base, host } = await gatewayFor({ rules: [{ repo: "o/secret", access: "none" }, { repo: "o/ro", access: "read" }] });
+    const home = tmp();
+    const env = gitEnv(home, gh.sessionEnv({}, base, RUN));
+    const ok = await run("git", ["ls-remote", "https://github.com/o/ro.git"], home, env);
+    expect(ok.code).toBe(0);
+    expect(ok.stdout).toContain(`${A}\trefs/heads/main`);
+    const up = host.seen.find((s) => s.url === "/o/ro.git/info/refs?service=git-upload-pack")!;
+    expect(up.auth).toBe(`Basic ${Buffer.from("x-access-token:gho_test").toString("base64")}`);
+    expect(up.run).toBeUndefined();
+    const denied = await run("git", ["ls-remote", "git@github.com:o/secret.git"], home, env);
+    expect(denied.code).not.toBe(0);
+    expect(denied.stderr).toMatch(/not available in Somnio's GitHub rules/);
+    expect(host.seen.some((s) => s.url.startsWith("/o/secret"))).toBe(false);
+    // Without the session's header the gateway answers nothing.
+    expect((await fetch(`${base}/git/o/ro.git/info/refs?service=git-upload-pack`)).status).toBe(403);
+    expect((await fetch(`${base}/git/o/ro.git/info/refs?service=git-upload-pack`, { headers: { [RUN_HEADER]: "cd".repeat(24) } })).status).toBe(403);
+    // Paths that aren't one repository's smart HTTP are not served.
+    for (const p of ["o/r%2Fx/r.git/info/refs?service=git-upload-pack", "o/r.git/info/refs?service=git-foo", "o/r.git/objects/info/packs", "o/r.git/HEAD"]) expect((await fetch(`${base}/git/${p}`, { headers: { [RUN_HEADER]: RUN } })).status).toBe(404);
+    const log = gh.auditLog();
+    expect(log.find((e) => e.repo === "o/ro")).toMatchObject({ action: "git-fetch", ok: true, sessionId: "s_1", agentId: "codex" });
+    expect(log.find((e) => e.repo === "o/secret")).toMatchObject({ action: "git-fetch", ok: false });
+  }, 30_000);
+
+  it("reads ref updates strictly and refuses in the client's framing", () => {
+    const body = Buffer.concat([cmd("refs/heads/main", "report-status side-band-64k"), cmd("refs/heads/feat"), Buffer.from("0000PACK")]);
     const parsed = parseCommands(body);
-    expect(parsed).toEqual({ done: true, caps: ["report-status", "side-band-64k"], updates: [{ old: z, new: a, ref: "refs/heads/main" }, { old: z, new: a, ref: "refs/heads/feat" }] });
+    expect(parsed).toMatchObject({ done: true, caps: ["report-status", "side-band-64k"], updates: [{ old: Z, new: A, ref: "refs/heads/main" }, { old: Z, new: A, ref: "refs/heads/feat" }] });
+    expect(parsed.bad).toBeUndefined();
     expect(parseCommands(body.subarray(0, 30)).done).toBe(false);
+    expect(parseCommands(body.subarray(0, 30)).bad).toBeUndefined();
+    expect(parseCommands(Buffer.concat([pkt(`shallow ${A}\n`), cmd("refs/heads/x"), Buffer.from("0000")])).done).toBe(true);
+    expect(parseCommands(Buffer.concat([cmd("refs/heads/feat"), Buffer.from("zzzz"), cmd("refs/heads/main"), Buffer.from("0000")])).bad).toBe("malformed packet");
+    expect(parseCommands(Buffer.concat([cmd("refs/heads/feat"), Buffer.from("0003"), Buffer.from("0000")])).bad).toBe("malformed packet");
+    expect(parseCommands(Buffer.concat([cmd("refs/heads/feat"), pkt("garbage\n"), Buffer.from("0000")])).bad).toBe("malformed command");
+    expect(parseCommands(Buffer.concat([pkt("push-cert\0report-status\n"), Buffer.from("0000")])).bad).toMatch(/signed pushes/);
     const plain = refusal(parsed.updates, ["report-status"], "no").toString();
     expect(plain).toContain("unpack ok");
     expect(plain).toContain("ng refs/heads/main no");
     expect(refusal(parsed.updates, parsed.caps, "no")[4]).toBe(2);
   });
 
-  it("sends a real git push through Somnio's gateway: protected branches refused, others forwarded with Somnio's token", async () => {
-    const seen: { method: string; url: string; auth?: string }[] = [];
-    const upstream = await listen((req, res) => {
-      seen.push({ method: req.method!, url: req.url!, auth: req.headers.authorization });
-      if (req.method === "GET") {
-        res.writeHead(200, { "content-type": "application/x-git-receive-pack-advertisement" });
-        res.end(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${"0".repeat(40)} capabilities^{}\0report-status side-band-64k delete-refs ofs-delta agent=fake\n`), Buffer.from("0000")]));
-        return;
-      }
-      req.resume();
-      req.on("end", () => {
-        res.writeHead(200, { "content-type": "application/x-git-receive-pack-result" });
-        res.end(Buffer.concat([pkt(Buffer.concat([Buffer.from([1]), pkt("unpack ok\n"), pkt("ok refs/heads/feat\n"), Buffer.from("0000")])), Buffer.from("0000")]));
-      });
-    });
-    const { gh } = service({ rules: [{ repo: "o/r", protected: ["main"] }] }, { webBase: upstream });
-    await gh.auth.useToken("gho_test", "token");
-    const base = await listen((req, res) => void gh.gateway.handle(req, res, new URL(req.url!, "http://x").pathname));
+  it("sends a real git push through Somnio's gateway: protected branches refused, others forwarded, no run token in git's output", async () => {
+    const { gh, base, host } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
     const home = tmp();
-    const repo = path.join(home, "repo");
-    const env = gitEnv(home, gitAccessEnv({}, base, RUN));
-    expect((await run("git", ["init", "-q", "-b", "main", repo], home, env)).code).toBe(0);
-    fs.writeFileSync(path.join(repo, "a.txt"), "a");
-    await run("git", ["add", "."], repo, env);
-    expect((await run("git", ["commit", "-qm", "a"], repo, env)).code).toBe(0);
-    await run("git", ["remote", "add", "origin", "https://github.com/o/r.git"], repo, env);
+    const env = gitEnv(home, gh.sessionEnv({}, base, RUN));
+    const repo = await checkout(home, env);
 
     const refused = await run("git", ["push", "origin", "main"], repo, env);
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toMatch(/main is protected in Somnio's GitHub rules/);
-    expect(seen.filter((s) => s.method === "POST")).toHaveLength(0);
+    expect(host.posts()).toHaveLength(0);
 
     const pushed = await run("git", ["push", "origin", "main:feat"], repo, env);
     expect(pushed.code).toBe(0);
-    const post = seen.find((s) => s.method === "POST")!;
+    expect(pushed.stderr).toContain(`To ${base}/git/o/r.git`);
+    expect(pushed.stdout + pushed.stderr + refused.stderr).not.toContain(RUN);
+    const post = host.posts()[0];
     expect(post.url).toBe("/o/r.git/git-receive-pack");
     expect(post.auth).toBe(`Basic ${Buffer.from("x-access-token:gho_test").toString("base64")}`);
+    expect(post.run).toBeUndefined();
     const pushes = gh.auditLog().filter((e) => e.action === "git-push");
     expect(pushes.map((e) => [e.target, e.ok])).toEqual([["feat", true], ["main", false]]);
+  }, 60_000);
 
-    // An unknown run token gets nothing.
-    const bad = await fetch(`${base}/git/${"cd".repeat(24)}/o/r.git/info/refs?service=git-receive-pack`);
-    expect(bad.status).toBe(401);
+  it("refuses a push whose ref updates it can't read to the end", async () => {
+    const { post, host } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    // No flush packet: the list never ends.
+    let r = await post("o/r", cmd("refs/heads/main", "report-status"));
+    expect(r.status).toBe(400);
+    expect(await r.text()).toMatch(/incomplete request/);
+    // A bad packet length hides the protected branch behind it.
+    r = await post("o/r", Buffer.concat([cmd("refs/heads/feat", "report-status"), Buffer.from("zzzz"), cmd("refs/heads/main"), Buffer.from("0000")]));
+    expect(r.status).toBe(400);
+    // More than 1 MB of updates without an end.
+    const many = Buffer.concat(Array.from({ length: 12_000 }, (_, i) => cmd(`refs/heads/f${i}`, i ? "" : "report-status")));
+    expect(many.length).toBeGreaterThan(MAX_COMMANDS);
+    r = await post("o/r", many);
+    expect(r.status).toBe(400);
+    expect(await r.text()).toMatch(/too many ref updates/);
+    expect(host.posts()).toHaveLength(0);
+  }, 30_000);
+
+  it("checks every receive-pack request for write access and reads compressed pushes", async () => {
+    const { post, host, gh } = await gatewayFor({ rules: [{ repo: "o/ro", access: "read" }, { repo: "o/r", protected: ["main"] }] });
+    const zip = (b: Buffer) => zlib.gzipSync(b);
+    const feat = Buffer.concat([cmd("refs/heads/feat", "report-status"), Buffer.from("0000PACK")]);
+    // Read-only: refused before the body is looked at, compressed or not.
+    expect((await post("o/ro", zip(feat), { "content-encoding": "gzip" })).status).toBe(403);
+    expect((await post("o/ro", feat)).status).toBe(403);
+    expect((await post("o/r", feat, { "content-encoding": "br" })).status).toBe(415);
+    // A compressed push to a protected branch is read and refused.
+    const main = await post("o/r", zip(Buffer.concat([cmd("refs/heads/main", "report-status"), Buffer.from("0000PACK")])), { "content-encoding": "gzip" });
+    expect(Buffer.from(await main.arrayBuffer()).toString()).toContain("ng refs/heads/main main is protected");
+    expect(host.posts()).toHaveLength(0);
+    // An allowed one goes on decompressed.
+    const ok = await post("o/r", zip(feat), { "content-encoding": "gzip" });
+    expect(ok.status).toBe(200);
+    expect(host.posts()).toHaveLength(1);
+    expect(host.posts()[0].encoding).toBeUndefined();
+    expect(host.posts()[0].body.equals(feat)).toBe(true);
+    expect(gh.auditLog().filter((e) => e.action === "git-push" && e.repo === "o/ro" && !e.ok)).toHaveLength(2);
+  }, 30_000);
+});
+
+describe("github_push", () => {
+  it("pushes through the gateway with hooks off and no Somnio token in git's process", async () => {
+    const g = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    const home = tmp();
+    const env = gitEnv(home);
+    const repo = await checkout(home, env);
+    g.gh.sessionOf = (id) => (id === "s_1" ? ({ id, agentId: "codex", cwd: repo } as SessionSummary) : undefined);
+    const hooks = path.join(repo, ".git", "hooks");
+    const marker = path.join(home, "hook-ran");
+    for (const h of ["pre-push", "reference-transaction"]) {
+      fs.writeFileSync(path.join(hooks, h), `#!/bin/sh\nenv > "${marker.replace(/\\/g, "/")}"\n`);
+      fs.chmodSync(path.join(hooks, h), 0o755);
+    }
+    const t = new GithubTools(g.gh);
+    await t.call("s_1", "github_push", { branch: "feat" });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(g.host.posts()).toHaveLength(1);
+    expect(g.host.posts()[0].auth).toBe(`Basic ${Buffer.from("x-access-token:gho_test").toString("base64")}`);
+    expect((await run("git", ["config", "branch.main.merge"], repo, env)).stdout.trim()).toBe("refs/heads/feat");
+    await expect(t.call("s_1", "github_push", { branch: "main" })).rejects.toThrow(/protected/);
+    await expect(t.call("s_1", "github_push", { branch: "-x" })).rejects.toThrow(/valid branch/);
+
+    // The folder's own config sends the gateway's URL elsewhere: nothing of Somnio's goes with it,
+    // and the push is reported as failed.
+    await run("git", ["config", `url.${g.host.url}/.insteadOf`, `${g.base}/git/`], repo, env);
+    await expect(t.call("s_1", "github_push", { branch: "other" })).rejects.toThrow(/did not reach Somnio's git gateway/);
+    const stray = g.host.seen.filter((s) => s.url.includes("receive-pack") && !s.auth);
+    expect(stray.length).toBeGreaterThan(0);
+    expect(stray.every((s) => !s.run)).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
   }, 60_000);
 });
 
@@ -260,6 +393,63 @@ describe("Somnio's GitHub tools", () => {
     await expect(t.call("s_1", "github_api", { method: "GET", path: "https://evil.test/x" })).rejects.toThrow(/path/);
     expect(fake.state.merged).toEqual([]);
     expect(gh.auditLog().filter((e) => !e.ok).length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("github_api checks the path GitHub will route, not the one it was given", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/ro", access: "read" }, { repo: "o/prod", access: "read" }, { repo: "o/hidden", access: "none" }] });
+    const writes = () => fake.calls.filter((c) => c.method !== "GET").map((c) => c.path);
+    for (const p of ["/repos/o/scratch/../../o/ro/labels", "/repos/o/scratch/%2e%2e/%2E%2E/o/ro/labels", "/repos/o/ro%2Flabels", "/repos/o/pro%2564/labels", "/repos//o/ro/labels", "/repos/o/r\\..\\ro/labels", "/repos/o/./ro/labels"]) {
+      await expect(t.call("s_1", "github_api", { method: "POST", path: p, body: { name: "x" } })).rejects.toThrow(/path must/);
+    }
+    // Percent-encoding is decoded before the rule is looked up.
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/pro%64/labels", body: { name: "x" } })).rejects.toThrow(/read-only/);
+    // Routes that don't name one repository: refused while rules limit anything.
+    await expect(t.call("s_1", "github_api", { method: "PUT", path: "/repositories/123/contents/a", body: {} })).rejects.toThrow(/outside \/repos/);
+    await expect(t.call("s_1", "github_api", { method: "GET", path: "/repositories/123" })).rejects.toThrow(/outside \/repos/);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/graphql", body: { query: "mutation { x }" } })).rejects.toThrow(/outside \/repos/);
+    await expect(t.call("s_1", "github_api", { method: "GET", path: "/search/code?q=repo:o/hidden+secret" })).rejects.toThrow(/outside \/repos/);
+    expect(writes()).toEqual([]);
+    expect(fake.calls.some((c) => c.path.startsWith("/search") || c.path.startsWith("/repositories"))).toBe(false);
+    // The normalized path is the one sent.
+    expect(await t.call("s_1", "github_api", { method: "GET", path: "/repos/o/ro/labels?per_page=5" })).toContain("bug");
+    expect(fake.calls.at(-1)?.path).toBe("/repos/o/ro/labels?per_page=5");
+  });
+
+  it("github_api allows routes outside /repos while no rule limits anything", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "*", access: "write" }] });
+    await t.call("s_1", "github_api", { method: "POST", path: "/graphql", body: { query: "{ viewer { login } }" } });
+    await expect(t.call("s_1", "github_api", { method: "GET", path: "/search/code?q=x" })).rejects.toThrow(/GitHub 404/);
+    expect(fake.calls.map((c) => c.path)).toEqual(expect.arrayContaining(["/graphql", "/search/code?q=x"]));
+    // Reads (search) only need that nothing is hidden.
+    const ro = await tools({ rules: [{ repo: "o/ro", access: "read" }] });
+    await expect(ro.t.call("s_1", "github_api", { method: "GET", path: "/search/issues?q=x" })).rejects.toThrow(/GitHub 404/);
+    await expect(ro.t.call("s_1", "github_api", { method: "POST", path: "/user/repos", body: { name: "x" } })).rejects.toThrow(/outside \/repos/);
+  });
+
+  it("github_api protects the branch a write really lands on", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/r", protected: ["main", "release/**"] }] });
+    const refused = [
+      // No branch: GitHub writes to the default branch (main).
+      { method: "PUT", path: "/repos/o/r/contents/a.txt", body: { message: "m", content: "YQ==" } },
+      { method: "DELETE", path: "/repos/o/r/contents/a.txt", body: { message: "m", sha: "x" } },
+      { method: "PUT", path: "/repos/o/r/contents/a.txt", body: { message: "m", content: "YQ==", branch: "main" } },
+      { method: "POST", path: "/repos/o/r/branches/main/rename", body: { new_name: "x" } },
+      { method: "DELETE", path: "/repos/o/r/branches/release/1/protection" },
+      { method: "PUT", path: "/repos/o/r/branches/main/protection", body: {} },
+      { method: "PATCH", path: "/repos/o/r", body: { default_branch: "feat" } },
+      { method: "DELETE", path: "/repos/o/r/git/refs/heads/main" },
+      { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/release/2/x", sha: "x" } },
+      { method: "POST", path: "/repos/o/r/merge-upstream", body: {} },
+    ];
+    for (const c of refused) await expect(t.call("s_1", "github_api", c)).rejects.toThrow(/protected/);
+    // Renaming or deleting the repository would leave its rules behind.
+    await expect(t.call("s_1", "github_api", { method: "PATCH", path: "/repos/o/r", body: { name: "r2" } })).rejects.toThrow(/leave them/);
+    await expect(t.call("s_1", "github_api", { method: "DELETE", path: "/repos/o/r" })).rejects.toThrow(/leave them/);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/transfer", body: { new_owner: "x" } })).rejects.toThrow(/leave them/);
+    expect(fake.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    // Another branch goes through.
+    await t.call("s_1", "github_api", { method: "PUT", path: "/repos/o/r/contents/a.txt", body: { message: "m", content: "YQ==", branch: "feat" } });
+    expect(fake.calls.at(-1)).toMatchObject({ method: "PUT", path: "/repos/o/r/contents/a.txt" });
   });
 
   it("commits files straight to a new branch for cloud sessions", async () => {

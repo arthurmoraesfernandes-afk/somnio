@@ -56,3 +56,13 @@ export function repoOfRemote(url: string): string | undefined {
   const m = url.trim().match(/^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
   return m ? `${m[1]}/${m[2]}` : undefined;
 }
+
+/** No rule limits anything: every rule (if any) gives write access, merging and no protected branches. */
+export function unrestricted(rules: GithubRepoRule[] | undefined): boolean {
+  return (rules ?? []).every((r) => !r || ((r.access ?? "write") === "write" && r.merge !== false && !(r.protected ?? []).some((b) => b.trim())));
+}
+
+/** Some rule hides repositories (access "none"). */
+export function hidesAny(rules: GithubRepoRule[] | undefined): boolean {
+  return (rules ?? []).some((r) => r && r.access === "none");
+}
