@@ -2,6 +2,11 @@
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
+// `codex login status` like the real CLI: exit 0 and a line on stderr when signed in, exit 1 when not.
+if (process.argv[2] === "login" && process.argv[3] === "status") {
+  if (process.env.FAKE_CODEX_SIGNED_OUT) { console.error("Not logged in"); process.exit(1); }
+  console.error("Logged in using ChatGPT"); process.exit(0);
+}
 if (process.argv[2] !== "app-server") { console.log("codex-cli 0.0.0-fake"); process.exit(0); }
 const rl = createInterface({ input: process.stdin });
 let nextId = 5000;
