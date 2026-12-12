@@ -2214,6 +2214,8 @@ export class SessionManager extends EventEmitter {
   async close(id: string): Promise<void> {
     const s = this.get(id);
     s.life++;
+    // Closed by the person: not followed again at the next start.
+    this.cloudResume = this.cloudResume.filter((x) => x !== id);
     // A closed session holds no worktree slot, even while its start is still unwinding.
     this.worktreeStarting.delete(s);
     // Messages still waiting are dropped with the run; senders can ask read_session what happened.

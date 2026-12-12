@@ -337,6 +337,9 @@ const FOLLOW_MS = 12 * 3600_000;
 /** How often an idle cloud session is read again for turns started elsewhere. */
 const WATCH_MS = 45_000;
 
+/** Thrown by a read while the events endpoint asked to wait: not counted as a miss. */
+const WAITING = new Error("waiting for the events endpoint");
+
 /** How long an idle session is watched without anything new. */
 const WATCH_IDLE_MS = 6 * 3600_000;
 
@@ -418,7 +421,7 @@ class CloudSession implements DriverSession {
 
   /** True while Somnio follows or watches this cloud session (it is followed again after a restart). */
   followingCloud(): boolean {
-    return !this.closed && (!!this.following || !!this.watchTimer);
+    return !this.closed && (!!this.following || !!this.watchTimer || this.watching);
   }
 
   reattach(): void {
@@ -665,19 +668,30 @@ class CloudSession implements DriverSession {
     if (Date.now() - this.watchSince > WATCH_IDLE_MS * cloudPolling.scale || this.failures >= 10) return;
     this.watchTimer = setTimeout(async () => {
       this.watchTimer = undefined;
-      if (this.closed || this.following || this.paused) return;
-      const before = this.feed?.events.length ?? 0;
-      let ended = true;
+      this.watching = true;
       try {
-        ended = await this.sync();
-      } catch (e) {
-        this.ctx.log(`cloud watch: ${(e as Error).message}`);
+        await this.watchOnce();
+      } finally {
+        this.watching = false;
       }
-      if (this.closed || this.following || this.paused) return;
-      const grew = (this.feed?.events.length ?? 0) > before;
-      if (!ended && grew) this.follow();
-      else this.watch(grew);
     }, WATCH_MS * cloudPolling.scale);
+  }
+
+  private watching = false;
+
+  private async watchOnce(): Promise<void> {
+    if (this.closed || this.following || this.paused) return;
+    const before = this.feed?.events.length ?? 0;
+    let ended = true;
+    try {
+      ended = await this.sync();
+    } catch (e) {
+      this.ctx.log(`cloud watch: ${(e as Error).message}`);
+    }
+    if (this.closed || this.following || this.paused) return;
+    const grew = (this.feed?.events.length ?? 0) > before;
+    if (!ended && grew) this.follow();
+    else this.watch(grew);
   }
 
   private stopWatch(): void {
@@ -713,6 +727,8 @@ class CloudSession implements DriverSession {
         if (f) f.read = true;
         this.starting = false;
       } catch (e) {
+        // Waiting for a busy events endpoint isn't a miss.
+        if (e === WAITING) return;
         this.ctx.log(`cloud sync: ${(e as Error).message}`);
         // A cloud session that is still starting can't be read yet: keep waiting quietly. Misses count
         // once it has been read before, or after the start-up allowance. After a few in a row Somnio says
@@ -767,7 +783,7 @@ class CloudSession implements DriverSession {
    */
   private async readCloud(): Promise<{ records: any[]; ended?: boolean }> {
     const account = this.account();
-    if (account && Date.now() < this.eventsWaitUntil) throw new Error("waiting for the events endpoint");
+    if (account && Date.now() < this.eventsWaitUntil) throw WAITING;
     if (account) {
       try {
         this.feed ??= new CloudEventsFeed(this.nativeId!);
@@ -778,8 +794,9 @@ class CloudSession implements DriverSession {
       } catch (e) {
         const status = e instanceof CloudEventsError ? e.status : 0;
         this.ctx.log(`cloud events: ${(e as Error).message}`);
-        // Refused (a sign-in without access to it, a session gone from this account): copies for a while.
-        if (status === 400 || status === 401 || status === 403 || status === 404) this.eventsOffUntil = Date.now() + EVENTS_RETRY_MS;
+        // Refused (a sign-in without access to it, a session gone from this account), unreachable, or an
+        // answer it can't read: copies for a while (a minute when it may pass).
+        if (status !== 429 && status < 500) this.eventsOffUntil = Date.now() + EVENTS_RETRY_MS * (status === 0 || status === 200 ? 0.1 : 1);
         else {
           // Busy, failing or unreachable: wait as asked (or a minute) and try it again, without a copy meanwhile.
           const after = e instanceof CloudEventsError && e.retryAfter ? e.retryAfter * 1000 : 60_000;
