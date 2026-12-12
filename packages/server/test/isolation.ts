@@ -148,12 +148,40 @@ const fakeRoots = [real(fixturesDir) + path.sep, tmpRoot, path.resolve(os.tmpdir
 /** Node options that take the next argument as their value (a file node loads, for some). */
 const NODE_VALUE_OPTS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--input-type", "--title", "--inspect-port"]);
 
-/** The program of each command in a command line (split at ; & | && || and newlines). */
-function commandLine(line: string): string[] {
-  return line
-    .split(/&&|\|\||[;&|\n]/)
-    .map((c) => c.trim().replace(/^(\w+=\S*\s+)*/, "").split(/\s+/)[0]?.replace(/^["']|["']$/g, "") ?? "")
-    .filter(Boolean);
+/**
+ * The words of each command in a command line: split at ; & | && || and newlines outside quotes, with
+ * leading VAR=value assignments dropped. What $(...) and backticks hold counts as commands too.
+ */
+export function commandLine(line: string): string[][] {
+  const out: string[][] = [];
+  for (const m of line.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) out.push(...commandLine(m[1] ?? m[2] ?? ""));
+  let words: string[] = [];
+  let word: string | undefined;
+  let quote: string | undefined;
+  const endWord = () => {
+    if (word !== undefined) words.push(word);
+    word = undefined;
+  };
+  const endCommand = () => {
+    endWord();
+    while (words.length && /^\w+=/.test(words[0])) words.shift();
+    if (words.length) out.push(words);
+    words = [];
+  };
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote) quote = undefined;
+      else word = (word ?? "") + ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= "";
+    } else if (/\s/.test(ch) && ch !== "\n") endWord();
+    else if (";&|\n".includes(ch)) endCommand();
+    else word = (word ?? "") + ch;
+  }
+  endCommand();
+  return out;
 }
 
 export function realAgent(file: string, args: readonly string[] = []): string | undefined {
@@ -186,8 +214,8 @@ export function realAgent(file: string, args: readonly string[] = []): string | 
   }
   // A shell runs a command line: each command in it.
   if (["sh", "bash", "zsh", "dash", "cmd", "pwsh", "powershell"].includes(base)) {
-    for (const a of args) for (const c of commandLine(a)) {
-      const hit2 = check(c);
+    for (const a of args) for (const [f, ...rest] of commandLine(a)) {
+      const hit2 = realAgent(f, rest);
       if (hit2) return hit2;
     }
   }
@@ -223,7 +251,7 @@ function guard(): void {
       const [file, args] = pick(a);
       const shell = a.find((x) => x && typeof x === "object" && !Array.isArray(x))?.shell;
       // With shell: true the command is a command line.
-      if (shell && typeof file === "string") for (const c of commandLine([file, ...args].join(" "))) refuse(c, []);
+      if (shell && typeof file === "string") for (const [f, ...rest] of commandLine([file, ...args].join(" "))) refuse(f, rest);
       else refuse(file, args);
       return orig.apply(this, a);
     };
@@ -234,7 +262,7 @@ function guard(): void {
   for (const n of ["exec", "execSync"]) {
     const orig = cp[n];
     cp[n] = function (this: unknown, ...a: any[]) {
-      for (const c of commandLine(String(a[0] ?? ""))) refuse(c, []);
+      for (const [f, ...rest] of commandLine(String(a[0] ?? ""))) refuse(f, rest);
       return orig.apply(this, a);
     };
   }
