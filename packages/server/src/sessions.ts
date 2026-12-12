@@ -91,6 +91,7 @@ import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
+import { TeamPromptStore } from "./team-prompts.js";
 import { TEAM_TOOLS, teamBrief, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -342,12 +343,15 @@ export class SessionManager extends EventEmitter {
   readiness?: () => Promise<Map<string, AgentReadiness>>;
   /** Somnio's system prompt sections, as edited in Harness. */
   readonly prompts: PromptStore;
+  /** Team briefs as edited in Harness; read at each member's process start (teamWire). */
+  readonly teamPrompts: TeamPromptStore;
   /** Features the server offers sessions beyond the session tools (browser, artifacts, reviews...), for prompt sections. */
   promptFeatures?: () => PromptFeature[];
 
   constructor(private readonly store: Store) {
     super();
     this.prompts = new PromptStore(store.dataDir);
+    this.teamPrompts = new TeamPromptStore(store.dataDir);
     for (const s of store.loadSessions()) {
       const summary = { ...s.summary };
       // A cloud session's terminal ended with the run that had it.
@@ -2753,7 +2757,7 @@ export class SessionManager extends EventEmitter {
     try {
       const profile = this.store.agent(x.agentId);
       const family = profile ? harnessFamily(profile) : "other";
-      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n) });
+      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts() });
     } catch (e) {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;

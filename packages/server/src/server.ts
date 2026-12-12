@@ -545,6 +545,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "settings.get": () => store.settings(),
     "prompt.get": () => manager.prompts.list(),
     "prompt.save": ({ sections }) => manager.prompts.save(sections),
+    "teamPrompts.get": () => manager.teamPrompts.list(),
+    "teamPrompts.save": ({ id, text }) => manager.teamPrompts.save(id, text),
     "prompt.preview": (p) => manager.previewPrompt(p),
     "prompt.agent": (p) => runPromptAgent(p, (prompt) => helpers.local(prompt)),
     "settings.save": (p) => {
