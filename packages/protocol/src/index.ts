@@ -221,6 +221,26 @@ export function stripHarness(text: string): string {
 }
 
 /**
+ * A message from another session as the vendor received it (`<somnio-message from_session=… from_agent=…
+ * from_title=…>body</somnio-message>` plus Somnio's guard line), read back from vendor or cloud history
+ * where the item carries no `from`. `agentName` is the agent's display name; null if the text isn't one.
+ */
+export function parsePeerMessage(text: string): { sessionId: string; agentName: string; title: string; body: string } | null {
+  // Quoted values may hold ">" (escaped since, raw in older histories), so the tag ends at the first one outside quotes.
+  const m = /^\s*<somnio-message\b((?:[^>"]|"[^"]*")*)>\n?([\s\S]*?)\n?<\/somnio-message>/.exec(text);
+  if (!m) return null;
+  const attr = (n: string) => (new RegExp(`\\b${n}="([^"]*)"`).exec(m[1]!)?.[1] ?? "").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const sessionId = attr("from_session");
+  if (!sessionId) return null;
+  return { sessionId, agentName: attr("from_agent"), title: attr("from_title"), body: m[2]! };
+}
+
+/** An attribute value for the `<somnio-message>` tag: one line, and nothing that ends the value or the tag. */
+export function peerAttr(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/"/g, "'").replace(/&/g, "&amp;").replace(/>/g, "&gt;");
+}
+
+/**
  * Somnio's own system prompt, built per session from sections. Each section loads when its
  * condition matches the session (vendor, model, session kind, seat role, enabled features and how
  * the prompt reaches the CLI). Built-in sections ship with Somnio; any can be edited, turned off
