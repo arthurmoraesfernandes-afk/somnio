@@ -3,11 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import type { GitPullRequest, SessionSummary, TranscriptItem } from "@somnio/protocol";
 
+import { callTool } from "../src/inbox.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
-import { areaPath, cleanConfig, TeamStore, teamBrief } from "../src/teams.js";
+import { areaPath, cleanConfig, TeamStore, teamBrief, ThreadPrs } from "../src/teams.js";
 import { fixtures, waitFor } from "./helpers.js";
 
 let server: RunningServer | undefined;
@@ -16,14 +17,28 @@ afterEach(async () => {
   server = undefined;
 });
 
+/** Pull requests by branch or folder, in place of the `gh` CLI. */
+const prs = new Map<string, GitPullRequest | null>();
+const prLookups: string[] = [];
+
 async function setup() {
+  prs.clear();
+  prLookups.length = 0;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-team-"));
   const store = new Store(dataDir);
   store.saveSettings({ scanHistory: false, systemPrompt: "native" });
   store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.flush();
-  server = await startServer({ dataDir, port: 0 });
+  server = await startServer({
+    dataDir,
+    port: 0,
+    prLookup: async (t) => {
+      const key = "cwd" in t ? t.cwd : `${t.repo}#${t.branch}`;
+      prLookups.push(key);
+      return { pr: prs.get(key) ?? null };
+    },
+  });
   return { m: server.manager, dataDir };
 }
 
@@ -57,6 +72,8 @@ describe("Team mode", () => {
     await m.send(lead.id, "hello");
     const leadReply = await waitFor(async () => lastAssistant((await m.open(lead.id)).items)?.text);
     expect(leadReply).toContain('You lead the Team "Launch"');
+    expect(leadReply).toContain("You never do the work yourself");
+    expect(leadReply).not.toContain("answer it here.");
     expect(leadReply).toContain("Always write tests.");
     expect(leadReply).toContain("- [Decisions](decisions.md)");
 
@@ -68,6 +85,7 @@ describe("Team mode", () => {
     });
     expect(child.summary).toMatchObject({ agentId: "beta", model: "b-large", team: lead.id, nestedUnder: lead.id });
     expect(lastAssistant(child.items)!.text).toContain('You are a thread of the Team "Launch"');
+    expect(lastAssistant(child.items)!.text).toContain("You own this piece until it is ready to merge");
     expect(lastAssistant(child.items)!.text).toContain("/docs/spec.md");
 
     // Tools only for members; memory and output land in the Team's folders.
@@ -90,6 +108,12 @@ describe("Team mode", () => {
     // The lead resolves a thread (archived), and the threads list keeps it.
     await m.mcpHost.call(lead.id, "team_resolve_thread", { session_id: child.summary.id });
     expect(m.teamThreads(lead.id)[0]).toMatchObject({ id: child.summary.id, archived: true });
+    // The same through the path a cloud lead's request blocks take (see runCloudRequests).
+    const relay = (tool: string, args: object) => callTool((c, msg) => (m as any).mcp.handle(c, msg), lead.id, tool, args);
+    expect(await relay("team_resolve_thread", { session_id: child.summary.id, resolved: false })).toMatchObject({ ok: true, text: `Reopened ${child.summary.id}.` });
+    expect(m.teamThreads(lead.id)[0]!.archived).toBeUndefined();
+    expect((await relay("tools/list", {})).text).toContain("team_resolve_thread");
+    await relay("team_resolve_thread", { session_id: child.summary.id });
 
     // A thread the person starts from the pane nests under the lead.
     const t2 = await m.startTeamThread(child.summary.id, { prompt: "second", agentId: "alpha" });
@@ -111,7 +135,8 @@ describe("Team mode", () => {
     // A gone default agent gives a clear error, and naming an agent still works.
     m.teams!.update(lead.id, { threads: { agentId: "nobody" } });
     await expect(m.mcpHost.call(lead.id, "start_session", { prompt: "x" })).rejects.toThrow(/no longer exists/);
-    expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "x", agent: "alpha" })).agent).toBe("alpha");
+    // Without helper models a thread is named from its prompt, never by its id.
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Fix the login page\nDetails follow.", agent: "alpha" }))).toMatchObject({ agent: "alpha", title: "Fix the login page" });
   });
 
   it("leaves the Team when a thread detaches and drops the Team with its lead", async () => {
@@ -167,10 +192,191 @@ describe("TeamStore", () => {
     expect(c).toMatchObject({ name: "X", env: { OK: "1" }, repos: ["a/b"], threads: { agentId: "codex" } });
   });
 
-  it("tells a cloud member to return files in its replies", () => {
+  it("tells a cloud member to reach Team memory and output through the relay", () => {
     const config = cleanConfig({ name: "C" }, "s_1");
-    const text = teamBrief({ config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n });
+    const ctx = { config, session: { id: "s_1", cloud: {} } as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n: string) => n };
+    const text = teamBrief(ctx);
     expect(text).toContain("vendor's cloud");
     expect(text).not.toContain("/m holds");
+    expect(text).not.toContain("out of reach");
+    for (const t of ["team_memory_read", "team_memory_write", "team_output_write"]) expect(text).toContain(t);
+    // Passive Memory's search is named only where it is on.
+    expect(text).not.toContain("memory_search");
+    expect(teamBrief({ ...ctx, passiveMemory: true })).toContain("memory_search");
+  });
+
+  it("has a lead route everything to threads, in the cloud through request blocks", () => {
+    const config = cleanConfig({ name: "C" }, "s_1");
+    const brief = (session: object) => teamBrief({ config, session: session as any, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => `mcp__somnio__${n}` });
+    const local = brief({ id: "s_1" });
+    const cloud = brief({ id: "s_1", cloud: {} });
+    for (const text of [local, cloud]) {
+      expect(text).toContain("You never do the work yourself");
+      expect(text).toContain("a quick fix included");
+      expect(text).toContain("owns its piece until it is ready to merge");
+      expect(text).toContain("you merge it");
+      expect(text).toContain("never by its session id");
+      expect(text).not.toMatch(/quick question|do the work here/);
+    }
+    expect(local).toContain("mcp__somnio__start_session");
+    expect(local).not.toContain("somnio-request");
+    // A cloud lead reaches the same tools through its replies, by their plain names.
+    expect(cloud).toContain('<somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request>');
+    expect(cloud).not.toContain("mcp__somnio__");
+    for (const t of ["swarm", "council", "ready for reviews", "tools/list"]) expect(cloud).toContain(t);
+    for (const t of ["start_session", "send_message", "read_session", "list_sessions", "team_resolve_thread"]) expect(cloud).toContain(t);
+    // Threads own their piece until merged and reach the lead the same way.
+    for (const text of [brief({ id: "s_2", nestedUnder: "s_1" }), brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })]) {
+      expect(text).toContain("You own this piece until it is ready to merge");
+      expect(text).toContain("draft pull request");
+      expect(text).toContain("fix the findings until the review passes");
+      expect(text).toContain("and merges it");
+      expect(text).not.toContain("merge it yourself");
+      expect(text).toContain('send_message to "parent"');
+    }
+    expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
+  });
+
+  it("lets the lead set the thread defaults", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    await m.mcpHost.call(lead.id, "team_update", { agent: "beta", mode: "auto", model: "b-large", cloud: false });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto", model: "b-large" });
+    await m.mcpHost.call(lead.id, "team_update", { model: "" });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto" });
+    expect(m.teams!.get(lead.id).threads.model).toBeUndefined();
+    await expect(m.mcpHost.call(lead.id, "team_update", {})).rejects.toThrow(/Nothing/);
+  });
+
+  it("resolves the thread agent and refuses unknown ones", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    await m.mcpHost.call(lead.id, "team_update", { agent: " BETA " });
+    expect(m.teams!.get(lead.id).threads.agentId).toBe("beta");
+    await expect(m.mcpHost.call(lead.id, "team_update", { agent: "nope", mode: "auto" })).rejects.toThrow(/Unknown agent "nope"/);
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta" });
+    expect(m.teams!.get(lead.id).threads.mode).toBeUndefined();
+    await m.mcpHost.call(lead.id, "team_update", { agent: "" });
+    expect(m.teams!.get(lead.id).threads.agentId).toBeUndefined();
+  });
+});
+
+describe("Team thread names", () => {
+  it("names a thread from its prompt, never from an id, and follows a rename", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    // An agent that hands an id over as the title gets the prompt's first line instead.
+    const made = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Retry failed checkout webhooks\nwith backoff", title: lead.id, agent: "beta" }));
+    expect(made.title).toBe("Retry failed checkout webhooks");
+    const cut = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Profile the cart query", title: "s_mxjg…", agent: "beta" }));
+    expect(cut.title).toBe("Profile the cart query");
+    // A real title an agent gives is kept.
+    const named = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "x", title: "Lint config", agent: "beta" }));
+    expect(named.title).toBe("Lint config");
+    // A thread stored with an id for a name is renamed from its first prompt when the threads are read.
+    await waitFor(async () => (await m.open(made.session_id)).items.some((i) => i.type === "user") || undefined);
+    (m as any).patch((m as any).sessions.get(made.session_id), { title: made.session_id }, false);
+    expect(m.teamThreads(lead.id).find((t) => t.id === made.session_id)!.title).toBe("Retry failed checkout webhooks");
+    // A rename reaches the threads list (and, by the same summary event, the session list).
+    await m.update(made.session_id, { title: "Webhook retries" });
+    expect(m.teamThreads(lead.id).find((t) => t.id === made.session_id)!.title).toBe("Webhook retries");
+  });
+});
+
+describe("Team thread pull requests", () => {
+  const pr = (p: Partial<GitPullRequest> = {}): GitPullRequest => ({ number: 7, title: "Fix", url: "https://github.com/o/r/pull/7", state: "open", checks: [], summary: "pass", ...p });
+
+  it("reads each thread's pull request and tells the lead where threads stand", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-thread-"));
+    const t = await m.create({ agentId: "beta", cwd: dir, nestedUnder: lead.id, title: "Own folder" });
+    expect(t.team).toBe(lead.id);
+    expect(await m.teamPrs(lead.id)).toEqual({});
+    prs.set(t.cwd, pr({ createdAt: t.createdAt + 1 }));
+    // Cached: no second lookup, so the pull request shows only once the cache is stale.
+    expect(await m.teamPrs(t.id)).toEqual({});
+    expect(prLookups).toEqual([t.cwd]);
+    // The pull request the checkout's branch had before the thread started is not the thread's:
+    // merged, it must not resolve the thread; open, it must not put it under review.
+    for (const old of [pr({ state: "merged", createdAt: t.createdAt - 7 * 86_400_000 }), pr({ createdAt: t.createdAt - 1 }), pr()]) {
+      m.threadPrs = new ThreadPrs(async () => ({ pr: old }));
+      expect(await m.teamPrs(lead.id)).toEqual({});
+      expect(m.threadPrs.peek(m.teamThreads(lead.id))).toEqual({});
+    }
+    await waitFor(async () => (await m.open(t.id)).summary.status === "idle" || undefined);
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).threads[0]).toMatchObject({ id: t.id, state: "idle" });
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).threads[0].pr).toBeUndefined();
+    m.threadPrs = new ThreadPrs(async () => ({ pr: pr({ autoMerge: true, review: "approved", createdAt: t.createdAt + 1 }) }));
+    expect(await m.teamPrs(lead.id)).toMatchObject({ [t.id]: { number: 7 } });
+    await waitFor(async () => (await m.open(t.id)).summary.status === "idle" || undefined);
+    const info = JSON.parse(await m.mcpHost.call(lead.id, "team_info", {}));
+    expect(info.threads[0]).toMatchObject({ id: t.id, state: "landing", pr: { number: 7, state: "open", checks: "pass", review: "approved" } });
+    // Resolved threads are not looked up.
+    await m.mcpHost.call(lead.id, "team_resolve_thread", { session_id: t.id });
+    expect(await m.teamPrs(lead.id)).toEqual({});
+  });
+
+  it("caches lookups, shares one per branch and bounds them", async () => {
+    let now = 1_000_000;
+    const calls: string[] = [];
+    const answers = new Map<string, GitPullRequest | null>([["o/r#a", pr()]]);
+    const cache = new ThreadPrs(async (t) => {
+      const key = "cwd" in t ? t.cwd : `${t.repo}#${t.branch}`;
+      calls.push(key);
+      if (key === "/gone") return null;
+      if (key === "/throws") throw new Error("gh broke");
+      return { pr: answers.get(key) ?? null };
+    }, () => now);
+    const thread = (id: string, p: Partial<SessionSummary>): SessionSummary => ({ id, agentId: "alpha", title: id, cwd: "", origin: "somnio", kind: "top", createdAt: 0, updatedAt: 0, status: "idle", live: false, ...p });
+    const a = thread("a", { cloud: { repo: "o/r", branch: "a" } });
+    const a2 = thread("a2", { cloud: { repo: "o/r", branch: "a" } });
+    const gone = thread("gone", { cwd: "/gone" });
+    const throws = thread("throws", { cwd: "/throws" });
+    const all = [a, a2, gone, throws];
+    expect(cache.peek(all)).toEqual({});
+    const [one, two] = await Promise.all([cache.get(all), cache.get(all)]);
+    expect(one).toEqual(two);
+    expect(Object.keys(one).sort()).toEqual(["a", "a2"]);
+    expect(calls.sort()).toEqual(["/gone", "/throws", "o/r#a"]);
+    expect(cache.peek(all)).toEqual(one);
+    // Open pull requests are read again after a short while; failed lookups wait longer.
+    now += 50_000;
+    answers.set("o/r#a", pr({ state: "merged" }));
+    expect((await cache.get(all)).a.state).toBe("merged");
+    expect(calls.length).toBe(4);
+    // Merged ones stay put.
+    now += 5 * 60_000;
+    await cache.get([a]);
+    expect(calls.length).toBe(4);
+    // Never more than 40 lookups a call, newest threads first.
+    calls.length = 0;
+    const many = Array.from({ length: 60 }, (_, i) => thread(`m${i}`, { cloud: { repo: "o/r", branch: `b${i}` }, updatedAt: i }));
+    await cache.get(many);
+    expect(calls.length).toBe(40);
+    expect(calls).toContain("o/r#b59");
+    expect(calls).not.toContain("o/r#b0");
+  });
+
+  it("gives a local thread only its own pull request", async () => {
+    const answers = new Map<string, GitPullRequest>();
+    const cache = new ThreadPrs(async (t) => ({ pr: ("cwd" in t && answers.get(t.cwd)) || null }), () => 1_000_000);
+    const thread = (id: string, p: Partial<SessionSummary>): SessionSummary => ({ id, agentId: "alpha", title: id, cwd: "", origin: "somnio", kind: "top", createdAt: 5000, updatedAt: 5000, status: "idle", live: false, ...p });
+    const tree = thread("tree", { cwd: "/wt/a", worktree: { branch: "somnio/a", repo: "/repo", root: "/wt" } });
+    const moved = thread("moved", { cwd: "/wt/b", worktree: { branch: "somnio/b", repo: "/repo", root: "/wt" } });
+    const stale = thread("stale", { cwd: "/repo2" });
+    const unrelated = thread("unrelated", { cwd: "/repo3" });
+    const fresh = thread("fresh", { cwd: "/repo4" });
+    answers.set("/wt/a", pr({ number: 1, branch: "somnio/a", createdAt: 6000 }));
+    // The worktree was switched to another branch, which has a pull request of its own.
+    answers.set("/wt/b", pr({ number: 2, branch: "release", createdAt: 6000 }));
+    // The checkout's branch merged its pull request before the thread started; another's is still open.
+    answers.set("/repo2", pr({ number: 3, state: "merged", branch: "feature", createdAt: 1000 }));
+    answers.set("/repo3", pr({ number: 4, branch: "feature", createdAt: 4999 }));
+    answers.set("/repo4", pr({ number: 5, branch: "feature", createdAt: 5000 }));
+    const all = [tree, moved, stale, unrelated, fresh];
+    const got = await cache.get(all);
+    expect(Object.fromEntries(Object.entries(got).map(([id, p]) => [id, p.number]))).toEqual({ tree: 1, fresh: 5 });
+    expect(cache.peek(all)).toEqual(got);
   });
 });

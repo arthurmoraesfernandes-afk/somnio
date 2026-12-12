@@ -189,4 +189,36 @@ describe("ACP subagent updates", () => {
     m.onUpdate({ sessionUpdate: "subagent_update", subagentId: "s1", title: "Helper", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } } });
     expect(childItems.length).toBeGreaterThan(0);
   });
+
+  describe("mode auto", () => {
+    const modes = JSON.stringify([{ id: "default", name: "Default" }, { id: "autoEdit", name: "Auto Edit" }, { id: "yolo", name: "YOLO" }]);
+    const agent = (id: string) => {
+      const store = tempStore();
+      store.saveAgent({ id, name: id, driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { FAKE_ACP_MODES: modes }, enabled: true });
+      return (mgr = new SessionManager(store));
+    };
+
+    it("maps to the vendor's own mode, listed in the picker", async () => {
+      const m = agent("gemini");
+      const s = await m.create({ agentId: "gemini", cwd: process.cwd(), mode: "auto" });
+      await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+      const o = await m.open(s.id);
+      expect(o.summary.mode).toBe("auto");
+      expect(o.options.modes.map((x) => x.id)).toEqual(["auto", "default", "autoEdit", "yolo"]);
+      // Live too
+      await m.setMode(s.id, "default");
+      await m.setMode(s.id, "auto");
+      expect((await m.open(s.id)).summary.mode).toBe("auto");
+    });
+
+    it("leaves the CLI's own mode alone when the vendor has no equivalent", async () => {
+      const m = agent("opencode");
+      const s = await m.create({ agentId: "opencode", cwd: process.cwd(), mode: "auto" });
+      await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+      const o = await m.open(s.id);
+      expect(o.summary.status).toBe("idle");
+      expect(o.summary.mode).toBe("ask");
+      expect(o.options.modes.map((x) => x.id)).toEqual(["default", "autoEdit", "yolo"]);
+    });
+  });
 });
