@@ -297,6 +297,9 @@ async function main() {
   finish({ stopReason: (r && r.stopReason) || "end_turn" });
 }
 
+// A message's images as a blob each (Somnio takes up to 64 MiB in one message), not the 1 MiB execFileSync keeps by default.
+const MAX_IMAGES_BYTES = 128 * 1024 * 1024;
+
 const TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp" };
 
 /** A remote address as host/path, without scheme, user or .git, to compare one with another. */
@@ -308,7 +311,7 @@ function remoteKey(url) {
 function fetchImages(note, cwd) {
   const ref = /refs\/somnio\/attachments\/[A-Za-z0-9]+/.exec(note);
   if (!ref) throw new Error("the note names no ref");
-  const git = (args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: "0" }), timeout: 120000, windowsHide: true });
+  const git = (args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: "0" }), timeout: 120000, windowsHide: true, maxBuffer: MAX_IMAGES_BYTES });
   const repo = /in the repository (\S+) under/.exec(note);
   let remote = "origin";
   if (repo) {
