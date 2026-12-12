@@ -65,8 +65,10 @@ export interface AgentProfile {
   harness?: AgentHarness;
   /**
    * Arguments that run this CLI's own cloud session in a terminal (for CLIs whose cloud mode is
-   * interactive only); `{prompt}` becomes the first message and `{env}` the cloud environment or
-   * project. Claude Code and Codex have built-in cloud sessions and ignore it.
+   * interactive only); `{prompt}` becomes the first message, `{env}` the cloud environment or
+   * project, and `{id}` the CLI's own conversation id, read off its screen once it shows one, so a
+   * later message reopens the same conversation. A flag whose value is empty is left out. Claude
+   * Code and Codex have built-in cloud sessions and ignore it.
    */
   cloud?: string[];
 }
