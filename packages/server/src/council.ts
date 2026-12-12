@@ -154,6 +154,9 @@ export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSet
     const seen = new Set<string>();
     members = [];
     for (const r of ranking) {
+      // Only ranked models seat a vendor here: an agent nobody ranks sits on its own default below,
+      // not on whichever model its CLI happens to list first.
+      if (r.score === undefined) continue;
       const agent = byId.get(r.agentId);
       if (!agent || !avail.has(r.agentId)) continue;
       const v = seatVendor(agent);
@@ -301,7 +304,7 @@ export interface CouncilHost {
   available(): Promise<AgentProfile[]>;
   settings(): CouncilSettings | undefined;
   /** The models the council picks from (see `CouncilModels`); the built-in ranking when absent. */
-  models?(refresh?: boolean): Promise<RankedModel[]>;
+  models?(refresh?: boolean, waitMs?: number): Promise<RankedModel[]>;
   /** The list at hand, if one was built (never asks a CLI). */
   cachedModels?(): readonly RankedModel[] | undefined;
   summary(id: string): SessionSummary | undefined;
@@ -320,8 +323,8 @@ export interface CouncilHost {
  * The council's model list, built from each available agent's live model list and cached: kept for
  * `ttl`, then shown as it is while it is built again in the background. `invalidate` (an agent
  * changed) and `get(true)` (a refresh, which asks each CLI again) rebuild it. `onChange` hears every
- * list that differs from the last one. A build that takes longer than `wait` answers with the last
- * list, or the built-in ranking, and lands later.
+ * list that differs from the last one. A build that takes longer than `wait` (or the caller's
+ * `waitMs`) answers with the last list, or the built-in ranking, and lands later.
  */
 export class CouncilModels {
   private list?: RankedModel[];
@@ -344,13 +347,13 @@ export class CouncilModels {
   ) {}
 
   /** The current list; refresh: ask every CLI again. */
-  async get(refresh = false): Promise<RankedModel[]> {
+  async get(refresh = false, waitMs = this.wait): Promise<RankedModel[]> {
     if (!refresh && this.list && this.now() - this.at < this.ttl) return this.list;
     const build = this.build(refresh);
     if (this.list && !refresh) return this.list;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<undefined>((r) => {
-      timer = setTimeout(() => r(undefined), this.wait);
+      timer = setTimeout(() => r(undefined), waitMs);
     });
     try {
       return (await Promise.race([build.catch(() => undefined), late])) ?? this.list ?? [...COUNCIL_RANKING];
@@ -404,6 +407,9 @@ export class CouncilModels {
   }
 }
 
+/** How long `council.lineup` waits for a model list that is still being built. */
+const LINEUP_WAIT = 2000;
+
 const MAX_RUNS = 200;
 const DEFAULTS: Required<Pick<CouncilSettings, "passes" | "anonymize" | "tensionAfter">> = { passes: 3, anonymize: true, tensionAfter: 3 };
 
@@ -454,13 +460,14 @@ export class Council {
   }
 
   /** The models the council picks from; the built-in ranking without a live source. */
-  async models(refresh = false): Promise<RankedModel[]> {
-    return (await this.host.models?.(refresh)) ?? [...COUNCIL_RANKING];
+  async models(refresh = false, waitMs?: number): Promise<RankedModel[]> {
+    return (await this.host.models?.(refresh, waitMs)) ?? [...COUNCIL_RANKING];
   }
 
   async lineup(use?: CouncilUse): Promise<CouncilLineup> {
     const settings = this.host.settings();
-    const [available, ranking] = await Promise.all([this.host.available(), this.models()]);
+    // Showing who would sit never waits long: a list still being built lands through the council.models event.
+    const [available, ranking] = await Promise.all([this.host.available(), this.models(false, LINEUP_WAIT)]);
     return lineup(settings, use ? settings?.uses?.[use] : undefined, available, this.host.agents(), ranking);
   }
 

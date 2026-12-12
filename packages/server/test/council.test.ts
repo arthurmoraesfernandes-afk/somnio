@@ -239,6 +239,9 @@ describe("council models", () => {
     const lu = await rpc<CouncilLineup>(url, "council.lineup", {});
     expect(lu.members.find((m) => m.agentId === "omega")).toMatchObject({ model: "gpt-6.3-astra", label: "GPT-6.3 Astra" });
     expect(lu.models?.some((m) => m.model === "gpt-6.3-astra")).toBe(true);
+    // An agent nobody ranks sits on its own default, not on the first model its CLI lists.
+    expect(lu.members.find((m) => m.agentId === "alpha")).toMatchObject({ agentId: "alpha" });
+    expect(lu.members.find((m) => m.agentId === "alpha")?.model).toBeUndefined();
     // The model picker shows it too: the same list.
     expect((await rpc<{ id: string }[]>(url, "agents.models", { id: "omega" })).map((m) => m.id)).toContain("gpt-6.3-astra");
   });
@@ -263,6 +266,33 @@ describe("council models", () => {
     expect(list.filter((m) => m.agentId === "claude")).toEqual([{ agentId: "claude", model: "claude-opus-5-5", label: "Claude Opus 5.5", score: 59 }]);
     // A model nobody ranks is still listed, after the ranked ones.
     expect(list.at(-1)).toEqual({ agentId: "newcli", model: "brand-new-1", label: "Brand New" });
+  });
+
+  it("seats agents nobody ranks on their own default model, not their first listed one", () => {
+    const opencode = { ...p("opencode"), defaultModel: "openrouter/x" };
+    const copilot = p("copilot");
+    const claude = p("claude", "claude");
+    const ranking = councilRanking([
+      { agent: claude, models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] },
+      { agent: opencode, models: [{ id: "aaa/first-listed", label: "First" }, { id: "openrouter/x", label: "X" }] },
+      { agent: copilot, models: [{ id: "first-listed", label: "First" }] },
+    ]);
+    const lu = lineup(undefined, undefined, [claude, opencode, copilot], undefined, ranking);
+    expect(lu.members.map((m) => [m.agentId, m.model])).toEqual([
+      ["claude", "claude-opus-5-5"],
+      ["opencode", "openrouter/x"],
+      ["copilot", undefined],
+    ]);
+  });
+
+  it("answers the lineup quickly while the list is still being built", async () => {
+    let release!: () => void;
+    const cm = new CouncilModels({ available: () => new Promise((r) => (release = () => r([p("a")]))), modelsOf: async () => [{ id: "a-1", label: "A 1" }] });
+    const t = Date.now();
+    expect(await cm.get(false, 20)).toEqual([...COUNCIL_RANKING]);
+    expect(Date.now() - t).toBeLessThan(1000);
+    release();
+    await waitFor(async () => (cm.peek()?.[0]?.model === "a-1" ? true : undefined), 2000);
   });
 
   it("ranks by the live leaderboard first", () => {

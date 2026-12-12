@@ -342,7 +342,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const council = new Council(dataDir, {
     agents: () => store.agents(),
     available,
-    models: (refresh) => councilModels.get(refresh),
+    models: (refresh, waitMs) => councilModels.get(refresh, waitMs),
     cachedModels: () => councilModels.peek(),
     settings: () => store.settings().council,
     summary: (id) => manager.summaryOf(id),
