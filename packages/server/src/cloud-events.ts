@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+import { attachmentBytes } from "./media.js";
 
 /**
  * Reading a Claude Code cloud session from its events endpoint (`GET /v1/sessions/<id>/events`), the
@@ -88,24 +91,38 @@ async function page(account: ClaudeAccount, sessionId: string, query: Record<str
   return p as Page;
 }
 
-/** A cloud session's own title (as its page shows it), or undefined. */
-export async function fetchCloudSessionTitle(account: ClaudeAccount, sessionId: string): Promise<string | undefined> {
+/** A cloud session's own title (as its page shows it) and the GitHub repository (owner/name) it runs on, or undefined. */
+export async function fetchCloudSession(account: ClaudeAccount, sessionId: string): Promise<{ title?: string; repo?: string } | undefined> {
   if (!/^[A-Za-z0-9_]+$/.test(sessionId)) return undefined;
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;
   try {
     const res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}`, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
     if (!res.ok) return undefined;
-    const json: any = await res.json();
-    const title = json?.title ?? json?.session?.title;
-    return typeof title === "string" && title.trim() ? title.trim() : undefined;
+    return cloudSessionInfo(await res.json());
   } catch {
     return undefined;
   }
 }
 
+/** The title and repository of a cloud session's record (GET /v1/sessions/<id>). */
+export function cloudSessionInfo(json: any): { title?: string; repo?: string } {
+  const s = json?.session && typeof json.session === "object" && !json.title ? json.session : json;
+  const title = typeof s?.title === "string" && s.title.trim() ? s.title.trim() : undefined;
+  const sources: any[] = Array.isArray(s?.session_context?.sources) ? s.session_context.sources : [];
+  let repo: string | undefined;
+  for (const src of sources) {
+    const m = /github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(String(src?.git_repository?.url ?? ""));
+    if (m) {
+      repo = m[1];
+      break;
+    }
+  }
+  return { ...(title ? { title } : {}), ...(repo ? { repo } : {}) };
+}
+
 /** A cloud session as the sessions list shows it. parent: the cloud session it was started from, if any. */
-export interface CloudSessionInfo {
+export interface CloudSessionListing {
   id: string;
   title?: string;
   parent?: string;
@@ -118,10 +135,10 @@ export interface CloudSessionInfo {
  * 100: enough to find the sessions started lately, never the whole account. Undefined when the list
  * can't be read.
  */
-export async function listCloudSessions(account: ClaudeAccount, pages = 2): Promise<CloudSessionInfo[] | undefined> {
+export async function listCloudSessions(account: ClaudeAccount, pages = 2): Promise<CloudSessionListing[] | undefined> {
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;
-  const out: CloudSessionInfo[] = [];
+  const out: CloudSessionListing[] = [];
   let after: string | undefined;
   try {
     for (let n = 0; n < pages; n++) {
@@ -254,4 +271,40 @@ export class CloudEventsFeed {
     if (tail) this.last = tail;
     return added;
   }
+}
+
+/**
+ * Queue a user message, its words and its images together, into a cloud session through the same
+ * endpoint (`POST /v1/sessions/<id>/events`), the one the CLI's own `-p --cloud` send goes through: the
+ * cloud agent sees the images directly. The CLI itself takes text only there. Throws a CloudEventsError:
+ * status 0 when no answer came (the message may or may not have arrived). The answer's body is never
+ * kept: only its status and error type, which are safe to log.
+ */
+export async function postCloudMessage(account: ClaudeAccount, sessionId: string, text: string, images: readonly { mediaType: string; data: string; path?: string }[]): Promise<void> {
+  if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new CloudEventsError(400, "not a cloud session id");
+  const content: unknown[] = [];
+  if (text.trim()) content.push({ type: "text", text });
+  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data || attachmentBytes(img).toString("base64") } });
+  const event = { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } };
+  const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
+  if (account.org) headers["x-organization-uuid"] = account.org;
+  let res: Response;
+  try {
+    // No redirects: the token is for this host only.
+    res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}/events`, { method: "POST", headers, body: JSON.stringify({ events: [event] }), redirect: "error", signal: AbortSignal.timeout(120_000) });
+  } catch {
+    throw new CloudEventsError(0, "no answer");
+  }
+  if (res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    return;
+  }
+  let type: string | undefined;
+  try {
+    const t = JSON.parse(await res.text())?.error?.type;
+    if (typeof t === "string" && /^[a-z_]{1,40}$/.test(t)) type = t;
+  } catch {
+    /* not JSON */
+  }
+  throw new CloudEventsError(res.status, `${res.status}${type ? ` ${type}` : ""}`);
 }

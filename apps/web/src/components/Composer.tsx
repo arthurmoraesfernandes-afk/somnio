@@ -1,8 +1,8 @@
-import { ArrowUp, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, Gauge, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, Users, X } from "lucide-react";
+import { ArrowUp, AudioLines, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, FileText, Film, Gauge, Image as ImageIcon, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, Users, X } from "lucide-react";
 import { FolderPicker } from "./NewSession";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { AgentDefaults, AgentProfile, ChoiceOption, ImageAttachment, Library, SessionOptions, SlashCommand } from "@somnio/protocol";
+import { mediaKind, type AgentDefaults, type AgentProfile, type ChoiceOption, type ImageAttachment, type Library, type SessionOptions, type SlashCommand } from "@somnio/protocol";
 
 import { act, claimSubmit, getState, setView, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
 import { desktop } from "../desktop";
@@ -220,6 +220,97 @@ function MicButton({ draftKey, textarea, hide }: { draftKey: string; textarea: (
   );
 }
 
+/** Larger local files go by path instead of through the socket; nothing larger than MAX_ATTACHMENT goes as data. */
+const BY_PATH = 8 * 1024 * 1024;
+const MAX_ATTACHMENT = 50 * 1024 * 1024;
+
+/** The file's type, or one guessed from its ending when the browser leaves it empty. */
+function fileType(f: File): string {
+  if (f.type) return f.type;
+  const ext = /\.([a-z0-9]+)$/i.exec(f.name)?.[1]?.toLowerCase() ?? "";
+  const by: Record<string, string> = { pdf: "application/pdf", md: "text/markdown", txt: "text/plain", json: "application/json", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", webm: "video/webm", mp4: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic" };
+  return by[ext] ?? "application/octet-stream";
+}
+
+async function base64Of(f: Blob): Promise<string> {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** An attachment's face in the composer and the transcript: the image itself, else its kind's icon. */
+export function AttachmentFace({ att }: { att: ImageAttachment }) {
+  const kind = mediaKind(att.mediaType);
+  if (kind === "image" && att.data) return <img src={`data:${att.mediaType};base64,${att.data}`} alt="" />;
+  const Icon = kind === "audio" ? AudioLines : kind === "video" ? Film : kind === "image" ? ImageIcon : FileText;
+  return (
+    <span className="att-face">
+      <Icon size={18} />
+      <span className="att-ext">{(/\.([A-Za-z0-9]{1,5})$/.exec(att.name ?? att.path ?? "")?.[1] ?? "").toLowerCase()}</span>
+    </span>
+  );
+}
+
+/**
+ * A voice note: started from the + menu, its button shows while it records; click to finish and the
+ * recording attaches as audio (sent natively where the agent takes audio, else as its transcript).
+ * Esc drops it.
+ */
+const VoiceNoteButton = forwardRef<(() => void) | null, { onNote: (att: ImageAttachment) => void }>(function VoiceNoteButton({ onNote }, ref) {
+  const [state, setState] = useState<"idle" | "rec" | "busy">("idle");
+  const rec = useRef<Listening | null>(null);
+  const run = useRef(0);
+  const start = async () => {
+    if (state !== "idle") return;
+    const mine = ++run.current;
+    setState("busy");
+    try {
+      const l = await listen(async () => "", () => undefined);
+      if (run.current !== mine) return l.cancel();
+      rec.current = l;
+      setState("rec");
+    } catch (e) {
+      if (run.current === mine) setState("idle");
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+  useImperativeHandle(ref, () => () => void start());
+  useEffect(
+    () => () => {
+      run.current++;
+      rec.current?.cancel();
+    },
+    []
+  );
+  useEffect(() => {
+    if (state !== "rec") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      run.current++;
+      rec.current?.cancel();
+      rec.current = null;
+      setState("idle");
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [state]);
+  if (state === "idle") return null;
+  const stop = () => {
+    const r = rec.current;
+    rec.current = null;
+    setState("idle");
+    const audio = r?.stop();
+    if (audio) onNote({ mediaType: "audio/wav", data: audio, name: `voice-note-${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.wav`, size: Math.floor((audio.length * 3) / 4) });
+  };
+  return (
+    <button className="chip mic rec" aria-label="Voice note" title="Voice note" aria-pressed onClick={stop}>
+      {state === "busy" ? <LoaderCircle size={14} className="spin" /> : <AudioLines size={14} />}
+    </button>
+  );
+});
+
 const canDictate = () => typeof AudioContext !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
 export function Composer(p: Props) {
@@ -235,6 +326,7 @@ export function Composer(p: Props) {
   const [loadingModels, setLoadingModels] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const noteRef = useRef<(() => void) | null>(null);
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
   const barRef = useRef<HTMLDivElement>(null);
   useFitBar(barRef);
@@ -366,31 +458,39 @@ export function Composer(p: Props) {
       });
   };
 
+  /** Every kind attaches: images, audio, video, PDFs, any file. The server gets each to the agent natively or through a fallback. */
   const addFiles = async (files: FileList | File[]) => {
     const out: ImageAttachment[] = [];
+    let skipped = 0;
     for (const f of Array.from(files)) {
-      if (!f.type.startsWith("image/")) continue;
-      const buf = await f.arrayBuffer();
-      let bin = "";
-      const bytes = new Uint8Array(buf);
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      out.push({ mediaType: f.type, data: btoa(bin), name: f.name });
+      const at = desktop?.pathForFile?.(f) || undefined;
+      // A large local file goes by its path (the server runs on this computer); the rest as data.
+      if (at && f.size > BY_PATH) {
+        out.push({ mediaType: fileType(f), data: "", name: f.name, path: at, size: f.size });
+        continue;
+      }
+      if (f.size > MAX_ATTACHMENT) {
+        skipped++;
+        continue;
+      }
+      try {
+        out.push({ mediaType: fileType(f), data: await base64Of(f), name: f.name, size: f.size, ...(at ? { path: at } : {}) });
+      } catch {
+        // A folder (desktop app): unreadable as a file, so it goes in as an @-mention of its path.
+        if (at) insertText(mentionTokens([at], p.cwd) + " ");
+        else skipped++;
+      }
     }
-    if (out.length) {
-      const cur = getState().drafts[p.draftKey];
-      setDraft(p.draftKey, { text: cur?.text ?? "", images: [...(cur?.images ?? []), ...out] });
-    }
+    if (skipped) toast(`${skipped} ✕`);
+    if (out.length) addAttachments(out);
   };
 
-  /** Files picked from the + menu: images attach; other files go in as @-mentions of their paths (desktop app). */
-  const addPicked = async (files: FileList | File[]) => {
-    const list = Array.from(files);
-    await addFiles(list);
-    const others = list.filter((f) => !f.type.startsWith("image/"));
-    const paths = others.map((f) => desktop?.pathForFile?.(f) ?? "").filter(Boolean);
-    if (paths.length) insertText(mentionTokens(paths, p.cwd) + " ");
-    if (paths.length < others.length) toast(`${others.length - paths.length} ✕ (images only)`);
+  const addAttachments = (out: ImageAttachment[]) => {
+    const cur = getState().drafts[p.draftKey];
+    setDraft(p.draftKey, { text: cur?.text ?? "", images: [...(cur?.images ?? []), ...out] });
   };
+
+  const addPicked = (files: FileList | File[]) => addFiles(files);
 
   /** Adds text at the end of the draft (or replaces it), then focuses the box. */
   const insertText = (t: string, replace = false) => {
@@ -448,6 +548,7 @@ export function Composer(p: Props) {
   const mic = (
     <MicButton hide={!empty} draftKey={p.draftKey} textarea={() => taRef.current} />
   );
+  const voiceNote = <VoiceNoteButton ref={noteRef} onNote={(att) => addAttachments([att])} />;
   return (
     <div className="composer-wrap">
     <div
@@ -497,8 +598,8 @@ export function Composer(p: Props) {
       {images.length > 0 && (
         <div className="attachments">
           {images.map((img, i) => (
-            <div key={i} className="thumb">
-              <img src={`data:${img.mediaType};base64,${img.data}`} alt="" />
+            <div key={i} className={`thumb ${mediaKind(img.mediaType)}`} title={img.name}>
+              <AttachmentFace att={img} />
               <button aria-label="Remove" onClick={() => setImages(images.filter((_, j) => j !== i))}>
                 <X size={11} />
               </button>
@@ -510,7 +611,7 @@ export function Composer(p: Props) {
       <button ref={(el) => void (anchors.current.plus = el)} className="chip plus" aria-label="Add" title="Add (files, folder, plugins, MCPs, commands)" aria-expanded={menu === "plus"} onClick={() => openMenu("plus")}>
         <Plus size={16} />
       </button>
-      <input ref={fileRef} type="file" accept={desktop?.pathForFile ? undefined : "image/*"} multiple hidden onChange={(e) => e.target.files && (void addPicked(e.target.files), (e.target.value = ""))} />
+      <input ref={fileRef} type="file" multiple hidden onChange={(e) => e.target.files && (void addPicked(e.target.files), (e.target.value = ""))} />
       <textarea
         ref={taRef}
         rows={1}
@@ -527,7 +628,7 @@ export function Composer(p: Props) {
         onCompositionEnd={() => setComposing(false)}
         onPaste={(e) => {
           const files = Array.from(e.clipboardData.files);
-          if (files.some((f) => f.type.startsWith("image/"))) {
+          if (files.length) {
             e.preventDefault();
             void addFiles(files);
           }
@@ -612,6 +713,7 @@ export function Composer(p: Props) {
             <Square size={13} fill="currentColor" />
           </button>
         )}
+        {voiceNote}
         {/* Empty: dictation sits where Send goes; typing brings Send back. */}
         {mic}
         {(!empty || !canDictate()) && (
@@ -695,6 +797,7 @@ export function Composer(p: Props) {
             withFolder={!p.envElsewhere}
             envCount={envCount}
             onFiles={() => (setMenu(null), fileRef.current?.click())}
+            onVoiceNote={canDictate() ? () => (setMenu(null), noteRef.current?.()) : undefined}
             onFolder={() => setMenu("folder")}
             onEnv={() => setMenu("env")}
             onCommand={(name) => (setMenu(null), prependCommand(name))}
@@ -706,7 +809,7 @@ export function Composer(p: Props) {
 }
 
 /** The + menu: files and photos, then (in a session) a folder and the environment, then plugins, MCPs and commands. */
-function PlusMenu({ commands, withFolder, envCount, onFiles, onFolder, onEnv, onCommand }: { commands: SlashCommand[]; withFolder: boolean; envCount: number; onFiles: () => void; onFolder: () => void; onEnv: () => void; onCommand: (name: string) => void }) {
+function PlusMenu({ commands, withFolder, envCount, onFiles, onVoiceNote, onFolder, onEnv, onCommand }: { commands: SlashCommand[]; withFolder: boolean; envCount: number; onFiles: () => void; onVoiceNote?: () => void; onFolder: () => void; onEnv: () => void; onCommand: (name: string) => void }) {
   const [sub, setSub] = useState<null | "plugins" | "mcps" | "commands">(null);
   const [lib, setLib] = useState<Library | null>(null);
   useEffect(() => {
@@ -760,6 +863,12 @@ function PlusMenu({ commands, withFolder, envCount, onFiles, onFolder, onEnv, on
         <span className="grow">Add files or photos</span>
         <kbd>Ctrl+U</kbd>
       </button>
+      {onVoiceNote && (
+        <button className="menu-item" onClick={onVoiceNote}>
+          <AudioLines size={14} />
+          <span className="grow">Voice note</span>
+        </button>
+      )}
       {withFolder && (
         <>
           <button className="menu-item" onClick={onFolder}>

@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,10 +11,13 @@ import { cloudKind } from "@somnio/protocol";
 import { relayCommand, relayPrompt, relayRequest, relayResults, relaySetup, relayText } from "../src/cloud-relay.js";
 import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 import { cloudNeed } from "../src/cloud-setup.js";
+import { cloudImagesNote, cloudImagesRepo, githubSlug, pushCloudImages } from "../src/cloud-images.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
+import { Helpers, type Fetch } from "../src/helper-models.js";
 import { TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
+import { pathToFileURL } from "node:url";
 
 cloudPolling.scale = 0.01;
 const fakeAcp = path.join(fixtures, "fake-acp.mjs");
@@ -24,8 +28,8 @@ fs.writeFileSync(script, RELAY_SCRIPT);
 const gemini: AgentProfile = { id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [fakeAcp], env: {}, enabled: true };
 
 /** Runs the relay as Claude Code runs a hook: the hook input on stdin, the decision on stdout. */
-function hook(prompt: string, env: Record<string, string> = {}): { status: number | null; stdout: string; reason?: string } {
-  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd: process.cwd(), hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env } });
+function hook(prompt: string, env: Record<string, string> = {}, cwd = process.cwd()): { status: number | null; stdout: string; reason?: string } {
+  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd, hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout, reason: r.stdout ? JSON.parse(r.stdout).reason : undefined };
 }
 
@@ -83,6 +87,42 @@ describe("cloud relay", () => {
     expect(t.updates.some((u) => u.sessionUpdate === "agent_thought_chunk")).toBe(true);
     expect(t.models?.map((m) => m.id)).toEqual(["fake-small", "fake-large"]);
   });
+
+  it("fetches a message's images from the repository and hands them to the agent, or fails the turn", async () => {
+    // octo/repo on GitHub: a bare repository on disk stands in for it, and git may reach nothing else.
+    const git = (cwd: string, ...a: string[]) => String(execFileSync("git", a, { cwd, stdio: ["ignore", "pipe", "pipe"] })).trim();
+    const remote = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-remote-"));
+    git(remote, "init", "--quiet", "--bare");
+    // Git resolves the GitHub address to that folder, which stands in for octo/repo.
+    cloudImagesRepo.slug = (url) => githubSlug(url) ?? (url === pathToFileURL(remote).href ? "octo/repo" : undefined);
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    git(clone, "clone", "--quiet", remote, ".");
+    git(clone, "remote", "set-url", "origin", "https://github.com/octo/repo.git");
+    git(clone, "config", `url.${pathToFileURL(remote).href}.insteadOf`, "https://github.com/octo/repo.git");
+    const env = { GIT_ALLOW_PROTOCOL: "file" };
+    const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const pushed = await pushCloudImages(clone, { ...(process.env as Record<string, string>), ...env }, [{ mediaType: "image/png", data: PNG }], { repo: "octo/repo", publicOk: true });
+    // The container's own checkout of the repository (its remote has another name there).
+    const box = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-box-"));
+    git(box, "clone", "--quiet", "--origin", "upstream", remote, ".");
+    git(box, "remote", "set-url", "upstream", "https://github.com/octo/repo.git");
+    git(box, "config", `url.${pathToFileURL(remote).href}.insteadOf`, "https://github.com/octo/repo.git");
+    const t = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, box).reason!);
+    expect(t.error).toBeUndefined();
+    expect(t.updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u: any) => u.content.text)).toEqual([`You said: look at this [image image/png ${PNG}]`]);
+    // Images that can't be fetched fail the turn: the agent never gets only the note.
+    git(clone, "push", "--quiet", "origin", `:${pushed.ref}`);
+    const gone = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, box).reason!);
+    expect(gone.error).toMatch(/^Couldn't fetch the images attached to this message/);
+    expect(gone.updates.some((u) => u.sessionUpdate === "agent_message_chunk")).toBe(false);
+    // A screenshot larger than execFileSync's default 1 MiB output arrives whole.
+    const big = randomBytes(3 * 1024 * 1024).toString("base64");
+    const large = await pushCloudImages(clone, { ...(process.env as Record<string, string>), ...env }, [{ mediaType: "image/png", data: big }], { repo: "octo/repo", publicOk: true });
+    const got = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(large)}`), env, box).reason!);
+    expect(got.error).toBeUndefined();
+    // (The relay's report shortens a long update; the agent got the image's bytes.)
+    expect((got.updates.find((u) => u.sessionUpdate === "agent_message_chunk") as any)?.content.text).toMatch(new RegExp(`^You said: look at this \\[image image/png ${big.slice(0, 200).replace(/[+/]/g, "\\$&")}`));
+  }, 30_000);
 
   it("declines a permission nobody can answer, and follows the agent's mode", () => {
     const asked = turn(hook(relayPrompt(req(), "use a tool")).reason!);
@@ -197,6 +237,40 @@ describe("cloud relay", () => {
     const prompts = JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as { text: string }[];
     const second = JSON.parse(/^<somnio-relay>(.*)<\/somnio-relay>/.exec(prompts[1]!.text)![1]!) as CloudRelayRequest;
     expect(second).toMatchObject({ agent: "gemini", model: "fake-large", mode: "yolo", resume: "fake-session-1" });
+  });
+
+  it("labels a relayed agent's calls once, though every poll reads its turns again", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script }, enabled: true });
+    store.saveAgent(gemini);
+    store.saveSettings({ helpers: { enabled: true, free: false } });
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    const asks: string[] = [];
+    const fetch: Fetch = async (_url, init) => {
+      const content = String(JSON.parse(init.body).messages?.[0]?.content ?? "");
+      const label = /what these tool calls accomplished/.test(content);
+      if (label) asks.push(content);
+      const text = JSON.stringify({ choices: [{ message: { content: label ? "Wrote hello.txt." : "Title" } }] });
+      return { ok: true, status: 200, text: async () => text, headers: { get: () => null } };
+    };
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ PATH: "", OPENROUTER_API_KEY: "o" }), fetch);
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    mgr.cloudClone = async () => clone;
+    const m = mgr;
+    const s = await m.create({ agentId: "gemini", cwd: process.cwd(), prompt: "use a tool", mode: "yolo", cloud: { repo: "octo/repo" } });
+    const labelled = async () => (await m.open(s.id)).items.find((i) => i.type === "tool" && !!i.summary);
+    await waitFor(labelled);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // The next turn's polls read the first turn again: its call keeps its label and isn't asked about again.
+    await m.send(s.id, "hello again");
+    await waitFor(async () => (await m.open(s.id)).items.some((i) => i.type === "assistant" && i.text === "You said: hello again"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await labelled()).toMatchObject({ type: "tool", summary: "Wrote hello.txt" });
+    expect(asks).toHaveLength(1);
   });
 
   it("says so when the cloud environment has no relay", async () => {
