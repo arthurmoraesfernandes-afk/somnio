@@ -18,6 +18,8 @@ const route = process.argv[2];
 if (!route) throw new Error("usage: node scripts/helper-bench/run.cjs <route>");
 
 const env = { ...process.env };
+// Work tags must measure the route's own model, never a Decisions/Jev classifier picked from a key.
+if (!route.startsWith("gemini:")) for (const k of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "TYPESAFE_API_KEY"]) delete env[k];
 // Cloud sessions: sign Claude Code in from the token and keep it off the user's own config.
 if (route.startsWith("claude:") && process.env.SOMNIO_CLAUDE_OAUTH_TOKEN) {
   env.CLAUDE_CODE_OAUTH_TOKEN = process.env.SOMNIO_CLAUDE_OAUTH_TOKEN;
@@ -27,9 +29,23 @@ if (route.startsWith("claude:") && process.env.SOMNIO_CLAUDE_OAUTH_TOKEN) {
 }
 
 let rateLimited = 0;
+// Per-call cost: ask OpenRouter for usage on every request and add its usage.cost and tokens to the
+// job that made it (helpers retry with reasoning on, so one job can be several requests).
+const { AsyncLocalStorage } = require("async_hooks");
+const meter = new AsyncLocalStorage();
 const fetcher = async (url, init) => {
+  const openrouter = String(url).startsWith("https://openrouter.ai/");
+  if (!openrouter && !route.startsWith("gemini:")) throw new Error(`bench: refusing ${String(url).split("?")[0]}`);
+  if (openrouter && init?.body) init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), usage: { include: true } }) };
   for (let i = 0; ; i++) {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
+    const m = meter.getStore();
+    if (m) m.requests++;
+    if (res.status === 429 && m) m.rl++;
+    if (openrouter && m && res.ok) {
+      const u = (await res.clone().json().catch(() => null))?.usage;
+      if (u) { m.costUsd += Number(u.cost) || 0; m.inTokens += u.prompt_tokens || 0; m.outTokens += u.completion_tokens || 0; }
+    }
     if (res.status === 429 && i < 5) {
       rateLimited++;
       await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
@@ -39,17 +55,20 @@ const fetcher = async (url, init) => {
   }
 };
 
-const settings = { enabled: true, llm: route, preferPlan: false };
+const settings = { enabled: true, llm: route, preferPlan: false, classifier: "llm" };
 const h = new lib.Helpers(() => settings, () => env, fetcher);
 
 async function timed(task, caseId, fn) {
   const t0 = Date.now();
-  try {
-    const out = await fn();
-    return { task, caseId, out, ms: Date.now() - t0 };
-  } catch (e) {
-    return { task, caseId, error: String(e.message || e).slice(0, 300), ms: Date.now() - t0 };
-  }
+  const m = { requests: 0, rl: 0, costUsd: 0, inTokens: 0, outTokens: 0 };
+  return meter.run(m, async () => {
+    try {
+      const out = await fn();
+      return { task, caseId, out, ms: Date.now() - t0, ...m };
+    } catch (e) {
+      return { task, caseId, error: String(e.message || e).slice(0, 300), ms: Date.now() - t0, ...m };
+    }
+  });
 }
 
 (async () => {
@@ -94,5 +113,6 @@ async function timed(task, caseId, fn) {
   fs.writeFileSync(file, JSON.stringify({ route, rateLimited, results }, null, 1));
   const errs = results.filter((r) => r.error).length;
   const ms = results.map((r) => r.ms).sort((a, b) => a - b);
-  console.log(`${route}: ${results.length} calls, ${errs} errors, 429 retries ${rateLimited}, median ${ms[ms.length >> 1]} ms`);
+  const cost = results.reduce((a, r) => a + (r.costUsd || 0), 0);
+  console.log(`${route}: ${results.length} calls, ${errs} errors, 429 retries ${rateLimited}, median ${ms[ms.length >> 1]} ms, p90 ${ms[Math.floor(ms.length * 0.9)]} ms, cost $${cost.toFixed(5)}`);
 })();

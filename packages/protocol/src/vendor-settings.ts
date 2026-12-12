@@ -1022,3 +1022,33 @@ export function validVendorValue(s: VendorSetting, value: unknown): value is Ven
   if (s.source === "models") return typeof value === "string" && value.length > 0 && value.length < 300;
   return s.options.some((o) => o.value === value);
 }
+
+/**
+ * What the mode "auto" means for each vendor whose CLI has no mode of that name: the modes it advertises
+ * that auto-approve routine actions under the CLI's own rules and still ask for risky ones, best first.
+ * Compared ignoring case and punctuation against a mode's id and name. A vendor missing here (or none of
+ * whose modes match) has no equivalent, and "auto" leaves its own configuration alone.
+ */
+export const AUTO_MODE_EQUIVALENTS: Record<string, string[]> = {
+  gemini: ["autoEdit"],
+  qwen: ["auto", "auto-edit"],
+  grok: ["auto"],
+  kimi: ["auto"],
+  copilot: ["assisted"],
+  cursor: ["auto-review"],
+  goose: ["smart_approve"],
+  antigravity: ["accept-edits"],
+};
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** The advertised mode "auto" stands for in this vendor's CLI, if it has one. */
+export function resolveAutoMode(p: { id?: string; driver: string; command: string }, modes: { id: string; label?: string }[]): { id: string; label?: string } | undefined {
+  if (modes.some((m) => m.id === "auto")) return modes.find((m) => m.id === "auto");
+  const key = vendorSettingsKey(p) ?? p.id;
+  for (const want of (key && AUTO_MODE_EQUIVALENTS[key]) || []) {
+    const hit = modes.find((m) => norm(m.id) === norm(want) || (m.label && norm(m.label) === norm(want)));
+    if (hit) return hit;
+  }
+  return undefined;
+}

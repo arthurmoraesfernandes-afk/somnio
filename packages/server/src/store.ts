@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { sameFolder, type AgentProfile, type AppSettings, type SessionOptions, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
-import { BUILTIN_AGENTS, defaultSettings } from "./defaults.js";
+import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS, defaultSettings } from "./defaults.js";
 import { SomnioProfile } from "./profile.js";
 
 interface ConfigFile {
@@ -83,6 +83,8 @@ export class Store {
       if (have && have.builtin && !have.historyFormat && b.historyFormat) have.historyFormat = b.historyFormat;
       // A catalog added to a builtin after the profile was saved; one the user cleared keeps its headers and stays cleared.
       if (have && have.builtin && have.modelsUrl === undefined && have.modelsHeaders === undefined && b.modelsUrl) Object.assign(have, { modelsUrl: b.modelsUrl, modelsHeaders: b.modelsHeaders });
+      // Cloud arguments from before conversations could be reopened by id, unless the user changed them.
+      if (have && have.builtin && b.id === "antigravity" && JSON.stringify(have.cloud) === JSON.stringify(ANTIGRAVITY_CLOUD_V1)) have.cloud = [...ANTIGRAVITY_CLOUD];
       if (removed.has(b.id) || have) continue;
       agents.push({ ...b });
     }

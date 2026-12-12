@@ -48,9 +48,9 @@ describe("dictation cleanup", () => {
     const h = new Helpers(() => ({ enabled: true }), () => env, fail, run);
     expect(await h.dictation("limpo né")).toEqual({ text: "limpo né", engine: "" });
     expect(order.some((x) => x === "claude" || x === "codex")).toBe(false);
-    // Free OpenRouter model, paid OpenRouter models, Gemini (OpenRouter retries each once with reasoning on).
+    // Free OpenRouter model, paid OpenRouter models, Gemini (a 500 is the route's failure: no retry with reasoning on).
     expect([...new Set(order.filter((x) => x.includes(".")))]).toEqual(["openrouter.ai", "generativelanguage.googleapis.com"]);
-    expect(order.indexOf("generativelanguage.googleapis.com")).toBe(4);
+    expect(order.indexOf("generativelanguage.googleapis.com")).toBe(2);
     const own = net(() => "Ok.");
     await new Helpers(() => ({ enabled: true, models: { dictation: "openai/gpt-6-luna" } }), () => env, own.fetch, run).dictation("ok");
     expect(own.bodies[0].model).toBe("openai/gpt-6-luna");
