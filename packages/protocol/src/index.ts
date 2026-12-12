@@ -742,13 +742,24 @@ export interface SwarmStartParams {
   wake?: boolean;
 }
 
-/** A subagent (or a nested session started from a session) as its parent's side pane shows it. */
+/**
+ * A session's subagent, agent-team teammate or nested session (Somnio's own, or a cloud child
+ * session), as its Subagents button and pane show it.
+ */
 export interface SubagentInfo {
   id: string;
   agentId: string;
   title: string;
-  /** subagent: the vendor's own subagent; nested: a full session of any vendor started from this one. */
-  kind: "subagent" | "nested";
+  /**
+   * subagent: the vendor's own subagent (a Claude Code Task, a Codex sub-thread, an ACP agent's
+   * sub-session...); teammate: a named member of the vendor's agent team; nested: a full session of
+   * any vendor started from this one (by the person, an agent, or a cloud session's child session).
+   */
+  kind: "subagent" | "teammate" | "nested";
+  /** The row this one nests under when it is not a direct child of the session asked about. */
+  under?: string;
+  /** Runs on the vendor's cloud. */
+  cloud?: boolean;
   status: SessionStatus;
   model?: string;
   /** First and latest activity (ms). While working, the work time runs to now. */
@@ -2202,7 +2213,10 @@ export interface RpcMethods {
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
-  /** The session's subagents and the nested sessions started from it, with what each did. */
+  /**
+   * Every subagent, teammate and nested session under the session (side chats and seats aside), each
+   * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
+   */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };
   "library.get": { params: void; result: Library };
