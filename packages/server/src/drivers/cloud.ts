@@ -337,6 +337,9 @@ const FOLLOW_MS = 12 * 3600_000;
 /** How often an idle cloud session is read again for turns started elsewhere. */
 const WATCH_MS = 45_000;
 
+/** How long an idle session is watched without anything new. */
+const WATCH_IDLE_MS = 6 * 3600_000;
+
 /** How long the events endpoint is left alone after it refused a session. */
 const EVENTS_RETRY_MS = 10 * 60_000;
 
@@ -411,6 +414,11 @@ class CloudSession implements DriverSession {
     // A relay turn runs inside one prompt of the Claude session: the next waits until it has come back.
     if (this.kind === "relay" && this.following) return "A turn is already running";
     return undefined;
+  }
+
+  /** True while Somnio follows or watches this cloud session (it is followed again after a restart). */
+  followingCloud(): boolean {
+    return !this.closed && (!!this.following || !!this.watchTimer);
   }
 
   reattach(): void {
@@ -575,8 +583,12 @@ class CloudSession implements DriverSession {
   private following: { timer?: NodeJS.Timeout; tries: number; since: number; read: boolean } | undefined;
   private syncing: Promise<void> | undefined;
   private feed: CloudEventsFeed | undefined;
-  /** Until when the events endpoint is left alone after it refused this session (ms). */
+  /** Until when the events endpoint is left alone after it refused this session (ms): copies meanwhile. */
   private eventsOffUntil = 0;
+  /** Until when it is left alone after a busy or failed answer (ms): reads wait, no copy is taken. */
+  private eventsWaitUntil = 0;
+  /** When the idle watch last saw something new (ms). */
+  private watchSince = 0;
   /** Where the last read came from. */
   private via: "events" | "copy" | undefined;
   private watchTimer: NodeJS.Timeout | undefined;
@@ -645,9 +657,12 @@ class CloudSession implements DriverSession {
    * Keep reading an idle session, slowly, while the events endpoint answers (a copy costs a CLI run,
    * so it isn't taken without a turn of Somnio's to follow): a turn started elsewhere is followed.
    */
-  private watch(): void {
+  private watch(fresh = true): void {
     this.stopWatch();
     if (this.closed || this.paused || this.via !== "events" || !this.nativeId) return;
+    if (fresh) this.watchSince = Date.now();
+    // A session quiet for hours, or one that keeps failing, stops being watched (a send or a pasted link starts again).
+    if (Date.now() - this.watchSince > WATCH_IDLE_MS * cloudPolling.scale || this.failures >= 10) return;
     this.watchTimer = setTimeout(async () => {
       this.watchTimer = undefined;
       if (this.closed || this.following || this.paused) return;
@@ -659,8 +674,9 @@ class CloudSession implements DriverSession {
         this.ctx.log(`cloud watch: ${(e as Error).message}`);
       }
       if (this.closed || this.following || this.paused) return;
-      if (!ended && (this.feed?.events.length ?? 0) > before) this.follow();
-      else this.watch();
+      const grew = (this.feed?.events.length ?? 0) > before;
+      if (!ended && grew) this.follow();
+      else this.watch(grew);
     }, WATCH_MS * cloudPolling.scale);
   }
 
@@ -751,6 +767,7 @@ class CloudSession implements DriverSession {
    */
   private async readCloud(): Promise<{ records: any[]; ended?: boolean }> {
     const account = this.account();
+    if (account && Date.now() < this.eventsWaitUntil) throw new Error("waiting for the events endpoint");
     if (account) {
       try {
         this.feed ??= new CloudEventsFeed(this.nativeId!);
@@ -763,6 +780,12 @@ class CloudSession implements DriverSession {
         this.ctx.log(`cloud events: ${(e as Error).message}`);
         // Refused (a sign-in without access to it, a session gone from this account): copies for a while.
         if (status === 400 || status === 401 || status === 403 || status === 404) this.eventsOffUntil = Date.now() + EVENTS_RETRY_MS;
+        else {
+          // Busy, failing or unreachable: wait as asked (or a minute) and try it again, without a copy meanwhile.
+          const after = e instanceof CloudEventsError && e.retryAfter ? e.retryAfter * 1000 : 60_000;
+          this.eventsWaitUntil = Date.now() + Math.min(after, 10 * 60_000) * cloudPolling.scale;
+          throw e;
+        }
         if (!this.cloud.repo) throw e;
       }
     }

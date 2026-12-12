@@ -3350,7 +3350,9 @@ export class SessionManager extends EventEmitter {
     this.stopped = true;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
-    const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary)).map((s) => s.summary.id));
+    // So are the ones still waiting to be followed again from the last start.
+    const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
+    for (const id of this.cloudResume) following.add(id);
     await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
     for (const s of this.sessions.values()) {
       if (following.has(s.summary.id)) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, reattach: true } };

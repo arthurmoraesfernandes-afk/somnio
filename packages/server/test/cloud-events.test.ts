@@ -156,6 +156,32 @@ describe("cloud sessions read from their events", () => {
     expect((await third.m.open(a.id)).summary).toMatchObject({ status: "closed", live: false });
   }, 40_000);
 
+  it("waits out a busy events endpoint instead of taking copies", async () => {
+    const { m, edit, copies } = await setup();
+    edit((st) => (st.eventsStatus = 503));
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "busy", cloud: { repo: "octo/repo" } });
+    await waitFor(() => api!.requests.length >= 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(copies()).toBe(0);
+    edit((st) => delete st.eventsStatus);
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:busy"), 15_000);
+    expect(copies()).toBe(0);
+  }, 30_000);
+
+  it("keeps a session to follow again when Somnio stops before it was followed", async () => {
+    const first = await setup();
+    const a = await first.m.create({ agentId: "claude", cwd: process.cwd(), prompt: "one", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await first.m.open(a.id)).summary.status === "idle" && (await texts(a.id, "assistant")).includes("reply:one"));
+    await first.m.shutdown();
+    // Started and stopped again before the resume ran.
+    const second = await setup({ store: new Store(first.store.dataDir), conf: first.conf });
+    await second.m.shutdown();
+    first.edit((st) => st.prompts.push("later"));
+    const third = await setup({ store: new Store(first.store.dataDir), conf: first.conf });
+    third.m.resumeCloud(0);
+    await waitFor(async () => (await texts(a.id, "assistant")).includes("reply:later"), 15_000);
+  }, 40_000);
+
   it("lets a session attach a cloud session by its link, without a repository, and only once", async () => {
     const { m, edit } = await setup();
     edit((st) => st.prompts.push("started on the web"));

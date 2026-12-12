@@ -45,6 +45,8 @@ export class CloudEventsError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Seconds the endpoint asked to wait (Retry-After), when it said. */
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -76,7 +78,10 @@ async function page(account: ClaudeAccount, sessionId: string, query: Record<str
   } catch {
     /* not JSON */
   }
-  if (!res.ok) throw new CloudEventsError(res.status, `${res.status}${json?.error?.message ? ` ${String(json.error.message).slice(0, 200)}` : ""}`);
+  if (!res.ok) {
+    const wait = Number(res.headers.get("retry-after"));
+    throw new CloudEventsError(res.status, `${res.status}${json?.error?.message ? ` ${String(json.error.message).slice(0, 200)}` : ""}`, Number.isFinite(wait) && wait > 0 ? wait : undefined);
+  }
   // The page may come bare or wrapped in one key.
   const p = Array.isArray(json?.data) ? json : Object.values(json ?? {}).find((v: any) => Array.isArray(v?.data));
   if (!p) throw new CloudEventsError(res.status, "unexpected events response");

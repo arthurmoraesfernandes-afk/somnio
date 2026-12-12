@@ -94,6 +94,8 @@ export interface DriverSession {
   refuseSend?(): string | undefined;
   /** Cloud sessions: read the cloud conversation back again now and follow it (a link pasted again). */
   reattach?(): void;
+  /** Cloud sessions: true while the driver follows or watches the cloud conversation. */
+  followingCloud?(): boolean;
   /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
   send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
   interrupt(): Promise<void>;
