@@ -105,8 +105,22 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const input = await readAll();
   const id = args[args.indexOf("--cloud") + 1];
   if (input.includes("FAIL")) out({ ok: false, session_id: id, error: "session archived" });
-  else remember(input.trim()), out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
+  else if (/^\/(model|effort) /.test(input.trim())) {
+    // A built-in command the cloud session runs itself: kept apart from the conversation's prompts.
+    const st = state();
+    st.commands = [...(st.commands ?? []), input.trim()];
+    fs.mkdirSync(conf, { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
+  } else remember(input.trim()), out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
 } else if (args.some((a) => a.startsWith("--cloud="))) {
+  // What the session was created with (--model, --effort, --permission-mode).
+  if (stateFile) {
+    const st = state();
+    st.launch = args.filter((a) => !a.startsWith("--cloud=") && !a.endsWith(".mjs"));
+    fs.mkdirSync(conf, { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+  }
   remember(args.find((a) => a.startsWith("--cloud=")).slice("--cloud=".length));
   process.stdout.write(`\u001b[1mCreating cloud session…\u001b[0m\r\n`);
   setTimeout(() => {
@@ -117,7 +131,12 @@ if (args.includes("--teleport") && args.includes("-p")) {
   process.stdout.write(`remote ready ${JSON.stringify(args)}\r\n`);
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (d) => {
-    if (d.includes("bye")) process.exit(0);
+    // Antigravity prints how to resume the conversation as its screen closes.
+    if (d.includes("bye")) {
+      process.stdout.write(`\u001b[2mResume this conversation with:\u001b[0m agy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\r\n`);
+      setTimeout(() => process.exit(0), 100);
+      return;
+    }
     process.stdout.write(`got:${d.trim()}\r\n`);
   });
 }
