@@ -204,14 +204,14 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
         if (r.isCompactSummary) items.push({ type: "notice", id: r.uuid, level: "info", text: "Conversation compacted", at });
         continue;
       }
-      const text = userText(content);
-      if (text == null) continue;
-      const shown = displayUserText(text);
-      if (!shown) continue;
       const images = Array.isArray(content)
         ? content.filter((c: any) => c?.type === "image" && c.source?.type === "base64").map((c: any) => ({ mediaType: c.source.media_type, data: c.source.data }))
         : [];
-      items.push({ type: "user", id: r.uuid, text: shown, images: images.length ? images : undefined, at });
+      const text = userText(content);
+      // A message of images alone is a message too.
+      const shown = text == null ? null : displayUserText(text);
+      if (!shown && !(images.length && !text?.trim())) continue;
+      items.push({ type: "user", id: r.uuid, text: shown ?? "", images: images.length ? images : undefined, at });
     } else if (r.type === "assistant") {
       const content: any[] = Array.isArray(r.message?.content) ? r.message.content : [];
       content.forEach((block, i) => {

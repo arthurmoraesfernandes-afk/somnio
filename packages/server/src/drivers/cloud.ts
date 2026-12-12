@@ -6,12 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { sendClaudeCloudImages } from "../cloud-claude-api.js";
 import { byteSize } from "../media.js";
-import { cloudImagesNote, imageFiles, pushCloudImages, removeCloudImages } from "../cloud-images.js";
+import { cloudImagesNote, IMAGES_FOLLOW_NOTE, imageFiles, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle, postCloudMessage } from "../cloud-events.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
@@ -41,10 +40,12 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * Claude Code and Codex keep the profile's own arguments in front of the cloud ones.
  *
  * Images sent with a message: Codex takes them itself (`-i`, on `exec` and `exec resume`). Claude
- * Code's cloud commands take text only; its session takes image blocks through the events endpoint
- * those commands use, called with the CLI's own account sign-in (see cloud-claude-api.ts). Where that
- * can't be done, and for a typed-into screen, the images are pushed to the session's repository and
- * the message says where they are (see cloud-images.ts). When no way works the send fails; images are
+ * Code's cloud commands take text only; its session takes words and image blocks together through the
+ * events endpoint those commands use, called with the CLI's own account sign-in (cloud-events.ts). Where
+ * that can't be done, and for a relayed agent or a typed-into screen, the images go to the session's own
+ * repository when it is private (a public one only when nothing else can carry them and the person
+ * opted in), and the message names that repository (cloud-images.ts); they are taken off it when the
+ * turn ends, fails or is left, or the session closes. When no way works the send fails; images are
  * never left out quietly.
  */
 
@@ -291,9 +292,18 @@ function awaitingResults(conv: any[]): boolean {
 export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records), undefined, true);
   const settled = new Set(local.filter((it) => it.type === "tool" && (it.status === "done" || it.status === "error")).map((it) => it.id));
-  const sent = local.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.id.startsWith("cl-")).map((it) => norm(it.text)).filter(Boolean);
-  let imageSends = local.filter((it) => it.type === "user" && !it.id.startsWith("cl-") && it.images?.length).length;
+  // What the cloud should show of each send: its words, or for a send of images only, a message
+  // without words (its images, or Somnio's note on where they are).
+  const sent: (string | typeof IMAGES)[] = [];
+  for (const it of local) {
+    if (it.type !== "user" || it.id.startsWith("cl-")) continue;
+    const t = norm(it.text);
+    if (t) sent.push(t);
+    else if (it.images?.length) sent.push(IMAGES);
+  }
   let k = 0;
+  // A first message whose images follow it as a message of their own: those still to come.
+  let follow = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
   let t = 0;
@@ -304,37 +314,57 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (it.type === "tool" && it.status === "running" && settled.has(it.id)) continue;
     if (it.type === "user") {
       const t = norm(it.text);
-      // A send that was images only: the cloud's copy of it has no words, or just Somnio's note on where they are.
-      if (!t && (it.text.includes("<somnio-note>") || imageSends-- > 0)) continue;
+      const more = it.text.includes(IMAGES_FOLLOW_NOTE) ? 1 : 0;
+      if (!t) {
+        // A message without words: the images of one of Somnio's sends, or a note of Somnio's alone.
+        if (follow > 0) {
+          follow--;
+          continue;
+        }
+        const j = sent.indexOf(IMAGES, k);
+        if (j >= 0) {
+          k = j + 1;
+          follow += more;
+          continue;
+        }
+        if (it.text.includes("<somnio-note>")) continue;
+      }
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
       let start = -1;
-      for (let j = k; j < sent.length; j++) {
+      for (let j = k; t && j < sent.length; j++) {
         // A short send ("ok") counts only as the whole turn or inside Somnio's own framing, so it can't
         // hide a turn typed elsewhere that happens to contain it.
         const s0 = sent[j]!;
+        if (s0 === IMAGES) continue;
         if (t === s0 || t.startsWith(`${s0} `) || ((s0.length >= 16 || t.startsWith("<")) && t.includes(s0))) {
           start = j;
           break;
         }
       }
       if (start >= 0) {
-        let pos = t.indexOf(sent[start]!) + sent[start]!.length;
+        let pos = t.indexOf(sent[start] as string) + (sent[start] as string).length;
         let j = start + 1;
         while (j < sent.length) {
-          const at = t.indexOf(sent[j]!, pos);
+          const s1 = sent[j]!;
+          if (s1 === IMAGES) break;
+          const at = t.indexOf(s1, pos);
           if (at < 0) break;
-          pos = at + sent[j]!.length;
+          pos = at + s1.length;
           j++;
         }
         k = j;
+        follow += more;
         continue;
       }
     }
     out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
   }
-  return { items: out, unseen: sent.length - k };
+  return { items: out, unseen: sent.length - k + follow };
 }
+
+/** A send of images only, in claudeCloudItems' list of sends. */
+const IMAGES = Symbol("images");
 
 function norm(text: string): string {
   return withoutCloudNote(text).replace(/\s+/g, " ").trim();
@@ -502,66 +532,116 @@ class CloudSession implements DriverSession {
 
   async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
     this.paused = false;
-    // Files go through the repository for every vendor; images take each cloud's own route below.
-    // An image too large for a Claude image block goes through the repository as well.
-    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || (this.kind !== "codex" && this.kind !== "claude") || (this.kind === "claude" && byteSize(a) > CLAUDE_IMAGE_MAX)) ?? [];
-    const images = attachments?.filter((a) => !files.includes(a));
-    if (files.length) text = await this.withImages(text, files);
-    if (this.kind === "codex") return this.codexTurn(text, images);
-    if (this.kind === "claude" && images?.length) return this.claudeWithImages(text, images);
-    if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
-    if (this.kind === "relay") {
-      const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), text);
-      return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
-    }
-    return this.terminalSend(text);
+    // Images take each cloud's own route; every other file goes through the repository first, and so
+    // do the images of a relayed agent (the relay hook in the container fetches them, cloud-relay-script.ts),
+    // of a typed-into screen (it takes words only) and one too large for a Claude image block.
+    const own = this.kind === "codex" || this.kind === "claude";
+    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || !own || (this.kind === "claude" && byteSize(a) > CLAUDE_IMAGE_MAX)) ?? [];
+    const images = attachments?.filter((a) => !files.includes(a)) ?? [];
+    const deliver = (t: string): Promise<void> => {
+      if (this.kind === "codex") return this.codexTurn(t, images);
+      if (this.kind === "claude") {
+        if (images.length) return this.claudeWithImages(t, images);
+        return this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t);
+      }
+      if (this.kind === "relay") {
+        const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), t);
+        return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
+      }
+      return this.terminalSend(t);
+    };
+    return files.length ? this.viaRepo(text, files, true, deliver) : deliver(text);
   }
 
-  /** A Claude message with images: as image blocks the cloud agent sees, else through the repository. */
+  /**
+   * A Claude message with images: words and image blocks together through the session's events, else
+   * through the repository. The CLI creates a session from words only, so a first message goes as its
+   * words, saying the images follow, and its images straight after, before the cloud agent starts.
+   */
   private async claudeWithImages(text: string, images: ImageAttachment[]): Promise<void> {
-    if (this.nativeId) {
-      if (await this.postImages(text, images)) return this.follow();
-      return this.claudeMessage(await this.withImages(text, images));
+    const account = claudeAccount(this.cli.env);
+    if (!account) return this.viaRepo(text, images, true, (t) => (this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t)));
+    if (!this.nativeId) {
+      await this.claudeCreate(text.trim() ? `${text}\n\n${IMAGES_FOLLOW_NOTE}` : IMAGES_FOLLOW_NOTE);
+      text = "";
     }
-    // The CLI creates the session from the words; the images follow as a message of their own.
-    if (!text.trim() || !claudeAccount(this.ctx.env)) return this.claudeCreate(await this.withImages(text, images));
-    await this.claudeCreate(text);
-    if (!(await this.postImages("", images))) await this.claudeMessage(await this.withImages("", images));
+    if (await this.postImages(account, text, images)) return this.follow();
+    // Refused outright, so nothing arrived: the repository may carry them, unless anyone can read it.
+    return this.viaRepo(text, images, false, (t) => this.claudeMessage(t));
   }
 
-  /** Queue the message with its images into the cloud session. False when that couldn't be done here. */
-  private async postImages(text: string, images: ImageAttachment[]): Promise<boolean> {
-    const account = claudeAccount(this.ctx.env);
-    if (!account || !this.nativeId) return false;
+  /**
+   * Queue the message with its images into the cloud session. False when the cloud refused it (nothing
+   * arrived). When no answer came, or a failing one, the message may have arrived: it isn't sent again
+   * another way, and the send fails.
+   */
+  private async postImages(account: NonNullable<ReturnType<typeof claudeAccount>>, text: string, images: ImageAttachment[]): Promise<boolean> {
+    if (this.closed) throw new Error("The session was closed");
     try {
-      await sendClaudeCloudImages(account, this.nativeId, text, images);
+      await postCloudMessage(account, this.nativeId!, text, images);
       return true;
     } catch (e) {
-      this.ctx.log(`cloud images: ${(e as Error).message}`);
-      return false;
+      const status = e instanceof CloudEventsError ? e.status : 0;
+      // The error holds the status and error type only, never the answer's text.
+      this.ctx.log(`cloud images: ${status ? `refused (${(e as Error).message})` : "no answer"}`);
+      if (status >= 400 && status < 500) return false;
+      // Whatever arrived shows up as the idle session is read.
+      this.watch();
+      throw new Error(`Couldn't send the images: ${status ? `the cloud answered ${status}` : "the cloud didn't answer"}, so they may or may not have arrived`);
     }
   }
 
-  /** Refs on the repository that hold images of the turn in flight. */
-  private imageRefs: string[] = [];
+  /** Images on the repository for the turn in flight (deleted when it ends, fails, is left, or the session closes). */
+  private imageRefs: PushedImages[] = [];
 
-  /** The message with its images put where the cloud session can fetch them (its repository). */
-  private async withImages(text: string, images: ImageAttachment[]): Promise<string> {
-    let pushed;
+  /**
+   * Deliver the message with its images put where the cloud session can fetch them: its repository.
+   * onlyRoute: nothing else can carry them, so a public repository may, when the person opted in.
+   */
+  private async viaRepo(text: string, images: ImageAttachment[], onlyRoute: boolean, deliver: (text: string) => Promise<void>): Promise<void> {
+    // Somnio follows a Claude session's turn to delete the images after it: it can only with a repository.
+    if (this.claudeLike && !this.cloud.repo) throw new Error("Couldn't send the images: the session has no repository");
+    if (this.closed) throw new Error("The session was closed");
+    let pushed: PushedImages;
+    const push = pushCloudImages(this.ctx.cwd, this.ctx.env, images, { repo: this.cloud.repo, publicOk: onlyRoute && this.ctx.env[PUBLIC_IMAGES_OPT_IN] === "1" });
+    this.pushing.add(push);
     try {
-      pushed = await pushCloudImages(this.ctx.cwd, this.ctx.env, images);
+      pushed = await push;
     } catch (e) {
       throw new Error(`Couldn't send the images: ${(e as Error).message}`);
+    } finally {
+      this.pushing.delete(push);
     }
-    this.imageRefs.push(pushed.ref);
+    if (this.closed) {
+      await this.removeImages([pushed]);
+      throw new Error("The session was closed");
+    }
+    this.imageRefs.push(pushed);
     const note = cloudImagesNote(pushed);
-    return text.trim() ? `${text}\n\n${note}` : note;
+    try {
+      await deliver(text.trim() ? `${text}\n\n${note}` : note);
+    } catch (e) {
+      this.imageRefs = this.imageRefs.filter((p) => p !== pushed);
+      await this.removeImages([pushed]);
+      throw e;
+    }
   }
 
-  /** The turn that got them has ended: the images leave the repository again. */
-  private dropImages(): void {
-    const refs = this.imageRefs.splice(0);
-    if (refs.length) removeCloudImages(this.ctx.cwd, this.ctx.env, refs).catch((e) => this.ctx.log(`cloud images: ${(e as Error).message}`));
+  /** Pushes and removals under way (close waits for them). */
+  private pushing = new Set<Promise<unknown>>();
+  private removing = new Set<Promise<void>>();
+
+  private removeImages(list: readonly PushedImages[], timeout?: number): Promise<void> {
+    const job = removeCloudImages(this.ctx.cwd, this.ctx.env, list, timeout).catch((e) => this.ctx.log(`cloud images: ${(e as Error).message}`));
+    this.removing.add(job);
+    void job.finally(() => this.removing.delete(job));
+    return job;
+  }
+
+  /** The images leave the repository again. */
+  private dropImages(timeout?: number): Promise<void> {
+    const list = this.imageRefs.splice(0);
+    return list.length ? this.removeImages(list, timeout) : Promise.resolve();
   }
 
   /** The permission mode a Claude cloud session starts in: the chosen one when the cloud offers it, else Auto. */
@@ -730,7 +810,8 @@ class CloudSession implements DriverSession {
     // A turn can run for hours: following stops when it ends, or after half a day.
     if (finished || Date.now() - f.since > FOLLOW_MS * cloudPolling.scale) {
       this.following = undefined;
-      if (finished) this.dropImages();
+      // Ended or given up on: the turn's images leave the repository.
+      void this.dropImages();
       this.ctx.patchSummary({ status: "idle" });
       this.watch();
       return;
@@ -817,11 +898,7 @@ class CloudSession implements DriverSession {
         // why and keeps trying, slower; it stops after about an hour of misses.
         if (f && !f.read && waited < CLOUD_STARTUP_MS * cloudPolling.scale) return;
         if (++this.failures === 5) this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
-        if (this.failures >= 35) {
-          finished = true;
-          // Whether the cloud has fetched this turn's images is unknown: they stay on the repository.
-          this.imageRefs = [];
-        }
+        if (this.failures >= 35) finished = true;
         return;
       }
       if (this.closed) return;
@@ -1122,6 +1199,8 @@ class CloudSession implements DriverSession {
       return;
     }
     await this.openTerminal(cloudArgs(this.ctx.profile.cloud ?? [], text, this.cloud.env), undefined, () => {
+      // Somnio can't tell when a typed-into screen has fetched its images: they go when the screen does.
+      void this.dropImages();
       if (!this.closed) this.ctx.patchSummary({ status: "idle" });
     });
     this.ctx.patchSummary({ status: "idle" });
@@ -1133,6 +1212,7 @@ class CloudSession implements DriverSession {
     this.following = undefined;
     this.paused = true;
     this.stopWatch();
+    void this.dropImages();
     if (this.child) killTree(this.child);
     else if (this.term) this.term.write("\u0003");
     this.ctx.patchSummary({ status: "idle" });
@@ -1159,6 +1239,10 @@ class CloudSession implements DriverSession {
     if (this.copying) killTree(this.copying);
     // A cloud session that is still starting keeps its terminal: closing it would cancel the start.
     if (this.term && (!this.claudeLike || this.nativeId)) this.term.close();
+    // A push still under way takes its images off again itself once it sees the session closed.
+    await Promise.allSettled(this.pushing);
+    await this.dropImages(15_000);
+    await Promise.all(this.removing);
   }
 }
 

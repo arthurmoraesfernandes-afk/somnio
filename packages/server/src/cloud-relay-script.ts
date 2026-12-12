@@ -12,7 +12,7 @@
  * Plain Node (18+), no dependencies, no template literals (it lives in a TS string).
  */
 export const RELAY_SCRIPT = String.raw`// Somnio cloud relay: runs a coding agent over ACP for messages that start with a <somnio-relay> line.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -118,10 +118,18 @@ async function main() {
   const m = /^\s*<somnio-relay>([\s\S]*?)<\/somnio-relay>[ \t]*\r?\n?/.exec(prompt);
   if (!m) process.exit(0);
   try { req = JSON.parse(m[1]); } catch { return finish({ error: "Somnio relay: unreadable request" }); }
-  const text = prompt.slice(m[0].length);
+  let text = prompt.slice(m[0].length);
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const name = req.name || req.agent || "agent";
   if (!req.command) return finish({ error: "Somnio relay: no command for " + name });
+  // Images Somnio put in the repository for this message: fetched here, so the agent gets them
+  // (or the turn fails), never only a note about them.
+  let images = [];
+  const note = /\s*<somnio-note>Images attached to this message:[\s\S]*?<\/somnio-note>/.exec(text);
+  if (note) {
+    try { images = fetchImages(note[0], cwd); } catch (e) { return finish({ error: "Couldn't fetch the images attached to this message: " + String((e && e.message) || e).trim().split(/\r?\n/).pop() }); }
+    text = text.replace(note[0], "");
+  }
 
   // --- ACP over the agent's stdio ---
   let stderr = "";
@@ -274,10 +282,46 @@ async function main() {
   await set("effort", ["thought_level", "effort", "reasoning_effort"], req.effort);
 
   let timer;
-  const turn = request("session/prompt", { sessionId: sid, prompt: [{ type: "text", text }] });
+  const parts = [{ type: "text", text }];
+  if (images.length && caps.promptCapabilities && caps.promptCapabilities.image) for (const img of images) parts.push({ type: "image", mimeType: img.mimeType, data: img.data });
+  else if (images.length) {
+    // An agent that takes no images in a prompt gets them as files.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-images-"));
+    for (const img of images) fs.writeFileSync(path.join(dir, img.name), Buffer.from(img.data, "base64"));
+    parts[0].text = text + "\n\nImages attached to this message: " + images.map((img) => path.join(dir, img.name)).join(", ");
+  }
+  const turn = request("session/prompt", { sessionId: sid, prompt: parts });
   const late = new Promise((resolve) => (timer = setTimeout(() => { send({ method: "session/cancel", params: { sessionId: sid } }); notice("warning", name + ": the turn ran out of time"); resolve({ stopReason: "cancelled" }); }, TURN_MS)));
   const r = await Promise.race([turn, late]);
   clearTimeout(timer);
   finish({ stopReason: (r && r.stopReason) || "end_turn" });
+}
+
+const TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp" };
+
+/** A remote address as host/path, without scheme, user or .git, to compare one with another. */
+function remoteKey(url) {
+  return String(url).trim().replace(/^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?/i, "").replace(/^[^/@:]+@([^:/]+):/, "$1/").replace(/^www\./, "").replace(/\.git\/?$/, "").replace(/\/$/, "").toLowerCase();
+}
+
+/** The images a note names: fetched from the checkout's remote for the repository it names. */
+function fetchImages(note, cwd) {
+  const ref = /refs\/somnio\/attachments\/[A-Za-z0-9]+/.exec(note);
+  if (!ref) throw new Error("the note names no ref");
+  const git = (args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: "0" }), timeout: 120000, windowsHide: true });
+  const repo = /in the repository (\S+) under/.exec(note);
+  let remote = "origin";
+  if (repo) {
+    const want = remoteKey(repo[1]);
+    // The addresses as configured (git remote -v shows them rewritten by url.*.insteadOf).
+    let conf = "";
+    try { conf = String(git(["config", "--get-regexp", "^remote\\..*\\.url$"])); } catch {}
+    const hit = conf.split(/\r?\n/).map((l) => /^remote\.(.+)\.url (.+)$/.exec(l.trim())).find((x) => x && remoteKey(x[2]) === want);
+    if (hit) remote = hit[1];
+  }
+  git(["fetch", "--quiet", remote, ref[0]]);
+  const names = String(git(["ls-tree", "--name-only", "FETCH_HEAD"])).split(/\r?\n/).filter(Boolean);
+  if (!names.length) throw new Error("the ref holds no images");
+  return names.map((n) => ({ name: path.basename(n), mimeType: TYPES[(n.split(".").pop() || "").toLowerCase()] || "application/octet-stream", data: git(["cat-file", "blob", "FETCH_HEAD:" + n]).toString("base64") }));
 }
 `;
