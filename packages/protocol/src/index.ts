@@ -9,6 +9,7 @@
 
 export * from "./vendor-settings";
 export * from "./helper-automations";
+export * from "./session-link";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -499,6 +500,8 @@ export interface SessionSummary {
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
+  view?: TranscriptView;
   /**
    * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
    * always a top-level session started as a Team; its nested sessions (threads) and subagents are
@@ -932,7 +935,22 @@ export type TranscriptItem =
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
   | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
   /** costUsd: this turn's estimated price; sessionCostUsd: the running total for the session so far. */
-  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number };
+  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number }
+  /**
+   * A turn's Final Message (the Focus view): everything the agent said during the turn, as one
+   * message. `turn` is the id of the prompt (user item) that opened the turn; `sources` the
+   * assistant items it was made from, which stay in the transcript. `by`: a helper model that passed
+   * Somnio's fidelity benchmark, or the session's own agent (Somnio's final_message tool).
+   * `model` and `costUsd` say what a helper model spent on it. Other views don't show it.
+   */
+  | { type: "final"; id: string; turn: string; text: string; sources: string[]; by: "helper" | "agent"; model?: string; costUsd?: number; at?: number };
+
+/**
+ * How a transcript is shown: "normal" folds thinking and tools, "thinking" opens thinking,
+ * "verbose" opens everything, "focus" shows each finished turn as its Final Message with the
+ * turn's calls folded under it (the default for nested sessions and subagents).
+ */
+export type TranscriptView = "normal" | "thinking" | "verbose" | "focus";
 
 /** The session a message came from. */
 export interface MessageSender {
@@ -1071,6 +1089,8 @@ export interface AppSettings {
   home?: HomeSettings;
   /** "somnio" (default): sessions run with Somnio's own system prompt (built from Harness sections); "native": each CLI's own. */
   systemPrompt?: "somnio" | "native";
+  /** Somnio's own GitHub access, the same for every agent: rules per repository and what local sessions get. */
+  github?: GithubSettings;
 }
 
 // ---------------------------------------------------------------------------
@@ -1664,13 +1684,86 @@ export interface CloudNeed {
   text: string;
 }
 
-/** The GitHub sign-in of the `gh` CLI on this machine, which cloud sessions and Somnio's git features use. */
+/** The GitHub sign-in of the `gh` CLI on this machine, and Somnio's own GitHub account when it holds one. */
 export interface GithubStatus {
   /** gh is installed. */
   installed: boolean;
   /** Signed-in account, when gh reports one. */
   login?: string;
   host?: string;
+  /** The account Somnio signed in itself; every session of every agent gets its access. */
+  somnio?: GithubAccount;
+  /** A GitHub OAuth client is configured, so Somnio can sign in with GitHub's device flow. */
+  deviceFlow?: boolean;
+}
+
+/** What a session may do in a repository through Somnio. Default "write". */
+export type GithubAccess = "none" | "read" | "write";
+
+/** A rule for the repositories it matches: "owner/name", "owner/*" or "*". The most specific match wins. */
+export interface GithubRepoRule {
+  repo: string;
+  access?: GithubAccess;
+  /** Sessions may merge pull requests. Default true. */
+  merge?: boolean;
+  /** Branch patterns ("main", "release/*") sessions may not push to or merge into. */
+  protected?: string[];
+}
+
+export interface GithubSettings {
+  rules?: GithubRepoRule[];
+  /**
+   * Local sessions get Somnio's GitHub access in git (github.com URLs rewritten to Somnio's git
+   * gateway through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
+   */
+  sessions?: boolean;
+  /**
+   * Hand GH_TOKEN to sessions. Default on, and only while no rule limits anything
+   * (`githubUnrestricted`): gh's own calls are outside Somnio's rules.
+   */
+  ghToken?: boolean;
+  /** OAuth app client id for the device-flow sign-in (overrides the built-in one). */
+  clientId?: string;
+}
+
+/** No rule limits anything: every rule (if any) gives write access, merging and no protected branches. */
+export function githubUnrestricted(rules: GithubRepoRule[] | undefined): boolean {
+  return (rules ?? []).every((r) => !r || ((r.access ?? "write") === "write" && r.merge !== false && !(r.protected ?? []).some((b) => b.trim())));
+}
+
+/** Somnio's own GitHub sign-in. The token stays in Somnio's protected store. */
+export interface GithubAccount {
+  login: string;
+  /** How it was signed in: GitHub's device flow, the gh CLI's login, or a pasted token. */
+  source: "device" | "gh" | "token";
+  scopes?: string[];
+  /** ms since epoch. */
+  at: number;
+  /** Encrypted at rest with the OS keychain (desktop app); otherwise a file only this user can read. */
+  encrypted: boolean;
+}
+
+/** A device-flow sign-in in progress: the person enters userCode at verificationUri. */
+export interface GithubDeviceCode {
+  userCode: string;
+  verificationUri: string;
+  /** Seconds. */
+  expiresIn: number;
+}
+
+/** One GitHub action a session took through Somnio. */
+export interface GithubAuditEntry {
+  /** ms since epoch. */
+  at: number;
+  sessionId?: string;
+  agentId?: string;
+  /** Tool name, or "git-fetch" / "git-push". */
+  action: string;
+  repo?: string;
+  /** PR, issue, branch or ref the action touched. */
+  target?: string;
+  ok: boolean;
+  error?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -1960,6 +2053,8 @@ export interface RpcMethods {
   /** Rescan history now; the list hears about changes through events. */
   "sessions.refreshHistory": { params: void; result: { changed: number; removed: number } };
   "sessions.create": { params: CreateSessionParams; result: SessionSummary };
+  /** Current summaries for session ids (live, closed or history); null for one that no longer exists. For links in replies. */
+  "sessions.summaries": { params: { ids: string[] }; result: (SessionSummary | null)[] };
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };
@@ -1981,7 +2076,7 @@ export interface RpcMethods {
   "sessions.respond": { params: { id: string; requestId: string; response: UserResponse }; result: void };
   /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
   "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
-  "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean }; result: SessionSummary };
+  "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }; result: SessionSummary };
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
@@ -2089,6 +2184,15 @@ export interface RpcMethods {
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
   "github.repos": { params: void; result: GithubRepo[] };
+  /** Starts GitHub's device-flow sign-in for Somnio; github.changed follows when it completes. */
+  "github.signIn": { params: void; result: GithubDeviceCode };
+  /** Copies the gh CLI's GitHub login into Somnio's protected store. */
+  "github.importGh": { params: void; result: GithubStatus };
+  /** Signs Somnio in with a personal access token. */
+  "github.useToken": { params: { token: string }; result: GithubStatus };
+  "github.signOut": { params: void; result: GithubStatus };
+  /** The latest GitHub actions sessions took through Somnio, newest first. */
+  "github.audit": { params: { limit?: number; sessionId?: string }; result: GithubAuditEntry[] };
   /** What a cloud session of this agent needs before it can start (null: ready). repo: it will work on a GitHub repository. */
   "cloud.need": { params: { agentId: string; repo?: boolean }; result: CloudNeed | null };
   /** The setup script (and network hosts, secrets) a Claude Code cloud environment needs to run relay sessions of this agent (none: every enabled one). */
@@ -2250,6 +2354,8 @@ export interface ServerEvents {
   "tasks.changed": ScheduledTask[];
   /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
   "profile.changed": { vendor?: string };
+  /** Somnio's GitHub sign-in changed. */
+  "github.changed": GithubStatus;
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;

@@ -1,19 +1,23 @@
 import { Bot, Check, ChevronRight, CornerDownRight, FileText, GitBranch, Layers, Minus, X } from "lucide-react";
 import { useState } from "react";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import { parseSessionHref, type TranscriptItem } from "@somnio/protocol";
 
 import { openSession, useStore } from "../store";
-import { humanize, shapeOf, type Shape, type Spawn } from "../toolView";
+import { humanize, sessionLinkOf, shapeOf, type Shape, type Spawn } from "../toolView";
 import { AgentMark } from "./ui";
+import { SessionRef } from "./SessionRef";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 
-/** A value as people read it: text, lists, tables and labelled fields instead of JSON. */
-export function Readable({ value, className = "" }: { value: unknown; className?: string }) {
+/**
+ * A value as people read it: text, lists, tables and labelled fields instead of JSON.
+ * `somnio`: the value is from one of Somnio's own tools, so its session-id fields open those sessions.
+ */
+export function Readable({ value, className = "", somnio = false }: { value: unknown; className?: string; somnio?: boolean }) {
   return (
     <div className={`readable ${className}`.trim()}>
-      <ShapeView shape={shapeOf(value)} />
+      <ShapeView shape={shapeOf(value)} somnio={somnio} />
     </div>
   );
 }
@@ -24,20 +28,26 @@ function Cell({ value }: { value: unknown }) {
   return <>{String(value)}</>;
 }
 
-function ShapeView({ shape }: { shape: Shape }) {
+function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; session?: string }) {
   switch (shape.kind) {
     case "empty":
       return <Minus size={11} className="rd-none" />;
     case "bool":
       return <Cell value={shape.value} />;
-    case "text":
+    case "text": {
+      // Somnio's session tools name sessions by id and by a ready-made Markdown link.
+      const link = /^\[([^\]\\]|\\.)*\]\((somnio:\/\/session\/[^)\s]+)\)$/.exec(shape.value);
+      const linked = link && parseSessionHref(link[2]);
+      if (linked) return <SessionRef id={linked}>{shape.value.slice(1, shape.value.lastIndexOf("]("))}</SessionRef>;
+      if (session) return <SessionRef id={session} />;
       return shape.long ? <div className="rd-long">{shape.value}</div> : <span className="rd-text">{shape.value}</span>;
+    }
     case "list":
       return (
         <ul className="rd-list">
           {shape.values.map((v, i) => (
             <li key={i}>
-              <ShapeView shape={v} />
+              <ShapeView shape={v} somnio={somnio} />
             </li>
           ))}
         </ul>
@@ -74,7 +84,7 @@ function ShapeView({ shape }: { shape: Shape }) {
             <div key={k} className={v.kind === "text" && !v.long ? "" : "block"}>
               <dt>{humanize(k)}</dt>
               <dd>
-                <ShapeView shape={v} />
+                <ShapeView shape={v} somnio={somnio} session={somnio && v.kind === "text" ? sessionLinkOf(k, v.value, shape.fields) : undefined} />
               </dd>
             </div>
           ))}

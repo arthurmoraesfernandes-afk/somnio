@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } from "electron";
 
-import { startServer, type RunningServer } from "@somnio/server";
+import { startServer, type RunningServer, type SecretProtector } from "@somnio/server";
 
 import { DesktopBrowser } from "./browser.js";
 import { DEFAULT_QUICK_ENTRY, DesktopShell, type ShellOptions } from "./shell.js";
@@ -17,6 +17,12 @@ const token = randomBytes(24).toString("hex");
 let server: RunningServer | null = null;
 let win: BrowserWindow | null = null;
 const browser = new DesktopBrowser();
+/** Somnio's secrets (its GitHub token) are encrypted with the OS keychain; Linux's hard-coded fallback key doesn't count. */
+const secrets: SecretProtector = {
+  available: () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data),
+};
 const deskShell = new DesktopShell(here, () => win, () => (server ? `${server.url}/?token=${token}` : null), path.join(here, "preload.cjs"), () => createWindow());
 
 /** GUI apps on macOS/Linux start with a minimal PATH; pick up the login shell's so vendor CLIs resolve. */
@@ -150,7 +156,7 @@ if (!app.requestSingleInstanceLock()) {
     browser.init();
     // A fixed port keeps the UI's origin, and with it the page's storage (the unsent-message
     // outbox), the same across launches; a taken port falls back to any free one.
-    server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token, browser });
+    server = await startServer({ port: DESKTOP_PORT, portFallback: true, host: "127.0.0.1", webDir: webDir(), token, browser, secrets });
     void initUpdater(shutdown);
     deskShell.init();
     const st = server.store.settings();
