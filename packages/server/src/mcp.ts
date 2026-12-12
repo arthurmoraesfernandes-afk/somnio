@@ -140,6 +140,26 @@ process.stdin.on("data", (d) => {
 });
 `;
 
+/**
+ * structuredContent must be a JSON object (MCP spec). Gemini CLI's client fills it in itself by
+ * parsing the first text part as JSON, which fails validation when that is an array or a scalar. So
+ * Somnio sets it first: objects as they are, anything else wrapped ({items} for arrays, {value}
+ * otherwise). The text stays unchanged.
+ */
+export function structuredFor(content: McpContent[]): Record<string, unknown> | undefined {
+  const first = content[0];
+  if (!first || first.type !== "text") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(first.text);
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(parsed)) return { items: parsed };
+  if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>;
+  return { value: parsed };
+}
+
 export class McpServer {
   /** Bearer token -> calling session id. Tokens live as long as one driver run. */
   private tokens = new Map<string, string>();
@@ -282,7 +302,9 @@ export class McpServer {
         if (!host) return fail(-32602, `Unknown tool ${String(name)}`);
         try {
           const result = await host.call(callerId, name, args);
-          return ok({ content: typeof result === "string" ? [{ type: "text", text: result }] : result });
+          const content: McpContent[] = typeof result === "string" ? [{ type: "text", text: result }] : result;
+          const structured = structuredFor(content);
+          return ok(structured ? { content, structuredContent: structured } : { content });
         } catch (e) {
           return ok({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
         }
