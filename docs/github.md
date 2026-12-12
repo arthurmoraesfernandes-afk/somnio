@@ -47,6 +47,7 @@ Somnio's own gh calls (the pull request pane) also use the Somnio token.
   - webhooks (`hooks`) and Actions permission changes (`actions/permissions/...`);
   - writes to `.github/workflows/` (and to `.github` as a whole), through `github_commit`, the contents API and `git/trees`. A workflow could otherwise push to a protected branch with Actions' own token.
   - moving a branch or tag to a commit whose `.github/workflows` differs from the ref's own and the default branch's: `git/refs` creates and updates, `github_commit` (whose base could bring them) and merges (`github_merge`, `pulls/{n}/merge`, `merges`), where the head may also keep the merge base's. The commit can come from anywhere GitHub shares objects with, forks included.
+  - a release that creates its tag at, or a deployment of, a commit (`target_commitish`, `ref`) that isn't a branch and whose `.github/workflows` differs from the default branch's. Actions runs release, tag-push and deployment workflows from that commit.
   - `merge-upstream`, which brings in another repository's commits.
 - `github_push` runs git with the folder's hooks, fsmonitor, credential helpers, askpass, `core.sshCommand`, push signing and the `ext::` transport turned off by `-c` overrides.
 

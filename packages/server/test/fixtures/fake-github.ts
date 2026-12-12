@@ -106,6 +106,7 @@ export function fakeGithub(opts: { token?: string; login?: string; pendingPolls?
       state.refs[String(body.ref).replace(/^refs\/heads\//, "")] = body.sha;
       return json(201, {});
     }
+    if ((m = sub.match(/^\/releases\/(\d+)$/)) && method === "GET") return json(200, { id: Number(m[1]), tag_name: "v9", draft: true });
     if (sub === "/labels") return json(200, [{ name: "bug" }]);
     if (sub.startsWith("/contents/") && method === "PUT") return json(201, { content: { path: sub.slice("/contents/".length) } });
     return json(404, { message: "Not Found" });

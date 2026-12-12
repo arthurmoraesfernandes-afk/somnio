@@ -3,7 +3,7 @@ import os from "node:os";
 
 import { git } from "./git.js";
 import { GIT_PATH, RUN_HEADER } from "./github-git.js";
-import { branchName, demand, guarded, isProtected, isWorkflowPath, repoOfRemote, type RepoPolicy } from "./github-rules.js";
+import { branchName, demand, guarded, isProtected, isWorkflowPath, repoOfRemote, validBranch, type RepoPolicy } from "./github-rules.js";
 import type { GithubService } from "./github-service.js";
 import { branchHead, demandSameWorkflows } from "./github-workflows.js";
 import type { McpHost, McpTool } from "./mcp.js";
@@ -390,6 +390,21 @@ export class GithubTools implements McpHost<string> {
     await demandSameWorkflows(api, repo, base, head, before, undefined, mergeBase ? [mergeBase] : []);
   }
 
+  /**
+   * A commit Actions will run from (a release's target, a deployment's ref). A branch is fine:
+   * every branch already keeps its workflows. Anything else (a commit id, which may come from a
+   * fork) must have the default branch's workflows. No target means the default branch.
+   */
+  private async runTarget(repo: string, what: string, target: string | undefined): Promise<void> {
+    if (!target) return;
+    const gh = this.gh;
+    const R = `/repos/${enc(repo)}`;
+    const api = (m: string, r: string) => gh.api(m, r);
+    if (validBranch(target.replace(/^refs\/heads\//, "")) && (await branchHead(api, R, target.replace(/^refs\/heads\//, "")))) return;
+    const sha = String((await gh.api("GET", `${R}/commits/${enc(target)}`)).sha ?? "");
+    await demandSameWorkflows(api, repo, what, sha, undefined);
+  }
+
   /** The rules for a REST call on one repository; `sub` is the decoded path after /repos/{owner}/{name}. */
   private async check(repo: string, method: string, sub: string[], body: Record<string, unknown>): Promise<void> {
     const gh = this.gh;
@@ -417,6 +432,13 @@ export class GithubTools implements McpHost<string> {
       if (sideways) throw new Error(`${repo} has protected branches in Somnio's GitHub rules, so github_api may not change its ${sub[0] === "actions" ? "Actions permissions" : sub[0]}`);
       if (sub[0] === "contents") workflowGuard(policy, repo, sub.slice(1).join("/"));
       if (sub[0] === "git" && sub[1] === "trees" && Array.isArray(body.tree)) for (const e of body.tree as any[]) workflowGuard(policy, repo, String(e?.path ?? ""));
+      // Commits Actions runs from: a release's new tag and a deployment's ref.
+      if (sub[0] === "releases" && (sub.length === 1 || (sub.length === 2 && method === "PATCH"))) {
+        const tag = str(body.tag_name) ?? (sub.length === 2 ? String((await gh.api("GET", `${R}/releases/${enc(sub[1])}`)).tag_name ?? "") : "");
+        const exists = tag ? await gh.api("GET", `${R}/git/ref/tags/${enc(tag)}`).then(() => true, () => false) : false;
+        if (!exists && (sub.length === 1 || str(body.target_commitish))) await this.runTarget(repo, `tags/${tag}`, str(body.target_commitish));
+      }
+      if (sub[0] === "deployments" && sub.length === 1) await this.runTarget(repo, "the deployment", str(body.ref) ?? "");
     }
     // The branches a write changes; each must not be protected.
     const branches: string[] = [];

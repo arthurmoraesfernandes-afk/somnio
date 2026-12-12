@@ -624,6 +624,14 @@ describe("Somnio's GitHub tools", () => {
     ];
     for (const c of refused) await expect(t.call("s_1", "github_api", c), `${c.method} ${c.path}`).rejects.toThrow(/\.github\/workflows different/);
     await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/merge-upstream", body: { branch: "feat" } })).rejects.toThrow(/protected branches/);
+    // Releases (their new tag) and deployments run workflows from the commit they name.
+    for (const c of [
+      { method: "POST", path: "/repos/o/r/releases", body: { tag_name: "v1", target_commitish: F } },
+      { method: "PATCH", path: "/repos/o/r/releases/1", body: { target_commitish: F } },
+      { method: "POST", path: "/repos/o/r/deployments", body: { ref: F, required_contexts: [] } },
+    ]) {
+      await expect(t.call("s_1", "github_api", c), `${c.method} ${c.path}`).rejects.toThrow(/\.github\/workflows different/);
+    }
     // An unreadable commit is refused too.
     fake.state.commitTrees["e0".padEnd(40, "0")] = "d".repeat(40);
     await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/y", sha: "e0".padEnd(40, "0") } })).rejects.toThrow(/could not read/);
@@ -638,6 +646,15 @@ describe("Somnio's GitHub tools", () => {
     // The default branch's workflows, or the ref's own, are fine.
     await t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/x", sha: S } });
     await t.call("s_1", "github_api", { method: "PATCH", path: "/repos/o/r/git/refs/heads/feat", body: { sha: P } });
+    // A release or deployment of a branch, or of a commit with the default branch's workflows, goes on.
+    for (const c of [
+      { method: "POST", path: "/repos/o/r/releases", body: { tag_name: "v2", target_commitish: "feat" } },
+      { method: "POST", path: "/repos/o/r/releases", body: { tag_name: "v3", target_commitish: S } },
+      { method: "POST", path: "/repos/o/r/releases", body: { tag_name: "v4" } },
+      { method: "POST", path: "/repos/o/r/deployments", body: { ref: "main" } },
+      { method: "POST", path: "/repos/o/r/deployments", body: { ref: S } },
+    ])
+      await expect(t.call("s_1", "github_api", c), `${c.method} ${c.path}`).rejects.toThrow(/GitHub 404/);
     // Repositories without such rules aren't checked.
     await t.call("s_1", "github_api", { method: "POST", path: "/repos/o/free/git/refs", body: { ref: "refs/heads/x", sha: F } });
     expect(writes().map((c) => c.path).filter((p) => p.includes("/git/refs"))).toEqual(["/repos/o/r/git/refs", "/repos/o/r/git/refs/heads/feat", "/repos/o/free/git/refs"]);
