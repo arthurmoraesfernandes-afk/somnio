@@ -24,7 +24,7 @@ import { CatalogCache, markInstalled } from "./library-catalog.js";
 import { Inbox } from "./inbox.js";
 import { MCP_PATH, McpServer } from "./mcp.js";
 import { MemoryTools, PassiveMemory } from "./memory.js";
-import { TeamStore } from "./teams.js";
+import { TeamStore, ThreadPrs, type PrLookup } from "./teams.js";
 import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { MAX_ARTIFACT_STORAGE } from "./artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
@@ -79,6 +79,8 @@ export interface ServerOptions {
   secrets?: SecretProtector;
   /** GitHub endpoints, overridable for tests. */
   github?: { apiBase?: string; webBase?: string; fetch?: typeof fetch };
+  /** How a Team thread's pull request is read (tests swap out the `gh` CLI). */
+  prLookup?: PrLookup;
 }
 
 export interface RunningServer {
@@ -270,6 +272,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
+  manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))));
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     prices: () => (store.settings().prices?.media ? prices : undefined),
@@ -595,6 +598,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return { changed: res.changed.length, removed: res.removed.length };
     },
     "sessions.create": (p) => manager.create(p),
+    "sessions.summaries": ({ ids }) => manager.summaries(ids),
     "sessions.open": ({ id, limit }) => manager.open(id, limit),
     "sessions.items": ({ id, beforeId, limit }) => manager.olderItems(id, beforeId, limit),
     "sessions.page": (q) => manager.page(q ?? {}),
@@ -643,6 +647,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "team.get": ({ id }) => teams.view(manager.teamOf(id)),
     "team.update": ({ id, patch }) => teams.update(manager.teamOf(id), patch ?? {}),
     "team.threads": ({ id }) => manager.teamThreads(id),
+    "team.prs": ({ id }) => manager.teamPrs(id),
     "team.read": ({ id, area, path: rel }) => teams.read(manager.teamOf(id), area, rel),
     "team.write": ({ id, area, path: rel, text }) => {
       const team = manager.teamOf(id);

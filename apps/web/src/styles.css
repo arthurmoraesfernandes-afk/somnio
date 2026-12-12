@@ -925,6 +925,14 @@ select {
   background: var(--hover);
   color: var(--text);
 }
+.chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.chip:disabled:hover {
+  background: none;
+  color: var(--text-2);
+}
 .chip.on {
   color: var(--accent);
 }
@@ -3480,61 +3488,64 @@ select {
 .sa-plan li.p-in_progress svg {
   color: var(--accent);
 }
-/* Messages from other sessions (any vendor), and reports of nested sessions' finished turns */
+/* Messages from other sessions (any vendor), and reports of nested sessions' finished turns: a row like a folded tool call */
 .msg.peer {
-  align-self: flex-start;
-  max-width: 82%;
+  align-self: stretch;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 4px;
-  margin: 14px 0 6px;
+  margin: 2px 0;
 }
-/* The sending session, named above its message. */
+.msg.peer .peer-head {
+  cursor: pointer;
+}
 .msg.peer .peer-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2);
-  max-width: 420px;
+  flex: none;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.tool-group-body .msg.peer {
-  margin: 4px 0;
-}
-.msg.peer .peer-from {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
   background: none;
-  color: var(--muted);
+  border: 0;
+  padding: 0;
   cursor: pointer;
-  flex: none;
 }
-.msg.peer .peer-from:hover {
-  color: var(--fg);
+.msg.peer .peer-name:hover {
+  text-decoration: underline;
+}
+.msg.peer .peer-head .tool-caret {
+  margin-left: auto;
+}
+.msg.peer .peer-head:hover .tool-caret {
+  opacity: 1;
 }
 .msg.peer .bubble {
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 9px 15px;
+  margin-left: 22px;
+  align-self: flex-start;
+  max-width: 82%;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.msg.peer .bubble .md {
+  white-space: normal;
+}
+.msg.peer .bubble .md > :first-child {
+  margin-top: 0;
+}
+.msg.peer .bubble .md > :last-child {
+  margin-bottom: 0;
 }
 .msg.peer.event .bubble {
   font-size: 13px;
   color: var(--muted);
-}
-.msg.peer .bubble.clamped {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  cursor: pointer;
 }
 .nest-chip {
   gap: 4px;
@@ -7844,35 +7855,125 @@ select.choice:focus {
   width: 28px;
   height: 28px;
 }
+.team-group-head {
+  width: 100%;
+}
+.team-group-head .sa-count {
+  flex: 1;
+  text-align: left;
+}
+.team-group-name.s-ok,
+.sa-word.s-ok {
+  color: var(--ok);
+}
+.team-group-name.s-awaiting {
+  color: var(--warn);
+}
+.team-group-name.s-running,
+.sa-word.s-merged {
+  color: var(--accent);
+}
 .team-thread {
+  padding: 5px 6px 6px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.team-thread:hover,
+.team-thread:focus-within {
+  background: var(--hover);
+}
+.team-thread.t-resolved .sa-card-title {
+  color: var(--text-2);
+  font-weight: 450;
+}
+.team-thread-head {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 6px;
-  border-radius: 8px;
+  min-width: 0;
+  min-height: 22px;
   cursor: pointer;
+  border-radius: 6px;
+}
+.team-latest {
+  margin: 2px 0 0 21px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.team-latest.needs {
+  color: var(--text);
+}
+.team-thread-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 0 0 21px;
   min-width: 0;
 }
-.team-thread:hover {
-  background: var(--hover);
+.team-pr {
+  padding: 1px 7px;
+  flex: none;
 }
-.team-thread .icon-btn {
-  width: 22px;
-  height: 22px;
-  opacity: 0;
-}
-.team-thread:hover .icon-btn,
-.team-thread .icon-btn:focus-visible {
-  opacity: 1;
-}
-.team-model {
+.team-branch {
+  min-width: 0;
   font: 11px var(--mono);
   color: var(--muted);
-  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.team-acts {
+  display: none;
+  align-items: center;
   flex: none;
+}
+.team-thread:hover .team-acts,
+.team-thread:focus-within .team-acts {
+  display: inline-flex;
+}
+.team-thread:hover .team-thread-head > .sa-word,
+.team-thread:hover .team-thread-head > .sa-card-time,
+.team-thread:focus-within .team-thread-head > .sa-word,
+.team-thread:focus-within .team-thread-head > .sa-card-time {
+  display: none;
+}
+.team-acts .txt-btn {
+  height: 22px;
+  padding: 0 6px;
+}
+.team-reply {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 3px 0 5px 21px;
+  padding: 3px 3px 3px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.team-reply textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 22px;
+  field-sizing: content;
+  max-height: 120px;
+}
+.team-reply .txt-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .team-form .field {
   grid-template-columns: minmax(90px, 120px) 1fr;
@@ -8037,4 +8138,68 @@ select.choice:focus {
   color: var(--text-3, var(--text-2));
   font-size: 11.5px;
   white-space: nowrap;
+}
+
+/* Focus: a finished turn is its calls, folded, then its Final Message; the originals open below it. */
+.focus-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.final-originals {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* Clear the final message's floating actions, so its toggle stays clickable. */
+  margin-top: 30px;
+  padding: 8px 0 8px 12px;
+  border-left: 2px solid var(--line-2);
+  opacity: 0.85;
+}
+.view-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+}
+.view-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.view-chip:hover,
+.view-chip.on {
+  background: var(--hover);
+  color: var(--text);
+}
+.msg-actions .text-action {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.msg-actions .text-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.session-ref {
+  color: var(--accent);
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.session-ref:hover {
+  border-bottom-color: var(--accent);
+}
+.session-ref.gone {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: line-through;
+  border-bottom: 0;
 }

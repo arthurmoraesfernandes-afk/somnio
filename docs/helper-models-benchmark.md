@@ -59,3 +59,5 @@ Under "auto", with an OpenRouter key and "Free models first" on, each task tries
 - Free endpoints may log prompts for training: turn "Free models first" off in Settings > General (helpers) and Settings > Memory to keep session text off them.
 - Free models come and go; rerun the benchmark when one disappears:
   `node scripts/helper-bench/run.cjs openrouter:<id>` per model (plus `claude:haiku` and `openrouter:z-ai/glm-5.3-flash` as references), then `node scripts/helper-bench/judge.cjs` and `node scripts/helper-bench/score.cjs`. Set `NODE_USE_ENV_PROXY=1` behind a proxy.
+
+Final Messages (the Focus view) have a benchmark of their own, on fidelity: `final-message-benchmark.md`.

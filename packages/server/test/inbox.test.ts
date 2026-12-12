@@ -43,6 +43,7 @@ describe("inbox", () => {
 
   it("adds and strips the cloud note", () => {
     const note = cloudNote("/data", "s_9");
+    for (const t of ["swarm", "council", "ready (reviews)", "memory_*", "team_*", "tools/list"]) expect(note).toContain(t);
     expect(note).toContain("s_9");
     expect(withoutCloudNote(`fix it\n\n${note}`)).toBe("fix it");
   });

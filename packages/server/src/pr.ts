@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import os from "node:os";
 
 import type { GitCheck, GitPullRequest } from "@somnio/protocol";
 
@@ -51,6 +52,9 @@ export function parsePr(json: string): GitPullRequest {
     state: state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : "open",
     draft: !!p.isDraft || undefined,
     review: p.reviewDecision ? String(p.reviewDecision).toLowerCase() : undefined,
+    autoMerge: p.autoMergeRequest ? true : undefined,
+    branch: p.headRefName ? String(p.headRefName) : undefined,
+    createdAt: Date.parse(String(p.createdAt ?? "")) || undefined,
     checks,
     summary: checks.some((c) => c.state === "fail") ? "fail" : checks.some((c) => c.state === "pending") ? "pending" : checks.length ? "pass" : "none",
   };
@@ -61,8 +65,20 @@ export function parsePr(json: string): GitPullRequest {
  * null when gh is missing, not signed in, or the repo isn't on GitHub; `{ pr: null }` when the branch has none.
  */
 export async function prStatus(cwd: string): Promise<{ pr: GitPullRequest | null } | null> {
-  const root = await rootOf(cwd);
-  const r = await gh(root, ["pr", "view", "--json", "number,title,url,state,isDraft,reviewDecision,statusCheckRollup"]);
+  return prView(await rootOf(cwd), []);
+}
+
+/** The pull request of a repository's branch (a cloud session's), through the user's `gh`. */
+export function prOfBranch(repo: string, branch: string): Promise<{ pr: GitPullRequest | null } | null> {
+  return prView(os.homedir(), [branch, "--repo", repo]);
+}
+
+const PR_FIELDS = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefName,createdAt";
+
+async function prView(cwd: string, target: string[]): Promise<{ pr: GitPullRequest | null } | null> {
+  let r = await gh(cwd, ["pr", "view", ...target, "--json", `${PR_FIELDS},autoMergeRequest`]);
+  // An older gh that doesn't know the auto-merge field still answers the rest.
+  if (r.code !== 0 && /unknown json field/i.test(r.stderr)) r = await gh(cwd, ["pr", "view", ...target, "--json", PR_FIELDS]);
   if (r.missing) return null;
   if (r.code === 0) return { pr: parsePr(r.stdout) };
   if (/no (open )?pull requests? found/i.test(r.stderr)) return { pr: null };
