@@ -424,6 +424,16 @@ describe("Team memory index", () => {
     store.remove(id, "memory", "decisions.md");
     expect(index()).toBe("# Docs\nSee rules.md first.\n");
     expect(fs.readFileSync(path.join(dir, "MEMORYold.md"), "utf8")).toBe("x");
+
+    // A sibling's line stays: deleting "rules" keeps "rules-old.md" and "rules.md".
+    fs.writeFileSync(path.join(dir, "MEMORY.md"), "# Docs\n- rules - the rules\n- rules-old.md: old\n- rules.md\n");
+    fs.writeFileSync(path.join(dir, "rules"), "x");
+    store.remove(id, "memory", "rules");
+    expect(index()).toBe("# Docs\n- rules-old.md: old\n- rules.md\n");
+    // With no index at all, a new file's line starts it (no blank first line).
+    fs.unlinkSync(path.join(dir, "MEMORY.md"));
+    store.write(id, "memory", "fresh.md", "x");
+    expect(index()).toBe("- fresh.md\n");
   });
 
   it("shows the files the index misses in team_memory_read and team_info", async () => {

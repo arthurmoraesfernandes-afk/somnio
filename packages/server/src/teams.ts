@@ -132,9 +132,12 @@ function listFiles(root: string): TeamFile[] {
 
 const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether the index names this memory file (as its own word, any case: Windows folders ignore it). */
+/** File names match in any case only where the file system ignores case (Windows, macOS). */
+const CASE = process.platform === "win32" || process.platform === "darwin" ? "i" : "";
+
+/** Whether the index names this memory file (as its own word). */
 export function indexNames(index: string, rel: string): boolean {
-  return new RegExp(`(^|[^\\w./-])${escapeRe(rel)}(?![\\w/-])`, "im").test(index);
+  return new RegExp(`(^|[^\\w./-])${escapeRe(rel)}(?![\\w/-])`, `m${CASE}`).test(index);
 }
 
 function writeAtomic(file: string, text: string): void {
@@ -278,7 +281,7 @@ export class TeamStore {
       /* made below */
     }
     if (indexNames(was, rel)) return;
-    writeAtomic(index, `${was.replace(/\n*$/, "\n")}- ${rel}\n`);
+    writeAtomic(index, `${was ? was.replace(/\n*$/, "\n") : ""}- ${rel}\n`);
   }
 
   /** A deleted memory file's own index lines ("- name" or "- name: …") go with it; other text naming it stays. */
@@ -290,7 +293,8 @@ export class TeamStore {
     } catch {
       return;
     }
-    const own = new RegExp(`^\\s*[-*]\\s+(\\[)?\\x60?${escapeRe(rel)}\\x60?(\\]\\([^)]*\\))?\\s*(:.*|[-\u2013\u2014].*)?$`, "i");
+    // The name, then nothing, a colon, or a spaced dash: a sibling such as rules-old.md is another file.
+    const own = new RegExp(`^\\s*[-*]\\s+(\\[)?\\x60?${escapeRe(rel)}\\x60?(\\]\\([^)]*\\))?(\\s*:.*|\\s+[-\u2013\u2014](\\s.*)?)?\\s*$`, CASE);
     const lines = was.split("\n");
     const kept = lines.filter((l) => !own.test(l));
     if (kept.length !== lines.length) writeAtomic(index, kept.join("\n"));
