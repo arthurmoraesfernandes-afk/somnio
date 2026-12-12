@@ -434,6 +434,12 @@ export interface SessionCloud {
   handled?: number;
   /** The reply ("cl-N" position) whose request results haven't gone out yet. */
   answering?: number;
+  /**
+   * The requests Somnio took up, by what they ask (tool and arguments) and how many identical ones came
+   * before them in the conversation: positions can move between reads (another source, a restart), so a
+   * request already taken up is known by this, and never runs twice. The newest few hundred.
+   */
+  ran?: string[];
   /** Somnio was following it when it last stopped: it follows it again when it starts. */
   reattach?: boolean;
   /** Claude sessions: the model and effort the cloud session was last given (at creation, or with /model and /effort); "" is the CLI's default. */

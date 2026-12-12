@@ -79,6 +79,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const base = Number(fs.readFileSync(baseFile, "utf8"));
   const at = (i) => new Date(base + i).toISOString();
   const recs = [{ type: "data-flow-incomplete", v: 1, sessionId: sid, codes: [] }];
+  // FAKE_SHIFT file: this read shows one more item before the conversation (as another source may), so positions move.
+  const shift = fs.existsSync(path.join(conf, "fake-cloud-shift")) ? Number(fs.readFileSync(path.join(conf, "fake-cloud-shift"), "utf8")) : 0;
+  for (let x = 0; x < shift; x++) recs.push({ type: "system", subtype: "compact_boundary", uuid: randomUUID(), sessionId: sid, timestamp: at(0) });
   const images = st.images ?? {};
   // What Claude Code writes into a copy for a tool call whose result the cloud hasn't recorded yet.
   const placeholder = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
@@ -91,7 +94,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
       recs.push({ type: "system", subtype: "informational", level: "warning", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), content: `UserPromptSubmit operation blocked by hook:\n${p.blocked}\n\nOriginal prompt: ${p.text}` });
       return;
     }
-    recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: p } });
+    // FAKE_QUEUED: Somnio's results reached the cloud mid-turn, which records them as queued attachments, not user turns.
+    if (process.env.FAKE_QUEUED && p.startsWith("<somnio-result>")) recs.push({ type: "attachment", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), attachment: { type: "queued_command", prompt: p } });
+    else recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: p } });
     // TOOL_SLOW: a call still running in the cloud for the first copies. TOOL_LOST: its result never arrives.
     const slow = p.includes("TOOL_SLOW");
     if (slow || p.includes("TOOL_LOST")) {
