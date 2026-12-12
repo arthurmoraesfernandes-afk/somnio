@@ -2259,9 +2259,16 @@ export class SessionManager extends EventEmitter {
       handed = hand(m ? m.native : images, m?.note ?? "");
       s.outboxHanded = handed;
     });
-    s.outbox = job;
-    void job.finally(() => {
-      if (s.outbox !== job) return;
+    // A job that throws (a driver whose refuseSend or send throws) never handed the message: what it
+    // carried is rolled back, so cloudSending comes down and a lost answer is reported again, and the
+    // outbox stays usable for the next message.
+    const settledJob = job.catch((e) => {
+      rollback();
+      this.fail(s, e, gen);
+    });
+    s.outbox = settledJob;
+    void settledJob.finally(() => {
+      if (s.outbox !== settledJob) return;
       s.outbox = undefined;
       s.outboxAbort = undefined;
       s.outboxHanded = undefined;

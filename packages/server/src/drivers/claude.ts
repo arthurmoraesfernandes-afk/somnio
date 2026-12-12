@@ -6,7 +6,7 @@ import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAtta
 
 import { probeVersion, resolveCommand } from "../proc.js";
 import { spawnOnThread } from "../thread-spawn.js";
-import { claudeDefaults, claudeSettingsLayers } from "./claudeDefaults.js";
+import { claudeDefaults, claudeSettingsLayers, type Layer } from "./claudeDefaults.js";
 import { describeTool, isCopyPlaceholder, toolOutputText } from "../toolinfo.js";
 import { narrationIndexes } from "./narration.js";
 import { argsToFlagMap, AsyncQueue, errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
@@ -575,7 +575,7 @@ class ClaudeSession implements DriverSession {
    * an image above what one image block holds.
    */
   media(): MediaSupport {
-    return claudeMedia(this.ctx.env);
+    return claudeMedia(this.ctx.env, claudeSettingsLayers(this.ctx.env, this.ctx.cwd));
   }
 
   async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
@@ -718,10 +718,23 @@ export function claudeBlock(att: ImageAttachment): Record<string, unknown> {
 }
 
 /**
- * What the Messages API takes in one block, in bytes before base64 (which adds a third): an image of up
- * to 10 MB encoded (5 MB on Amazon Bedrock), a PDF within the 32 MB request.
+ * A variable as Claude Code sees it: an `env` block in its settings files (Somnio's home for user
+ * settings, the project's, managed) overrides the shell, the highest-precedence file winning.
  */
-export function claudeMedia(env: Record<string, string | undefined>): MediaSupport {
-  const encoded = env.CLAUDE_CODE_USE_BEDROCK && env.CLAUDE_CODE_USE_BEDROCK !== "0" ? 5 : 10;
-  return { image: true, pdf: true, limit: { image: Math.floor((encoded * 1024 * 1024 * 3) / 4), pdf: 24 * 1024 * 1024 } };
+export function claudeEnvVar(name: string, env: Record<string, string | undefined>, layers: Layer[] = []): string | undefined {
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const v = layers[i]!.data?.env?.[name];
+    if (v !== undefined && v !== null) return String(v);
+  }
+  return env[name];
+}
+
+/**
+ * What the Messages API takes in one block, in bytes before base64 (which adds a third): an image of up
+ * to 10 MB encoded (5 MB on Amazon Bedrock), a PDF within the 32 MB request. The docs' MB is decimal.
+ */
+export function claudeMedia(env: Record<string, string | undefined>, layers: Layer[] = []): MediaSupport {
+  const bedrock = (claudeEnvVar("CLAUDE_CODE_USE_BEDROCK", env, layers) ?? "").trim();
+  const encoded = (bedrock && !/^(0|false|no|off)$/i.test(bedrock) ? 5 : 10) * 1_000_000;
+  return { image: true, pdf: true, limit: { image: Math.floor((encoded * 3) / 4), pdf: 24 * 1024 * 1024 } };
 }

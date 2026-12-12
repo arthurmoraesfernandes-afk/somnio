@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveCommand } from "./proc.js";
+import { killTree, resolveCommand, spawnOwned } from "./proc.js";
 
 /**
  * Speech to text for the composer's microphone. The engine comes from the `dictation` setting:
@@ -74,13 +73,47 @@ export function vocabulary(own?: string): string[] {
 const prompt = (words: string[]) =>
   `Transcribe this speech verbatim, in the language spoken; words from another language stay as spoken, untranslated. Names it may contain: ${words.join(", ")}. Reply with the transcript only, no quotes or commentary. Reply with nothing if there is no speech.`;
 
-async function runCommand(command: string, args: string[], env: Record<string, string>, signal?: AbortSignal): Promise<string> {
+/**
+ * Run a speech command in a process tree Somnio owns (its own group on POSIX), so stopping it through
+ * `signal`, or its 5 minute timeout, ends everything it started: a .cmd runs under cmd.exe on Windows,
+ * a script under its shell, and killing that alone would leave the whisper it started transcribing.
+ */
+export async function runCommand(command: string, args: string[], env: Record<string, string>, signal?: AbortSignal): Promise<string> {
   const resolved = resolveCommand(command, env) ?? command;
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    execFile(resolved, args, { env, signal, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved) }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(`${stderr}`.trim().split(/\r?\n/).slice(-3).join("\n") || err.message));
-      resolve(`${stdout}`);
+    const child = spawnOwned(resolved, args, { cwd: process.cwd(), env, shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved) });
+    child.stdin?.end();
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (e: unknown, text = "") => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      // Whatever it left running goes with it (a no-op when the tree has already ended).
+      killTree(child);
+      if (e) reject(e);
+      else resolve(text);
+    };
+    const take = (into: Buffer[]) => (b: Buffer) => {
+      size += b.length;
+      if (size > 8 * 1024 * 1024) return finish(new Error("Transcription output too large"));
+      into.push(b);
+    };
+    child.stdout?.on("data", take(out));
+    child.stderr?.on("data", take(err));
+    child.once("error", (e) => finish(e));
+    child.once("close", (code, sig) => {
+      if (code === 0) return finish(undefined, Buffer.concat(out).toString("utf8"));
+      const stderr = Buffer.concat(err).toString("utf8");
+      finish(new Error(stderr.trim().split(/\r?\n/).slice(-3).join("\n") || `${path.basename(resolved)} exited with ${sig ?? code}`));
     });
+    const stop = () => finish(signal?.reason ?? new Error("Transcription stopped"));
+    const timer = setTimeout(() => finish(new Error("Transcription timed out")), 300_000);
+    signal?.addEventListener("abort", stop, { once: true });
   });
 }
 

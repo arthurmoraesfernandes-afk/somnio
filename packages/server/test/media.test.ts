@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Attachment } from "@somnio/protocol";
 
 import { claudeBlock, claudeMedia } from "../src/drivers/claude.js";
+import { claudeSettingsLayers } from "../src/drivers/claudeDefaults.js";
 import { codexImage } from "../src/drivers/codex.js";
 import { imageFileNames } from "../src/cloud-images.js";
 import { ATTACHMENTS_DIR, deliverMedia, forTranscript, needsFallback, safeName } from "../src/media.js";
@@ -216,14 +217,34 @@ describe("large local files, sent by their path", () => {
 
   it("keeps a local Claude image within what one image block holds", async () => {
     const support = claudeMedia({});
-    expect(support.limit?.image).toBe(7.5 * 1024 * 1024);
-    expect(claudeMedia({ CLAUDE_CODE_USE_BEDROCK: "1" }).limit?.image).toBe(3.75 * 1024 * 1024);
+    // 10 MB (decimal, as the docs mean it) once base64-encoded; 5 MB on Bedrock.
+    expect(support.limit?.image).toBe(7_500_000);
+    expect(claudeMedia({ CLAUDE_CODE_USE_BEDROCK: "1" }).limit?.image).toBe(3_750_000);
+    // 7.4 MiB is under 10 MiB encoded but over 10 MB: it no longer goes as a block the API refuses.
+    expect(Math.ceil((7.4 * 1024 * 1024) / 3) * 4).toBeGreaterThan(10_000_000);
+    expect(7.4 * 1024 * 1024).toBeGreaterThan(support.limit!.image!);
     // An 8 MB screenshot (over 10 MB as base64) is saved for the agent to open, not sent as a block it would refuse.
     const big = { mediaType: "image/png", data: Buffer.alloc(8 * 1024 * 1024, 1).toString("base64"), name: "huge.png" };
     const small = { mediaType: "image/png", data: PNG, name: "small.png" };
     const m = await deliverMedia([big, small], support, { cwd: tmp(), env: {} });
     expect(m.native.map((a) => a.name)).toEqual(["small.png"]);
     expect(m.note).toContain("huge.png");
+  });
+
+  it("reads Bedrock from Claude Code's settings files, which override the environment", () => {
+    const conf = tmp();
+    const cwd = tmp();
+    const layers = () => claudeSettingsLayers({ CLAUDE_CONFIG_DIR: conf }, cwd, undefined, "linux");
+    expect(claudeMedia({}, layers()).limit?.image).toBe(7_500_000);
+    // Somnio's home for Claude (CLAUDE_CONFIG_DIR) holds the user settings.
+    fs.writeFileSync(path.join(conf, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }));
+    expect(claudeMedia({}, layers()).limit?.image).toBe(3_750_000);
+    // A project's local settings win over the user's, and both over the shell.
+    fs.mkdirSync(path.join(cwd, ".claude"));
+    fs.writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "" } }));
+    expect(claudeMedia({ CLAUDE_CODE_USE_BEDROCK: "1" }, layers()).limit?.image).toBe(7_500_000);
+    fs.writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "true" } }));
+    expect(claudeMedia({ CLAUDE_CODE_USE_BEDROCK: "0" }, layers()).limit?.image).toBe(3_750_000);
   });
 
   it("saves a file above the vendor's limit instead of sending it natively", async () => {
