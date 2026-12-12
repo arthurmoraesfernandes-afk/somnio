@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +11,7 @@ import { cloudKind } from "@somnio/protocol";
 import { relayCommand, relayPrompt, relayRequest, relayResults, relaySetup, relayText } from "../src/cloud-relay.js";
 import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 import { cloudNeed } from "../src/cloud-setup.js";
-import { cloudImagesNote, pushCloudImages } from "../src/cloud-images.js";
+import { cloudImagesNote, cloudImagesRepo, githubSlug, pushCloudImages } from "../src/cloud-images.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
 import { TerminalManager } from "../src/terminals.js";
@@ -27,7 +28,7 @@ const gemini: AgentProfile = { id: "gemini", name: "Gemini CLI", driver: "acp", 
 
 /** Runs the relay as Claude Code runs a hook: the hook input on stdin, the decision on stdout. */
 function hook(prompt: string, env: Record<string, string> = {}, cwd = process.cwd()): { status: number | null; stdout: string; reason?: string } {
-  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd, hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: "c1", prompt, cwd, hook_event_name: "UserPromptSubmit" }), encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout, reason: r.stdout ? JSON.parse(r.stdout).reason : undefined };
 }
 
@@ -91,6 +92,8 @@ describe("cloud relay", () => {
     const git = (cwd: string, ...a: string[]) => String(execFileSync("git", a, { cwd, stdio: ["ignore", "pipe", "pipe"] })).trim();
     const remote = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-remote-"));
     git(remote, "init", "--quiet", "--bare");
+    // Git resolves the GitHub address to that folder, which stands in for octo/repo.
+    cloudImagesRepo.slug = (url) => githubSlug(url) ?? (url === pathToFileURL(remote).href ? "octo/repo" : undefined);
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     git(clone, "clone", "--quiet", remote, ".");
     git(clone, "remote", "set-url", "origin", "https://github.com/octo/repo.git");
@@ -111,7 +114,14 @@ describe("cloud relay", () => {
     const gone = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(pushed)}`), env, box).reason!);
     expect(gone.error).toMatch(/^Couldn't fetch the images attached to this message/);
     expect(gone.updates.some((u) => u.sessionUpdate === "agent_message_chunk")).toBe(false);
-  });
+    // A screenshot larger than execFileSync's default 1 MiB output arrives whole.
+    const big = randomBytes(3 * 1024 * 1024).toString("base64");
+    const large = await pushCloudImages(clone, { ...(process.env as Record<string, string>), ...env }, [{ mediaType: "image/png", data: big }], { repo: "octo/repo", publicOk: true });
+    const got = turn(hook(relayPrompt(req(), `look at this\n\n${cloudImagesNote(large)}`), env, box).reason!);
+    expect(got.error).toBeUndefined();
+    // (The relay's report shortens a long update; the agent got the image's bytes.)
+    expect((got.updates.find((u) => u.sessionUpdate === "agent_message_chunk") as any)?.content.text).toMatch(new RegExp(`^You said: look at this \\[image image/png ${big.slice(0, 200).replace(/[+/]/g, "\\$&")}`));
+  }, 30_000);
 
   it("declines a permission nobody can answer, and follows the agent's mode", () => {
     const asked = turn(hook(relayPrompt(req(), "use a tool")).reason!);

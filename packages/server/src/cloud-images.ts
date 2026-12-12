@@ -77,51 +77,71 @@ export function githubSlug(url: string): string | undefined {
 export interface ImagesRemote {
   /** The remote's name in the folder. */
   remote: string;
+  /** The address the images are pushed to (and removed from), as git resolved it: checked, and no rewrite applies to it. */
+  url: string;
   /** Its address, as the note names it (no credentials). */
   name: string;
   /** owner/repo, for a GitHub remote. */
   slug?: string;
 }
 
+/** A remote address's repository, to compare one with another: github.com/<owner>/<repo> (any case) or the address without credentials. */
+function identity(url: string): string {
+  const slug = cloudImagesRepo.slug(url);
+  return slug ? `github.com/${slug.toLowerCase()}` : remoteName(url);
+}
+
+const lines = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
 /**
  * The folder's remote the session already uses, checked: for a session on a repository (owner/repo)
- * the one remote whose fetch and push addresses are that repository; otherwise the remote the checked
- * out branch tracks. Nothing is pushed anywhere else.
+ * the remote whose address is that repository; otherwise the remote the checked out branch tracks.
+ * Every address git would fetch from or push to for it (all its urls and pushurls, after git's
+ * url.*.insteadOf and pushInsteadOf rewrites) must be that same repository, and the images go to one
+ * of them by address, not by the remote's name, so no other configured destination gets them. An
+ * address that a rewrite would change again is refused: git would not push where it was checked.
  */
 export async function verifiedRemote(cwd: string, env: Record<string, string>, repo: string | undefined): Promise<ImagesRemote> {
-  const urls = new Map<string, { url?: string; push?: string }>();
-  const conf = await git(["config", "--get-regexp", "^remote\\..*\\.(url|pushurl)$"], { cwd, env }).catch(() => "");
-  for (const line of conf.split(/\r?\n/)) {
-    const m = /^remote\.(.+)\.(url|pushurl) (.+)$/i.exec(line.trim());
-    if (!m) continue;
-    const e = urls.get(m[1]!) ?? {};
-    if (m[2]!.toLowerCase() === "url") e.url ??= m[3]!;
-    else e.push ??= m[3]!;
-    urls.set(m[1]!, e);
-  }
-  // The push address must be the same repository as the fetch address.
-  const same = (e: { url?: string; push?: string }) => !!e.url && (!e.push || remoteName(e.push) === remoteName(e.url));
+  const names = lines(await git(["remote"], { cwd, env }).catch(() => ""));
+  const fetchUrls = async (r: string) => lines(await git(["remote", "get-url", "--all", r], { cwd, env }).catch(() => ""));
   let remote: string | undefined;
+  let want: string;
   if (repo) {
-    const want = repo.toLowerCase();
-    const hits = [...urls].filter(([, e]) => same(e) && githubSlug(e.url!)?.toLowerCase() === want).map(([r]) => r);
+    want = `github.com/${repo.toLowerCase()}`;
+    const hits: string[] = [];
+    for (const r of names) if ((await fetchUrls(r)).some((u) => identity(u) === want)) hits.push(r);
     remote = hits.length === 1 ? hits[0] : hits.includes("origin") ? "origin" : undefined;
     if (!remote) throw new Error(hits.length ? `more than one remote points to ${repo}` : `no remote of the folder points to ${repo}`);
   } else {
     const branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, env }).catch(() => "");
     remote = branch ? await git(["config", "--get", `branch.${branch}.remote`], { cwd, env }).catch(() => "") : "";
-    if (!remote || !urls.has(remote)) throw new Error("the folder's branch tracks no remote");
-    if (!same(urls.get(remote)!)) throw new Error(`the remote ${remote} pushes somewhere else than it fetches from`);
+    if (!remote || !names.includes(remote)) throw new Error("the folder's branch tracks no remote");
+    const first = (await fetchUrls(remote))[0];
+    if (!first) throw new Error(`the remote ${remote} has no address`);
+    want = identity(first);
   }
-  const url = urls.get(remote)!.url!;
-  return { remote, name: remoteName(url), slug: githubSlug(url) };
+  const fetch = await fetchUrls(remote);
+  const push = lines(await git(["remote", "get-url", "--push", "--all", remote], { cwd, env }).catch(() => ""));
+  if (!push.length || [...fetch, ...push].some((u) => identity(u) !== want)) throw new Error(`the remote ${remote} fetches from or pushes to somewhere else than ${repo ?? want}`);
+  const url = push[0]!;
+  if (url.startsWith("-")) throw new Error(`the remote ${remote} has an address git can't take`);
+  // git rewrites an address given on the command line too: none of its rules may apply to this one.
+  const rules = await git(["config", "--get-regexp", "^url\\..*\\.(insteadof|pushinsteadof)$"], { cwd, env }).catch(() => "");
+  for (const l of lines(rules)) {
+    const from = /\.(?:push)?insteadof\s(.*)$/i.exec(l)?.[1];
+    if (from !== undefined && url.startsWith(from)) throw new Error(`a url rewrite in git's settings applies to ${remoteName(url)}`);
+  }
+  const slug = cloudImagesRepo.slug(url);
+  return { remote, url, name: slug ? `github.com/${slug}` : remoteName(url), slug };
 }
 
 /**
  * Who can read a remote: "private" (GitHub's private or internal), "public", or undefined when it can't
- * be told (not GitHub, or gh can't say). Tests replace it.
+ * be told (not GitHub, or gh can't say). Tests replace these.
  */
 export const cloudImagesRepo = {
+  /** owner/repo of a GitHub address (tests stand a folder in for one). */
+  slug: (url: string): string | undefined => githubSlug(url),
   visibility: (target: ImagesRemote, env: Record<string, string>): Promise<"private" | "public" | undefined> => ghVisibility(target, env),
 };
 
@@ -159,9 +179,11 @@ export interface PushedImages {
 /**
  * Push the images to the session's own repository, where the cloud session can fetch them. repo: the
  * repository the session works on (owner/repo), when it has one. A repository that isn't known to be
- * private is refused, unless publicOk (no other route, and the person opted in).
+ * private is refused, unless publicOk (no other route, and the person opted in). onRef gets the ref
+ * before the push starts: a push that fails or never answers may still have made it, and the caller
+ * removes it then.
  */
-export async function pushCloudImages(cwd: string, env: Record<string, string>, images: readonly ImageAttachment[], opts: { repo?: string; publicOk?: boolean } = {}): Promise<PushedImages> {
+export async function pushCloudImages(cwd: string, env: Record<string, string>, images: readonly ImageAttachment[], opts: { repo?: string; publicOk?: boolean; onRef?: (p: PushedImages) => void } = {}): Promise<PushedImages> {
   const to = await verifiedRemote(cwd, env, opts.repo);
   if (!opts.publicOk && (await cloudImagesRepo.visibility(to, env)) !== "private") throw new Error(`${to.name} isn't a private repository`);
   const files = imageFileNames(images);
@@ -175,16 +197,18 @@ export async function pushCloudImages(cwd: string, env: Record<string, string>, 
   const who = { GIT_AUTHOR_NAME: "Somnio", GIT_AUTHOR_EMAIL: "somnio@localhost", GIT_COMMITTER_NAME: "Somnio", GIT_COMMITTER_EMAIL: "somnio@localhost" };
   const commit = await git(["commit-tree", tree, "-m", "Images attached to a message"], { cwd, env: { ...env, ...who } });
   const tag = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
-  const ref = `${REFS}/${tag}`;
-  await git([...ghAuth(env), "push", "--quiet", to.remote, `${commit}:${ref}`], { cwd, env, timeout: 120_000 });
-  return { ref, files, tag, to };
+  const pushed: PushedImages = { ref: `${REFS}/${tag}`, files, tag, to };
+  opts.onRef?.(pushed);
+  // To the checked address itself, not the remote's name (which may have more push addresses).
+  await git([...ghAuth(env), "push", "--quiet", to.url, `${commit}:${pushed.ref}`], { cwd, env, timeout: 120_000 });
+  return pushed;
 }
 
 /** Take pushed images off the remote they went to again. */
 export async function removeCloudImages(cwd: string, env: Record<string, string>, pushed: readonly PushedImages[], timeout = 60_000): Promise<void> {
   const by = new Map<string, string[]>();
-  for (const p of pushed) by.set(p.to.remote, [...(by.get(p.to.remote) ?? []), p.ref]);
-  for (const [remote, refs] of by) await git([...ghAuth(env), "push", "--quiet", remote, ...refs.map((r) => `:${r}`)], { cwd, env, timeout });
+  for (const p of pushed) by.set(p.to.url, [...(by.get(p.to.url) ?? []), p.ref]);
+  for (const [url, refs] of by) await git([...ghAuth(env), "push", "--quiet", url, ...refs.map((r) => `:${r}`)], { cwd, env, timeout });
 }
 
 /** What the cloud agent reads with the message: which repository the images are in and how to get them (one line). */

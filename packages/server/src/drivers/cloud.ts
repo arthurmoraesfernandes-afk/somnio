@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { type ChoiceOption, cloudKind, type ImageAttachment, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
 
@@ -283,23 +284,32 @@ function awaitingResults(conv: any[]): boolean {
  * sent) are left out: the cloud got them wrapped (a nested session's framing, a message from another
  * session) or merged with the next send, so a cloud turn that contains the next sends in order is one
  * of ours. unseen: how many of Somnio's sends the cloud conversation doesn't show yet. A tool call the
- * copy has no result for stays running, and one Somnio already has a result for keeps it.
+ * copy has no result for stays running, and one Somnio already has a result for keeps it. A send of
+ * images alone is matched by its images (imagesKey): the cloud's message has the same images, or
+ * Somnio's note naming a ref whose images notes says (ref tag → imagesKey), so an image-only message
+ * typed elsewhere can't stand in for one of Somnio's.
  */
-export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[]): Promise<{ items: TranscriptItem[]; unseen: number }> {
+export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[], notes: ReadonlyMap<string, string> = new Map()): Promise<{ items: TranscriptItem[]; unseen: number }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records), undefined, true);
   const settled = new Set(local.filter((it) => it.type === "tool" && (it.status === "done" || it.status === "error")).map((it) => it.id));
-  // What the cloud should show of each send: its words, or for a send of images only, a message
-  // without words (its images, or Somnio's note on where they are).
-  const sent: (string | typeof IMAGES)[] = [];
+  // What the cloud should show of each send: its words (text), and which images it had (key); a send
+  // of images only shows as a message without words with those images.
+  const sent: { text: string; key?: string }[] = [];
   for (const it of local) {
     if (it.type !== "user" || it.id.startsWith("cl-")) continue;
-    const t = norm(it.text);
-    if (t) sent.push(t);
-    else if (it.images?.length) sent.push(IMAGES);
+    const text = norm(it.text);
+    const key = it.images?.length ? imagesKey(it.images) : undefined;
+    if (text || key) sent.push({ text, key });
   }
+  // The images a message without words has: its own, or those of the ref Somnio's note in it names.
+  const keyOf = (it: Extract<TranscriptItem, { type: "user" }>): string | undefined => {
+    if (it.images?.length) return imagesKey(it.images);
+    const tag = /refs\/somnio\/attachments\/([A-Za-z0-9]+)/.exec(it.text)?.[1];
+    return tag ? notes.get(tag) : undefined;
+  };
   let k = 0;
-  // A first message whose images follow it as a message of their own: those still to come.
-  let follow = 0;
+  // A first message whose images follow it as a message of their own: the images still to come.
+  const follow: string[] = [];
   const out: TranscriptItem[] = [];
   let n = 0;
   let t = 0;
@@ -310,17 +320,18 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (it.type === "tool" && it.status === "running" && settled.has(it.id)) continue;
     if (it.type === "user") {
       const t = norm(it.text);
-      const more = it.text.includes(IMAGES_FOLLOW_NOTE) ? 1 : 0;
+      const more = it.text.includes(IMAGES_FOLLOW_NOTE);
       if (!t) {
         // A message without words: the images of one of Somnio's sends, or a note of Somnio's alone.
-        if (follow > 0) {
-          follow--;
+        const key = keyOf(it);
+        if (key && follow[0] === key) {
+          follow.shift();
           continue;
         }
-        const j = sent.indexOf(IMAGES, k);
-        if (j >= 0) {
+        let j = k;
+        while (j < sent.length && !(key && !sent[j]!.text && sent[j]!.key === key)) j++;
+        if (j < sent.length) {
           k = j + 1;
-          follow += more;
           continue;
         }
         if (it.text.includes("<somnio-note>")) continue;
@@ -331,36 +342,40 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       for (let j = k; t && j < sent.length; j++) {
         // A short send ("ok") counts only as the whole turn or inside Somnio's own framing, so it can't
         // hide a turn typed elsewhere that happens to contain it.
-        const s0 = sent[j]!;
-        if (s0 === IMAGES) continue;
+        const s0 = sent[j]!.text;
+        if (!s0) continue;
         if (t === s0 || t.startsWith(`${s0} `) || ((s0.length >= 16 || t.startsWith("<")) && t.includes(s0))) {
           start = j;
           break;
         }
       }
       if (start >= 0) {
-        let pos = t.indexOf(sent[start] as string) + (sent[start] as string).length;
+        let pos = t.indexOf(sent[start]!.text) + sent[start]!.text.length;
         let j = start + 1;
         while (j < sent.length) {
-          const s1 = sent[j]!;
-          if (s1 === IMAGES) break;
+          const s1 = sent[j]!.text;
+          if (!s1) break;
           const at = t.indexOf(s1, pos);
           if (at < 0) break;
           pos = at + s1.length;
           j++;
         }
         k = j;
-        follow += more;
+        if (more && sent[start]!.key) follow.push(sent[start]!.key!);
         continue;
       }
     }
     out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
   }
-  return { items: out, unseen: sent.length - k + follow };
+  return { items: out, unseen: sent.length - k + follow.length };
 }
 
-/** A send of images only, in claudeCloudItems' list of sends. */
-const IMAGES = Symbol("images");
+/** Which images a message has, to tell one send's from another's (their bytes, in order). */
+export function imagesKey(images: readonly { data: string }[]): string {
+  const h = createHash("sha256");
+  for (const img of images) h.update(img.data).update("\n");
+  return h.digest("hex");
+}
 
 function norm(text: string): string {
   return withoutCloudNote(text).replace(/\s+/g, " ").trim();
@@ -574,6 +589,9 @@ class CloudSession implements DriverSession {
     }
   }
 
+  /** Each ref this session pushed images to (its tag) and which images (imagesKey): its note in the cloud is matched to its send by them. */
+  private notes = new Map<string, string>();
+
   /** Images on the repository for the turn in flight (deleted when it ends, fails, is left, or the session closes). */
   private imageRefs: PushedImages[] = [];
 
@@ -585,16 +603,25 @@ class CloudSession implements DriverSession {
     // Somnio follows a Claude session's turn to delete the images after it: it can only with a repository.
     if (this.claudeLike && !this.cloud.repo) throw new Error("Couldn't send the images: the session has no repository");
     if (this.closed) throw new Error("The session was closed");
-    let pushed: PushedImages;
-    const push = pushCloudImages(this.ctx.cwd, this.ctx.env, images, { repo: this.cloud.repo, publicOk: onlyRoute && this.ctx.env[PUBLIC_IMAGES_OPT_IN] === "1" });
+    // The ref is known before git runs: a push that fails or never answers may still have made it, so
+    // it is removed then (and close waits for this whole step).
+    let named: PushedImages | undefined;
+    const push = (async () => {
+      try {
+        return await pushCloudImages(this.ctx.cwd, this.ctx.env, images, { repo: this.cloud.repo, publicOk: onlyRoute && this.ctx.env[PUBLIC_IMAGES_OPT_IN] === "1", onRef: (p) => (named = p) });
+      } catch (e) {
+        if (named) await this.removeImages([named]);
+        throw new Error(`Couldn't send the images: ${(e as Error).message}`);
+      }
+    })();
     this.pushing.add(push);
+    let pushed: PushedImages;
     try {
       pushed = await push;
-    } catch (e) {
-      throw new Error(`Couldn't send the images: ${(e as Error).message}`);
     } finally {
       this.pushing.delete(push);
     }
+    this.notes.set(pushed.tag, imagesKey(images));
     if (this.closed) {
       await this.removeImages([pushed]);
       throw new Error("The session was closed");
@@ -895,7 +922,7 @@ class CloudSession implements DriverSession {
         finished = this.relaySync(records, waited);
         return;
       }
-      const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
+      const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? [], this.notes);
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
       this.lastCopy = key;

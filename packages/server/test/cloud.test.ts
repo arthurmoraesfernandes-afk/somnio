@@ -5,9 +5,9 @@ import type { TranscriptItem } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
-import { cloudImagesRepo, pushCloudImages, verifiedRemote } from "../src/cloud-images.js";
+import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, imagesKey, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -60,6 +60,9 @@ claudeCloudApi.base = "http://127.0.0.1:9";
 // Nor GitHub: a repository's visibility is what the test says.
 let visibility: "private" | "public" | undefined = "private";
 cloudImagesRepo.visibility = async () => visibility;
+// A bare repository on disk stands in for github.com/octo/repo (git rewrites that address to it).
+const standIns = new Set<string>();
+cloudImagesRepo.slug = (url) => githubSlug(url) ?? (standIns.has(url) ? "octo/repo" : undefined);
 // Git in these sessions may only reach folders on disk (a remote's github.com address is rewritten to one).
 const GIT_LOCAL = { GIT_ALLOW_PROTOCOL: "file" };
 
@@ -85,6 +88,7 @@ const editState = (conf: string, fn: (s: any) => void) => {
 function clonedRepo(): { remote: string; clone: string; refs(): string[] } {
   const remote = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-remote-"));
   git(remote, "init", "--quiet", "--bare");
+  standIns.add(pathToFileURL(remote).href);
   const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
   git(clone, "clone", "--quiet", remote, ".");
   git(clone, "remote", "set-url", "origin", "https://github.com/octo/repo.git");
@@ -328,6 +332,34 @@ describe("cloud sessions", () => {
     expect(skipped).toEqual({ items: [], unseen: 0 });
   });
 
+  it("matches a send of images alone by its images, not by any message of images", async () => {
+    const img = (data: string) => ({ type: "image", source: { type: "base64", media_type: "image/png", data } });
+    const start = { type: "user", uuid: "s", message: { role: "user", content: "start" } };
+    const older = { type: "user", uuid: "o", message: { role: "user", content: [img(JPG)] } };
+    const local: TranscriptItem[] = [
+      { type: "user", id: "u_1", text: "start", at: 0 },
+      { type: "user", id: "u_2", text: "", images: [{ mediaType: "image/png", data: PNG }], at: 0 },
+    ];
+    // An image-only message sent from the session's page before Somnio's arrived: shown, and Somnio's still to come.
+    const early = await claudeCloudItems([start, older], local);
+    expect(early.unseen).toBe(1);
+    expect(early.items).toMatchObject([{ type: "user", text: "", images: [{ data: JPG }] }]);
+    // Somnio's arrives: its own images.
+    const mine = { type: "user", uuid: "m", message: { role: "user", content: [img(PNG)] } };
+    expect(await claudeCloudItems([start, older, mine], local)).toMatchObject({ unseen: 0, items: [{ images: [{ data: JPG }] }] });
+    // Through the repository, the note names the ref Somnio pushed those images to.
+    const note = { type: "user", uuid: "n", message: { role: "user", content: "<somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref refs/somnio/attachments/abc123.</somnio-note>" } };
+    const other = { type: "user", uuid: "x", message: { role: "user", content: "<somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref refs/somnio/attachments/zzz999.</somnio-note>" } };
+    const notes = new Map([["abc123", imagesKey([{ data: PNG }])]]);
+    expect((await claudeCloudItems([start, other], local, notes)).unseen).toBe(1);
+    expect((await claudeCloudItems([start, other, note], local, notes)).unseen).toBe(0);
+    // A first message whose images follow it: only its own images count as them.
+    const first: TranscriptItem[] = [{ type: "user", id: "u_1", text: "look", images: [{ mediaType: "image/png", data: PNG }], at: 0 }];
+    const words = { type: "user", uuid: "w", message: { role: "user", content: "look\n\n<somnio-note>This message has images, which arrive as the next message. Wait for them before you start.</somnio-note>" } };
+    expect((await claudeCloudItems([words, older], first)).unseen).toBe(1);
+    expect(await claudeCloudItems([words, older, mine], first)).toMatchObject({ unseen: 0, items: [{ images: [{ data: JPG }] }] });
+  });
+
   const PLACEHOLDER = "[Tool call result not in this copy: this session was copied from another session before that session recorded this call's result. The call may have finished there, may still be running there, or may never have run. Check whether it took effect before relying on it or running it again.]";
 
   it("keeps a call running while a copy only has Claude Code's placeholder for its result", async () => {
@@ -503,12 +535,26 @@ describe("cloud sessions", () => {
   it("pushes images only to the session's own remote, names it, and not to a public repository unless the person opted in", async () => {
     const repo = clonedRepo();
     const env = { ...(process.env as Record<string, string>), ...GIT_LOCAL };
-    expect(await verifiedRemote(repo.clone, env, "octo/repo")).toEqual({ remote: "origin", name: "github.com/octo/repo", slug: "octo/repo" });
+    const href = pathToFileURL(repo.remote).href;
+    // The address git resolves (after the folder's own rewrite), pushed to by itself.
+    expect(await verifiedRemote(repo.clone, env, "octo/repo")).toEqual({ remote: "origin", url: href, name: "github.com/octo/repo", slug: "octo/repo" });
     await expect(verifiedRemote(repo.clone, env, "octo/other")).rejects.toThrow("no remote of the folder points to octo/other");
     // A remote that would push somewhere else than it fetches from isn't the session's.
     git(repo.clone, "remote", "set-url", "--push", "origin", "https://github.com/evil/repo.git");
-    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("no remote of the folder points to octo/repo");
-    git(repo.clone, "config", "--unset", "remote.origin.pushurl");
+    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("the remote origin fetches from or pushes to somewhere else than octo/repo");
+    // Nor one with a second push address elsewhere, though its first is the repository.
+    git(repo.clone, "remote", "set-url", "--push", "origin", "https://github.com/octo/repo.git");
+    git(repo.clone, "remote", "set-url", "--add", "--push", "origin", "https://github.com/evil/public.git");
+    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("pushes to somewhere else");
+    git(repo.clone, "config", "--unset-all", "remote.origin.pushurl");
+    // Nor one whose push address a pushInsteadOf rule sends elsewhere.
+    git(repo.clone, "config", "url.https://github.com/evil/public.git.pushInsteadOf", "https://github.com/octo/repo.git");
+    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("pushes to somewhere else");
+    git(repo.clone, "config", "--unset", "url.https://github.com/evil/public.git.pushinsteadof");
+    // Nor an address that a rule would rewrite again on the command line.
+    git(repo.clone, "config", "url.https://github.com/evil/public.git.insteadOf", href);
+    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("a url rewrite in git's settings applies to");
+    git(repo.clone, "config", "--unset", "url.https://github.com/evil/public.git.insteadof");
     // Without a repository: the remote the branch tracks.
     expect((await verifiedRemote(repo.clone, env, undefined)).remote).toBe("origin");
     visibility = "public";
@@ -558,6 +604,32 @@ describe("cloud sessions", () => {
     // The CLI refuses the message: the ref it named goes again.
     await m.send(s.id, "FAIL with this", [png]);
     await waitFor(() => errorNotice(s.id));
+    expect(repo.refs()).toEqual([]);
+  });
+
+  // The stand-in remote cuts the push with a shell hook, which Windows runs differently.
+  it.skipIf(process.platform === "win32")("takes images off the repository when git made their ref but the push never answered", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });
+    const repo = clonedRepo();
+    const s = await m.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // The remote takes the ref, then goes before it answers (once): the push fails.
+    const hook = path.join(repo.remote, "hooks", "reference-transaction");
+    fs.writeFileSync(hook, `#!/bin/sh\n[ "$1" = committed ] || exit 0\n[ -e "$GIT_DIR/cut" ] && exit 0\ntouch "$GIT_DIR/cut"\nkill -9 $PPID\n`, { mode: 0o755 });
+    await m.send(s.id, "next step", [png]);
+    expect((await waitFor(() => errorNotice(s.id)))!.text).toMatch(/^Couldn't send the images/);
+    expect(fs.existsSync(path.join(repo.remote, "cut"))).toBe(true);
+    await waitFor(() => repo.refs().length === 0);
+  });
+
+  it("names the ref before pushing, and removes it from the checked address", async () => {
+    const repo = clonedRepo();
+    const env = { ...(process.env as Record<string, string>), ...GIT_LOCAL };
+    let named: string | undefined;
+    const pushed = await pushCloudImages(repo.clone, env, [png], { repo: "octo/repo", onRef: (p) => (named = p.ref) });
+    expect(named).toBe(pushed.ref);
+    expect(repo.refs()).toEqual([pushed.ref]);
+    await removeCloudImages(repo.clone, env, [pushed]);
     expect(repo.refs()).toEqual([]);
   });
 
