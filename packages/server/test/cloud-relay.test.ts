@@ -12,6 +12,7 @@ import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 import { cloudNeed } from "../src/cloud-setup.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
+import { Helpers, type Fetch } from "../src/helper-models.js";
 import { TerminalManager } from "../src/terminals.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -197,6 +198,40 @@ describe("cloud relay", () => {
     const prompts = JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as { text: string }[];
     const second = JSON.parse(/^<somnio-relay>(.*)<\/somnio-relay>/.exec(prompts[1]!.text)![1]!) as CloudRelayRequest;
     expect(second).toMatchObject({ agent: "gemini", model: "fake-large", mode: "yolo", resume: "fake-session-1" });
+  });
+
+  it("labels a relayed agent's calls once, though every poll reads its turns again", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fakeCloud], env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script }, enabled: true });
+    store.saveAgent(gemini);
+    store.saveSettings({ helpers: { enabled: true, free: false } });
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    const asks: string[] = [];
+    const fetch: Fetch = async (_url, init) => {
+      const content = String(JSON.parse(init.body).messages?.[0]?.content ?? "");
+      const label = /what these tool calls accomplished/.test(content);
+      if (label) asks.push(content);
+      const text = JSON.stringify({ choices: [{ message: { content: label ? "Wrote hello.txt." : "Title" } }] });
+      return { ok: true, status: 200, text: async () => text, headers: { get: () => null } };
+    };
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ PATH: "", OPENROUTER_API_KEY: "o" }), fetch);
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    mgr.cloudClone = async () => clone;
+    const m = mgr;
+    const s = await m.create({ agentId: "gemini", cwd: process.cwd(), prompt: "use a tool", mode: "yolo", cloud: { repo: "octo/repo" } });
+    const labelled = async () => (await m.open(s.id)).items.find((i) => i.type === "tool" && !!i.summary);
+    await waitFor(labelled);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // The next turn's polls read the first turn again: its call keeps its label and isn't asked about again.
+    await m.send(s.id, "hello again");
+    await waitFor(async () => (await m.open(s.id)).items.some((i) => i.type === "assistant" && i.text === "You said: hello again"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await labelled()).toMatchObject({ type: "tool", summary: "Wrote hello.txt" });
+    expect(asks).toHaveLength(1);
   });
 
   it("says so when the cloud environment has no relay", async () => {
