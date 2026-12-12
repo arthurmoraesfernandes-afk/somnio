@@ -1,7 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { AppSettings, GithubAccess as Access, GithubAuditEntry, GithubDeviceCode, GithubRepoRule, GithubSettings } from "@somnio/protocol";
+import { githubUnrestricted, type AppSettings, type GithubAccess as Access, type GithubAuditEntry, type GithubDeviceCode, type GithubRepoRule, type GithubSettings } from "@somnio/protocol";
 
 import { loadGithub, useProfile } from "../profile";
 import { rpc } from "../rpc";
@@ -102,7 +102,11 @@ export function GithubAccessPanel({ settings }: { settings: AppSettings }) {
             <Toggle on={gh.sessions !== false} onChange={(v) => save({ sessions: v })} label="GitHub in sessions" />
           </Field>
           <Field label="GH_TOKEN" hint="gh's own calls don't pass through Somnio's rules.">
-            <Toggle on={gh.ghToken !== false} onChange={(v) => save({ ghToken: v })} label="GH_TOKEN" />
+            {githubUnrestricted(rules) ? (
+              <Toggle on={gh.ghToken !== false} onChange={(v) => save({ ghToken: v })} label="GH_TOKEN" />
+            ) : (
+              <Toggle on={false} disabled onChange={() => undefined} label="Withheld while rules apply" />
+            )}
           </Field>
           <Field label="Repository rules">
             <div className="homes">

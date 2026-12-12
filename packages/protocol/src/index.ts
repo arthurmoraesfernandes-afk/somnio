@@ -1584,10 +1584,18 @@ export interface GithubSettings {
    * gateway through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
    */
   sessions?: boolean;
-  /** Hand GH_TOKEN to sessions. Default on; gh's own calls are then outside Somnio's rules. */
+  /**
+   * Hand GH_TOKEN to sessions. Default on, and only while no rule limits anything
+   * (`githubUnrestricted`): gh's own calls are outside Somnio's rules.
+   */
   ghToken?: boolean;
   /** OAuth app client id for the device-flow sign-in (overrides the built-in one). */
   clientId?: string;
+}
+
+/** No rule limits anything: every rule (if any) gives write access, merging and no protected branches. */
+export function githubUnrestricted(rules: GithubRepoRule[] | undefined): boolean {
+  return (rules ?? []).every((r) => !r || ((r.access ?? "write") === "write" && r.merge !== false && !(r.protected ?? []).some((b) => b.trim())));
 }
 
 /** Somnio's own GitHub sign-in. The token stays in Somnio's protected store. */

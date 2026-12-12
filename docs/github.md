@@ -26,16 +26,27 @@ Each local session of every vendor gets the same per-process variables, set in `
   - The ref updates are read to the flush packet that ends them. A push is refused whole if they don't end, are malformed, are signed (`push-cert`), or take more than 1 MB. A push to a protected branch gets git's own report: `! [remote rejected] main (main is protected in Somnio's GitHub rules)`.
   - Allowed requests go to GitHub with Somnio's token, which only Somnio's process holds. Redirects are not followed, because a renamed repository would leave the rules for its old name.
   - Fetches are logged at most once per session and repository every ten minutes. Pushes and refusals are logged every time.
-- `GH_TOKEN` for gh, unless the person turns it off (`settings.github.ghToken: false`) or already set `GH_TOKEN`/`GITHUB_TOKEN`. **This hands Somnio's real token to the session.** gh's own calls, and anything else in the session that reads `GH_TOKEN`, are outside Somnio's rules, and the setting says so. If the rules must hold, turn `ghToken` off.
+- `GH_TOKEN` for gh, only while no rule limits anything: every rule (if any) gives read and write access, allows merging and protects no branch. As soon as one rule limits something, `GH_TOKEN` is left out, whatever `settings.github.ghToken` says, and the setting shows as off and disabled. With no limiting rule the person can still turn it off (`ghToken: false`), and a `GH_TOKEN`/`GITHUB_TOKEN` the person set wins. **GH_TOKEN is Somnio's real token**: gh's own calls, and anything else in the session that reads it, are outside Somnio's rules, which is why it is only handed out when there are none.
 - Nothing is added while Somnio is signed out, or when `settings.github.sessions` is `false`.
 
 What this does not cover:
 
 - URL forms that aren't in the list, such as another user name (`https://me@github.com/`) or an upper-case host. These go straight to GitHub with no Somnio credential, so private repositories and pushes fail there.
 - The person's own access. SSH keys, URL forms rewritten by the person's own `insteadOf` rules, and tokens written into a remote URL reach GitHub with the person's own credentials, outside Somnio's rules, as they would without Somnio.
+- Workflow files in plain git pushes. The gateway reads ref updates, not the pack, so a push to an unprotected branch can still carry `.github/workflows/` files. GitHub itself only accepts them with the `workflow` scope.
 - Files on disk. A session runs as the same OS user as Somnio. Without OS keychain encryption, it could read `<dataDir>/github/credentials.json` directly.
 
 Somnio's own gh calls (the pull request pane) also use the Somnio token.
+
+## The github_* tools (`github-tools.ts`)
+
+- Branch and base names (`github_commit`, `github_pr_create`, `github_pr_update`) must pass the same checks as git's `check-ref-format`: no `..`, no empty or dot-led components, no leading `/` or `-`, no control characters or ``~^:?*[\`` and space, no `@{`, no `.lock` ending. So the URL GitHub routes names the branch the rules checked (`x/../main` is refused).
+- `github_api` paths are decoded and checked segment by segment (no `.`, `..`, empty, double-encoded or backslash segments). Writes may not carry a query string. A ref is a branch write in any form GitHub takes: `git/refs/heads/{b}`, `git/refs/refs/heads/{b}`, and `ref: refs/heads/{b}` or `heads/{b}` in a body. Renaming a branch checks both the old and the new name.
+- Where a rule protects branches or turns merging off, a session with write access could still get around it. So for those repositories Somnio refuses:
+  - new deploy keys, collaborators and invitations (`keys`, `collaborators`, `invitations`);
+  - webhooks (`hooks`) and Actions permission changes (`actions/permissions/...`);
+  - writes to `.github/workflows/` (and to `.github` as a whole), through `github_commit`, the contents API and `git/trees`. A workflow could otherwise push to a protected branch with Actions' own token.
+- `github_push` runs git with the folder's hooks, fsmonitor, credential helpers, askpass, `core.sshCommand`, push signing and the `ext::` transport turned off by `-c` overrides.
 
 ## Cloud sessions
 

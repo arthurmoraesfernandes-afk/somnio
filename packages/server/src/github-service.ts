@@ -77,13 +77,20 @@ export class GithubService {
   /**
    * What a local session's process gets: git's URL rewrite to Somnio's gateway, and GH_TOKEN
    * for gh. Nothing while signed out or turned off; variables the person set themselves win.
+   * GH_TOKEN is the real token, outside every rule, so it is left out while any rule limits
+   * anything, whatever the ghToken setting says.
    */
+  ghTokenOn(): boolean {
+    return this.settings().ghToken !== false && this.unrestricted();
+  }
+
+  /** What a local session's process gets (see ghTokenOn for GH_TOKEN). */
   sessionEnv(env: Record<string, string>, base: string | undefined, runToken: string | undefined): Record<string, string> {
     const token = this.auth.token();
     const s = this.settings();
     if (!token || s.sessions === false || !base || !runToken) return {};
     const out = gitAccessEnv(env, base, runToken);
-    if (s.ghToken !== false && !env.GH_TOKEN && !env.GITHUB_TOKEN) out.GH_TOKEN = token;
+    if (this.ghTokenOn() && !env.GH_TOKEN && !env.GITHUB_TOKEN) out.GH_TOKEN = token;
     return out;
   }
 

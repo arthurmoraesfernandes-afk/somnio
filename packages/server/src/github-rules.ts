@@ -1,4 +1,4 @@
-import type { GithubAccess, GithubRepoRule } from "@somnio/protocol";
+import { githubUnrestricted, type GithubAccess, type GithubRepoRule } from "@somnio/protocol";
 
 /**
  * The person's GitHub rules for one repository. With no rule, a session may do anything the
@@ -58,8 +58,40 @@ export function repoOfRemote(url: string): string | undefined {
 }
 
 /** No rule limits anything: every rule (if any) gives write access, merging and no protected branches. */
-export function unrestricted(rules: GithubRepoRule[] | undefined): boolean {
-  return (rules ?? []).every((r) => !r || ((r.access ?? "write") === "write" && r.merge !== false && !(r.protected ?? []).some((b) => b.trim())));
+export const unrestricted = githubUnrestricted;
+
+/**
+ * Rules guard this repository's branches (protected branches, or no merging). A session that may
+ * write could then still reach those branches sideways: a deploy key or collaborator, a webhook,
+ * Actions permissions, or a workflow that pushes with Actions' own token. Those are refused.
+ */
+export function guarded(policy: RepoPolicy): boolean {
+  return policy.protected.length > 0 || !policy.merge;
+}
+
+/** A path of a repository's tree is one of its Actions workflows (or the folders that hold them). */
+export function isWorkflowPath(p: string): boolean {
+  const parts = p.split(/[\\/]+/).filter((x) => x && x !== ".");
+  if (parts.includes("..")) return true;
+  const lower = parts.map((x) => x.toLowerCase());
+  return lower[0] === ".github" && (lower.length === 1 || lower[1] === "workflows");
+}
+
+/**
+ * A branch name that git's check-ref-format accepts (as refs/heads/<name>), so it names the
+ * same branch in every URL it goes into: no "..", empty or dot-led components, no control
+ * characters or any of ~^:?*[\ and space, no "@{", no ".lock" component end, no leading "-".
+ */
+export function validBranch(name: string): boolean {
+  if (!name || name === "@" || name.startsWith("-") || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) return false;
+  if (name.includes("..") || name.includes("//") || name.includes("@{") || /[\u0000-\u0020\u007f~^:?*[\\]/.test(name)) return false;
+  return name.split("/").every((c) => c && !c.startsWith(".") && !c.endsWith(".lock"));
+}
+
+/** Throws unless `name` is a valid branch name. */
+export function branchName(name: string, what = "branch"): string {
+  if (!validBranch(name)) throw new Error(`${what} ${JSON.stringify(name)} is not a valid branch name`);
+  return name;
 }
 
 /** Some rule hides repositories (access "none"). */

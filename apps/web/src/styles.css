@@ -368,6 +368,10 @@ select {
 .toggle.on::after {
   transform: translateX(14px);
 }
+.toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .seg {
   display: inline-flex;

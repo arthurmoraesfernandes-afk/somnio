@@ -11,7 +11,7 @@ import type { GithubSettings, SessionSummary } from "@somnio/protocol";
 
 import type { SecretProtector } from "../src/github-auth.js";
 import { GITHUB_PREFIXES, MAX_COMMANDS, parseCommands, pkt, refusal, repoOfPath, RUN_HEADER } from "../src/github-git.js";
-import { branchMatches, demand, policyFor, repoOfRemote } from "../src/github-rules.js";
+import { branchMatches, demand, isWorkflowPath, policyFor, repoOfRemote, validBranch } from "../src/github-rules.js";
 import { GithubService } from "../src/github-service.js";
 import { GithubTools } from "../src/github-tools.js";
 import { fakeGithub } from "./fixtures/fake-github.js";
@@ -73,6 +73,14 @@ describe("GitHub rules", () => {
     expect(() => demand(p, "o/r", "merge")).toThrow(/merging/);
     expect(() => demand({ ...p, access: "read" }, "o/r", "write")).toThrow(/read-only/);
     expect(() => demand({ ...p, access: "read" }, "o/r", "read", "main")).not.toThrow();
+  });
+
+  it("checks branch names like git's check-ref-format and finds workflow paths", () => {
+    for (const ok of ["main", "feat/x", "release/1.2", "a-b_c", "x@y"]) expect(validBranch(ok)).toBe(true);
+    for (const bad of ["", "x/../main", "..", "../main", "/main", "main/", "a//b", ".hidden", "a/.b", "a.lock", "a/b.lock", "a.", "-x", "@", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "a\u0001", "a\u007f", "x/%2e%2e"])
+      expect(validBranch(bad), bad).toBe(bad === "x/%2e%2e");
+    for (const w of [".github/workflows/ci.yml", ".GitHub/Workflows/x.yaml", "./.github//workflows/x", ".github", ".github/workflows", "a/../.github/workflows/x", ".github\\workflows\\x"]) expect(isWorkflowPath(w), w).toBe(true);
+    for (const n of [".github/CODEOWNERS", "src/.github/workflows/x", "docs/workflows/x"]) expect(isWorkflowPath(n), n).toBe(false);
   });
 
   it("reads owner/name from remotes and paths", () => {
@@ -194,6 +202,14 @@ describe("GitHub in local sessions", () => {
     expect(gh.sessionEnv({ GH_TOKEN: "mine" }, "http://127.0.0.1:1", RUN).GH_TOKEN).toBeUndefined();
     cfg.current = { ghToken: false };
     expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN).GH_TOKEN).toBeUndefined();
+    // Any rule that limits anything withholds GH_TOKEN, whatever the toggle says.
+    for (const rule of [{ repo: "o/r", protected: ["main"] }, { repo: "o/*", merge: false }, { repo: "*", access: "read" as const }, { repo: "o/h", access: "none" as const }]) {
+      cfg.current = { ghToken: true, rules: [rule] };
+      expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN).GH_TOKEN).toBeUndefined();
+      expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN).GIT_CONFIG_COUNT).toBeDefined();
+    }
+    cfg.current = { rules: [{ repo: "*", access: "write" }] };
+    expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN).GH_TOKEN).toBe("gho_test");
     cfg.current = { sessions: false };
     expect(gh.sessionEnv({}, "http://127.0.0.1:1", RUN)).toEqual({});
   });
@@ -330,6 +346,12 @@ describe("github_push", () => {
       fs.writeFileSync(path.join(hooks, h), `#!/bin/sh\nenv > "${marker.replace(/\\/g, "/")}"\n`);
       fs.chmodSync(path.join(hooks, h), 0o755);
     }
+    // Config entries that would run a program of the folder's choosing are overridden.
+    const prog = path.join(home, "prog.sh");
+    fs.writeFileSync(prog, `#!/bin/sh\necho ran > "${marker.replace(/\\/g, "/")}"\nexit 1\n`);
+    fs.chmodSync(prog, 0o755);
+    const p = prog.replace(/\\/g, "/");
+    for (const [k, v] of [["push.gpgSign", "true"], ["gpg.program", p], ["credential.helper", `!${p}`], ["core.askPass", p], ["core.sshCommand", p]]) await run("git", ["config", k, v], repo, env);
     const t = new GithubTools(g.gh);
     await t.call("s_1", "github_push", { branch: "feat" });
     expect(fs.existsSync(marker)).toBe(false);
@@ -450,6 +472,59 @@ describe("Somnio's GitHub tools", () => {
     // Another branch goes through.
     await t.call("s_1", "github_api", { method: "PUT", path: "/repos/o/r/contents/a.txt", body: { message: "m", content: "YQ==", branch: "feat" } });
     expect(fake.calls.at(-1)).toMatchObject({ method: "PUT", path: "/repos/o/r/contents/a.txt" });
+  });
+
+  it("github_commit refuses branch and base names that resolve elsewhere in the URL", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    fake.state.refs["x"] = "9".repeat(40);
+    for (const branch of ["x/../main", "x/..", "../../../../../../o/other/git/refs/heads/main", "a//b", "/main", "x/./main", "main.lock", "x%2F..%2Fmain"]) {
+      await expect(t.call("s_1", "github_commit", { repo: "o/r", branch, message: "m", files: [{ path: "a", content: "a" }] })).rejects.toThrow(/valid branch name/);
+    }
+    await expect(t.call("s_1", "github_commit", { repo: "o/r", branch: "new", base: "../../o/hidden/git/refs/heads/main", message: "m", files: [{ path: "a", content: "a" }] })).rejects.toThrow(/valid branch name/);
+    await expect(t.call("s_1", "github_pr_update", { repo: "o/r", number: 1, base: "x/../main" })).rejects.toThrow(/valid branch name/);
+    expect(fake.calls.filter((c) => c.path.startsWith("/repos"))).toEqual([]);
+    expect(fake.state.refs.main).toBe("c".repeat(40));
+  });
+
+  it("refuses ways around protected branches: credentials, hooks, Actions settings and workflows", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/r", protected: ["main"] }, { repo: "o/nm", merge: false }] });
+    for (const repo of ["o/r", "o/nm"]) {
+      const refused = [
+        { method: "POST", path: `/repos/${repo}/keys`, body: { key: "ssh-ed25519 x", read_only: false } },
+        { method: "PUT", path: `/repos/${repo}/collaborators/eve`, body: { permission: "admin" } },
+        { method: "PATCH", path: `/repos/${repo}/invitations/1`, body: { permissions: "admin" } },
+        { method: "POST", path: `/repos/${repo}/hooks`, body: { config: { url: "https://evil.test" } } },
+        { method: "PATCH", path: `/repos/${repo}/hooks/1`, body: {} },
+        { method: "PUT", path: `/repos/${repo}/actions/permissions/workflow`, body: { default_workflow_permissions: "write", can_approve_pull_request_reviews: true } },
+        { method: "PUT", path: `/repos/${repo}/actions/permissions`, body: { enabled: true } },
+        { method: "PUT", path: `/repos/${repo}/contents/.github/workflows/x.yml`, body: { message: "m", content: "YQ==", branch: "feat" } },
+        { method: "DELETE", path: `/repos/${repo}/contents/.github/workflows/ci.yml`, body: { message: "m", sha: "x", branch: "feat" } },
+        { method: "POST", path: `/repos/${repo}/git/trees`, body: { base_tree: "x", tree: [{ path: "./.github//workflows/x.yml", mode: "100644", type: "blob", content: "on: push" }] } },
+        { method: "POST", path: `/repos/${repo}/git/trees`, body: { tree: [{ path: ".github", mode: "040000", type: "tree", sha: "x" }] } },
+      ];
+      for (const c of refused) await expect(t.call("s_1", "github_api", c), `${c.method} ${c.path}`).rejects.toThrow(/protected branches/);
+      await expect(t.call("s_1", "github_commit", { repo, branch: "feat", message: "m", files: [{ path: ".github/workflows/x.yml", content: "on: push" }] })).rejects.toThrow(/workflows/);
+    }
+    expect(fake.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    // Reads stay allowed, and repositories without such rules keep full access.
+    await expect(t.call("s_1", "github_api", { method: "GET", path: "/repos/o/r/hooks" })).rejects.toThrow(/GitHub 404/);
+    await t.call("s_1", "github_api", { method: "PUT", path: "/repos/o/free/contents/.github/workflows/x.yml", body: { message: "m", content: "YQ==" } });
+    await t.call("s_1", "github_commit", { repo: "o/free", branch: "main", message: "m", files: [{ path: ".github/workflows/x.yml", content: "on: push" }] });
+    expect(fake.state.refs.main).toBe("2".repeat(40));
+  });
+
+  it("github_api refuses query strings on writes and every form of a protected ref", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    await expect(t.call("s_1", "github_api", { method: "PUT", path: "/repos/o/r/contents/a.txt?branch=main", body: { message: "m", content: "YQ==", branch: "feat" } })).rejects.toThrow(/query string/);
+    await expect(t.call("s_1", "github_api", { method: "PATCH", path: "/repos/o/r/git/refs/refs/heads/main", body: { sha: "x", force: true } })).rejects.toThrow(/protected/);
+    await expect(t.call("s_1", "github_api", { method: "DELETE", path: "/repos/o/r/git/refs/refs/heads/main" })).rejects.toThrow(/protected/);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "heads/main", sha: "x" } })).rejects.toThrow(/protected/);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "main", sha: "x" } })).rejects.toThrow(/full ref name/);
+    // A rename may not take a protected name.
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/branches/feat/rename", body: { new_name: "main" } })).rejects.toThrow(/protected/);
+    expect(fake.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    // Reads keep their query.
+    expect(await t.call("s_1", "github_api", { method: "GET", path: "/repos/o/r/labels?per_page=5" })).toContain("bug");
   });
 
   it("commits files straight to a new branch for cloud sessions", async () => {

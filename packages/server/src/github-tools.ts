@@ -3,7 +3,7 @@ import os from "node:os";
 
 import { git } from "./git.js";
 import { GIT_PATH, RUN_HEADER } from "./github-git.js";
-import { demand, isProtected, repoOfRemote } from "./github-rules.js";
+import { branchName, demand, guarded, isProtected, isWorkflowPath, repoOfRemote, type RepoPolicy } from "./github-rules.js";
 import type { GithubService } from "./github-service.js";
 import type { McpHost, McpTool } from "./mcp.js";
 
@@ -164,7 +164,7 @@ export class GithubTools implements McpHost<string> {
         const cwd = gh.sessionOf(callerId)?.cwd;
         const head = str("head") ?? (cwd ? (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() : undefined);
         if (!head || head === "HEAD") throw new Error("head is required (the folder has no current branch)");
-        const base = str("base") ?? (await gh.api("GET", R)).default_branch;
+        const base = branchName(str("base") ?? (await gh.api("GET", R)).default_branch, "base");
         need("write");
         const p = await gh.api("POST", `${R}/pulls`, { title: str("title"), body: str("body") ?? "", head, base, draft: a.draft === true });
         setTarget(`#${p.number}`);
@@ -175,7 +175,7 @@ export class GithubTools implements McpHost<string> {
         const n = num();
         const patch: Record<string, unknown> = {};
         for (const k of ["title", "body", "base", "state"]) if (typeof a[k] === "string") patch[k] = a[k];
-        if (typeof patch.base === "string") need("write", patch.base);
+        if (typeof patch.base === "string") need("write", branchName(patch.base, "base"));
         let p = Object.keys(patch).length ? await gh.api("PATCH", `${R}/pulls/${n}`, patch) : await gh.api("GET", `${R}/pulls/${n}`);
         if (typeof a.draft === "boolean" && a.draft !== !!p.draft) {
           // Draft state only changes through GraphQL.
@@ -312,17 +312,22 @@ export class GithubTools implements McpHost<string> {
     const branch = String(a.branch ?? "").trim();
     if (!branch) throw new Error("branch is required");
     setTarget(branch);
+    // Checked like git's check-ref-format, so the URL names the branch the rules saw ("x/../main" can't).
+    branchName(branch);
     need("write", branch);
+    const base = typeof a.base === "string" && a.base ? branchName(a.base, "base") : undefined;
     const files = Array.isArray(a.files) ? (a.files as any[]) : [];
     if (!files.length) throw new Error("files is required");
+    const policy = gh.policy(repo);
+    for (const f of files) workflowGuard(policy, repo, String(f?.path ?? ""));
     let parent: string;
     let exists = true;
     try {
       parent = (await gh.api("GET", `${R}/git/ref/heads/${enc(branch)}`)).object.sha;
     } catch {
       exists = false;
-      const base = typeof a.base === "string" && a.base ? a.base : (await gh.api("GET", R)).default_branch;
-      parent = (await gh.api("GET", `${R}/git/ref/heads/${enc(base)}`)).object.sha;
+      const from = base ?? branchName(String((await gh.api("GET", R)).default_branch ?? ""), "default branch");
+      parent = (await gh.api("GET", `${R}/git/ref/heads/${enc(from)}`)).object.sha;
     }
     const baseTree = (await gh.api("GET", `${R}/git/commits/${parent}`)).tree.sha;
     const tree = await Promise.all(
@@ -347,6 +352,8 @@ export class GithubTools implements McpHost<string> {
     if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) throw new Error("Unsupported method");
     const { path: route, segments, query } = apiPath(String(a.path ?? ""));
     setTarget(`${method} ${route}`);
+    // A query string on a write could carry parameters the rules never saw.
+    if (method !== "GET" && query) throw new Error("github_api writes take their parameters in body, not in a query string");
     const body = (a.body && typeof a.body === "object" && !Array.isArray(a.body) ? a.body : {}) as Record<string, unknown>;
     if (segments[0] !== "repos" || segments.length < 3) {
       // Calls Somnio can't tie to one repository: GraphQL and /repositories/{id} only with no
@@ -376,6 +383,13 @@ export class GithubTools implements McpHost<string> {
     if (sub[0] === "pulls" && sub.length === 3 && sub[2] === "merge" && method === "PUT") return demand(policy, repo, "merge", (await gh.api("GET", `${R}/pulls/${enc(sub[1])}`)).base?.ref);
     if (sub[0] === "merges" && sub.length === 1) return demand(policy, repo, "merge", str(body.base) ?? (await defaultBranch()));
     demand(policy, repo, "write");
+    if (guarded(policy)) {
+      // Ways around protected branches: new credentials, webhooks, Actions settings, workflows.
+      const sideways = ["keys", "collaborators", "invitations", "hooks"].includes(sub[0]) || (sub[0] === "actions" && sub[1] === "permissions");
+      if (sideways) throw new Error(`${repo} has protected branches in Somnio's GitHub rules, so github_api may not change its ${sub[0] === "actions" ? "Actions permissions" : sub[0]}`);
+      if (sub[0] === "contents") workflowGuard(policy, repo, sub.slice(1).join("/"));
+      if (sub[0] === "git" && sub[1] === "trees" && Array.isArray(body.tree)) for (const e of body.tree as any[]) workflowGuard(policy, repo, String(e?.path ?? ""));
+    }
     // The branches a write changes; each must not be protected.
     const branches: string[] = [];
     if (sub.length === 0 || (sub.length === 1 && sub[0] === "transfer")) {
@@ -384,15 +398,23 @@ export class GithubTools implements McpHost<string> {
       if (sheds && (policy.protected.length || !policy.merge)) throw new Error(`${repo} has rules in Somnio; renaming, transferring or deleting it would leave them`);
       if (str(body.default_branch)) branches.push(str(body.default_branch)!, await defaultBranch());
     } else if (sub[0] === "git" && sub[1] === "refs") {
-      if (sub[2] === "heads" && sub.length > 3) branches.push(sub.slice(3).join("/"));
-      const ref = str(body.ref);
-      if (sub.length === 2 && ref?.startsWith("refs/heads/")) branches.push(ref.slice("refs/heads/".length));
+      // GitHub takes the ref as heads/{b} or refs/heads/{b}.
+      const ref = sub[2] === "refs" ? sub.slice(3) : sub.slice(2);
+      if (ref[0] === "heads" && ref.length > 1) branches.push(ref.slice(1).join("/"));
+      const named = str(body.ref);
+      if (sub.length === 2 && named) {
+        const m = named.match(/^(?:refs\/)?heads\/(.+)$/);
+        if (m) branches.push(m[1]);
+        else if (!named.startsWith("refs/")) throw new Error("ref must be a full ref name such as refs/heads/feat");
+      }
     } else if (sub[0] === "contents") {
       // Without a branch, GitHub writes to the default branch.
       branches.push(str(body.branch) ?? (await defaultBranch()));
     } else if (sub[0] === "branches" && sub.length >= 2) {
       // /branches/{branch}/... where the branch may hold slashes: every reading counts.
       for (let k = 2; k <= sub.length; k++) branches.push(sub.slice(1, k).join("/"));
+      // A rename must not take a protected name either.
+      if (sub.at(-1) === "rename" && str(body.new_name)) branches.push(str(body.new_name)!);
     } else if (sub[0] === "merge-upstream") {
       branches.push(str(body.branch) ?? (await defaultBranch()));
     } else if (sub[0] === "pulls" && sub.length === 2 && str(body.base)) {
@@ -405,6 +427,11 @@ export class GithubTools implements McpHost<string> {
     }
     for (const b of branches) if (b) demand(policy, repo, "write", b);
   }
+}
+
+/** Refuses a write to a workflow (.github/workflows) where the rules guard the repository's branches. */
+function workflowGuard(policy: RepoPolicy, repo: string, file: string): void {
+  if (guarded(policy) && isWorkflowPath(file)) throw new Error(`${repo} has protected branches in Somnio's GitHub rules, so sessions may not write its workflows (${file})`);
 }
 
 /**
@@ -436,9 +463,21 @@ export function apiPath(input: string): { path: string; segments: string[]; quer
 
 /**
  * git in an agent's folder from Somnio's own process: no hooks (core.hooksPath at the null
- * device), no fsmonitor, no prompts, no GIT_* variables of Somnio's, and the gateway never
+ * device), no fsmonitor, no credential helpers, askpass, ssh command, ext:: transport or push
+ * signing from the folder's config, no prompts, no GIT_* variables of Somnio's, and the gateway never
  * through a proxy.
  */
+const SAFE_CONFIG = [
+  `core.hooksPath=${os.devNull}`,
+  "core.fsmonitor=false",
+  // Config entries that would run a program of the folder's choosing.
+  "protocol.ext.allow=never",
+  "credential.helper=",
+  "core.askPass=",
+  "core.sshCommand=",
+  "push.gpgSign=false",
+];
+
 function safeGit(cwd: string, args: string[], extra: Record<string, string> = {}): Promise<string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === "string" && !k.startsWith("GIT_")) env[k] = v;
@@ -448,7 +487,7 @@ function safeGit(cwd: string, args: string[], extra: Record<string, string> = {}
   // Windows variables ignore case, so one name there.
   Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", NO_PROXY: noProxy }, process.platform === "win32" ? {} : { no_proxy: noProxy }, extra);
   return new Promise((resolve, reject) =>
-    execFile("git", ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...args], { cwd, env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile("git", [...SAFE_CONFIG.flatMap((c) => ["-c", c]), ...args], { cwd, env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(new Error(String(stderr).trim().split(/\r?\n/).slice(-6).join("\n") || err.message));
       else resolve(`${stdout}${stderr}`);
     }),
