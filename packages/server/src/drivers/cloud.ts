@@ -12,7 +12,7 @@ import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsT
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
-import { cloudReply, cloudResults, withoutCloudNote } from "../inbox.js";
+import { cloudReply, cloudResults, head, withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
@@ -288,7 +288,9 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // Somnio's relay (see inbox.ts): the request blocks of the replies since the last user turn become
   // tool calls, and the result message that answers them becomes their results.
   let replies: number[] = [];
-  let asked: ToolItem[] = [];
+  // Rounds no result has come back for yet, oldest first: a round's result can come after a later
+  // round started (it was running when the person sent more), so each result goes to its own round.
+  let open: ToolItem[][] = [];
   // Result messages sent (relayed: the transcript has no message for them) that the copy shows, by
   // how many times each text shows: two results with the same text are two messages.
   const shown = new Map<string, number>();
@@ -299,8 +301,8 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const calls = relayCalls(out, replies);
     replies = [];
     if (!calls.length) return;
-    for (const call of asked) passed.add(call.id);
-    asked = calls;
+    for (const round of open) for (const call of round) passed.add(call.id);
+    open.push(calls);
   };
   for (const it of parsed) {
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
@@ -312,16 +314,14 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       // The result message, alone or merged with a send that was waiting behind it.
       const result = relayResult(it.text);
       if (result) {
-        const results = cloudResults(result.message, asked.map(relayTool)) ?? [];
-        for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
-        asked = [];
+        open = answerRound(open, result.message, (call) => known.get(call.id));
         const key = norm(result.message);
         shown.set(key, (shown.get(key) ?? 0) + 1);
         if (!norm(result.rest)) continue;
         it.text = result.rest;
       }
-      // (The round's result can still come after this turn, when Somnio ran it: it stays asked.)
-      for (const call of asked) passed.add(call.id);
+      // (The round's result can still come after this turn, when Somnio ran it: it stays open.)
+      for (const round of open) for (const call of round) passed.add(call.id);
       const t = norm(it.text);
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
@@ -434,19 +434,17 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
   if (items.some(result)) {
     out = [];
     let replies: number[] = [];
-    let asked: ToolItem[] = [];
+    let open: ToolItem[][] = [];
     const requests = () => {
       const calls = relayCalls(out, replies);
       replies = [];
-      if (calls.length) asked = calls;
+      if (calls.length) open.push(calls);
     };
     for (const it of items) {
       if (it.type === "user") {
         requests();
         if (result(it)) {
-          const results = cloudResults(it.text, asked.map(relayTool)) ?? [];
-          for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
-          asked = [];
+          open = answerRound(open, it.text, () => undefined);
           continue;
         }
       }
@@ -466,6 +464,39 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
     settled[i] = notRun({ ...it }, RELAY_NOT_RUN);
   }
   return settled ?? out;
+}
+
+/**
+ * Gives a result message to the open round it answers and returns the rounds still open. The result's
+ * sections name the round's calls ("[1] list_agents"), so it goes to a round whose calls it lists
+ * exactly, preferring one Somnio is running or ran (`mine`), else the newest of them (Somnio runs only
+ * the newest turn's requests); with none, the newest round (a result whose headers can't be read).
+ * Other rounds stay open: their result can still come.
+ */
+function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
+  if (!open.length) return open;
+  const fits = open.filter((round) => listsExactly(message, round.map(relayTool)));
+  const round = fits.find((r) => r.some((call) => mine(call)?.type === "tool")) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
+  const results = cloudResults(message, round.map(relayTool)) ?? [];
+  for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
+  return open.filter((r) => r !== round);
+}
+
+/** Whether a result message has one section per tool, in order, and no more. */
+function listsExactly(message: string, tools: string[]): boolean {
+  const m = /^<somnio-result>\n([\s\S]*)\n<\/somnio-result>/.exec(message.trim());
+  if (!m) return false;
+  const body = m[1]!;
+  const line = (at: number, h: string) => body.startsWith(h, at) && /^( \(failed\))?(\n|$)/.test(body.slice(at + h.length));
+  if (!line(0, head(0, tools[0] ?? ""))) return false;
+  let from = 0;
+  for (let i = 1; i < tools.length; i++) {
+    let at = body.indexOf(`\n\n${head(i, tools[i]!)}`, from);
+    while (at >= 0 && !line(at + 2, head(i, tools[i]!))) at = body.indexOf(`\n\n${head(i, tools[i]!)}`, at + 1);
+    if (at < 0) return false;
+    from = at + 2;
+  }
+  return !new RegExp(`\\n\\n\\[${tools.length + 1}\\] \\S+( \\(failed\\))?(\\n|$)`).test(body.slice(from));
 }
 
 /** Requests Somnio runs for one round of replies. */

@@ -120,7 +120,7 @@ export function cloudReply(text: string): { text: string; requests: CloudRequest
 }
 
 /** How a result names its request: "[2] send_message". */
-const head = (i: number, tool: string) => `[${i + 1}] ${tool || "?"}`;
+export const head = (i: number, tool: string) => `[${i + 1}] ${tool || "?"}`;
 
 /** The message that answers a reply's requests: one numbered section each, or a single line when none ran. */
 export function cloudResult(results: ({ tool: string; ok: boolean; text: string } | string)[]): string {

@@ -440,6 +440,46 @@ describe("cloud sessions", () => {
     expect(relayRecorded(answered, 1)).toBe(answered);
   });
 
+  it("gives a late result to its own round, not a later one", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const ask = (tool: string) => `<somnio-request>{"tool":"${tool}","arguments":{}}</somnio-request>`;
+    const tools = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool").map((i) => [i.name.replace(/^mcp__somnio__/, ""), i.status, i.output]);
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    const running = { type: "tool", id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", kind: "other", input: {}, status: "running", at: 0 } as const;
+    // Round R (list_agents) runs; the person sends more meanwhile and the reply asks for list_sessions
+    // (R2); R's result reaches the cloud only after that.
+    const late = cloudResult([{ tool: "list_agents", ok: true, text: "agents" }]);
+    const recs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions")), user("u3", late)];
+    expect(tools((await claudeCloudItems(recs, [...mine, running])).items)).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "pending", undefined],
+    ]);
+    // Then R2's own result lands on R2.
+    const next = cloudResult([{ tool: "list_sessions", ok: true, text: "sessions" }]);
+    expect(tools((await claudeCloudItems([...recs, user("u4", next)], [...mine, running])).items)).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "done", "sessions"],
+    ]);
+    // Same tools in both rounds: the one Somnio is running gets it, else the newest.
+    const same = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_agents")), user("u3", late)];
+    expect(tools((await claudeCloudItems(same, [...mine, running])).items).map((t) => t[1])).toEqual(["done", "pending"]);
+    expect(tools((await claudeCloudItems(same, [...mine, { ...running, id: "cl-3-q0" }])).items).map((t) => t[1])).toEqual(["error", "done"]);
+    // A saved transcript (results recorded as messages) loads the same way.
+    const from = { sessionId: "s_1", agentId: "claude", title: "Somnio" };
+    const saved: TranscriptItem[] = [
+      ...mine,
+      { type: "assistant", id: "cl-1", text: ask("list_agents"), at: 0 },
+      { type: "user", id: "u_2", text: "meanwhile", at: 0 },
+      { type: "assistant", id: "cl-3", text: ask("list_sessions"), at: 0 },
+      { type: "user", id: "u_r", text: late, from, at: 0 },
+    ];
+    expect(tools(relayRecorded(saved, -1))).toEqual([
+      ["list_agents", "done", "agents"],
+      ["list_sessions", "pending", undefined],
+    ]);
+  });
+
   it("reads Somnio requests out of a reply", () => {
     expect(cloudRequests('a <somnio-request>{"tool":"x","arguments":{"a":1}}</somnio-request> b <somnio-request>\n```json\n{"tool":"y"}\n```\n</somnio-request>')).toEqual([
       { tool: "x", arguments: { a: 1 } },
