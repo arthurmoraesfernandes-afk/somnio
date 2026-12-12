@@ -1328,6 +1328,7 @@ export class SessionManager extends EventEmitter {
         library,
         hasTranscript: s.items.some((it) => it.type === "user" || it.type === "assistant"),
         cloud: s.summary.cloud,
+        title: () => s.summary.title,
         transcript: () => s.items,
         relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
         terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
@@ -1490,6 +1491,13 @@ export class SessionManager extends EventEmitter {
   }
 
   async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
+    // A lone claude.ai/code link is that cloud session to attach, whatever the composer's toggles said:
+    // never a first prompt for a new session.
+    if (!params.cloud?.session && !params.images?.length && params.prompt && cloudSessionId(params.prompt)) {
+      const picked = this.store.agent(params.agentId);
+      const claude = picked && cloudKind(picked) === "claude" ? picked : this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude");
+      if (claude) params = { ...params, agentId: claude.id, worktree: undefined, cloud: { repo: params.cloud?.repo, env: params.cloud?.env, session: params.prompt.trim() } };
+    }
     const profile = this.profile(params.agentId);
     const host = params.nestedUnder ? this.sessions.get(params.nestedUnder) : undefined;
     if (params.nestedUnder && (!host || host.ephemeral || host.removed || host.summary.kind === "subagent")) throw new Error(`Unknown session ${params.nestedUnder}`);
@@ -1509,6 +1517,7 @@ export class SessionManager extends EventEmitter {
       // A session Somnio already has is attached again (and followed now), never listed twice.
       const known = [...this.sessions.values()].find((x) => !x.removed && !x.ephemeral && x.summary.cloud && x.summary.nativeId === imported);
       if (known) return this.reattachCloud(known);
+      // Named "Cloud session" until its own title is read (the cloud driver).
       params = { ...params, prompt: undefined, images: undefined, title: params.title || "Cloud session" };
     }
     if (params.cloud && this.cloudPreflight) {

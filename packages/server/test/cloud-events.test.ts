@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { cloudSessionId } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeAccount, claudeCloudApi, eventRecords, eventsTurnEnded } from "../src/cloud-events.js";
@@ -70,6 +71,13 @@ describe("cloud sessions read from their events", () => {
     expect(recs[1].timestamp).toBe("2026-01-01T00:00:00Z");
     expect(eventsTurnEnded(recs)).toBe(true);
     expect(eventsTurnEnded(recs.slice(0, 2))).toBe(false);
+  });
+
+  it("knows a cloud session link however it was pasted, and nothing else", () => {
+    for (const t of ["https://claude.ai/code/session_01AB3vW16ks8BzCxq2TzpLoQ", " claude.ai/code/session_01AB3vW16ks8BzCxq2TzpLoQ?from=x\r\n", "<https://www.claude.ai/code/session_01AB3vW16ks8BzCxq2TzpLoQ>", "session_01AB3vW16ks8BzCxq2TzpLoQ"])
+      expect(cloudSessionId(t)).toBe("session_01AB3vW16ks8BzCxq2TzpLoQ");
+    expect(cloudSessionId("look at https://claude.ai/code/session_01AB3vW16ks8BzCxq2TzpLoQ")).toBeUndefined();
+    expect(cloudSessionId("https://example.com/code/session_01AB3vW16ks8BzCxq2TzpLoQ")).toBeUndefined();
   });
 
   it("reads only Somnio's own Claude home, and no expired sign-in", () => {
@@ -181,6 +189,41 @@ describe("cloud sessions read from their events", () => {
     third.m.resumeCloud(0);
     await waitFor(async () => (await texts(a.id, "assistant")).includes("reply:later"), 15_000);
   }, 40_000);
+
+  it("attaches a lone link whatever the composer's toggles, with the session's own title", async () => {
+    const { m, edit, store } = await setup();
+    store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: {}, enabled: true });
+    edit((st) => {
+      st.prompts.push("started on the web");
+      st.title = "Somnio release automation";
+    });
+    // Cloud off, another agent picked, the link pasted with a line break.
+    const s = await m.create({ agentId: "codex", cwd: process.cwd(), prompt: "https://claude.ai/code/session_01AB3vVzftPSLaR4rps1sMmr\n" });
+    expect(s).toMatchObject({ agentId: "claude", nativeId: "session_01AB3vVzftPSLaR4rps1sMmr" });
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:started on the web"));
+    await waitFor(async () => (await m.open(s.id)).summary.title === "Somnio release automation");
+    // Nothing was sent to it: the link isn't a message.
+    expect(await texts(s.id, "user")).toEqual(["started on the web"]);
+  }, 30_000);
+
+  it("names an attached session after its first message when its title can't be read", async () => {
+    const { m, edit } = await setup({ signedIn: false });
+    edit((st) => st.prompts.push("ship the release"));
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "session_01AB3vW1agtFoSuScg7bThyD", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.title === "ship the release");
+  }, 30_000);
+
+  it("attaches a link to a session Somnio started to that same session", async () => {
+    const { m } = await setup();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "made here", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await texts(s.id, "assistant")).includes("reply:made here"));
+    await m.close(s.id);
+    const again = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "https://claude.ai/code/session_01TESTabcdEFGH" });
+    expect(again.id).toBe(s.id);
+    await waitFor(async () => (await m.open(s.id)).summary.live);
+    expect(m.list().filter((x) => x.nativeId === "session_01TESTabcdEFGH")).toHaveLength(1);
+    expect((await m.open(s.id)).summary.title).not.toMatch(/^cloud session$/i);
+  }, 30_000);
 
   it("lets a session attach a cloud session by its link, without a repository, and only once", async () => {
     const { m, edit } = await setup();

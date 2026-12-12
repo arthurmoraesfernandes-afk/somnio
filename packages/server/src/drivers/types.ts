@@ -54,6 +54,8 @@ export interface DriverContext extends Sink {
   readonly hasTranscript?: boolean;
   /** Set for a session that runs on the vendor's cloud (the cloud driver). */
   readonly cloud?: SessionCloud;
+  /** The session's title as it stands. */
+  title?(): string;
   /**
    * Relay cloud sessions (agents without a cloud of their own): the Claude Code CLI that carries the
    * messages to its cloud and reads the conversation back, with its own environment.

@@ -88,6 +88,22 @@ async function page(account: ClaudeAccount, sessionId: string, query: Record<str
   return p as Page;
 }
 
+/** A cloud session's own title (as its page shows it), or undefined. */
+export async function fetchCloudSessionTitle(account: ClaudeAccount, sessionId: string): Promise<string | undefined> {
+  if (!/^[A-Za-z0-9_]+$/.test(sessionId)) return undefined;
+  const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
+  if (account.org) headers["x-organization-uuid"] = account.org;
+  try {
+    const res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}`, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) return undefined;
+    const json: any = await res.json();
+    const title = json?.title ?? json?.session?.title;
+    return typeof title === "string" && title.trim() ? title.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** An event's own id (the cursor the endpoint pages by). */
 export function eventId(ev: any): string | undefined {
   if (typeof ev?.id === "string") return ev.id;

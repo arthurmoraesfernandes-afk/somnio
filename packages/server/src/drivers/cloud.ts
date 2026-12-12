@@ -8,7 +8,8 @@ import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle } from "../cloud-events.js";
+import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
 import { withoutCloudNote } from "../inbox.js";
@@ -336,6 +337,9 @@ const FOLLOW_MS = 12 * 3600_000;
 
 /** How often an idle cloud session is read again for turns started elsewhere. */
 const WATCH_MS = 45_000;
+
+/** The name an attached cloud session has until its own is read. */
+const IMPORT_TITLE = /^cloud session$/i;
 
 /** Thrown by a read while the events endpoint asked to wait: not counted as a miss. */
 const WAITING = new Error("waiting for the events endpoint");
@@ -740,6 +744,7 @@ class CloudSession implements DriverSession {
       }
       if (this.closed) return;
       const records = read.records;
+      void this.nameImported(records);
       // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
@@ -774,6 +779,25 @@ class CloudSession implements DriverSession {
       this.syncing = undefined;
     }
     return finished;
+  }
+
+  private named = false;
+
+  /** An attached session still named "Cloud session" takes its own title, or its first message's. */
+  private async nameImported(records: any[]): Promise<void> {
+    if (this.named || !IMPORT_TITLE.test(this.ctx.title?.() ?? "")) return;
+    this.named = true;
+    const account = this.account();
+    let title = account ? await fetchCloudSessionTitle(account, this.nativeId!) : undefined;
+    if (!title) {
+      const first = cloudRecords(records).find((r) => r.type === "user" && !r.isMeta && contentText(r.message?.content).trim() && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
+      title = first ? promptTitle(withoutCloudNote(contentText(first.message.content))) || undefined : undefined;
+    }
+    if (!title) {
+      this.named = false;
+      return;
+    }
+    if (!this.closed && IMPORT_TITLE.test(this.ctx.title?.() ?? "")) this.ctx.patchSummary({ title });
   }
 
   /**
