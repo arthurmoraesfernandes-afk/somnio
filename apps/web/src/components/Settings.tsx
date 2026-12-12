@@ -587,7 +587,7 @@ function Lazy({ value, commit, children }: { value: string; commit: (v: string) 
 const TITLE_STYLES: ChoiceOption[] = [{ id: "codex", label: "Codex" }];
 
 /** One helper automation: its switch, and its prompt (the vendor's, or one of your own) behind the pencil. */
-function Automation({ a, h, set }: { a: HelperAutomation; h: HelperSettings; set: (p: Partial<HelperSettings>) => void }) {
+function Automation({ a, h, set, failed }: { a: HelperAutomation; h: HelperSettings; set: (p: Partial<HelperSettings>) => void; failed?: string }) {
   const [editing, setEditing] = useState(false);
   const own = h.prompts?.[a.id];
   const vendor = a.id === "title" && h.titleStyle === "codex" ? HELPER_PROMPTS.titleCodex : HELPER_PROMPTS[HELPER_PROMPT_OF[a.id]];
@@ -601,6 +601,11 @@ function Automation({ a, h, set }: { a: HelperAutomation; h: HelperSettings; set
     <>
       <Field label={a.label} hint={`${a.description} ${a.vendor}: ${a.source}.`}>
         <div className="automation-ctl">
+          {failed && helperAutomationOn(h, a.id) && (
+            <span className="chip warn" role="status" title={failed} aria-label={`${a.label} failed: ${failed}`}>
+              Failed
+            </span>
+          )}
           <IconButton icon={own ? FilePenLine : Pencil} label={editing ? "Hide prompt" : "Edit prompt"} size={14} active={editing} onClick={() => setEditing(!editing)} />
           <Toggle on={helperAutomationOn(h, a.id)} onChange={(v) => set({ automations: { ...h.automations, [a.id]: v } })} label={a.label} />
         </div>
@@ -627,12 +632,17 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
   const [status, setStatus] = useState<HelperStatus | null>(null);
   useEffect(() => {
     let live = true;
-    void rpc.call("helpers.status").then(
-      (st) => live && setStatus(st),
-      () => undefined
-    );
+    const load = () =>
+      void rpc.call("helpers.status").then(
+        (st) => live && setStatus(st),
+        () => undefined
+      );
+    load();
+    // Failures come and go as the automations run: keep them current while this is open.
+    const t = setInterval(load, 15_000);
     return () => {
       live = false;
+      clearInterval(t);
     };
   }, [settings.env, h.llm, h.classifier, h.enabled]);
   const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
@@ -659,7 +669,7 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
             <Choice value={h.titleStyle === "codex" ? "codex" : undefined} options={TITLE_STYLES} onChange={(v) => set({ titleStyle: v === "codex" ? "codex" : undefined })} empty="Claude Code" label="Title style" />
           </Field>
           {HELPER_AUTOMATIONS.map((a) => (
-            <Automation key={a.id} a={a} h={h} set={set} />
+            <Automation key={a.id} a={a} h={h} set={set} failed={status?.failed?.[a.id]} />
           ))}
         </>
       )}

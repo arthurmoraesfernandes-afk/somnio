@@ -1335,6 +1335,8 @@ export interface HelperStatus {
   /** Fast LLM routes in the order they're tried, e.g. "openrouter:deepseek/deepseek-v4.1-flash". */
   llm: string[];
   classifier: string | null;
+  /** Automations whose last run failed on every route, with the last error; cleared when one next succeeds. */
+  failed?: Partial<Record<HelperAutomationId, string>>;
 }
 
 /** One changed path in a git repository. index/worktree: porcelain status letters ("." unchanged, "?" untracked). */
