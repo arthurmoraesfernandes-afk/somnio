@@ -487,14 +487,19 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
 /**
  * Gives a result message to the open round it answers and returns the rounds still open. The result's
  * sections name the round's calls ("[1] list_agents"), so it goes to a round whose calls it lists
- * exactly, preferring one Somnio is running or ran (`mine`), else the newest of them (Somnio runs only
- * the newest turn's requests); with none, the newest round (a result whose headers can't be read).
+ * exactly, preferring the newest one Somnio is running or ran (`mine`: a call it settled as not run
+ * doesn't count), else the newest of them (Somnio runs only the newest turn's requests); with none, the newest round (a result whose headers can't be read).
  * Other rounds stay open: their result can still come.
  */
 function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
   if (!open.length) return open;
   const fits = open.filter((round) => listsExactly(message, round.map(relayTool)));
-  const round = fits.find((r) => r.some((call) => mine(call)?.type === "tool")) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
+  // Ran: Somnio has the call running or answered, not settled as never run.
+  const ran = (call: ToolItem) => {
+    const it = mine(call);
+    return it?.type === "tool" && (it.status === "running" || it.status === "done" || (it.status === "error" && !(it.output ?? "").startsWith("Not run:")));
+  };
+  const round = [...fits].reverse().find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
   const results = cloudResults(message, round.map(relayTool)) ?? [];
   for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
   return open.filter((r) => r !== round);

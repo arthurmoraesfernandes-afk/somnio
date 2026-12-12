@@ -523,6 +523,12 @@ describe("cloud sessions", () => {
     const same = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_agents")), user("u3", late)];
     expect(tools((await claudeCloudItems(same, [...mine, running])).items).map((t) => t[1])).toEqual(["done", "pending"]);
     expect(tools((await claudeCloudItems(same, [...mine, { ...running, id: "cl-3-q0" }])).items).map((t) => t[1])).toEqual(["error", "done"]);
+    // Reloaded after Somnio settled the first round as not run and ran the second: the result stays on the second.
+    const notRunYet = { ...running, status: "error", output: "Not run: no result came back for this request." } as const;
+    expect(tools((await claudeCloudItems(same, [...mine, notRunYet, { ...running, id: "cl-3-q0", status: "done", output: "agents" }])).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not run: no result came back for this request."],
+      ["done", "agents"],
+    ]);
     // A saved transcript (results recorded as messages) loads the same way.
     const from = { sessionId: "s_1", agentId: "claude", title: "Somnio" };
     const saved: TranscriptItem[] = [
