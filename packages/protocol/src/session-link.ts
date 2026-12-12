@@ -6,6 +6,14 @@
 
 const PREFIX = "somnio://session/";
 
+/**
+ * Whether a value is a real Somnio session id: a session Somnio runs (`s_…`) or one read from a CLI's history
+ * (`h:<agent>:<native id>`). Aliases such as "parent" or "self", and other text, are not.
+ */
+export function isSessionId(value: string | undefined): boolean {
+  return !!value && (/^s_[a-z0-9]+$/i.test(value) || /^h:[^:\s]+:\S+$/.test(value));
+}
+
 /** The href for a session id. */
 export function sessionHref(id: string): string {
   return PREFIX + encodeURIComponent(id);

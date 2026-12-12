@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -644,7 +644,7 @@ const linkLoads = new Set<string>();
  * exist is marked gone, so its link shows as unavailable.
  */
 export async function resolveLink(id: string): Promise<void> {
-  if (state.sessions[id] || state.gone[id] || linkLoads.has(id)) return;
+  if (!isSessionId(id) || state.sessions[id] || state.gone[id] || linkLoads.has(id)) return;
   linkLoads.add(id);
   try {
     const [found] = await rpc.call("sessions.summaries", { ids: [id] });

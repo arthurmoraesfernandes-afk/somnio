@@ -1,6 +1,6 @@
 /** How tool calls read in the transcript: spawn cards and structured values instead of raw JSON. */
 
-import type { TranscriptItem } from "@somnio/protocol";
+import { isSessionId, type TranscriptItem } from "@somnio/protocol";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 
@@ -45,6 +45,11 @@ export function isSomnioTool(item: Pick<ToolItem, "name" | "title">): boolean {
 export function isSessionField(key: string, fields: [string, unknown][]): boolean {
   if (/^(session_id|nested_under|nestedUnder|parent_session|lead|you|from_session)$/.test(key)) return true;
   return key === "id" && fields.some(([k]) => k === "agent" || k === "agentName");
+}
+
+/** The session a field of Somnio's tools links to: only a real id, never an alias such as "parent" or "self". */
+export function sessionLinkOf(key: string, value: unknown, fields: [string, unknown][]): string | undefined {
+  return typeof value === "string" && isSessionId(value) && isSessionField(key, fields) ? value : undefined;
 }
 
 /** Parses JSON a tool returned as text; anything else is undefined. */

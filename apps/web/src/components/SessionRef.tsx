@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 
+import { isSessionId } from "@somnio/protocol";
+
 import { openSession, resolveLink, useStore } from "../store";
 import { displayTitle } from "../tools";
 
@@ -8,6 +10,12 @@ import { displayTitle } from "../tools";
  * A session that no longer exists shows struck through and does not open.
  */
 export function SessionRef({ id, children }: { id: string; children?: ReactNode }) {
+  // "parent", "self" and other text are not ids: shown as they are, never looked up or marked gone.
+  if (!isSessionId(id)) return <>{children || id}</>;
+  return <KnownSessionRef id={id}>{children}</KnownSessionRef>;
+}
+
+function KnownSessionRef({ id, children }: { id: string; children?: ReactNode }) {
   const summary = useStore((s) => s.sessions[id]);
   const gone = useStore((s) => !!s.gone[id]);
   const agentName = useStore((s) => (summary ? s.agents.find((a) => a.id === summary.agentId)?.name : undefined));
@@ -23,7 +31,7 @@ export function SessionRef({ id, children }: { id: string; children?: ReactNode 
     );
   }
   // Until the lookup answers (or if it fails), the link's own text, else the id.
-  const label = summary ? displayTitle(summary.title, summary.cwd, home) || summary.agentId : (children ?? id);
+  const label = summary ? displayTitle(summary.title, summary.cwd, home) || summary.agentId : children || id;
   const open = (e?: { stopPropagation(): void }) => {
     e?.stopPropagation();
     void openSession(id);

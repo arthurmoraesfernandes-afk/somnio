@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { TranscriptItem } from "@somnio/protocol";
+import { isSessionId, type TranscriptItem } from "@somnio/protocol";
 
-import { callLabel, groupLabel, groupSummary, inputView, isSessionField, isSomnioTool, mcpTitle, shapeOf, spawnOf, thinkingLabel, toolBaseName } from "../src/toolView";
+import { callLabel, groupLabel, groupSummary, inputView, isSessionField, isSomnioTool, mcpTitle, sessionLinkOf, shapeOf, spawnOf, thinkingLabel, toolBaseName } from "../src/toolView";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 const tool = (t: Partial<ToolItem>): ToolItem => ({ type: "tool", id: "t", name: "x", title: "x", status: "done", ...t });
@@ -110,5 +110,17 @@ describe("session ids in tool values", () => {
     expect(isSessionField("id", [["id", "s1"], ["agent", "codex"]])).toBe(true);
     expect(isSessionField("id", [["id", "s1"], ["name", "x"]])).toBe(false);
     expect(isSessionField("title", [])).toBe(false);
+  });
+
+  it("links only real session ids, never the aliases a nested session passes", () => {
+    for (const id of ["s_mxjta2p5bef22f", "h:claude:3f1c2a9e-1b2c-4d5e-8f90-123456789abc", "h:gemini:abc:sub"]) expect(isSessionId(id)).toBe(true);
+    for (const v of ["parent", "self", "", "s_", "s_ab cd", "h:claude:", "session s_abc", "s1"]) expect(isSessionId(v)).toBe(false);
+    // A nested session's send_message to "parent" shows the word, not a struck-through link.
+    expect(sessionLinkOf("session_id", "parent", [["session_id", "parent"], ["message", "done"]])).toBeUndefined();
+    expect(sessionLinkOf("session_id", "self", [["session_id", "self"]])).toBeUndefined();
+    expect(sessionLinkOf("session_id", "s_mxjta2p5bef22f", [["session_id", "s_mxjta2p5bef22f"]])).toBe("s_mxjta2p5bef22f");
+    expect(sessionLinkOf("id", "s_abc123", [["id", "s_abc123"], ["agent", "codex"]])).toBe("s_abc123");
+    expect(sessionLinkOf("title", "s_abc123", [["title", "s_abc123"]])).toBeUndefined();
+    expect(sessionLinkOf("session_id", 42, [["session_id", 42]])).toBeUndefined();
   });
 });

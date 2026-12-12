@@ -4,7 +4,7 @@ import { useState } from "react";
 import { parseSessionHref, type TranscriptItem } from "@somnio/protocol";
 
 import { openSession, useStore } from "../store";
-import { humanize, isSessionField, shapeOf, type Shape, type Spawn } from "../toolView";
+import { humanize, sessionLinkOf, shapeOf, type Shape, type Spawn } from "../toolView";
 import { AgentMark } from "./ui";
 import { SessionRef } from "./SessionRef";
 
@@ -28,7 +28,7 @@ function Cell({ value }: { value: unknown }) {
   return <>{String(value)}</>;
 }
 
-function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; session?: boolean }) {
+function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; session?: string }) {
   switch (shape.kind) {
     case "empty":
       return <Minus size={11} className="rd-none" />;
@@ -39,7 +39,7 @@ function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; 
       const link = /^\[([^\]\\]|\\.)*\]\((somnio:\/\/session\/[^)\s]+)\)$/.exec(shape.value);
       const linked = link && parseSessionHref(link[2]);
       if (linked) return <SessionRef id={linked}>{shape.value.slice(1, shape.value.lastIndexOf("]("))}</SessionRef>;
-      if (session) return <SessionRef id={shape.value} />;
+      if (session) return <SessionRef id={session} />;
       return shape.long ? <div className="rd-long">{shape.value}</div> : <span className="rd-text">{shape.value}</span>;
     }
     case "list":
@@ -84,7 +84,7 @@ function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; 
             <div key={k} className={v.kind === "text" && !v.long ? "" : "block"}>
               <dt>{humanize(k)}</dt>
               <dd>
-                <ShapeView shape={v} somnio={somnio} session={somnio && v.kind === "text" && isSessionField(k, shape.fields)} />
+                <ShapeView shape={v} somnio={somnio} session={somnio && v.kind === "text" ? sessionLinkOf(k, v.value, shape.fields) : undefined} />
               </dd>
             </div>
           ))}
