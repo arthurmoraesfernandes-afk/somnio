@@ -518,7 +518,9 @@ export function Composer(p: Props) {
     p.onMode(modes[(i + 1) % modes.length]!.id);
   };
 
+  const fixed = p.options.fixed ?? [];
   const openMenu = async (m: typeof menu) => {
+    if ((m === "model" || m === "mode" || m === "effort") && fixed.includes(m)) return;
     setMenu(menu === m ? null : m);
     if (m === "model" && (!p.options.models.length || showPrices || ranked) && !lazyModels.length && p.loadModels) {
       const blocking = !p.options.models.length;
@@ -696,7 +698,7 @@ export function Composer(p: Props) {
           }
           if (e.key === "Tab" && e.shiftKey) {
             e.preventDefault();
-            cycleMode();
+            if (!fixed.includes("mode")) cycleMode();
           } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             send();
@@ -724,17 +726,17 @@ export function Composer(p: Props) {
       <div className="composer-bar" ref={barRef}>
         {p.leading}
         <div className="grow" />
-        <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={shown.model || "Model"} onClick={() => openMenu("model")}>
+        <button ref={(el) => void (anchors.current.model = el)} className="chip value model-chip" aria-label="Model" title={`${shown.model || "Model"}${fixed.includes("model") ? " · fixed" : ""}`} disabled={fixed.includes("model")} onClick={() => openMenu("model")}>
           {modelOption ? <VendorLogo vendor={vendorOf(modelOption, p.agentId)} size={14} /> : <AgentMark agent={agent} id={p.agentId} size={14} />}
           {modelLabel && <span>{modelLabel}</span>}
         </button>
         {(efforts.length > 0 || shown.effort || p.team) && (
-          <button ref={(el) => void (anchors.current.effort = el)} className={`chip value effort-chip ${p.team?.on ? "team-on" : ""}`} aria-label="Effort" title={p.team?.on ? "Effort · Team" : "Effort"} onClick={() => openMenu("effort")}>
+          <button ref={(el) => void (anchors.current.effort = el)} className={`chip value effort-chip ${p.team?.on ? "team-on" : ""}`} aria-label="Effort" title={`${p.team?.on ? "Effort · Team" : "Effort"}${fixed.includes("effort") ? " · fixed" : ""}`} disabled={fixed.includes("effort")} onClick={() => openMenu("effort")}>
             {p.team?.on ? <Users size={14} /> : <Gauge size={14} />}
             {shown.effort && <span>{labelOf(efforts, shown.effort)}</span>}
           </button>
         )}
-        <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title="Permissions (Shift+Tab)" onClick={() => openMenu("mode")}>
+        <button ref={(el) => void (anchors.current.mode = el)} className={`chip value mode-${shown.mode ?? "default"}`} aria-label="Permissions" title={fixed.includes("mode") ? "Permissions · fixed" : "Permissions (Shift+Tab)"} disabled={fixed.includes("mode")} onClick={() => openMenu("mode")}>
           <Shield size={14} />
           {shown.mode && <span>{labelOf(modes, shown.mode)}</span>}
         </button>

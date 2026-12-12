@@ -33,15 +33,17 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { mediaKind, stripHarness, type ArtifactKind, type Attachment, type TranscriptItem } from "@somnio/protocol";
+import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
+import { focusRows, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
-import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
+import { callLabel, groupLabel, groupSummary, inputView, isSomnioTool, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
 import { AttachmentFace } from "./Composer";
+import { SessionRef } from "./SessionRef";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
@@ -54,6 +56,8 @@ export const SessionCwd = createContext<string | undefined>(undefined);
  * (an interrupted turn, a crash, an old transcript) show as stopped. Undefined: not known, so as reported.
  */
 const LiveTools = createContext<Set<string> | null | undefined>(undefined);
+/** The view this transcript is shown in (the session's own pick, else the app setting). */
+const ViewMode = createContext<TranscriptView | undefined>(undefined);
 
 
 /** Code blocks larger than this stay plain: highlighting runs on the render thread. */
@@ -120,11 +124,16 @@ function prepareMath(text: string): string {
 const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 
 const MD_COMPONENTS = {
-  a: ({ href, children }: React.ComponentProps<"a">) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }: React.ComponentProps<"a">) => {
+    // somnio://session/<id>: another Somnio session, opened in the app.
+    const session = parseSessionHref(href);
+    if (session) return <SessionRef id={session}>{children}</SessionRef>;
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
   pre: MdPre,
   code: InlineCode,
   img: MdImage,
@@ -133,6 +142,7 @@ const MD_COMPONENTS = {
 /** Local image paths (absolute, ~, file://, or relative with an image extension) and inline image data survive; other URLs get react-markdown's usual filter. */
 function urlTransform(url: string, key: string, node: { tagName?: string }): string {
   // An <img> runs no script, so inline image data is safe to show.
+  if (node.tagName === "a" && parseSessionHref(url)) return url;
   if (node.tagName === "img" && (isLocalImage(url) || /^(data:image\/|blob:)/i.test(url))) return url;
   return defaultUrlTransform(url);
 }
@@ -344,7 +354,8 @@ function StatusIcon({ status, id }: { status: string; id?: string }) {
  * Only a fold the user opened scrolls itself into view.
  */
 function useFold(level: "thinking" | "verbose" | "never"): [boolean, () => void, RefObject<HTMLDivElement | null>] {
-  const view = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const setting = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const view = useContext(ViewMode) ?? setting;
   const byDefault = level !== "never" && (view === "verbose" || (level === "thinking" && view === "thinking"));
   const [user, setUser] = useState<boolean | null>(null);
   const open = user ?? byDefault;
@@ -489,6 +500,7 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
   const coding = useCodingView();
   const { command, rest } = inputView(item, diffs.length > 0);
+  const somnio = isSomnioTool(item);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
   // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
   const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
@@ -498,8 +510,8 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
         <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
-      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
-      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" somnio={somnio} />}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" somnio={somnio} /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
     </>
   );
 }
@@ -760,7 +772,7 @@ function SentAttachment({ att }: { att: Attachment }) {
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user": {
-      if (item.from) return <PeerMessage item={item} />;
+      if (isPeer(item)) return <PeerMessage item={item} sessionId={sessionId} />;
       // Harness text Somnio added for the agent (read back from vendor history) stays out of view.
       const text = stripHarness(item.text);
       return (
@@ -817,6 +829,9 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
         </div>
       );
     }
+    case "final":
+      // Only Focus shows Final Messages (as turns, see FocusTurnView).
+      return null;
     case "result":
       // A failed turn's reason is already its own notice; a bare error result adds only an empty line.
       if (!item.text) {
@@ -837,7 +852,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
 });
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
-type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined } | { group?: undefined; it: TranscriptItem; i: number };
+type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined; turn?: undefined } | { group?: undefined; it: TranscriptItem; i: number; turn?: undefined } | { group?: undefined; it?: undefined; i?: undefined; turn: FocusTurn; key: string };
 
 /** Rows between messages fold into one line once there are at least this many in a row. */
 const GROUP_MIN = 2;
@@ -858,7 +873,7 @@ function foldable(it: TranscriptItem, last: boolean, busy: ReadonlySet<string>):
     }
     case "user":
       // A message another session sent folds with the calls around it.
-      return !!it.from && !last;
+      return isPeer(it) && !last;
     case "thinking":
       return !last; // Still streaming its peek while it is the newest row.
     case "notice":
@@ -876,6 +891,11 @@ function foldable(it: TranscriptItem, last: boolean, busy: ReadonlySet<string>):
 
 /** Rows to render: superseded plans dropped, runs of rows between messages folded together. */
 function renderUnits(items: TranscriptItem[], lastPlan: number, busy: ReadonlySet<string>): Unit[] {
+  return foldRuns(items.map((it, i) => ({ it, i })), items.length - 1, lastPlan, busy);
+}
+
+/** The same folding over any rows (Focus passes the rows it shows as they are, and its turns). */
+function foldRuns(rows: ({ it: TranscriptItem; i: number } | { turn: FocusTurn; key: string })[], lastIndex: number, lastPlan: number, busy: ReadonlySet<string>): Unit[] {
   const out: Unit[] = [];
   let run: { it: TranscriptItem; i: number }[] = [];
   const flush = () => {
@@ -883,13 +903,23 @@ function renderUnits(items: TranscriptItem[], lastPlan: number, busy: ReadonlySe
     else out.push(...run);
     run = [];
   };
-  items.forEach((it, i) => {
-    if (it.type === "plan" && i !== lastPlan) return;
+  for (const row of rows) {
+    if ("turn" in row) {
+      flush();
+      out.push(row);
+      continue;
+    }
+    const { it, i } = row;
+    // Final Messages are Focus's own rows; in other views they don't split a run either.
+    if (it.type === "final" || (it.type === "plan" && i !== lastPlan)) continue;
     // A superseded plan is gone, so it doesn't split a run; the latest one does.
-    if (foldable(it, i === items.length - 1, busy)) return void run.push({ it, i });
+    if (foldable(it, i === lastIndex, busy)) {
+      run.push({ it, i });
+      continue;
+    }
     flush();
     out.push({ it, i });
-  });
+  }
   flush();
   return out;
 }
@@ -899,14 +929,14 @@ function endsTurn(items: TranscriptItem[], i: number): boolean {
   if (items[i]?.type !== "assistant") return false;
   for (let j = i + 1; j < items.length; j++) {
     const t = items[j]!.type;
-    if (t === "plan" || t === "result") continue;
+    if (t === "plan" || t === "result" || t === "final") continue;
     return t === "user";
   }
   return true;
 }
 
 /** Groups are rebuilt on every streamed delta; skip the render when their rows are the same objects. */
-const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
+const ToolGroup = memo(ToolGroupView, (a, b) => a.cwd === b.cwd && a.sessionId === b.sessionId && a.closed === b.closed && a.items.length === b.items.length && a.items.every((t, i) => t === b.items[i]));
 
 const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "error") || (it.type === "signin" && it.state !== "done") || (it.type === "notice" && it.level === "warning");
 
@@ -914,9 +944,10 @@ const failed = (it: TranscriptItem) => (it.type === "tool" && it.status === "err
  * Rows between two messages, as Claude's apps show them: one line ("Read 3 files, edited a file
  * +24 −21") that opens onto a framed list with a row per call, thinking included.
  */
-function ToolGroupView({ items, cwd, sessionId }: { items: TranscriptItem[]; cwd?: string; sessionId: string }) {
-  // A group holding thinking opens with the "thinking" view, like thinking rows on their own.
-  const [open, toggleOpen, ref] = useFold(items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
+function ToolGroupView({ items, cwd, sessionId, closed = false }: { items: TranscriptItem[]; cwd?: string; sessionId: string; closed?: boolean }) {
+  // A group holding thinking opens with the "thinking" view, like thinking rows on their own; a
+  // finished turn's group in Focus starts closed whatever the view setting says.
+  const [open, toggleOpen, ref] = useFold(closed ? "never" : items.some((t) => t.type === "thinking") ? "thinking" : "verbose");
   const tools = items.filter((t): t is ToolItem => t.type === "tool");
   const errors = items.filter(failed).length;
   const groupDiffs = tools.flatMap((t) => (t.diff?.length ? t.diff : t.kind === "edit" ? inputDiffs(t.input) : []));
@@ -952,6 +983,43 @@ function ToolGroupView({ items, cwd, sessionId }: { items: TranscriptItem[]; cwd
   );
 }
 
+/**
+ * A finished turn in Focus: every call it made folded into one group, then its Final Message, which
+ * can show the messages it was made from.
+ */
+const FocusTurnView = memo(function FocusTurnView({ turn, cwd, sessionId }: { turn: FocusTurn; cwd?: string; sessionId: string }) {
+  const [originals, setOriginals] = useState(false);
+  // The stored Final Message was made from several messages; a fallback is the last one, the rest are earlier.
+  const others = turn.final ? turn.sources : turn.sources.slice(0, -1);
+  return (
+    <div className="focus-turn">
+      {turn.folded.length > 0 && <ToolGroup items={turn.folded} cwd={cwd} sessionId={sessionId} closed />}
+      {turn.text && (
+        <div className={`msg assistant final ${turn.final ? "made" : ""}`}>
+          <Markdown text={turn.text} />
+          <div className="msg-actions">
+            <CopyButton text={turn.text} />
+            {others.length > 0 && (
+              <button className="text-action" aria-expanded={originals} onClick={() => setOriginals(!originals)}>
+                {originals ? "Hide originals" : `Originals (${turn.sources.length})`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {originals && (
+        <div className="final-originals">
+          {others.map((m) => (
+            <div key={m.id} className="msg assistant">
+              <Markdown text={m.text} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
 /** `running`: the agent is working now (not waiting on the user); `active`: a turn is open, waiting or not. */
 /** `more`: older items exist on the server; `onOlder` fetches them when the reader nears the top. */
 export function Transcript({
@@ -964,6 +1032,7 @@ export function Transcript({
   more = false,
   lead = 0,
   onOlder,
+  view,
 }: {
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
@@ -978,6 +1047,8 @@ export function Transcript({
   lead?: number;
   /** auto: asked because the transcript is too short to scroll, not by the reader. */
   onOlder?: (auto: boolean) => void;
+  /** The session's view; unset follows the app setting. */
+  view?: TranscriptView;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1024,7 +1095,6 @@ export function Transcript({
   // A child the store doesn't hold (a filtered list) counts as working: its card stays until it is seen stopped.
   const busyKey = useStore((s) => childIds.filter((c) => { const st = s.sessions[c]?.status; return !st || ["running", "starting", "awaiting"].includes(st); }).join("|"));
   const busy = useMemo(() => new Set(busyKey ? busyKey.split("|") : []), [busyKey]);
-  const units = useMemo(() => renderUnits(items, lastPlan, busy), [items, lastPlan, busy]);
   // Any row of the running turn can still receive deltas, not only the last one. The turn starts at
   // the prompt that was last when running began; prompts that steer it meanwhile don't move that start.
   const turnStart = useRef<string | null>(null);
@@ -1035,6 +1105,8 @@ export function Transcript({
   const startIndex = !active ? -1 : turnStart.current === null ? lastUser : items.findIndex((it) => it.id === turnStart.current);
   // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
+  const focus = view === "focus";
+  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy]);
   const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div
@@ -1050,16 +1122,19 @@ export function Transcript({
     >
       <div className="transcript-inner" ref={inner}>
         <SessionCwd.Provider value={cwd}>
+        <ViewMode.Provider value={view}>
         <WidgetPrompt.Provider value={onWidgetPrompt}>
         <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
+          if (u.turn) return <FocusTurnView key={u.key} turn={u.turn} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
+          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
         })}
         </LiveTools.Provider>
         </WidgetPrompt.Provider>
+        </ViewMode.Provider>
         </SessionCwd.Provider>
         {running && (
           <div className="working">
@@ -1121,34 +1196,61 @@ function linkify(text: string): ReactNode[] {
   return out;
 }
 
-/** A message another session sent (or Somnio's report that nested sessions finished turns). */
-function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }> }) {
-  const from = item.from!;
-  const agent = useStore((s) => s.agents.find((a) => a.id === from.agentId));
-  const [open, setOpen] = useState(from.kind !== "event");
+type UserItem = Extract<TranscriptItem, { type: "user" }>;
+
+/**
+ * The sender and text of a message from another session: the item's `from`, or the sender read from
+ * the somnio-message wrapper where history (vendor files, cloud) returned the wire text without one.
+ */
+export function peerOf(item: UserItem, agents: readonly { id: string; name: string }[] = []): { from: MessageSender; text: string } | null {
+  if (item.from) return { from: item.from, text: item.text };
+  const p = parsePeerMessage(item.text);
+  if (!p) return null;
+  const agentId = agents.find((a) => a.name === p.agentName || a.id === p.agentName)?.id ?? p.agentName;
+  return { from: { sessionId: p.sessionId, agentId, title: p.title, kind: "message" }, text: p.body };
+}
+
+const isPeer = (it: TranscriptItem): boolean => it.type === "user" && (!!it.from || it.text.trimStart().startsWith("<somnio-message"));
+
+/** Which messages from other sessions the person opened or closed, for the life of the client. */
+const peerFolds = new Map<string, boolean>();
+
+/** A message another session sent (or Somnio's report that nested sessions finished turns), folded to one row. */
+function PeerMessage({ item, sessionId }: { item: UserItem; sessionId: string }) {
+  const agents = useStore((s) => s.agents);
+  const view = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const peer = peerOf(item, agents);
+  const key = `${sessionId}:${item.id}`;
+  const [user, setUser] = useState<boolean | undefined>(() => peerFolds.get(key));
+  const from = peer?.from;
+  const agent = from ? agents.find((a) => a.id === from.agentId) : undefined;
   // The sender's current title (it may have been renamed since), else the one sent with the message.
-  const live = useStore((s) => (from.sessionId ? s.sessions[from.sessionId]?.title : undefined));
+  const live = useStore((s) => (from?.sessionId ? s.sessions[from.sessionId]?.title : undefined));
   const home = useStore((s) => s.home);
-  const name = displayTitle(live || from.title || "", "", home) || from.agentId;
+  if (!peer || !from) return <div className="msg user"><UserBubble text={item.text} /></div>;
+  const open = user ?? view === "verbose";
+  const toggle = () => {
+    peerFolds.set(key, !open);
+    setUser(!open);
+  };
+  const name = displayTitle(live || from.title || "", "", home) || agent?.name || from.agentId;
   return (
-    <div className={`msg peer ${from.kind === "event" ? "event" : ""}`}>
-      <button className="peer-from" title={from.title} aria-label={name} onClick={() => from.sessionId && void openSession(from.sessionId)}>
-        <CornerDownLeft size={13} />
+    <div className={`msg peer ${open ? "open" : ""} ${from.kind === "event" ? "event" : ""}`}>
+      <div className="tool-head peer-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && toggle()} onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          toggle();
+        }}>
         <AgentMark agent={agent} id={from.agentId} size={15} />
-        <span className="peer-name">{name}</span>
-      </button>
-      {from.kind === "event" ? (
-        // A report starts folded; a click opens it and folds it again.
-        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => {
-            if (e.key !== "Enter" && e.key !== " ") return;
-            e.preventDefault();
-            setOpen(!open);
+        <button className="peer-name" title={from.title} aria-label={name} onClick={(e) => {
+            e.stopPropagation();
+            if (from.sessionId) void openSession(from.sessionId);
           }}>
-          {item.text}
-        </div>
-      ) : (
-        <div className="bubble">{item.text}</div>
-      )}
+          {name}
+        </button>
+        <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
+      </div>
+      {open && <div className="bubble"><Markdown text={peer.text} /></div>}
     </div>
   );
 }
