@@ -57,7 +57,7 @@ import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { DEFAULT_NEWS_TOPICS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
+import { DEFAULT_NEWS_TOPICS, DISK_DEFAULTS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
 import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
 
 import { desktop, useAppUpdate } from "../desktop";
@@ -423,6 +423,23 @@ function General({ settings }: { settings: AppSettings }) {
           <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
         </Field>
       </Section>
+      <Section title="Disk">
+        <Field label="Local seats for cloud work" hint="Reviewers and council seats of a cloud session run in the cloud and read its pushed branch. On: an agent with no cloud mode may review it on this computer instead.">
+          <Toggle on={!!settings.disk?.localSeats} onChange={(v) => save({ disk: { ...settings.disk, localSeats: v || undefined } })} label="Local seats" />
+        </Field>
+        <Field label="Local seats at once" hint="Reviewer, council and swarm seats working on this computer at the same time; more wait their turn.">
+          <NumberChoice value={settings.disk?.maxLocalSeats ?? DISK_DEFAULTS.maxLocalSeats} values={[1, 2, 3, 4, 6, 8, 12]} onChange={(n) => n && save({ disk: { ...settings.disk, maxLocalSeats: n } })} label="Local seats at once" />
+        </Field>
+        <Field label="Worktree sessions at once" hint="Sessions running in their own git worktree at the same time; more are refused.">
+          <NumberChoice value={settings.disk?.maxWorktrees ?? DISK_DEFAULTS.maxWorktrees} values={[1, 2, 4, 6, 8, 12, 20]} onChange={(n) => n && save({ disk: { ...settings.disk, maxWorktrees: n } })} label="Worktree sessions at once" />
+        </Field>
+        <Field label="Free space to keep" hint="Below this, Somnio makes no new worktree or cloud checkout and says why.">
+          <Choice value={String(settings.disk?.minFreeGb ?? DISK_DEFAULTS.minFreeGb)} options={[0, 2, 5, 10, 20, 50].map((n) => ({ id: String(n), label: n ? `${n} GB` : "Off" }))} onChange={(v) => {
+            const n = parseFloat(String(v ?? "").replace(",", "."));
+            save({ disk: { ...settings.disk, minFreeGb: Number.isFinite(n) && n >= 0 ? n : DISK_DEFAULTS.minFreeGb } });
+          }} label="Free space to keep" custom />
+        </Field>
+      </Section>
       <HomeFields settings={settings} save={save} />
       {desktop?.applyShell && (
         <Section title="Desktop app">
@@ -535,9 +552,11 @@ function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Parti
 }
 
 const LLM_OPTIONS: ChoiceOption[] = [
+  "tencent/hy4-flash",
+  "inclusionai/ling-3.0-flash",
+  "qwen/qwen4-35b-a3b",
   "deepseek/deepseek-v4.1-flash",
   "z-ai/glm-5.3-flash",
-  "tencent/hy4-flash",
   "anthropic/claude-haiku-5.5",
   "openai/gpt-6-luna",
   "nvidia/nemotron-3.5-super-vl:free",
