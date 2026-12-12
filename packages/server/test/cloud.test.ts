@@ -8,6 +8,7 @@ import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
 import os from "node:os";
 import { claudeAccountSignedIn, cloudEnv, cloudFix, removeCloudCheckout, validRepo } from "../src/cloud-setup.js";
+import { PassiveMemory } from "../src/memory.js";
 import { SessionManager } from "../src/sessions.js";
 import { McpServer } from "../src/mcp.js";
 import { cloudRequests } from "../src/inbox.js";
@@ -164,6 +165,31 @@ describe("cloud sessions", () => {
     }
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
+  });
+
+  it("adds Passive Memory's notes to a cloud session's first prompt", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const store = (m as unknown as { store: ReturnType<typeof tempStore> }).store;
+    store.saveSettings({ memory: { enabled: true } });
+    const mem = new PassiveMemory(store.dataDir, { settings: () => store.settings().memory, env: () => ({}), fetch: (async () => new Response("{}")) as typeof fetch });
+    mem.store.put({ id: "f1", project: clone, level: "fact", kind: "procedure", title: "Run npm run check before pushing", claim: "CI runs the same.", confidence: 0.9, status: "active", createdAt: Date.now(), updatedAt: Date.now() });
+    m.memory = mem;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "how do I push?", cloud: { repo: "octo/repo" } });
+    const replies = async () => (await items(s.id)).filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text);
+    await waitFor(async () => (await replies()).length === 1 && (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "again");
+    await waitFor(async () => (await replies()).length === 2);
+    const [r1, r2] = await replies();
+    expect(r1).toContain("reply:how do I push?");
+    expect(r1).toContain("<passive-memory>");
+    expect(r1).toContain("Run npm run check before pushing");
+    expect(r2).toBe("reply:again");
+    // What the person typed is shown as typed.
+    expect((await items(s.id)).filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual(["how do I push?", "again"]);
+    mem.stop();
   });
 
   it("imports an existing Claude cloud session from its link", async () => {
