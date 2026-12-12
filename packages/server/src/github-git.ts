@@ -10,6 +10,7 @@ import zlib from "node:zlib";
 
 import type { RepoPolicy } from "./github-rules.js";
 import { guarded, isProtected } from "./github-rules.js";
+import { demandSameWorkflows, type ObjectSource } from "./github-workflows.js";
 
 /**
  * Somnio's GitHub access for git, the same for every agent's process, without touching the
@@ -209,7 +210,11 @@ function scratchGit(gitDir: string, args: string[], input?: NodeJS.ReadableStrea
 
 /** Objects by id from `git cat-file --batch`, for the ids present. */
 async function catBatch(gitDir: string, ids: string[]): Promise<Map<string, Buffer>> {
-  const found = new Map<string, Buffer>();
+  return new Map([...(await catTyped(gitDir, ids))].map(([id, o]) => [id, o.raw]));
+}
+
+async function catTyped(gitDir: string, ids: string[]): Promise<Map<string, { type: string; raw: Buffer }>> {
+  const found = new Map<string, { type: string; raw: Buffer }>();
   if (!ids.length) return found;
   const buf = await scratchGit(gitDir, ["cat-file", "--batch"], Buffer.from(`${ids.join("\n")}\n`));
   let i = 0;
@@ -220,7 +225,7 @@ async function catBatch(gitDir: string, ids: string[]): Promise<Map<string, Buff
     i = nl + 1;
     if (head[1] === "missing" || head.length < 3) continue;
     const size = Number(head[2]);
-    found.set(head[0], buf.subarray(i, i + size));
+    found.set(head[0], { type: head[1], raw: buf.subarray(i, i + size) });
     i += size + 1;
   }
   return found;
@@ -240,17 +245,45 @@ function treeEntries(raw: Buffer, idLength: number): { mode: string; name: strin
   return out;
 }
 
+/** Objects of a scratch repository holding a push's pack. */
+function packObjects(dir: string): ObjectSource {
+  const get = async (id: string) => (/^[0-9a-f]{40,64}$/.test(id) ? (await catTyped(dir, [id])).get(id) : undefined);
+  const commitTree = async (id: string, depth = 0): Promise<string | undefined> => {
+    const o = await get(id);
+    if (!o || depth > 4) return undefined;
+    const text = o.raw.toString("latin1");
+    if (o.type === "commit") return text.match(/^tree ([0-9a-f]+)/)?.[1];
+    if (o.type === "tag") {
+      const target = text.match(/^object ([0-9a-f]+)/)?.[1];
+      return target ? commitTree(target, depth + 1) : undefined;
+    }
+    return undefined;
+  };
+  return {
+    commitTree: (id) => commitTree(id),
+    tree: async (id) => {
+      const o = await get(id);
+      return o?.type === "tree" ? treeEntries(o.raw, id.length / 2).map((e) => ({ name: e.name, type: e.mode === "40000" ? "tree" : e.mode === "160000" ? "commit" : "blob", id: e.id })) : undefined;
+    },
+  };
+}
+
 /**
- * Reads a push's pack in a scratch repository and names a commit in it that brings a new
- * `.github/workflows` tree, if any. Objects GitHub already has aren't in the pack, so a
- * workflow tree in it is one the push adds or changes. A pack Somnio can't read whole (a thin
+ * Reads a push's pack into the scratch repository `dir`. A pack Somnio can't read whole (a thin
  * pack, from a client that ignored `no-thin`) is an error.
  */
-export async function packWorkflowChange(pack: NodeJS.ReadableStream): Promise<string | undefined> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-pack-"));
-  try {
-    await scratchGit(dir, ["init", "--bare", "-q", dir]);
-    await scratchGit(dir, ["index-pack", "--stdin"], pack);
+async function indexPack(dir: string, pack: NodeJS.ReadableStream): Promise<void> {
+  await scratchGit(dir, ["init", "--bare", "-q", dir]);
+  await scratchGit(dir, ["index-pack", "--stdin"], pack);
+}
+
+/**
+ * Names a commit in the pack held by `dir` that brings a new `.github/workflows` tree, if any.
+ * Objects GitHub already has aren't in the pack, so a workflow tree in it is one the push adds
+ * or changes.
+ */
+async function packWorkflowChange(dir: string): Promise<string | undefined> {
+  {
     const listed = (await scratchGit(dir, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])).toString("latin1").split("\n").filter(Boolean);
     const inPack = new Map(listed.map((l) => l.split(" ") as [string, string]));
     const idLength = (listed[0]?.split(" ")[0].length ?? 40) / 2;
@@ -266,8 +299,6 @@ export async function packWorkflowChange(pack: NodeJS.ReadableStream): Promise<s
     for (const [tree, raw] of await catBatch(dir, [...dotGithub.keys()]))
       for (const e of treeEntries(raw, idLength)) if (e.name.toLowerCase() === "workflows" && inPack.has(e.id)) return dotGithub.get(tree);
     return undefined;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -284,6 +315,8 @@ export interface GatewayHost {
   /** https://github.com, overridable for tests. */
   webBase: string;
   audit(entry: { sessionId?: string; action: string; repo?: string; target?: string; ok: boolean; error?: string }): void;
+  /** A GitHub REST call with Somnio's token (for the workflows a pushed ref would get). */
+  api(method: string, route: string): Promise<any>;
 }
 
 /** A one-off gateway token Somnio mints for its own pushes (github_push), and what went through it. */
@@ -412,8 +445,21 @@ export class GitGateway {
           const start = packStart(file, parsed.length, parsed.caps);
           if (start === undefined) why = "push refused: unreadable push options";
           else {
-            const commit = await packWorkflowChange(fs.createReadStream(file, { start }));
+            const dir = path.join(scratch, "pack.git");
+            await indexPack(dir, fs.createReadStream(file, { start }));
+            const commit = await packWorkflowChange(dir);
             if (commit) why = `${repo} has protected branches in Somnio's GitHub rules, so pushes may not change .github/workflows (commit ${commit.slice(0, 12)})`;
+            // Every ref must also keep its workflows or take the default branch's: a commit from
+            // the fork network brings its workflows without them being in the pack.
+            const src = packObjects(dir);
+            for (const u of parsed.updates) {
+              if (why || /^0+$/.test(u.new)) continue;
+              try {
+                await demandSameWorkflows((m, r) => this.host.api(m, r), repo, u.ref.replace(/^refs\/heads\//, ""), u.new, u.old, src);
+              } catch (e) {
+                why = e instanceof Error ? e.message : String(e);
+              }
+            }
           }
         } catch (e) {
           why = `push refused: Somnio could not read the pack (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`;

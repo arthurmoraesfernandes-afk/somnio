@@ -44,6 +44,7 @@ export class GithubService {
       policy: (repo) => this.policy(repo),
       webBase: this.auth.webBase,
       audit: (e) => this.audit(e),
+      api: (method, route) => this.api(method, route),
     });
   }
 

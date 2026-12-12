@@ -302,7 +302,7 @@ describe("GitHub in local sessions", () => {
     expect(advertiseNoThin(Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${A} refs/heads/main\0report-status ofs-delta\n`), pkt(`${A} refs/heads/x\n`), Buffer.from("0000")])).toString()).toBe(
       Buffer.concat([pkt("# service=git-receive-pack\n"), Buffer.from("0000"), pkt(`${A} refs/heads/main\0report-status ofs-delta no-thin\n`), pkt(`${A} refs/heads/x\n`), Buffer.from("0000")]).toString(),
     );
-    const { gh, base, host, post } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    const { gh, base, host, post, fake } = await gatewayFor({ rules: [{ repo: "o/r", protected: ["main"] }] });
     const home = tmp();
     const env = gitEnv(home, gh.sessionEnv({}, base, RUN));
     const repo = await checkout(home, env);
@@ -342,6 +342,21 @@ describe("GitHub in local sessions", () => {
     const r = await post("o/r", Buffer.concat([pkt(`${c1} ${c2} refs/heads/thin\0report-status\n`), Buffer.from("0000"), thin]));
     expect(Buffer.from(await r.arrayBuffer()).toString()).toMatch(/could not read the pack/);
     expect(host.posts()).toHaveLength(1);
+
+    // A ref pointed at a commit GitHub has from a fork, with other workflows, carries nothing in
+    // its pack, and is refused all the same; one without workflows goes through.
+    const fork = "f1".padEnd(40, "0");
+    fake.state.commitTrees[fork] = "7".repeat(40);
+    fake.state.trees["7".repeat(40)] = [{ path: ".github", type: "tree", sha: "8".repeat(40) }];
+    fake.state.trees["8".repeat(40)] = [{ path: "workflows", type: "tree", sha: "9".repeat(40) }];
+    const head = Buffer.from("PACK\0\0\0\x02\0\0\0\0", "latin1");
+    const empty = Buffer.concat([head, createHash("sha1").update(head).digest()]);
+    const forked = await post("o/r", Buffer.concat([pkt(`${Z} ${fork} refs/heads/fork\0report-status\n`), Buffer.from("0000"), empty]));
+    expect(Buffer.from(await forked.arrayBuffer()).toString()).toMatch(/fork may not get \.github\/workflows different/);
+    expect(host.posts()).toHaveLength(1);
+    const plain = await post("o/r", Buffer.concat([pkt(`${Z} ${"f3".padEnd(40, "0")} refs/heads/plain\0report-status\n`), Buffer.from("0000"), empty]));
+    expect(Buffer.from(await plain.arrayBuffer()).toString()).toContain("ok refs/heads/plain");
+    expect(host.posts()).toHaveLength(2);
 
     // Without such rules, workflows go through and the advertisement is GitHub's own.
     const free = await gatewayFor({});
@@ -585,6 +600,47 @@ describe("Somnio's GitHub tools", () => {
     expect(fake.calls.filter((c) => c.method !== "GET")).toEqual([]);
     // Reads keep their query.
     expect(await t.call("s_1", "github_api", { method: "GET", path: "/repos/o/r/labels?per_page=5" })).toContain("bug");
+  });
+
+  it("keeps the workflows of guarded repositories when refs move to commits from anywhere, forks included", async () => {
+    const { t, fake } = await tools({ rules: [{ repo: "o/r", protected: ["main"] }] });
+    // F: a commit from a fork with its own workflows. S: one with main's workflows. P: one without any.
+    const [F, S, P, M] = ["f1", "f2", "f3", "f4"].map((x) => x.padEnd(40, "0"));
+    const tree = (id: string, entries: [string, string, string][]) => (fake.state.trees[id] = entries.map(([p, type, sha]) => ({ path: p, type, sha })));
+    tree("7".repeat(40), [[".github", "tree", "8".repeat(40)]]);
+    tree("8".repeat(40), [["workflows", "tree", "9".repeat(40)]]);
+    tree("6".repeat(40), [[".github", "tree", "5".repeat(40)], ["a", "blob", "4".repeat(40)]]);
+    tree("5".repeat(40), [["workflows", "tree", "3".repeat(40)]]);
+    Object.assign(fake.state.commitTrees, { [F]: "7".repeat(40), [S]: "6".repeat(40), [M]: "6".repeat(40) });
+    fake.state.refs.main = M;
+    fake.state.refs.feat = P;
+    const writes = () => fake.calls.filter((c) => c.method !== "GET");
+    const refused = [
+      { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/x", sha: F } },
+      { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/tags/v1", sha: F } },
+      { method: "PATCH", path: "/repos/o/r/git/refs/heads/feat", body: { sha: F, force: true } },
+      { method: "PATCH", path: "/repos/o/r/git/refs/refs/heads/feat", body: { sha: F } },
+      { method: "POST", path: "/repos/o/r/merges", body: { base: "feat", head: F } },
+    ];
+    for (const c of refused) await expect(t.call("s_1", "github_api", c), `${c.method} ${c.path}`).rejects.toThrow(/\.github\/workflows different/);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/merge-upstream", body: { branch: "feat" } })).rejects.toThrow(/protected branches/);
+    // An unreadable commit is refused too.
+    fake.state.commitTrees["e0".padEnd(40, "0")] = "d".repeat(40);
+    await expect(t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/y", sha: "e0".padEnd(40, "0") } })).rejects.toThrow(/could not read/);
+    // A branch based on one holding the fork's commit can't take its workflows either.
+    fake.state.refs.evil = F;
+    await expect(t.call("s_1", "github_commit", { repo: "o/r", branch: "new", base: "evil", message: "m", files: [{ path: "a", content: "a" }] })).rejects.toThrow(/workflows different/);
+    fake.state.pulls.push({ number: 5, title: "f", state: "open", head: { ref: "f", sha: F }, base: { ref: "feat" }, user: { login: "x" }, html_url: "", node_id: "PR_5" });
+    await expect(t.call("s_1", "github_merge", { repo: "o/r", number: 5 })).rejects.toThrow(/workflows different/);
+    await expect(t.call("s_1", "github_api", { method: "PUT", path: "/repos/o/r/pulls/5/merge", body: {} })).rejects.toThrow(/workflows different/);
+    expect(writes().filter((c) => !c.path.match(/git\/(blobs|trees|commits)$/))).toEqual([]);
+    expect(fake.state.merged).toEqual([]);
+    // The default branch's workflows, or the ref's own, are fine.
+    await t.call("s_1", "github_api", { method: "POST", path: "/repos/o/r/git/refs", body: { ref: "refs/heads/x", sha: S } });
+    await t.call("s_1", "github_api", { method: "PATCH", path: "/repos/o/r/git/refs/heads/feat", body: { sha: P } });
+    // Repositories without such rules aren't checked.
+    await t.call("s_1", "github_api", { method: "POST", path: "/repos/o/free/git/refs", body: { ref: "refs/heads/x", sha: F } });
+    expect(writes().map((c) => c.path).filter((p) => p.includes("/git/refs"))).toEqual(["/repos/o/r/git/refs", "/repos/o/r/git/refs/heads/feat", "/repos/o/free/git/refs"]);
   });
 
   it("commits files straight to a new branch for cloud sessions", async () => {

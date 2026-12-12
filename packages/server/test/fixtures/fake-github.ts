@@ -5,14 +5,25 @@
 export interface FakeGithub {
   fetch: typeof fetch;
   calls: { method: string; path: string; body?: any; auth?: string }[];
-  state: { pulls: any[]; issues: any[]; refs: Record<string, string>; comments: any[]; merged: number[]; devicePolls: number };
+  state: {
+    pulls: any[];
+    issues: any[];
+    refs: Record<string, string>;
+    comments: any[];
+    merged: number[];
+    devicePolls: number;
+    /** Root tree of a commit (default "e"×40, an empty tree). */
+    commitTrees: Record<string, string>;
+    /** Tree entries by tree id. */
+    trees: Record<string, { path: string; type: string; sha: string }[]>;
+  };
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 export function fakeGithub(opts: { token?: string; login?: string; pendingPolls?: number } = {}): FakeGithub {
   const token = opts.token ?? "gho_test";
-  const state: FakeGithub["state"] = { pulls: [{ number: 1, title: "First", state: "open", head: { ref: "feat", sha: "a".repeat(40) }, base: { ref: "main" }, user: { login: "dev" }, html_url: "https://github.com/o/r/pull/1", node_id: "PR_1", draft: false }], issues: [], refs: { main: "c".repeat(40) }, comments: [], merged: [], devicePolls: 0 };
+  const state: FakeGithub["state"] = { pulls: [{ number: 1, title: "First", state: "open", head: { ref: "feat", sha: "a".repeat(40) }, base: { ref: "main" }, user: { login: "dev" }, html_url: "https://github.com/o/r/pull/1", node_id: "PR_1", draft: false }], issues: [], refs: { main: "c".repeat(40) }, comments: [], merged: [], devicePolls: 0, commitTrees: {}, trees: { ["e".repeat(40)]: [] } };
   const calls: FakeGithub["calls"] = [];
   const fn = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
@@ -80,7 +91,10 @@ export function fakeGithub(opts: { token?: string; login?: string; pendingPolls?
     if (sub.match(/^\/commits\/[^/]+\/status$/)) return json(200, { statuses: [] });
     if (sub === "/actions/jobs/77/logs") return new Response(Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join("\n"), { status: 200 });
     if ((m = sub.match(/^\/git\/ref\/heads\/(.+)$/))) return state.refs[m[1]] ? json(200, { object: { sha: state.refs[m[1]] } }) : json(404, { message: "Not Found" });
-    if (sub.match(/^\/git\/commits\/[0-9a-f]+$/)) return json(200, { tree: { sha: "e".repeat(40) } });
+    if ((m = sub.match(/^\/git\/commits\/([0-9a-f]+)$/))) return json(200, { tree: { sha: state.commitTrees[m[1]] ?? "e".repeat(40) } });
+    if ((m = sub.match(/^\/git\/trees\/([0-9a-f]+)$/)) && method === "GET") return state.trees[m[1]] ? json(200, { sha: m[1], tree: state.trees[m[1]] }) : json(404, { message: "Not Found" });
+    if ((m = sub.match(/^\/commits\/([^/]+)$/))) return json(200, { sha: state.refs[decodeURIComponent(m[1])] ?? decodeURIComponent(m[1]) });
+    if ((m = sub.match(/^\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/))) return json(200, { merge_base_commit: { sha: m[1] } });
     if (sub === "/git/blobs") return json(201, { sha: "f".repeat(40) });
     if (sub === "/git/trees") return json(201, { sha: "1".repeat(40) });
     if (sub === "/git/commits") return json(201, { sha: "2".repeat(40), html_url: "https://github.com/o/r/commit/2" });

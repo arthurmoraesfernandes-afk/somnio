@@ -5,6 +5,7 @@ import { git } from "./git.js";
 import { GIT_PATH, RUN_HEADER } from "./github-git.js";
 import { branchName, demand, guarded, isProtected, isWorkflowPath, repoOfRemote, type RepoPolicy } from "./github-rules.js";
 import type { GithubService } from "./github-service.js";
+import { branchHead, demandSameWorkflows } from "./github-workflows.js";
 import type { McpHost, McpTool } from "./mcp.js";
 
 /**
@@ -200,6 +201,7 @@ export class GithubTools implements McpHost<string> {
         const n = num();
         const p = await gh.api("GET", `${R}/pulls/${n}`);
         need("merge", p.base?.ref);
+        await this.mergeWorkflows(repo!, String(p.base?.ref ?? ""), String(p.head?.sha ?? ""));
         const r = await gh.api("PUT", `${R}/pulls/${n}/merge`, { merge_method: str("method") ?? "merge", commit_title: str("title"), commit_message: str("message") });
         return out({ merged: r.merged, sha: r.sha, message: r.message });
       }
@@ -341,6 +343,8 @@ export class GithubTools implements McpHost<string> {
     );
     const t = await gh.api("POST", `${R}/git/trees`, { base_tree: baseTree, tree });
     const c = await gh.api("POST", `${R}/git/commits`, { message: String(a.message ?? ""), tree: t.sha, parents: [parent] });
+    // The branch must keep its workflows, or take the default branch's (a base can't bring others).
+    if (guarded(policy)) await demandSameWorkflows((m, r) => gh.api(m, r), repo, branch, String(c.sha), exists ? parent : undefined);
     if (exists) await gh.api("PATCH", `${R}/git/refs/heads/${enc(branch)}`, { sha: c.sha, force: false });
     else await gh.api("POST", `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha: c.sha });
     return out({ branch, sha: c.sha, url: c.html_url, created: !exists || undefined });
@@ -372,6 +376,20 @@ export class GithubTools implements McpHost<string> {
     return typeof r === "string" && r.length > 60_000 ? `${r.slice(0, 60_000)}\n[truncated]` : String(r ?? "");
   }
 
+  /**
+   * Where rules guard the repository, a merge into `base` must not bring other workflows: the
+   * head's must be the base's, the merge base's (so the base's stay) or the default branch's.
+   */
+  private async mergeWorkflows(repo: string, base: string, head: string): Promise<void> {
+    if (!guarded(this.gh.policy(repo))) return;
+    const gh = this.gh;
+    const R = `/repos/${enc(repo)}`;
+    const api = (m: string, r: string) => gh.api(m, r);
+    const before = base ? await branchHead(api, R, base) : undefined;
+    const mergeBase = before && head ? await gh.api("GET", `${R}/compare/${before}...${head}`).then((c) => c?.merge_base_commit?.sha as string | undefined, () => undefined) : undefined;
+    await demandSameWorkflows(api, repo, base, head, before, undefined, mergeBase ? [mergeBase] : []);
+  }
+
   /** The rules for a REST call on one repository; `sub` is the decoded path after /repos/{owner}/{name}. */
   private async check(repo: string, method: string, sub: string[], body: Record<string, unknown>): Promise<void> {
     const gh = this.gh;
@@ -380,12 +398,22 @@ export class GithubTools implements McpHost<string> {
     if (method === "GET") return demand(policy, repo, "read");
     const defaultBranch = async (): Promise<string> => String((await gh.api("GET", R)).default_branch ?? "");
     const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-    if (sub[0] === "pulls" && sub.length === 3 && sub[2] === "merge" && method === "PUT") return demand(policy, repo, "merge", (await gh.api("GET", `${R}/pulls/${enc(sub[1])}`)).base?.ref);
-    if (sub[0] === "merges" && sub.length === 1) return demand(policy, repo, "merge", str(body.base) ?? (await defaultBranch()));
+    if (sub[0] === "pulls" && sub.length === 3 && sub[2] === "merge" && method === "PUT") {
+      const p = await gh.api("GET", `${R}/pulls/${enc(sub[1])}`);
+      demand(policy, repo, "merge", p.base?.ref);
+      return this.mergeWorkflows(repo, String(p.base?.ref ?? ""), String(p.head?.sha ?? ""));
+    }
+    if (sub[0] === "merges" && sub.length === 1) {
+      const into = str(body.base) ?? (await defaultBranch());
+      demand(policy, repo, "merge", into);
+      const head = str(body.head);
+      if (!head) throw new Error("head is required");
+      return this.mergeWorkflows(repo, into, String((await gh.api("GET", `${R}/commits/${enc(head)}`)).sha ?? ""));
+    }
     demand(policy, repo, "write");
     if (guarded(policy)) {
       // Ways around protected branches: new credentials, webhooks, Actions settings, workflows.
-      const sideways = ["keys", "collaborators", "invitations", "hooks"].includes(sub[0]) || (sub[0] === "actions" && sub[1] === "permissions");
+      const sideways = ["keys", "collaborators", "invitations", "hooks", "merge-upstream"].includes(sub[0]) || (sub[0] === "actions" && sub[1] === "permissions");
       if (sideways) throw new Error(`${repo} has protected branches in Somnio's GitHub rules, so github_api may not change its ${sub[0] === "actions" ? "Actions permissions" : sub[0]}`);
       if (sub[0] === "contents") workflowGuard(policy, repo, sub.slice(1).join("/"));
       if (sub[0] === "git" && sub[1] === "trees" && Array.isArray(body.tree)) for (const e of body.tree as any[]) workflowGuard(policy, repo, String(e?.path ?? ""));
@@ -406,6 +434,13 @@ export class GithubTools implements McpHost<string> {
         const m = named.match(/^(?:refs\/)?heads\/(.+)$/);
         if (m) branches.push(m[1]);
         else if (!named.startsWith("refs/")) throw new Error("ref must be a full ref name such as refs/heads/feat");
+      }
+      // A branch or tag moved to a commit (from a fork too) keeps its workflows or takes the default branch's.
+      const sha = str(body.sha);
+      if (guarded(policy) && method !== "DELETE" && sha) {
+        const name = sub.length === 2 ? (named ?? "").replace(/^refs\//, "") : ref.join("/");
+        const before = name ? await gh.api("GET", `${R}/git/ref/${enc(name)}`).then((r) => r?.object?.sha as string | undefined, () => undefined) : undefined;
+        await demandSameWorkflows((m, r) => gh.api(m, r), repo, name || "the ref", sha, before);
       }
     } else if (sub[0] === "contents") {
       // Without a branch, GitHub writes to the default branch.
