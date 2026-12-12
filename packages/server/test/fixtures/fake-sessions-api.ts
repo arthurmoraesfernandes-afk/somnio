@@ -39,6 +39,18 @@ export async function startFakeSessionsApi(conf: string): Promise<{ url: string;
       res.writeHead(code, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    // The account's sessions, newest first: the state's sessionsList, in pages of `limit` after after_id.
+    if (url.pathname === "/v1/sessions") {
+      const file = path.join(conf, "fake-cloud-state.json");
+      const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      requests.push({ list: "1", ...Object.fromEntries(url.searchParams) });
+      if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { message: "bad token" } });
+      const all: any[] = st.sessionsList ?? [];
+      const after = url.searchParams.get("after_id");
+      const from = after ? all.findIndex((x) => x.id === after) + 1 : 0;
+      const data = all.slice(from, from + Number(url.searchParams.get("limit") ?? 100));
+      return send(200, { data, has_more: from + data.length < all.length, last_id: data.at(-1)?.id ?? null });
+    }
     const one = /^\/v1\/sessions\/([A-Za-z0-9_]+)$/.exec(url.pathname);
     if (one) {
       const file = path.join(conf, "fake-cloud-state.json");

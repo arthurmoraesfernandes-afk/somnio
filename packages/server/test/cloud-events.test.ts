@@ -243,4 +243,30 @@ describe("cloud sessions read from their events", () => {
     await waitFor(async () => (await m.open(out.session_id)).summary.live);
     expect(m.list().filter((x) => x.nativeId === "session_01WEBabcdEFGH")).toHaveLength(1);
   }, 30_000);
+
+  it("nests cloud sessions that a Somnio cloud session started elsewhere under it, once, as cloud sessions", async () => {
+    const { m, edit } = await setup();
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "lead", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    expect((await m.open(lead.id)).summary.nativeId).toBe("session_01TESTabcdEFGH");
+    edit((st) => {
+      st.sessionsList = [
+        { id: "session_01CHILDabcdEF", title: "Prompt research", parent_session_id: "session_01TESTabcdEFGH", session_status: "SESSION_STATUS_RUNNING", created_at: "2026-12-12T04:28:18Z" },
+        { id: "session_01OTHERabcdEF", title: "Not ours", parent_session_id: "session_01SOMEONEELSE", session_status: "SESSION_STATUS_RUNNING" },
+        { id: "session_01LONEabcdEFG", title: "Top level" },
+        { id: "session_01GONEabcdEFG", title: "Archived child", parent_session_id: "session_01TESTabcdEFGH", session_status: "SESSION_STATUS_ARCHIVED" },
+      ];
+    });
+    expect(await m.discoverCloudChildren(true)).toBe(1);
+    const child = m.list().find((x) => x.nativeId === "session_01CHILDabcdEF")!;
+    expect(child).toMatchObject({ nestedUnder: lead.id, origin: "cloud", title: "Prompt research", cloud: { url: "https://claude.ai/code/session_01CHILDabcdEF" } });
+    expect(m.list().some((x) => ["session_01OTHERabcdEF", "session_01LONEabcdEFG", "session_01GONEabcdEFG"].includes(x.nativeId ?? ""))).toBe(false);
+    // Bounded: within the interval nothing is listed again, and a forced pass attaches nothing twice.
+    const lists = () => api!.requests.filter((r) => r.list).length;
+    const n = lists();
+    expect(await m.discoverCloudChildren()).toBe(0);
+    expect(lists()).toBe(n);
+    expect(await m.discoverCloudChildren(true)).toBe(0);
+    expect(m.list().filter((x) => x.nativeId === "session_01CHILDabcdEF")).toHaveLength(1);
+  }, 30_000);
 });

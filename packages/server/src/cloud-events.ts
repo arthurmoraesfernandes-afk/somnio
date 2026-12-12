@@ -104,6 +104,49 @@ export async function fetchCloudSessionTitle(account: ClaudeAccount, sessionId: 
   }
 }
 
+/** A cloud session as the sessions list shows it. parent: the cloud session it was started from, if any. */
+export interface CloudSessionInfo {
+  id: string;
+  title?: string;
+  parent?: string;
+  createdAt?: number;
+  archived?: boolean;
+}
+
+/**
+ * The account's newest cloud sessions (`GET /v1/sessions`, newest first), at most `pages` pages of
+ * 100: enough to find the sessions started lately, never the whole account. Undefined when the list
+ * can't be read.
+ */
+export async function listCloudSessions(account: ClaudeAccount, pages = 2): Promise<CloudSessionInfo[] | undefined> {
+  const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
+  if (account.org) headers["x-organization-uuid"] = account.org;
+  const out: CloudSessionInfo[] = [];
+  let after: string | undefined;
+  try {
+    for (let n = 0; n < pages; n++) {
+      const qs = new URLSearchParams({ limit: "100", ...(after ? { after_id: after } : {}) }).toString();
+      const res = await fetch(`${claudeCloudApi.base}/v1/sessions?${qs}`, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) return n ? out : undefined;
+      const json: any = await res.json();
+      const data: any[] = Array.isArray(json?.data) ? json.data : Array.isArray(json?.sessions) ? json.sessions : [];
+      for (const x of data) {
+        const id = typeof x?.id === "string" && /^(?:session|cse)_[A-Za-z0-9]{8,}$/.test(x.id) ? x.id : undefined;
+        if (!id) continue;
+        const parent = typeof x.parent_session_id === "string" && x.parent_session_id ? x.parent_session_id : undefined;
+        const created = typeof x.created_at === "string" ? Date.parse(x.created_at) : NaN;
+        const status = String(x.session_status ?? x.status ?? "");
+        out.push({ id, title: typeof x.title === "string" && x.title.trim() ? x.title.trim() : undefined, parent, createdAt: Number.isFinite(created) ? created : undefined, archived: /archived/i.test(status) || undefined });
+      }
+      after = typeof json?.last_id === "string" && json.last_id ? json.last_id : data.length ? data[data.length - 1]?.id : undefined;
+      if (!json?.has_more || !after) break;
+    }
+  } catch {
+    return out.length ? out : undefined;
+  }
+  return out;
+}
+
 /** An event's own id (the cursor the endpoint pages by). */
 export function eventId(ev: any): string | undefined {
   if (typeof ev?.id === "string") return ev.id;

@@ -62,6 +62,7 @@ import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
+import { claudeAccount, listCloudSessions } from "./cloud-events.js";
 import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
@@ -1516,7 +1517,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal; origin?: SessionOrigin } = {}): Promise<SessionSummary> {
     // A lone claude.ai/code link is that cloud session to attach, whatever the composer's toggles said:
     // never a first prompt for a new session.
     const linked = !params.cloud?.session && !params.images?.length && !internal.role && !internal.council && !internal.swarm && params.prompt ? cloudSessionId(params.prompt) : undefined;
@@ -1616,7 +1617,7 @@ export class SessionManager extends EventEmitter {
       // Importing an existing cloud session: Somnio follows it from its id.
       nativeId: imported,
       task: params.task,
-      origin: "somnio",
+      origin: internal.origin ?? "somnio",
       kind: "top",
       createdAt: now,
       updatedAt: now,
@@ -3036,6 +3037,8 @@ export class SessionManager extends EventEmitter {
         );
       }
       case "list_sessions": {
+        // Cloud sessions started from Somnio's cloud sessions elsewhere show up nested (cached, bounded).
+        await this.discoverCloudChildren().catch(() => undefined);
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
@@ -3447,6 +3450,70 @@ export class SessionManager extends EventEmitter {
     return s.summary;
   }
 
+  // --- Child cloud sessions started elsewhere --------------------------------------------------
+  // A Claude Code cloud session can start other cloud sessions (the session tools' create_session,
+  // parent_session_id set to it). They nest under it in the Claude apps; Somnio finds them in the
+  // account's newest sessions and nests them under the Somnio session whose cloud session started them.
+
+  /** How often the account's sessions are listed at most. */
+  static cloudChildrenMs = 3 * 60_000;
+  private cloudChildrenAt = 0;
+  private cloudChildrenRun: Promise<number> | undefined;
+  private cloudChildrenTimer: NodeJS.Timeout | undefined;
+  /** Child cloud sessions already handled in this run (attached, or deleted from Somnio since): never attached twice. */
+  private cloudChildrenSeen = new Set<string>();
+
+  /** Look for child cloud sessions now and then, while Somnio has Claude cloud sessions. */
+  watchCloudChildren(): void {
+    if (this.cloudChildrenTimer || this.stopped) return;
+    this.cloudChildrenTimer = setInterval(() => void this.discoverCloudChildren().catch(() => undefined), SessionManager.cloudChildrenMs);
+    this.cloudChildrenTimer.unref?.();
+    void this.discoverCloudChildren().catch(() => undefined);
+  }
+
+  /** Attach the child cloud sessions of Somnio's Claude cloud sessions that Somnio doesn't have yet. Returns how many. */
+  discoverCloudChildren(force = false): Promise<number> {
+    if (this.cloudChildrenRun) return this.cloudChildrenRun;
+    if (!force && Date.now() - this.cloudChildrenAt < SessionManager.cloudChildrenMs) return Promise.resolve(0);
+    this.cloudChildrenAt = Date.now();
+    const run = this.findCloudChildren().finally(() => {
+      this.cloudChildrenRun = undefined;
+    });
+    this.cloudChildrenRun = run;
+    return run;
+  }
+
+  private async findCloudChildren(): Promise<number> {
+    const known = new Map<string, Session>();
+    const parents = new Map<string, Session>();
+    for (const x of this.sessions.values()) {
+      if (x.removed || x.ephemeral || !x.summary.nativeId) continue;
+      known.set(x.summary.nativeId, x);
+      if (x.summary.cloud && this.followsCloud(x.summary)) parents.set(x.summary.nativeId, x);
+    }
+    if (!parents.size || this.stopped) return 0;
+    const claude = this.store.agents().find((a) => a.enabled && cloudKind(a) === "claude");
+    const account = claude && claudeAccount(this.store.profile.env(claude));
+    if (!claude || !account) return 0;
+    const list = await listCloudSessions(account);
+    let added = 0;
+    for (const c of list ?? []) {
+      const parent = c.parent ? parents.get(c.parent) : undefined;
+      if (!parent || c.archived || known.has(c.id) || this.cloudChildrenSeen.has(c.id) || this.stopped) continue;
+      this.cloudChildrenSeen.add(c.id);
+      try {
+        await this.create(
+          { agentId: claude.id, cwd: parent.summary.cwd, title: c.title, nestedUnder: parent.summary.id, cloud: { session: c.id } },
+          { origin: "cloud" },
+        );
+        added++;
+      } catch (e) {
+        console.warn(`[somnio] could not attach cloud session ${c.id}: ${errorText(e)}`);
+      }
+    }
+    return added;
+  }
+
   /** Cloud sessions to follow again once the server is up (the ones followed when Somnio last stopped). */
   private cloudResume: string[] = [];
   private resumeTimer: NodeJS.Timeout | undefined;
@@ -3483,6 +3550,7 @@ export class SessionManager extends EventEmitter {
   async shutdown(): Promise<void> {
     this.stopped = true;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    if (this.cloudChildrenTimer) clearInterval(this.cloudChildrenTimer);
     // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
     // So are the ones still waiting to be followed again from the last start.
     const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
