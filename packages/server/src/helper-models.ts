@@ -15,7 +15,7 @@ import { resolveCommand, spawnPiped } from "./proc.js";
  *      always with Hy4 Flash and DeepSeek V4.1 Flash in them (about $0.03 per 1,000 calls).
  *   2. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
  *      (the session's own vendor first). With settings.helpers.preferPlan false these go last.
- *   3. The rest of OPENROUTER_FAST (DeepSeek V4.1 Flash, GLM 5.3 Flash).
+ *   3. The rest of OPENROUTER_FAST (GLM 5.3 Flash).
  *   4. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
  * Or one named: "openrouter:<id>" (or a bare "vendor/model" id), "gemini:<model>", "claude:<model>", "codex:<model>".
  *
