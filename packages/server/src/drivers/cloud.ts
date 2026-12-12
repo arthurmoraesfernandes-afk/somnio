@@ -289,8 +289,9 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // tool calls, and the result message that answers them becomes their results.
   let replies: number[] = [];
   let asked: ToolItem[] = [];
-  // Result messages sent (relayed: the transcript has no message for them) that the copy shows.
-  const shown = new Set<string>();
+  // Result messages sent (relayed: the transcript has no message for them) that the copy shows, by
+  // how many times each text shows: two results with the same text are two messages.
+  const shown = new Map<string, number>();
   const requests = () => {
     const calls = relayCalls(out, replies);
     replies = [];
@@ -309,7 +310,8 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
         const results = cloudResults(result.message, asked.map(relayTool)) ?? [];
         for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
         asked = [];
-        shown.add(norm(result.message));
+        const key = norm(result.message);
+        shown.set(key, (shown.get(key) ?? 0) + 1);
         if (!norm(result.rest)) continue;
         it.text = result.rest;
       }
@@ -349,7 +351,14 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const mine = known.get(it.id);
     if (mine?.type === "tool" && (mine.status === "done" || mine.status === "error")) Object.assign(it, { status: mine.status, output: mine.output });
   }
-  return { items: out, unseen: sent.length - k + relayed.filter((r) => !shown.has(norm(r))).length };
+  let missing = 0;
+  for (const r of relayed) {
+    const key = norm(r);
+    const left = shown.get(key) ?? 0;
+    if (left > 0) shown.set(key, left - 1);
+    else missing++;
+  }
+  return { items: out, unseen: sent.length - k + missing };
 }
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
@@ -357,7 +366,8 @@ type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 /**
  * Turns the request blocks of the replies at `at` (positions in `out`, one round) into tool items
  * placed after their reply, and takes the blocks out of the replies' text. Returns the calls Somnio
- * runs for the round; none when the replies only quote the syntax, which stay as they were written.
+ * runs for the round (the first RELAY_MAX; the others are errors that say they didn't run); none when
+ * the replies only quote the syntax, which stay as they were written.
  */
 function relayCalls(out: TranscriptItem[], at: number[]): ToolItem[] {
   type Reply = Extract<TranscriptItem, { type: "assistant" }>;
@@ -381,8 +391,17 @@ function relayCalls(out: TranscriptItem[], at: number[]): ToolItem[] {
     const kept = (out[i] as Reply).text ? 1 : 0;
     out.splice(i + kept, 1 - kept, ...mine);
   }
+  for (const call of calls.slice(RELAY_MAX)) notRun(call, `Not run: more than ${RELAY_MAX} requests in one round.`);
   return calls.slice(0, RELAY_MAX);
 }
+
+/** Settles a relay call that Somnio didn't run, and won't. */
+export function notRun<T extends ToolItem>(call: T, why: string): T {
+  return Object.assign(call, { status: "error" as const, output: why });
+}
+
+/** Why the calls of a round no result came back for didn't run. */
+export const RELAY_NOT_RUN = "Not run: no result came back for this request.";
 
 /** The result message inside a user turn's text, and what else the turn holds (a send merged with it, without Somnio's own framing). */
 function relayResult(text: string): { message: string; rest: string } | undefined {
@@ -395,18 +414,24 @@ function relayResult(text: string): { message: string; rest: string } | undefine
 /**
  * A transcript recorded before the relay showed as tool calls: replies with raw request blocks and
  * the result messages Somnio recorded as messages from the session itself. Gives the same items the
- * cloud conversation reads as now; the same array when there is nothing to change.
+ * cloud conversation reads as now; the same array when there is nothing to change. Calls of a round
+ * no result was recorded for, once Somnio has handled their reply (`handled`), are errors: they never ran.
  */
-export function relayRecorded(items: TranscriptItem[]): TranscriptItem[] {
+export function relayRecorded(items: TranscriptItem[], handled = Infinity): TranscriptItem[] {
   const result = (it: TranscriptItem) => it.type === "user" && !!it.from && it.text.startsWith("<somnio-result>");
   if (!items.some(result)) return items;
   const out: TranscriptItem[] = [];
   let replies: number[] = [];
   let asked: ToolItem[] = [];
+  const leftover = () => {
+    for (const call of asked) if (Number(RELAY_ID.exec(call.id)?.[1] ?? Infinity) <= handled) notRun(call, RELAY_NOT_RUN);
+  };
   const requests = () => {
     const calls = relayCalls(out, replies);
     replies = [];
-    if (calls.length) asked = calls;
+    if (!calls.length) return;
+    leftover();
+    asked = calls;
   };
   for (const it of items) {
     if (it.type === "user") {
@@ -422,6 +447,7 @@ export function relayRecorded(items: TranscriptItem[]): TranscriptItem[] {
     out.push(it);
   }
   requests();
+  leftover();
   return out;
 }
 

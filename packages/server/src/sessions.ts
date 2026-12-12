@@ -54,7 +54,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, RELAY_ID, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
 import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { callTool, cloudNote, cloudResult } from "./inbox.js";
@@ -359,7 +359,7 @@ export class SessionManager extends EventEmitter {
       }
       const raw = s.items ?? [];
       // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
-      const items = (summary.cloud ? relayRecorded(raw) : raw).map(retireSignIn);
+      const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
       const scrubbed = items.length !== raw.length || items.some((it, i) => it !== raw[i]);
       // An unsent first prompt survives a restart, as a draft handed back to the composer.
       const draft = s.draft ? { ...s.draft, returned: true } : undefined;
@@ -2010,9 +2010,20 @@ export class SessionManager extends EventEmitter {
     const turn = lastTurn(s.items).filter((it) => (it.type === "assistant" || it.type === "tool") && cloudIndex(it.id) > done);
     if (!turn.length) return;
     const newest = Math.max(...turn.map((it) => cloudIndex(it.id)));
-    // An imported conversation's past requests were someone else's to run.
-    if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     const calls = turn.filter((it): it is Extract<TranscriptItem, { type: "tool" }> => it.type === "tool" && RELAY_ID.test(it.id) && it.status === "pending").slice(0, RELAY_MAX);
+    // Calls Somnio won't run say so, rather than stay pending.
+    const skip = (why: string) => {
+      for (const call of calls) {
+        const at = s.index.get(call.id);
+        const now = at === undefined ? undefined : s.items[at];
+        if (now?.type === "tool" && now.status === "pending") this.upsertItem(s, notRun({ ...now }, why));
+      }
+    };
+    // An imported conversation's past requests were someone else's to run.
+    if (done === IMPORTED) {
+      skip("Not run: this conversation was imported; its requests were for whoever ran it then.");
+      return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    }
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     // Recorded before anything runs, so a crash can't run them twice.
     try {
@@ -2024,7 +2035,7 @@ export class SessionManager extends EventEmitter {
     if (!calls.length) return;
     const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
     this.cloudRounds.set(s.summary.id, rounds);
-    if (rounds > CLOUD_ROUNDS + 1) return;
+    if (rounds > CLOUD_ROUNDS + 1) return skip(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
     const results: Parameters<typeof cloudResult>[0] = [];
     const record = (call: (typeof calls)[number], patch: { status: "running" | "done" | "error"; output?: string }) => {
       const at = s.index.get(call.id);
