@@ -1326,6 +1326,22 @@ export interface CouncilRun {
   error?: string;
 }
 
+/**
+ * A model that can sit on the council: one row of an available agent's live model list (the same
+ * list its model picker shows), scored by the Artificial Analysis Intelligence Index. Best first.
+ */
+export interface CouncilModel {
+  /** Agent profile id that runs it. */
+  agentId: string;
+  /** The id that CLI takes; empty leaves the CLI's own default. */
+  model?: string;
+  label: string;
+  /** Artificial Analysis Intelligence Index (estimated from an older release of the same line when not ranked yet). */
+  score?: number;
+  /** Set when the agent's model discovery failed and the row is Somnio's built-in default. */
+  fallback?: boolean;
+}
+
 /** Who would sit on a council right now. */
 export interface CouncilLineup {
   mode: CouncilMode;
@@ -1333,6 +1349,8 @@ export interface CouncilLineup {
   chair?: CouncilSeat & { label: string };
   /** Vendors available on this machine. */
   vendors: string[];
+  /** The models the lineup was picked from (see `council.models`). */
+  models?: CouncilModel[];
 }
 
 export interface CouncilStartParams {
@@ -2105,7 +2123,7 @@ export interface RpcMethods {
   "agents.delete": { params: { id: string }; result: AgentProfile[] };
   "agents.probe": { params: { id: string }; result: AgentProbe };
   /** cwd: the folder the session works in, for CLIs whose models depend on project config. */
-  "agents.models": { params: { id: string; cwd?: string }; result: ChoiceOption[] };
+  "agents.models": { params: { id: string; cwd?: string; refresh?: boolean }; result: ChoiceOption[] };
   /** What a new session would run with if nothing is picked, so the UI can name it. */
   "agents.defaults": { params: { id: string; cwd?: string }; result: AgentDefaults };
   "vendorSettings.get": { params: { id: string }; result: VendorSettingsState };
@@ -2303,6 +2321,8 @@ export interface RpcMethods {
   "artifacts.delete": { params: { id: string }; result: void };
   /** Who would sit on a council for a use right now. */
   "council.lineup": { params: { use?: CouncilUse }; result: CouncilLineup };
+  /** The models the council picks from: every available agent's live list, best first. refresh: ask each CLI again. */
+  "council.models": { params: { refresh?: boolean }; result: CouncilModel[] };
   /** Runs, newest first; sessionId narrows to one session's. */
   "council.list": { params: { sessionId?: string }; result: CouncilRun[] };
   "council.start": { params: CouncilStartParams; result: CouncilRun };
@@ -2434,6 +2454,8 @@ export interface ServerEvents {
   "art.item": ArtItem;
   "art.removed": { id: string };
   "council.run": CouncilRun;
+  /** The council's model list changed (a CLI reported new models, an agent changed, a refresh). */
+  "council.models": CouncilModel[];
   "council.removed": { id: string };
   "memory.changed": MemoryStatus;
   /** A session's reviews did not pass `rounds` times in a row: the tension goes to the council. */
