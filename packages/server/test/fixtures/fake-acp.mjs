@@ -54,7 +54,7 @@ rl.on("line", async (line) => {
       if (params.cwd) sessionCwd = params.cwd;
       if (method === "session/load") update(sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compress", description: "Compress context" }] });
-      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
+      return send({ id, result: { sessionId, modes: { currentModeId: mode, availableModes: process.env.FAKE_ACP_MODES ? JSON.parse(process.env.FAKE_ACP_MODES) : [{ id: "ask", name: "Ask" }, { id: "yolo", name: "YOLO" }] }, models: { currentModelId: model, availableModels: [{ modelId: "fake-small", name: "Small" }, { modelId: "fake-large", name: "Large" }] } } });
     }
     case "session/fork":
       return send({ id, result: { sessionId: `${params.sessionId}-fork` } });
@@ -68,8 +68,12 @@ rl.on("line", async (line) => {
     case "session/prompt": {
       const sid = params.sessionId;
       const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
+      // Commands are matched without the harness text Somnio may append (the echo below keeps it).
+      const cmd = text.split("\n\n<somnio-harness>")[0];
       if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
-      if (text === "crash") {
+      // Names the session from the start of its first prompt, as some agents do.
+      if (process.env.FAKE_ACP_TITLE) update(sid, { sessionUpdate: "session_info_update", title: text.slice(0, 60) });
+      if (cmd === "crash") {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
@@ -83,7 +87,18 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "hang") {
+      if (text.startsWith("steps:")) {
+        // A turn with interim messages between calls: "steps:" + JSON array of messages, a call after each but the last.
+        const msgs = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
+        msgs.forEach((m, k) => {
+          update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: m } });
+          if (k === msgs.length - 1) return;
+          update(sid, { sessionUpdate: "tool_call", toolCallId: `ts${k}`, title: `Step ${k + 1}`, kind: "execute", status: "in_progress" });
+          update(sid, { sessionUpdate: "tool_call_update", toolCallId: `ts${k}`, status: "completed" });
+        });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (cmd === "hang" || text.includes("HANG_NESTED")) {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
         await new Promise((r) => (cancelTurn = r));
@@ -93,12 +108,12 @@ rl.on("line", async (line) => {
       }
       if (text.startsWith("mcp ")) {
         // "mcp <tool> <json args>": call a tool of the "somnio" MCP server it was given, over stdio.
-        const [, tool, ...rest] = text.split(" ");
+        const [, tool, ...rest] = text.split("\n\n<somnio-harness>")[0].split(" ");
         const out = await callMcp(tool, rest.length ? JSON.parse(rest.join(" ")) : {});
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "servers") {
+      if (cmd === "servers") {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(mcpServers.map((m) => m.name)) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }

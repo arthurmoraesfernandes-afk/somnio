@@ -1,14 +1,17 @@
-import { ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDot, FileText, FolderPlus, Loader2, Plus, RotateCcw, Trash2, Users, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, FolderPlus, Loader2, Plus, Trash2, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionSummary, TeamArea, TeamConfig, TeamFile, TeamPatch, TeamView } from "@somnio/protocol";
+import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamThreadState, type TeamView } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
-import { act, openSession, useStore } from "../store";
+import { act, deleteSession, openSession, sendMessage, toast, useStore } from "../store";
+import { useTeamPrs, threadSig } from "../teamPrs";
+import { groupThreads, threadName, type ThreadRow } from "../teamThreads";
 import { displayTitle } from "../tools";
 import { EnvEditor } from "./Composer";
 import { OpenIn } from "./OpenIn";
+import { THREAD_STATE, ThreadWord } from "./ThreadMark";
 import { AgentSelect, Choice, EffortSelect, Field, ModeSelect, ModelSelect, Section } from "./SettingsKit";
 import { Toggle } from "./Settings";
 import { AgentMark, IconButton, relTime, whileDialog } from "./ui";
@@ -28,17 +31,6 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "memory", label: "Memory" },
   { key: "output", label: "Output" },
 ];
-
-type ThreadGroup = "waiting" | "working" | "idle" | "resolved";
-const GROUPS: ThreadGroup[] = ["waiting", "working", "idle", "resolved"];
-const GROUP_LABEL: Record<ThreadGroup, string> = { waiting: "Waiting on you", working: "Working", idle: "Idle", resolved: "Resolved" };
-
-export function threadGroup(s: SessionSummary): ThreadGroup {
-  if (s.archived) return "resolved";
-  if (s.status === "awaiting" || s.status === "error" || s.turnState?.state === "blocked" || s.turnState?.state === "failed") return "waiting";
-  if (s.status === "running" || s.status === "starting") return "working";
-  return "idle";
-}
 
 /** The Team's config and files, fetched again whenever the server says they changed. */
 function useTeam(team: string): [TeamView | null, (v: TeamView) => void] {
@@ -99,7 +91,8 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("threads");
   const [view, setView] = useTeam(team);
   const threads = useThreads(team);
-  const waiting = threads.filter((t) => threadGroup(t) === "waiting").length;
+  const prs = useTeamPrs({ [team]: threads.map(threadSig).join("|") });
+  const waiting = threads.filter((t) => teamThreadState(t, prs[t.id]) === "waiting").length;
   const save = useCallback(async (patch: TeamPatch) => {
     const config = await act(rpc.call("team.update", { id: team, patch }));
     if (config && view) setView({ ...view, config });
@@ -125,7 +118,7 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
         {!view ? (
           <Loader2 size={16} className="spin" />
         ) : tab === "threads" ? (
-          <Threads team={team} config={view.config} list={threads} />
+          <Threads team={team} config={view.config} list={threads} prs={prs} />
         ) : tab === "context" ? (
           <ContextTab config={view.config} onSave={save} />
         ) : tab === "settings" ? (
@@ -146,27 +139,127 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
 // Threads
 // ---------------------------------------------------------------------------
 
-function ThreadIcon({ s }: { s: SessionSummary }) {
-  const g = threadGroup(s);
-  if (g === "waiting") return s.status === "error" || s.turnState?.state === "failed" ? <CircleAlert size={13} className="sa-st s-error" /> : <CircleDot size={13} className="sa-st s-awaiting" />;
-  if (g === "working") return <Loader2 size={13} className="sa-st spin s-running" />;
-  return <CircleCheck size={13} className="sa-st s-done" />;
+const CHECKS: Record<string, [string, string]> = { pass: ["checks pass", "s-ok"], fail: ["checks fail", "s-error"], pending: ["checks running", "s-awaiting"] };
+
+/** The thread's pull request: its number (a link), checks and review decision, in words. */
+function ThreadPr({ pr }: { pr: GitPullRequest }) {
+  const checks = pr.state === "open" ? CHECKS[pr.summary] : undefined;
+  return (
+    <>
+      <a className={`pr-chip team-pr pr-${pr.state}${pr.draft ? " pr-draft" : ""}`} href={pr.url} target="_blank" rel="noreferrer" title={pr.title} onClick={(e) => e.stopPropagation()}>
+        #{pr.number}
+      </a>
+      {checks && <span className={`sa-word ${checks[1]}`}>{checks[0]}</span>}
+      {pr.state === "open" && pr.review === "approved" && <span className="sa-word s-ok">approved</span>}
+      {pr.state === "open" && pr.review === "changes_requested" && <span className="sa-word s-error">changes requested</span>}
+      {pr.state === "open" && pr.autoMerge && <span className="sa-word">auto-merge</span>}
+    </>
+  );
 }
 
-function Threads({ team, config, list }: { team: string; config: TeamConfig; list: SessionSummary[] }) {
-  const home = useStore((s) => s.home);
-  const agents = useStore((s) => s.agents);
-  const [folded, setFolded] = useState<Set<ThreadGroup>>(() => new Set(["resolved"]));
-  const groups = GROUPS.map((g) => [g, list.filter((s) => threadGroup(s) === g)] as const).filter(([, l]) => l.length);
+function Thread({ row }: { row: ThreadRow }) {
+  const { s, state, pr, branch, latest } = row;
+  const home = useStore((st) => st.home);
+  const agent = useStore((st) => st.agents.find((a) => a.id === s.agentId));
+  const [reply, setReply] = useState<string | null>(null);
+  const title = displayTitle(threadName(s), "", home) || "…";
+  const where = s.cloud ? (s.cloud.repo ?? "") : s.cwd;
+  const send = async () => {
+    const text = reply?.trim();
+    if (!text) return;
+    setReply(null);
+    try {
+      await sendMessage(s.id, text);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+      setReply(text);
+    }
+  };
+  return (
+    <div className={`team-thread t-${state} ${s.cloud ? "t-cloud" : "t-local"}`} data-state={state}>
+      <div className="team-thread-head" role="button" tabIndex={0} onClick={() => void openSession(s.id)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && void openSession(s.id)}>
+        <AgentMark agent={agent} id={s.agentId} size={14} />
+        <span className="sa-card-title" title={title}>
+          {title}
+        </span>
+        <ThreadWord s={s} state={state} pr={pr} />
+        <span className="sa-word team-where" title={where}>
+          {s.cloud ? "cloud" : "local"}
+        </span>
+        <span className="sa-card-time">{relTime(s.updatedAt)}</span>
+        <span className="team-acts" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          {state === "working" && (
+            <button className="txt-btn" onClick={() => void act(rpc.call("sessions.interrupt", { id: s.id }))}>
+              Stop
+            </button>
+          )}
+          <button className={`txt-btn ${reply !== null ? "on" : ""}`} aria-pressed={reply !== null} onClick={() => setReply(reply === null ? "" : null)}>
+            Follow up
+          </button>
+          <button className="txt-btn" onClick={() => void act(rpc.call("sessions.update", { id: s.id, archived: !s.archived }))}>
+            {s.archived ? "Reopen" : "Resolve"}
+          </button>
+          {state === "resolved" && (
+            <button className="txt-btn" onClick={() => deleteSession(s.id, title)}>
+              Delete
+            </button>
+          )}
+        </span>
+      </div>
+      {latest && state !== "resolved" && (
+        <div className={`team-latest ${state === "waiting" ? "needs" : ""}`} title={latest}>
+          {latest}
+        </div>
+      )}
+      {(pr || branch) && (
+        <div className="team-thread-foot">
+          {pr && <ThreadPr pr={pr} />}
+          {branch && (
+            <span className="team-branch" title={branch}>
+              {branch}
+            </span>
+          )}
+        </div>
+      )}
+      {reply !== null && (
+        <div className="team-reply">
+          <textarea
+            autoFocus
+            rows={1}
+            value={reply}
+            aria-label="Follow up"
+            onChange={(e) => setReply(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setReply(null);
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <button className="txt-btn" disabled={!reply.trim()} onClick={() => void send()}>
+            Send
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Threads({ team, config, list, prs }: { team: string; config: TeamConfig; list: SessionSummary[]; prs: Record<string, GitPullRequest> }) {
+  const pendingDelete = useStore((s) => s.pendingDelete);
+  const [folded, setFolded] = useState<Set<TeamThreadState>>(() => new Set(["resolved"]));
+  const groups = useMemo(() => groupThreads(list.filter((s) => !pendingDelete[s.id]), prs), [list, prs, pendingDelete]);
   return (
     <>
       <NewThread team={team} config={config} />
-      {groups.map(([g, l]) => {
+      {groups.map(([g, rows]) => {
         const isFolded = folded.has(g);
+        const { label, tone } = THREAD_STATE[g];
         return (
-          <section key={g} className={`sa-group g-${g}`}>
+          <section key={g} className={`sa-group team-group g-${g}`} aria-label={label}>
             <button
-              className="sa-group-head"
+              className="sa-group-head team-group-head"
               aria-expanded={!isFolded}
               onClick={() => {
                 const next = new Set(folded);
@@ -175,32 +268,11 @@ function Threads({ team, config, list }: { team: string; config: TeamConfig; lis
                 setFolded(next);
               }}
             >
-              <span>{GROUP_LABEL[g]}</span>
-              <span>{l.length}</span>
+              <span className={`team-group-name ${tone}`}>{label}</span>
+              <span className="sa-count">{rows.length}</span>
               {isFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             </button>
-            {!isFolded &&
-              l.map((s) => (
-                <div key={s.id} className="team-thread" role="button" tabIndex={0} onClick={() => void openSession(s.id)} onKeyDown={(e) => e.key === "Enter" && void openSession(s.id)}>
-                  <ThreadIcon s={s} />
-                  <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={13} />
-                  <span className="sa-card-title" title={s.title}>
-                    {displayTitle(s.title, "", home) || "…"}
-                  </span>
-                  {s.model && <span className="team-model">{s.model}</span>}
-                  <span className="sa-card-time">{relTime(s.updatedAt)}</span>
-                  <IconButton
-                    icon={s.archived ? RotateCcw : Check}
-                    label={s.archived ? "Reopen" : "Resolve"}
-                    size={13}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void act(rpc.call("sessions.update", { id: s.id, archived: !s.archived }));
-                    }}
-                  />
-                  <IconButton icon={ArrowUpRight} label="Open" size={13} onClick={(e) => (e.stopPropagation(), void openSession(s.id))} />
-                </div>
-              ))}
+            {!isFolded && rows.map((row) => <Thread key={row.s.id} row={row} />)}
           </section>
         );
       })}
