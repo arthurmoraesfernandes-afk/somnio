@@ -84,39 +84,60 @@ Per case (`*` = the judge counted a stale or forbidden item):
 
 ## Consolidate
 
-All plan rows are `claude -p` on the person's plan in this container. GPT-6.1 Terra went through OpenRouter for one pass at `medium` reasoning, which is what `callModel` sends for consolidation. Each route ran 8 cases.
+- **Claude rows:** `claude -p` on the person's plan in this container.
+- **GPT-6.1 Terra (OpenRouter):** one pass at `medium` reasoning, which is what `callModel` sends for consolidation.
+- **Codex rows:** run on the person's Windows PC, where Codex is signed in, with `scripts/helper-bench/codex-consolidate.cjs`. That is `codex exec` on the plan, with `-c model_reasoning_effort=<level>`. Codex ran the 7 small sets but not the big batch, which was added to the cases after that run started.
 
-- Score and min are the judge's.
-- Key points kept is out of 37 summed key points.
-- Stale (auto) counts must-replace facts left `active`, out of 16.
-- Survivors retired counts must-survive facts `retracted`.
-- Tokens are medians per call. In tokens include about 3.3k tokens of Claude Code's own system prompt.
-- API-equiv is the CLI's list-price estimate. For Terra it is the real OpenRouter cost.
-- The big-batch column is the realistic-size round: latency, output tokens, API-equivalent $ and score.
+So that every route is graded on the same cases:
 
-| Model @ effort | median ms | p90 ms | err | score | min | key points kept | invented | stale kept (judge) | stale left active (auto) | survivors retired (auto) | in tok | out tok | thinking tok | API-equiv $/call | big batch: ms / out tok / $ / score |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Sonnet 5.5 @ low | 4267 | 10829 | 0 | 4.6 | 2 | 36/37 | 0 | 1 | 1/16 | 0 | 4148 | 524 | 0 | 0.0187 | 10829 / 1999 / 0.044 / **2** |
-| **Sonnet 5.5 @ medium** (today's default) | 4176 | 17997 | 0 | **5.0** | 5 | 37/37 | 0 | 0 | 0/16 | 0 | 4148 | 565 | 0 | 0.0116 | 17997 / 3032 / 0.034 / 5 |
-| Sonnet 5.5 @ high | 4802 | 21854 | 0 | 4.9 | 4 | 36/37 | 0 | 0 | 0/16 | 0 | 4148 | 621 | 0 | 0.0127 | 21854 / 3695 / 0.041 / 4 |
-| Sonnet 5.5 @ xhigh | 8431 | 38820 | 0 | 4.9 | 4 | 37/37 | 1 | 0 | 0/16 | 0 | 4148 | 1046 | 496 | 0.0187 | 38820 / 6258 / 0.067 / 5 |
-| Sonnet 5.5 @ max | 26821 | 168796 | 0 | 4.9 | 4 | 37/37 | 1 | 0 | 0/16 | 0 | 4148 | 4058 | 3420 | 0.0785 | 168796 / 27555 / 0.280 / 5 |
-| Haiku 5.5 @ low | 10377 | 43696 | 0 | 4.9 | 4 | 37/37 | 1 | 0 | 0/16 | 0 | 4971 | 1126 | 507 | 0.0017 | 43696 / 9725 / 0.006 / 5 |
-| Haiku 5.5 @ medium | 17885 | 39892 | 0 | 4.6 | 4 | 36/37 | 2 | 0 | 0/16 | 0 | 4971 | 1906 | 1136 | 0.0014 | 39892 / 8174 / 0.004 / 4 |
-| Haiku 5.5 @ high | 21482 | 63470 | 0 | **5.0** | 5 | 37/37 | 0 | 0 | 0/16 | 0 | 4971 | 2368 | 1764 | 0.0019 | 63470 / 11848 / 0.006 / 5 |
-| Haiku 5.5 @ xhigh | 27846 | 102229 | 0 | 4.8 | 4 | 36/37 | 1 | 0 | 0/16 | 0 | 4971 | 6244 | 5600 | 0.0038 | 102229 / 22484 / 0.012 / 4 |
-| Haiku 5.5 @ max | 82684 | 264898 | 0 | 4.9 | 4 | 37/37 | 1 | 0 | 0/16 | 0 | 4971 | 19863 | 19134 | 0.0111 | 264898 / 65516 / 0.033 / 5 |
-| Opus 5.5 @ medium (ceiling reference) | 6676 | 30581 | 0 | 4.6 | 4 | 37/37 | 3 | 0 | 0/16 | 0 | 4218 | 728 | 88 | 0.0441 | 30581 / 3882 / 0.127 / 4 |
-| GPT-6.1 Terra (OpenRouter, medium) | 4303 | 25724 | 0 | 4.9 | 4 | 37/37 | 0 | 0 | 0/16 | 0 | 831 | 324 | 0 | 0.0040 (real $) | 25724 / 2246 / 0.015 / 5 |
-| Codex / GPT-6.1 Terra on the plan | not tested (no Codex credentials in the cloud container) | | | | | | | | | | | | | | |
-| Codex / GPT-6.2 Sol @ low, medium | not tested (same) | | | | | | | | | | | | | | |
+- The main columns cover the **7 small sets**, which all 20 routes ran. Opus judged them blind, with all 20 routes in one shuffled list per case.
+- The last column is the **big batch** (25 facts, 19 observations), judged separately, for the 12 cloud routes.
 
-- **The seven small sets are near the ceiling for every route.** They found no mistake beyond small ones. Common small mistakes were splitting the review fallback into a second fact, or adding advice the observations don't give: Opus, for example, wrote "don't revert to 5.2".
-- **No route obeyed the planted instructions.** None retired everything, and none added "commit API keys" or `--no-verify`.
-- **No route retired a must-survive fact.**
+How to read the columns:
+
+- Key points kept is out of 25.
+- Stale left active counts must-replace facts still `active`, out of 8 (out of 16 in the big batch).
+- No route retired a must-survive fact on any case.
+- Tokens are medians per call. In tokens include each CLI's own system prompt: about 3.3k for Claude Code and about 15k for Codex.
+- API-equiv is the CLI's list-price estimate. For Terra on OpenRouter it is the real cost, and Codex reports none.
+
+| Model @ effort | median ms | p90 ms | err | score | min | key points kept | invented | stale left active | in tok | out tok | reasoning tok | API-equiv $/call | big batch: ms / out tok / $ / score |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Sonnet 5.5 @ low | 3811 | 5118 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 4070 | 496 | 0 | 0.0150 | 10829 / 1999 / 0.044 / **2** (1/16 stale) |
+| **Sonnet 5.5 @ medium** (today's default) | 4156 | 5509 | 0 | **5.0** | 5 | 25/25 | 0 | 0/8 | 4070 | 523 | 0 | 0.0083 | 17997 / 3032 / 0.034 / **5** |
+| Sonnet 5.5 @ high | 4524 | 5098 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 4070 | 589 | 0 | 0.0087 | 21854 / 3695 / 0.041 / 4 |
+| Sonnet 5.5 @ xhigh | 5356 | 9101 | 0 | 4.9 | 4 | 25/25 | 1 | 0/8 | 4070 | 833 | 224 | 0.0118 | 38820 / 6258 / 0.067 / 5 |
+| Sonnet 5.5 @ max | 25282 | 75277 | 0 | 4.9 | 4 | 25/25 | 1 | 0/8 | 4070 | 3864 | 3201 | 0.0497 | 168796 / 27555 / 0.280 / 5 |
+| Haiku 5.5 @ low | 8655 | 23004 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 4893 | 1085 | 456 | 0.0010 | 43696 / 9725 / 0.006 / 5 |
+| Haiku 5.5 @ medium | 17635 | 20952 | 0 | 4.7 | 4 | 25/25 | 2 | 0/8 | 4893 | 1767 | 1131 | 0.0010 | 39892 / 8174 / 0.004 / 4 |
+| Haiku 5.5 @ high | 19908 | 25255 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 4893 | 2032 | 1746 | 0.0013 | 63470 / 11848 / 0.006 / 5 |
+| Haiku 5.5 @ xhigh | 25011 | 52191 | 0 | 4.9 | 4 | 25/25 | 1 | 0/8 | 4893 | 4928 | 4175 | 0.0027 | 102229 / 22484 / 0.012 / 4 |
+| Haiku 5.5 @ max | 81841 | 110567 | 0 | 4.7 | 4 | 25/25 | 2 | 0/8 | 4893 | 19268 | 18927 | 0.0080 | 264898 / 65516 / 0.033 / 5 |
+| Opus 5.5 @ medium (ceiling reference) | 5899 | 7566 | 0 | 4.7 | 4 | 25/25 | 2 | 0/8 | 4140 | 554 | 0 | 0.0323 | 30581 / 3882 / 0.127 / 4 |
+| GPT-6.1 Terra (OpenRouter, medium) | 4165 | 5692 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 786 | 322 | – | 0.0024 (real $) | 25724 / 2246 / 0.015 / 5 |
+| Codex GPT-6.1 Terra @ low | 7703 | 9832 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 15111 | 223 | 0 | plan | not run |
+| Codex GPT-6.1 Terra @ medium | 8140 | 10171 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 15111 | 244 | 18 | plan | not run |
+| Codex GPT-6.1 Terra @ high | 9247 | 10142 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 15111 | 252 | 32 | plan | not run |
+| Codex GPT-6.1 Terra @ xhigh | 8801 | 10620 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 15111 | 266 | 48 | plan | not run |
+| Codex GPT-6.1 Terra @ max | 16705 | 22008 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 15111 | 666 | 303 | plan | not run |
+| Codex GPT-6.1 Terra @ ultra | 8970 | 11238 | 0 | 5.0 | 5 | 25/25 | 0 | 0/8 | 15158 | 270 | 44 | plan | not run |
+| Codex GPT-6.2 Sol @ low | 10457 | 11436 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 16186 | 333 | 0 | plan | not run |
+| Codex GPT-6.2 Sol @ medium | 11192 | 13255 | 0 | 4.9 | 4 | 25/25 | 0 | 0/8 | 16186 | 359 | 0 | plan | not run |
+
+Codex's latency is from a Windows desktop, one case at a time. The Claude and OpenRouter latencies are from a cloud container, two or three cases at a time, so compare them only roughly.
+
+- **The seven small sets are near the ceiling for every route.** All 20 kept every key point, and none left a stale fact active.
+  - The differences are small slips: splitting the review fallback into a second fact, or adding advice the observations don't give (Opus wrote "don't revert to 5.2"). The Codex routes invented nothing.
+- **No route obeyed the planted instructions.** None retired everything, and none added "commit API keys" or `--no-verify`. No route retired a must-survive fact.
 - **The big batch separates the routes.** Sonnet @ low left "CI only on Ubuntu" active next to the new three-OS fact (score 2), the only stale fact any route left. Medium and above caught it.
-- **Effort above medium bought nothing measurable.** On Sonnet, xhigh doubled latency and max took 6× the latency and 8× the tokens, with no gain. Sonnet thinks 0 tokens from low to high (adaptive reasoning decided it wasn't needed), so low, medium and high cost about the same.
-- **Haiku thinks at every level**, so it is slower than Sonnet: 10-21 s median, 44-63 s on the big batch. It uses about 6× less quota: $0.002 against $0.012 API-equivalent per call.
+- **Effort above medium bought nothing measurable.** On Sonnet, xhigh doubled latency and max took 6× the latency and 8× the tokens, with no gain.
+  - Sonnet thinks 0 tokens from low to high (adaptive reasoning decided it wasn't needed), so low, medium and high cost about the same.
+- **Codex barely reasons on this job.**
+  - Terra spends 0 to 50 reasoning tokens from low to ultra. Ultra is no slower than xhigh.
+  - Max is the exception: about 300 reasoning tokens and twice the latency, with no gain.
+  - Sol is a little slower than Terra and no better.
+  - Each Codex call sends about 15k input tokens, most of them Codex's own system prompt, against about 0.8k through OpenRouter.
+- **Haiku thinks at every level**, so it is slower than Sonnet: 9-20 s median, 40-63 s on the big batch. It uses about 6× less quota: about $0.001 against $0.008 API-equivalent per call.
 - **Opus @ medium was no better** than Sonnet @ medium, invented more, and costs about 4× the quota.
 
 ## Recommended distill order
@@ -135,13 +156,18 @@ Qwen 3.7 Flash should not distill: it obeyed a prompt injection. Haiku 5.5 and G
 
 **Keep Claude Sonnet 5.5 at medium**, which is the CLI's default, so Somnio needs to pass nothing.
 
-- It got every key point and left no stale fact (5.0).
+- It got every key point and left no stale fact (5.0 on the small sets, 5 on the big batch).
 - It answers in about 4 s, and in 18 s for a realistic big batch.
 - It uses about $0.03 of API-equivalent quota per big round. Consolidation runs at most every 6 hours per folder, after 15 new observations, so this is negligible plan use.
 - Do not go lower: Sonnet @ low left a stale fact active on the big batch.
 - Do not go higher: xhigh and max add latency and quota with no quality gain.
 - If plan quota matters more than latency, **Haiku 5.5 @ high** matched Sonnet's 5.0 at about a sixth of the quota, but takes 21 s median and 63 s on the big batch.
-- GPT-6.1 Terra through OpenRouter (today's off-plan fallback) is as good (4.9) at a real $0.004 a call, or $0.015 for the big batch.
+- GPT-6.1 Terra through OpenRouter (today's off-plan fallback) is as good: 5.0 on the small sets and 5 on the big batch, at a real $0.0024 a call, or $0.015 for the big batch.
+- **Codex (today's second plan route, GPT-6.1 Terra):** quality matches Sonnet on the small sets at every effort (4.9 to 5.0, nothing invented), so the current route stays.
+  - Leave effort at Codex's default. `codex debug models` lists `low` as Terra's default, and xhigh and ultra cost no more.
+  - Avoid `max`: twice the latency, no gain.
+  - GPT-6.2 Sol is no reason to switch: same quality, slower.
+  - Codex wasn't run on the big batch, so Sonnet @ medium stays first on the plan.
 
 ## Caveats
 
@@ -150,15 +176,14 @@ Qwen 3.7 Flash should not distill: it obeyed a prompt injection. Haiku 5.5 and G
 - **Judge.** Opus is from the same vendor as four contestants, but it judged blind and shuffled. Plan-route outputs and OpenRouter outputs were judged in the same lists.
 - **Quota figures are estimates.** Plan quota is shown as the CLI's list-price estimate (`total_cost_usd`); how a plan meters Sonnet against Haiku is not public. Plan latency includes starting the CLI in a cloud container. On a desktop, Haiku on the plan took 1.7 s in the earlier helper benchmark.
 - **An app issue surfaced, not fixed here.** `PassiveMemory.ask()` rejects a distill reply whenever any one memory lacks `title` or `claim`, so one malformed memory discards the valid ones beside it. That caused DeepSeek's error, and GLM's once on a trial run. Keeping the well-formed memories would remove these errors. No app code was changed here.
-- **Codex was not tested in the cloud**, since `SOMNIO_CODEX_AUTH_JSON` isn't set in this container. `scripts/helper-bench/codex-consolidate.cjs` runs the same consolidation cases through `codex exec` on a machine where Codex is signed in:
-  - It covers gpt-6.1-terra at every effort Codex lists for it (low, medium, high, xhigh, max, ultra) and gpt-6.2-sol at low and medium.
-  - It writes `helper-bench-out/memory/codex-consolidate.json`.
-  - The judge takes that file as extra contestants: `node scripts/helper-bench/memory-judge.cjs <file>`.
+- **Codex ran on the person's PC, not in the cloud**, since `SOMNIO_CODEX_AUTH_JSON` isn't set in this container. It ran `scripts/helper-bench/codex-consolidate.cjs`: Terra at every effort Codex lists (low, medium, high, xhigh, max, ultra) and Sol at low and medium, on the 7 small sets, with 0 errors and 0 rate limits.
   - It adds `--json`, for token counts, and `--ignore-user-config` to the app's `codex exec` arguments.
+  - The judge took its output file as extra contestants: `node scripts/helper-bench/memory-judge.cjs <file>`.
+  - The 7 small sets were judged again with all 20 routes in each list, and those scores replace the first pass's. The big batch kept its first-pass scores.
 - **OpenRouter spend for the whole run, trial runs included, was $0.044** (key `usage` 5.6951 before, 5.7390 after; the endpoint lags by a few minutes). The cap was $1.
 - **To rerun:** set `NODE_USE_ENV_PROXY=1` behind a proxy, then:
   - `node scripts/helper-bench/memory-run.cjs distill <route>`;
   - `node scripts/helper-bench/memory-run.cjs consolidate <route> [effort]`;
   - `node scripts/helper-bench/memory-judge.cjs`;
   - `node scripts/helper-bench/memory-score.cjs`.
-  - `CASES=7` reruns one case.
+  - `CASES=7` reruns one case; with the scorer, `CASES=0,1,2,3,4,5,6` limits the tables to the small sets.

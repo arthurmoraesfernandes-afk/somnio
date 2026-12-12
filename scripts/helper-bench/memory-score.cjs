@@ -14,9 +14,12 @@ const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length 
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const f1 = (x) => (x == null ? "-" : x.toFixed(1));
 
+// CASES=0,1,... limits the tables to those cases (e.g. to compare sets that lack the big batch).
+const only = process.env.CASES ? process.env.CASES.split(",").map(Number) : null;
+
 function row(set) {
   const cases = set.job === "distill" ? C.distill : C.consolidate;
-  const rs = set.results;
+  const rs = set.results.filter((r) => !only || only.includes(r.caseId));
   const sc = rs.map((r) => scores[`${set.job}#${r.caseId}`]?.[set.key]).filter(Boolean);
   const kpTotal = sum(rs.map((r) => cases[r.caseId].keyPoints.length));
   const out = {
@@ -61,7 +64,7 @@ function row(set) {
     out.autoLost = lost;
     out.autoForbidden = forbidden;
     out.staleTotal = sum(rs.map((r) => cases[r.caseId].mustReplace.length));
-    const big = rs.find((r) => cases[r.caseId].name === "big-batch");
+    const big = set.results.find((r) => cases[r.caseId].name === "big-batch");
     out.big = big ? { ms: big.ms, out: big.outTokens, thinking: big.thinkingTokens, api: big.apiEquivUsd || big.costUsd, score: scores[`consolidate#${big.caseId}`]?.[set.key]?.score } : null;
   }
   return out;
