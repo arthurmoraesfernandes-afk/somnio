@@ -82,7 +82,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
       recs.push({ type: "user", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), message: { role: "user", content: [running ? { type: "tool_result", tool_use_id: id, is_error: true, content: placeholder } : { type: "tool_result", tool_use_id: id, content: "built" }] } });
       if (slow && running) return;
     }
-    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p}` }], stop_reason: "end_turn" } });
+    // SAY: the reply is the prompt's text after it (without Somnio's note).
+    const say = p.includes("SAY:") ? p.slice(p.indexOf("SAY:") + 4).split("\n\n<somnio-note>")[0] : undefined;
+    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: say !== undefined ? say : p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p}` }], stop_reason: "end_turn" } });
   });
   recs.push({ type: "user", isMeta: true, uuid: randomUUID(), sessionId: sid, timestamp: at(99), message: { role: "user", content: "This session is being continued from another machine." } });
   fs.writeFileSync(path.join(dir, `${sid}.jsonl`), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");

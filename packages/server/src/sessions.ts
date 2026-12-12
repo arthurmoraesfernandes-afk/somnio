@@ -2057,6 +2057,11 @@ export class SessionManager extends EventEmitter {
     else
       for (const [i, r] of requests.entries()) {
         const head = `[${i + 1}] ${r.tool || "?"}`;
+        // Every request gets its own answer, in order: one past the cap says it didn't run.
+        if (i >= CLOUD_REQUESTS) {
+          results.push(`${head} (failed)\nNot run: at most ${CLOUD_REQUESTS} requests are run per reply. Send it again in your next reply.`);
+          continue;
+        }
         try {
           const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
           results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
@@ -2676,7 +2681,7 @@ export class SessionManager extends EventEmitter {
       if (!cloudSessionId(params.session)) throw new Error("session must be a Claude Code cloud session link (https://claude.ai/code/session_...) or its id");
       const agent = params.agent || this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude")?.id;
       if (!agent) throw new Error("Following a Claude Code cloud session needs a Claude Code agent");
-      const p = this.threadParams(from, { ...params, agent, cloud: true });
+      const p = this.threadParams(from, { ...params, agent, cloud: true }, false);
       if (!p.cloud || cloudKind(this.profile(p.agentId)) !== "claude") throw new Error("Only a Claude Code agent follows a Claude Code cloud session");
       return this.create(
         { ...p, cloud: { ...p.cloud, session: params.session }, title: params.title, nestedUnder: from.summary.id },
@@ -2692,7 +2697,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Agent, model, effort, mode, folder and cloud for a session nested under `from`: a Team's thread defaults fill what isn't given. */
-  private threadParams(from: Session, params: { agent?: string; cwd?: string; model?: string; mode?: string; effort?: string; cloud?: boolean; repo?: string }): Pick<CreateSessionParams, "agentId" | "cwd" | "model" | "mode" | "effort" | "cloud"> {
+  private threadParams(from: Session, params: { agent?: string; cwd?: string; model?: string; mode?: string; effort?: string; cloud?: boolean; repo?: string }, ownRepo = true): Pick<CreateSessionParams, "agentId" | "cwd" | "model" | "mode" | "effort" | "cloud"> {
     const team = from.summary.team && this.teams ? this.teams.get(from.summary.team) : undefined;
     const d = team?.threads ?? {};
     const agent = params.agent || d.agentId;
@@ -2715,7 +2720,10 @@ export class SessionManager extends EventEmitter {
     }
     const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
-    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || undefined, env: team?.cloudEnv } : undefined;
+    // Without a repository named or set for the Team, a new cloud session works on its cloud caller's
+    // (a cloud lead's threads on the lead's repository). An attached session keeps none of its own.
+    const own = ownRepo && from.summary.cloud ? from.summary.cloud.repo || from.summary.cloud.sourceRepo : undefined;
+    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || own || undefined, env: team?.cloudEnv } : undefined;
     if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
     return { agentId: profile.id, cwd, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), cloud };
@@ -2921,7 +2929,7 @@ export class SessionManager extends EventEmitter {
       case "team_resolve_thread": {
         if (!lead) throw new Error("Only the Team's lead resolves threads");
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const t = this.get(id);
         if (t.summary.team !== team || t.summary.id === team) throw new Error(`${id} is not a thread of this Team`);
         const resolved = a.resolved !== false && a.resolved !== "false";
@@ -2968,7 +2976,8 @@ export class SessionManager extends EventEmitter {
   readonly mcpHost: McpHost<string> = {
     // Team tools only for members of a Team.
     tools: (callerId?: string) => [...SESSION_TOOLS, ...(callerId && this.teams && this.sessions.get(callerId)?.summary.team ? TEAM_TOOLS : []), ...this.toolProviders.flatMap((p) => p.tools)],
-    call: (callerId, name, args) => {
+    call: (callerId, name, raw) => {
+      const args = sessionAlias(raw);
       if (TEAM_TOOLS.some((t) => t.name === name)) return this.teamTool(callerId, name, args);
       const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
       return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
@@ -3058,20 +3067,20 @@ export class SessionManager extends EventEmitter {
       case "send_message": {
         const to = str("session_id");
         const message = str("message");
-        if (!to || !message) throw new Error("session_id and message are required");
+        if (!to || !message) throw new Error(`${SESSION_REQUIRED.replace(" is required", "")} and message are required`);
         const r = await this.message(callerId, to, message);
         return r.delivered === "sent" ? `Delivered to ${r.to}.` : `Queued for ${r.to}; it is delivered when its current turn ends.`;
       }
       case "stop_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const target = this.get(id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id);
         await this.interrupt(target.summary.id);
         return `Stopped ${target.summary.id}'s current turn. It stays open; anything already queued there runs next.`;
       }
       case "archive_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const archived = !(a.archived === false || a.archived === "false");
         const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
         // The app's own archive: it only hides the session from the main list; nothing is removed.
@@ -3080,7 +3089,7 @@ export class SessionManager extends EventEmitter {
       }
       case "delete_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
         if (!this.sessions.has(sid) && !this.history.has(sid)) throw new Error(`Unknown session ${sid}`);
         const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
@@ -3103,7 +3112,7 @@ export class SessionManager extends EventEmitter {
       }
       case "read_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         return this.readSession(id, { waitSeconds: num("wait_seconds"), maxItems: num("max_items") });
       }
       default:
@@ -3632,6 +3641,24 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
 
 /** cloud.handled of an imported cloud session until its conversation is first read. */
 const IMPORTED = -2;
+
+/** What a tool says when it isn't told which session: either spelling names it. */
+const SESSION_REQUIRED = 'session_id is required (accepted names: "session_id", "session")';
+
+/**
+ * Tools name a session as session_id, and start_session names the cloud session it attaches as session:
+ * either spelling works in every tool, so a caller that mixes them up still names the session.
+ */
+export function sessionAlias(args: Record<string, unknown>): Record<string, unknown> {
+  const given = (v: unknown) => typeof v === "string" && v.trim() !== "";
+  if (!args || typeof args !== "object") return args;
+  if (given(args.session) && !given(args.session_id)) return { ...args, session_id: args.session };
+  if (given(args.session_id) && !given(args.session)) return { ...args, session: args.session_id };
+  return args;
+}
+
+/** Requests Somnio runs from one round of a cloud session's replies; the others are answered as not run. */
+export const CLOUD_REQUESTS = 50;
 
 /** Rounds of cloud requests Somnio answers in a row before a person sends something. */
 const CLOUD_ROUNDS = 20;

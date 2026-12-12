@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession } from "../cloud-events.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
@@ -872,13 +872,28 @@ class CloudSession implements DriverSession {
 
   private named = false;
   private nameTries = 0;
+  private sourced = false;
+  private sourceTries = 0;
 
-  /** An attached session still named "Cloud session" takes its own title, or its first message's. */
+  /**
+   * An attached session still named "Cloud session" takes its own title, or its first message's; one
+   * Somnio didn't start with a repository learns the repository its cloud session runs on (sessions it
+   * starts default to it).
+   */
   private async nameImported(records: any[]): Promise<void> {
-    if (this.named || !IMPORT_TITLE.test(this.ctx.title?.() ?? "")) return;
-    this.named = true;
+    const name = !this.named && IMPORT_TITLE.test(this.ctx.title?.() ?? "");
+    const source = !this.sourced && this.kind === "claude" && !this.cloud.repo && !this.cloud.sourceRepo;
+    if (!name && !source) return;
+    if (name) this.named = true;
+    if (source) this.sourced = true;
     const account = this.account();
-    let title = account ? await fetchCloudSessionTitle(account, this.nativeId!) : undefined;
+    const info = account ? await fetchCloudSession(account, this.nativeId!) : undefined;
+    if (source) {
+      if (info?.repo && !this.closed && !this.cloud.repo) this.setCloud({ sourceRepo: info.repo });
+      else if (!info?.repo && ++this.sourceTries < 5) this.sourced = false;
+    }
+    if (!name) return;
+    let title = info?.title;
     if (!title) {
       const first = cloudRecords(records).find((r) => r.type === "user" && !r.isMeta && contentText(r.message?.content).trim() && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
       title = first ? promptTitle(withoutCloudNote(contentText(first.message.content))) || undefined : undefined;

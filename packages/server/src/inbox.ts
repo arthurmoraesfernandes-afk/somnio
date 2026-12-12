@@ -30,8 +30,8 @@ export function cloudNote(dataDir: string, sessionId: string): string {
 // A block can't span another opening tag, so a reply that names the tag in prose keeps its real requests.
 const REQUEST = /<somnio-request>\s*((?:(?!<somnio-request>)[\s\S])*?)\s*<\/somnio-request>/g;
 
-/** The requests at the end of a cloud reply (see the note above), at most `max`. */
-export function cloudRequests(text: string, max = 8): { tool: string; arguments: Record<string, unknown> }[] {
+/** The requests at the end of a cloud reply (see the note above), in order: all of them unless `max` says otherwise. */
+export function cloudRequests(text: string, max = Infinity): { tool: string; arguments: Record<string, unknown> }[] {
   const out: { tool: string; arguments: Record<string, unknown> }[] = [];
   for (const m of text.matchAll(REQUEST)) {
     if (out.length >= max) break;

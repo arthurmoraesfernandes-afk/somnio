@@ -409,6 +409,8 @@ export type SessionStatus =
 export interface SessionCloud {
   /** The GitHub repository (owner/name) the session works on. */
   repo?: string;
+  /** An attached session Somnio didn't start: the repository its cloud session reports (owner/name). Sessions it starts default to it. */
+  sourceRepo?: string;
   env?: string;
   url?: string;
   terminal?: string;

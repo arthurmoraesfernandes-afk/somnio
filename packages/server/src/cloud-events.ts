@@ -88,20 +88,34 @@ async function page(account: ClaudeAccount, sessionId: string, query: Record<str
   return p as Page;
 }
 
-/** A cloud session's own title (as its page shows it), or undefined. */
-export async function fetchCloudSessionTitle(account: ClaudeAccount, sessionId: string): Promise<string | undefined> {
+/** A cloud session's own title (as its page shows it) and the GitHub repository (owner/name) it runs on, or undefined. */
+export async function fetchCloudSession(account: ClaudeAccount, sessionId: string): Promise<{ title?: string; repo?: string } | undefined> {
   if (!/^[A-Za-z0-9_]+$/.test(sessionId)) return undefined;
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;
   try {
     const res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}`, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
     if (!res.ok) return undefined;
-    const json: any = await res.json();
-    const title = json?.title ?? json?.session?.title;
-    return typeof title === "string" && title.trim() ? title.trim() : undefined;
+    return cloudSessionInfo(await res.json());
   } catch {
     return undefined;
   }
+}
+
+/** The title and repository of a cloud session's record (GET /v1/sessions/<id>). */
+export function cloudSessionInfo(json: any): { title?: string; repo?: string } {
+  const s = json?.session && typeof json.session === "object" && !json.title ? json.session : json;
+  const title = typeof s?.title === "string" && s.title.trim() ? s.title.trim() : undefined;
+  const sources: any[] = Array.isArray(s?.session_context?.sources) ? s.session_context.sources : [];
+  let repo: string | undefined;
+  for (const src of sources) {
+    const m = /github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(String(src?.git_repository?.url ?? ""));
+    if (m) {
+      repo = m[1];
+      break;
+    }
+  }
+  return { ...(title ? { title } : {}), ...(repo ? { repo } : {}) };
 }
 
 /** An event's own id (the cursor the endpoint pages by). */
