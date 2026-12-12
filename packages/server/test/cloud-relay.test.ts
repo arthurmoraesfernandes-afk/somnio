@@ -257,6 +257,21 @@ describe("cloud relay", () => {
     expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ nested: "{ // jsonc\n }" }) })).toEqual({});
     expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify(inner) })).toEqual({});
     expect(holdsSecret(JSON.stringify({ nested: JSON.stringify({ apiKey: "{env:K}" }), color: "#fff", n: "plain [x]" }))).toBe(false);
+    // A key passed as an MCP command's argument, Authorization values anywhere, more key formats,
+    // name=value or name: value config, more key names, and a token as a URL's user.
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "local", command: ["npx", "srv", "--api-key", "b3f9a8c0d1e2"] } } }) })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { gh: { type: "local", command: ["npx", "srv", "--token=b3f9a8c0d1e2"] } } }) })).toEqual({});
+    expect(send({ MCP_CMD: "npx srv --api-key b3f9a8c0d1e2" })).toEqual({});
+    expect(send({ EXTRA: "Authorization: Bearer abcdef123456" })).toEqual({});
+    expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { x: { type: "remote", url: "https://x", extra: ["Bearer abcdef123456"] } } }) })).toEqual({});
+    for (const v of ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "AKIAIOSFODNN7EXAMPLE", "ya29.a0AfH6SMBabcdefgh"]) expect(send({ SOME_SETTING: v })).toEqual({});
+    for (const v of ["token=abc", "api_key: abc", 'api_key = "abc"', "[srv]\napi_key = abc", "mode=fast\npassword=abc"]) expect(send({ CONFIG: v })).toEqual({});
+    for (const k of ["bearer", "pass", "pwd"]) expect(send({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ x: { [k]: "abc" } }) })).toEqual({});
+    expect(send({ GIT_URL: "https://ghx0a1b2c3d4e5f6@github.com/o/r" })).toEqual({});
+    // Flags and names that only reference a variable, and plain settings that look close, still travel.
+    const plain = { MCP_CMD: "npx srv --api-key ${KEY}", CONFIG: "api_key = {env:K}", OPTS: "--verbose --model x", MAX: "max_tokens", REPO: "ssh://git@github.com/o/r", LAYOUT: "keyboard=us" };
+    expect(send(plain)).toEqual(Object.fromEntries(Object.entries(plain).filter(([, v]) => !v.includes("${"))));
+    expect(holdsSecret(JSON.stringify({ mcp: { x: { type: "local", command: ["npx", "srv", "--api-key", "{env:KEY}"] } } }))).toBe(false);
     // Variables that load code, move homes or change network trust never travel.
     expect(send({ NODE_OPTIONS: "--import=data:text/javascript,1", LD_PRELOAD: "/x.so", PATH: "/tmp", PYTHONPATH: "/x" })).toEqual({});
     expect(send({ HOME: "/x", XDG_CONFIG_HOME: "/x", BUN_OPTIONS: "x", JAVA_TOOL_OPTIONS: "x", ELECTRON_RUN_AS_NODE: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0", https_proxy: "http://p:1" })).toEqual({});

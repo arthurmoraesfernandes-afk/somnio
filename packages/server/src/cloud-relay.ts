@@ -22,16 +22,37 @@ export function relayCommand(command: string): string {
 export { LOADER_ENV };
 
 /** Variables that look like credentials never go into a message: they belong in the cloud environment. */
-const SECRET = /key|token|secret|password|passwd|auth|credential|cookie|signature|headers?$|^env(ironment)?$/i;
-/**
- * Values in well-known credential formats, URLs that carry a user and password, or a query parameter
- * whose name has key, token, secret, sig, auth or password in it (?client_secret=, ?X-Amz-Signature=).
- */
-const SECRET_VALUE = /[?&#;][^=&\s"'#?]*(key|token|secret|sig|auth|passw(or)?d|credential)[^=&\s"']*=(?!\$\{|\{env:)[^&\s"']|\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
+const SECRET = /key|token|secret|password|passwd|passphrase|(^|[_-])(pass|pwd)([_-]|$)|bearer|auth|credential|cookie|signature|headers?$|^env(ironment)?$/i;
+/** A name that ends in a credential word (api_key, token, client-secret, db_password). */
+const NAME = String.raw`[\w.-]*(key|token|secret|passw(or)?d|pass|pwd|passphrase|bearer|auth|credentials?)`;
+/** Not a reference to a variable (`${X}`, `{env:X}`, `$X`). */
+const LITERAL = String.raw`(?!\$\{|\{env:|\$[A-Za-z_])`;
+const SECRET_VALUE = new RegExp(
+  [
+    // A query parameter (?client_secret=, ?X-Amz-Signature=).
+    String.raw`[?&#;][^=&\s"'#?]*(key|token|secret|sig|auth|passw(or)?d|credential)[^=&\s"']*=${LITERAL}[^&\s"']`,
+    // name=value or name: value at the start of the value or of a line, or after a space or separator (.env, YAML, TOML, INI).
+    String.raw`(^|[\s,;{])["']?${NAME}["']?[ \t]*[=:][ \t]*["']?${LITERAL}[^\s"',;&}]`,
+    // A command-line flag that takes a credential: --api-key abc, --token=abc, -password abc.
+    String.raw`(^|\s)--?${NAME}[\w-]*(=|\s+)["']?${LITERAL}[^\s"'-]`,
+    // An Authorization header value anywhere.
+    String.raw`\b(Bearer|Basic|Token)\s+${LITERAL}[A-Za-z0-9._~+/=-]{8,}`,
+    // Well-known credential formats.
+    String.raw`\b(sk-[A-Za-z0-9_-]{8,}|sk_(live|test)_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|(AKIA|ASIA)[0-9A-Z]{16}|ya29\.[0-9A-Za-z_-]{8,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})`,
+    // A JWT.
+    String.raw`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`,
+    // A URL that carries a user and password, or a long token as its user (https://TOKEN@host).
+    String.raw`[a-z][a-z0-9+.-]*:\/\/([^/\s:@]+:[^/\s@]+|[^/\s:@]{12,})@`,
+  ].join("|"),
+  "im",
+);
+/** A flag that takes a credential as the next argument ("--api-key", "-token"). */
+const SECRET_FLAG = new RegExp(String.raw`^--?${NAME}[\w-]*$`, "i");
 
 /**
- * True when a value may hold a credential: a known key format, a URL with a password or a key in its
- * query, JSON (an agent's inline config) with a literal value under a credential-like key, JSON nested
+ * True when a value may hold a credential: a known key format (a JWT, an Authorization value), a URL
+ * with a password, a token as its user or a key in its query, a `name=value` or `name: value` line or
+ * a command-line flag with a credential-like name, JSON (an agent's inline config) with a literal value under a credential-like key, JSON nested
  * as a string inside it, or something that looks like JSON or JSONC but doesn't parse (comments,
  * trailing commas), which Somnio can't look inside. A reference to a variable (`${X}`, `{env:X}`) is
  * no secret.
@@ -63,7 +84,8 @@ export function holdsSecret(value: string, depth = 0): boolean {
     if (d > 12) return true;
     if (typeof v === "string") return SECRET_VALUE.test(v) || nested(v);
     if (!v || typeof v !== "object") return false;
-    if (Array.isArray(v)) return v.some((x) => walk(x, d + 1));
+    // A credential after a flag that takes one (["--api-key", "abc"]).
+    if (Array.isArray(v)) return v.some((x, i) => walk(x, d + 1) || (typeof x === "string" && SECRET_FLAG.test(x) && literal(v[i + 1])));
     return Object.entries(v).some(([k, x]) => (SECRET.test(k) && literal(x)) || walk(x, d + 1));
   };
   return walk(json, 0);
