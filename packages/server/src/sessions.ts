@@ -2840,6 +2840,7 @@ export class SessionManager extends EventEmitter {
         const threads = { ...cur };
         const keys = { agent: "agentId", model: "model", effort: "effort", mode: "mode" } as const;
         for (const [arg, key] of Object.entries(keys)) if (str(arg) !== undefined) threads[key as "agentId"] = str(arg)!.trim() || undefined;
+        if (threads.agentId && str("agent") !== undefined) threads.agentId = this.findAgent(threads.agentId).id;
         if (a.cloud !== undefined) threads.cloud = a.cloud === true || a.cloud === "true" || undefined;
         if (Object.keys(threads).some((k) => threads[k as keyof typeof threads] !== cur[k as keyof typeof cur])) patch.threads = threads;
         if (str("instructions") !== undefined) patch.instructions = str("instructions");
