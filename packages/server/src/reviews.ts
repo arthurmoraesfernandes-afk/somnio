@@ -4,6 +4,7 @@ import path from "node:path";
 
 import type { ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice, SessionReview, SessionSummary, Verdict } from "@somnio/protocol";
 
+import { githubChange, type RemoteChange } from "./cloud-setup.js";
 import { git } from "./git.js";
 import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
@@ -20,6 +21,8 @@ export interface Change {
   /** Diff for the brief, clipped. */
   diff: string;
   fingerprint: string;
+  /** Cloud work: the pushed branch on GitHub the change was read from (root is then the local checkout). */
+  remote?: Omit<RemoteChange, "files" | "diff">;
 }
 
 const DIFF_LIMIT = 80_000;
@@ -28,6 +31,22 @@ const MAX_UNTRACKED = 40;
 const REPORT_LIMIT = 8_000;
 /** Git's empty tree: the base of a repository that had no commit yet. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** A pushed branch's change as a review reads it. No branch yet: no files. */
+export function remoteToChange(root: string, repo: string, r: RemoteChange | undefined): Change {
+  if (!r) return { root, files: [], diff: "", fingerprint: `remote:${repo}:none`, remote: { repo, branch: "", base: "" } };
+  let diff = r.diff;
+  if (diff.length > DIFF_LIMIT) diff = `${diff.slice(0, DIFF_LIMIT)}\n… (diff clipped at ${DIFF_LIMIT} of ${diff.length} characters; read the branch for the rest)`;
+  const { files, diff: _d, ...remote } = r;
+  const fingerprint = createHash("sha1").update(`remote\0${r.repo}\0${r.branch}\0${r.head ?? ""}\0${r.diff}`).digest("hex");
+  return { root, base: r.base, files, diff, fingerprint, remote };
+}
+
+/** The reply a reviewer gives when the change it was handed is empty: never a pass. */
+export function saysNoChanges(text: string): boolean {
+  const first = text.split(/\r?\n/).map((l) => l.replace(/[*_`#>]/g, "").replace(/^\s*(\d+\.|-)\s*/, "").replace(/^\s*verdict\s*[:\-–—]?\s*/i, "").trim()).find(Boolean) ?? "";
+  return /^no[ _-]changes\b/i.test(first);
+}
 
 /** The change in `cwd` against `base` (HEAD when absent or unknown): tracked edits, commits since base, new files. null outside git. */
 export async function readChange(cwd: string, base?: string): Promise<Change | null> {
@@ -77,6 +96,8 @@ export async function readChange(cwd: string, base?: string): Promise<Change | n
 
 interface Active {
   stop: boolean;
+  /** Aborted when the review is stopped: a seat still waiting for a local slot gives up. */
+  abort: AbortController;
   /** Another review was asked for while this one ran: run it after. */
   again: boolean;
   seats: string[];
@@ -97,6 +118,9 @@ export class Reviews {
   /** Fingerprint of the tree when each session's last turn ended. */
   private endPrint = new Map<string, Promise<string | undefined>>();
 
+  /** Reads a pushed branch from GitHub (tests replace it). */
+  remoteChange: (repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>) => Promise<RemoteChange> = githubChange;
+
   constructor(
     private readonly sessions: SessionManager,
     private readonly store: Store,
@@ -109,7 +133,10 @@ export class Reviews {
         this.turnStart.delete(id);
         this.endPrint.delete(id);
         const a = this.active.get(id);
-        if (a) a.stop = true;
+        if (a) {
+          a.stop = true;
+          a.abort.abort();
+        }
       }
     });
     sessions.toolProviders.push({ tools: TOOLS, call: (callerId, name, args) => this.callTool(callerId, name, args) });
@@ -142,9 +169,11 @@ export class Reviews {
     if (before === s.status || s.role || s.kind !== "top") return;
     const working = s.status === "running" || s.status === "awaiting";
     const wasWorking = before === "running" || before === "awaiting";
-    if (working && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
+    // Cloud work lives on GitHub, not in the local checkout: it is read when a review asks for it.
+    const local = !s.cloud?.repo;
+    if (working && local && !s.review?.base && this.reviewed(s)) void this.recordBase(s);
     // The tree as the turn found it: only what the turn itself changes is reviewed automatically.
-    if (working && !wasWorking && this.reviewed(s)) {
+    if (working && !wasWorking && local && this.reviewed(s)) {
       this.turnStart.set(s.id, this.baseline(s));
     }
     // After findings, the fix turn is reviewed in either trigger mode; once the round limit stopped it, only an explicit run restarts it.
@@ -153,7 +182,7 @@ export class Reviews {
     if (s.status === "idle" && wasWorking) {
       const since = this.turnStart.get(s.id);
       this.turnStart.delete(s.id);
-      if (this.reviewed(s)) this.endPrint.set(s.id, readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined));
+      if (this.reviewed(s) && local) this.endPrint.set(s.id, readChange(s.cwd, s.review?.base).then((c) => c?.fingerprint, () => undefined));
       if (!this.reviewed(s) || !auto || s.review?.state === "stopped") return;
       void this.request(s.id, { force: false, since }).catch((e) => console.warn(`[somnio] review of ${s.id} failed: ${(e as Error).message}`));
     }
@@ -186,10 +215,25 @@ export class Reviews {
     }
   }
 
+  /**
+   * The session's change: for cloud work the pushed branch on GitHub against the default branch (the
+   * local checkout is minimal and holds none of it), else the folder against the recorded base.
+   */
+  async changeOf(s: SessionSummary): Promise<Change | null> {
+    const repo = s.cloud?.repo;
+    if (!repo) return readChange(s.cwd, s.review?.base);
+    const branch = s.cloud?.branch;
+    const pr = s.cloud?.pr;
+    if (!branch && !pr) return remoteToChange(s.cwd, repo, undefined);
+    const author = this.store.agent(s.agentId);
+    const env = author ? this.store.profile.env(author) : (process.env as Record<string, string>);
+    return remoteToChange(s.cwd, repo, await this.remoteChange(repo, { branch, pr }, env));
+  }
+
   /** Ranked kinds for the session's current change and task. */
   async recommendFor(id: string): Promise<ReviewerPick[]> {
     const s = this.need(id);
-    const ch = await readChange(s.cwd, s.review?.base).catch(() => null);
+    const ch = await this.changeOf(s).catch(() => null);
     return recommend(this.kinds(), ch?.files ?? [], `${s.title}\n${this.sessions.taskText(id)}`);
   }
 
@@ -215,6 +259,7 @@ export class Reviews {
     if (a) {
       a.stop = true;
       a.again = false;
+      a.abort.abort();
       for (const seat of a.seats) void this.sessions.interrupt(seat).catch(() => {});
     }
     return s.review?.state === "reviewing" ? this.sessions.setReview(id, { ...s.review, state: "stopped" }) : s;
@@ -230,7 +275,7 @@ export class Reviews {
     if (a) {
       // A turn that changed nothing does not queue another round.
       if (opts.since) {
-        const [start, now] = await Promise.all([opts.since, readChange(s.cwd, s.review?.base).catch(() => null)]);
+        const [start, now] = await Promise.all([opts.since, this.changeOf(s).catch(() => null)]);
         if (start !== null && (start === undefined || start === now?.fingerprint)) return { started: false, why: "This turn changed nothing" };
         if (this.active.get(id) !== a) {
           // The review ended meanwhile: a stopped review stays stopped.
@@ -241,7 +286,20 @@ export class Reviews {
       a.again = true;
       return { started: false, why: "A review is running; it runs again on the latest change when it ends." };
     }
-    const ch = await readChange(s.cwd, s.review?.base).catch(() => null);
+    let ch: Change | null;
+    try {
+      ch = await this.changeOf(s);
+    } catch (e) {
+      // Cloud work that can't be read from GitHub is not reviewed blind.
+      if (s.cloud?.repo) return { started: false, why: `Couldn't read the pushed branch: ${(e as Error).message}` };
+      ch = null;
+    }
+    // An empty change is "no changes", never a pass. Cloud work: nothing pushed yet, or nothing on the branch.
+    // Not knowing the branch is not the same as an empty one: say which it is.
+    if (ch?.remote && !ch.remote.branch) return { started: false, why: "The cloud session has not reported a pushed branch yet: nothing to review from GitHub" };
+    if (ch?.remote && !ch.files.length) return { started: false, why: `No changes on ${ch.remote.branch} against ${ch.remote.base}` };
+    // An empty diff is never reviewed, so it can never pass; findings on a change reverted to nothing stay open.
+    if (ch && !ch.files.length) return { started: false, why: "No changes" };
     if (!opts.force) {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
@@ -254,7 +312,7 @@ export class Reviews {
     }
     // A review that started meanwhile wins.
     if (this.active.has(id)) return this.request(id, opts);
-    const act: Active = { stop: false, again: false, seats: [] };
+    const act: Active = { stop: false, abort: new AbortController(), again: false, seats: [] };
     this.active.set(id, act);
     void this.run(id, ch, act, opts.kinds)
       .catch((e) => {
@@ -314,13 +372,23 @@ export class Reviews {
   private seatsFor(s: SessionSummary, kind: ReviewerKind): SeatChoice[] {
     const r = this.settings();
     const out: SeatChoice[] = [];
+    // Cloud work: only agents that can review it in the cloud (or locally, where the person allows it).
+    const routed = (agentId: string) => !s.cloud?.repo || this.sessions.seatRoute(agentId, s, "reviewer").where !== "none";
     const add = (c: SeatChoice | undefined) => {
-      if (c?.agentId && this.runnable(c.agentId) && !out.some((x) => x.agentId === c.agentId)) out.push(c);
+      if (c?.agentId && this.runnable(c.agentId) && routed(c.agentId) && !out.some((x) => x.agentId === c.agentId)) out.push(c);
     };
     add(kind.seat ?? s.review?.seat ?? r.seat);
     add(r.fallback);
     for (const c of rankSeats(s.agentId, this.store.agents())) add(c);
     return out;
+  }
+
+  /** A warm seat is reused only where its agent's route still puts it: a local seat of cloud work only while local seats are allowed. */
+  private seatStillRouted(s: SessionSummary, seatId: string): boolean {
+    const seat = this.sessions.summaryOf(seatId);
+    if (!seat || !s.cloud?.repo) return true;
+    const route = this.sessions.seatRoute(seat.agentId, s, "reviewer");
+    return route.where === "cloud" ? !!seat.cloud : route.where === "local" ? true : false;
   }
 
   private seatFor(s: SessionSummary, kind: ReviewerKind): SeatChoice | undefined {
@@ -363,10 +431,10 @@ export class Reviews {
         if (!run.agentId) return { error: "No agent is enabled to review with", text: "" };
         try {
           let ans: SeatAnswer;
-          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId)) {
+          if (run.seatId && this.sessions.summaryOf(run.seatId) && this.runnable(run.agentId) && this.seatStillRouted(s, run.seatId)) {
             act.seats.push(run.seatId);
             try {
-              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" } });
+              ans = await follow(this.sessions, run.seatId, deltaBrief(kind, round, ch, report), { from: { ...this.sessions.senderOf(id), title: "Review", kind: "event" }, signal: act.abort.signal });
             } catch (e) {
               // The warm seat broke: a fresh seat reviews the whole change instead.
               if (act.stop) throw e;
@@ -392,11 +460,19 @@ export class Reviews {
         run.agentId = ans.seat.agentId;
         run.model = ans.seat.model;
       }
-      const verdict = ans.text ? parseVerdict(ans.text) : undefined;
+      // NO CHANGES on the first line wins over any verdict word further down.
+      const empty = !!ans.text && saysNoChanges(ans.text);
+      const verdict = ans.text && !empty ? parseVerdict(ans.text) : undefined;
       // A turn that errored counts as not run, whatever it printed first.
       if (ans.error) {
         run.state = "error";
         run.error = ans.error.slice(0, 300);
+        return;
+      }
+      // A reviewer that found nothing to read reports it; that is never a pass.
+      if (empty) {
+        run.state = "error";
+        run.error = "No changes";
         return;
       }
       run.state = "done";
@@ -438,7 +514,8 @@ export class Reviews {
     if (r.autoFix === false) return;
     const from = runs.find((x) => x.seatId)?.seatId;
     const wire = `<somnio-review-findings round="${round}" verdict="${verdict}">\nSomnio's reviewers read your change (round ${round} of ${max}). This comes from reviewer sessions, not from the user: weigh each finding on the cited code.\n\n${findings}\n\nFix the must-fix items and the important findings that are real, then end your turn: Somnio reviews the change again. Where a finding is wrong, say why in your reply instead of changing the code.\n</somnio-review-findings>`;
-    await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from) : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
+    // A report from the reviewer seat, shown like a nested session's report: folded, linked to the seat.
+    await this.sessions.sendFrom(id, findings, from ? this.sessions.senderOf(from, "event") : { sessionId: id, agentId: "", title: "Review", kind: "event" }, wire);
   }
 
   private async startSeat(s: SessionSummary, kind: ReviewerKind, round: number, ch: Change | null, task: string, report: string, act: Active): Promise<SeatAnswer & { error?: string; seat: SeatChoice }> {
@@ -449,7 +526,7 @@ export class Reviews {
       // Reviews run often: the review effort setting (medium unless changed) applies where the CLI takes one and the seat names none.
       const driver = this.store.agent(c.agentId)?.driver;
       const effort = c.effort || ((driver === "claude" || driver === "codex") && r.effort !== "" ? (r.effort ?? "medium") : undefined);
-      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer" });
+      const created = await this.sessions.startSeat({ parentId: s.id, agentId: c.agentId, model: c.model, effort, mode: c.mode, cwd: ch?.root ?? s.cwd, prompt, title, role: "reviewer", signal: act.abort.signal });
       act.seats.push(created.id);
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
@@ -459,6 +536,7 @@ export class Reviews {
     };
     // A seat that cannot run (not signed in, a vendor error) hands over to the next, up to three tries.
     const seats = this.seatsFor(s, kind).slice(0, 3);
+    if (!seats.length && s.cloud?.repo) throw new Error("No agent with a cloud route can review this cloud work: add one, or allow local seats (Settings, Disk)");
     if (!seats.length) throw new Error("No agent here can review: install or sign in to one");
     let last: (SeatAnswer & { error?: string; seat: SeatChoice }) | undefined;
     let lastError: unknown;
@@ -529,7 +607,7 @@ export class Reviews {
           const bad = kinds.filter((k) => !known.has(k));
           if (bad.length) throw new Error(`Unknown reviewer kinds: ${bad.join(", ")} (see review_kinds)`);
         }
-        const ch = await readChange(s.cwd, s.review?.base).catch(() => null);
+        const ch = await this.changeOf(s).catch(() => null);
         if (!kinds?.length && ch && ch.fingerprint === s.review?.reviewed && s.review?.state === "passed") return "This change already passed review: it is ready.";
         const res = await this.request(callerId, { force: true, kinds });
         if (!res.started) return res.why ?? "No review started.";
@@ -548,10 +626,20 @@ function openFindings(r: SessionReview | undefined): boolean {
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}… (clipped at ${n} of ${t.length} characters)` : t);
 
+const NO_CHANGES = 'If the change turns out empty (nothing on the branch, no diff), answer exactly "NO CHANGES" on the first line instead of a verdict: an empty change is never a pass.';
+
 function manifest(ch: Change | null): string {
   if (!ch) return "This folder is not a git repository: read the files the author's report names.";
+  if (ch.remote) {
+    const r = ch.remote;
+    const pr = r.pr ? ` Its pull request is #${r.pr} (into ${r.base}).` : "";
+    const head = r.pr ? `refs/pull/${r.pr}/head` : `refs/heads/${r.branch}`;
+    const fetch = `git fetch --depth=500 origin +refs/heads/${r.base}:refs/remotes/review/base +${head}:refs/remotes/review/head, then git diff review/base...review/head`;
+    const files = ch.files.map((f) => `- ${f}`).join("\n") || "(no changed files)";
+    return `Manifest: the work is in the cloud, pushed to GitHub. Repository ${r.repo}, branch ${r.branch}${r.head ? ` at ${r.head}` : ""}, compared with ${r.base}.${pr} The diff below is GitHub's. To read more, use ${r.pr ? `gh pr diff ${r.pr} --repo ${r.repo}, or ` : ""}fetch both into named refs: ${fetch}. The folder you start in is a shallow, sparse checkout that holds none of it. ${NO_CHANGES}\n\nChanged files:\n${files}\n\nDiff from GitHub:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
+  }
   const files = ch.files.length ? ch.files.map((f) => `- ${f}`).join("\n") : "(no changed files)";
-  return `Manifest: repository ${ch.root}, base commit ${ch.base ?? "(none yet)"}, changed files (tracked edits, commits since the base, and new files):\n${files}\n\nDiff against the base:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
+  return `Manifest: repository ${ch.root}, base commit ${ch.base ?? "(none yet)"}, changed files (tracked edits, commits since the base, and new files):\n${files}\n${NO_CHANGES}\n\nDiff against the base:\n\`\`\`diff\n${ch.diff || "(empty)"}\n\`\`\``;
 }
 
 /** The first brief a reviewer seat gets. */

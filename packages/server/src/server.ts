@@ -56,7 +56,7 @@ import { Home } from "./home.js";
 /** The Vite dev UI's port (apps/web/vite.config.ts), allowed to reach a tokenless dev server. */
 const DEV_UI_PORT = "5317";
 
-export const VERSION = "0.1.37";
+export const VERSION = "0.1.38";
 
 export interface ServerOptions {
   port?: number;
@@ -1007,6 +1007,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const port = (httpServer.address() as { port: number }).port;
   const loopback = !opts.host || ["0.0.0.0", "::", "localhost"].includes(opts.host) ? "127.0.0.1" : opts.host;
   mcp.url = `http://${loopback.includes(":") ? `[${loopback}]` : loopback}:${port}${MCP_PATH}`;
+
+  // Cloud sessions that went on while Somnio was closed are followed again.
+  manager.resumeCloud();
 
   const scan = () => void manager.refreshHistory().then(broadcastChanges, (e) => console.warn(`[somnio] history scan: ${e?.message ?? e}`));
   scan();
