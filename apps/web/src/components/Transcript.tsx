@@ -33,7 +33,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { stripHarness, type ArtifactKind, type TranscriptItem } from "@somnio/protocol";
+import { parsePeerMessage, stripHarness, type ArtifactKind, type MessageSender, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
@@ -739,7 +739,7 @@ function UserBubble({ text }: { text: string }) {
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user": {
-      if (item.from) return <PeerMessage item={item} />;
+      if (isPeer(item)) return <PeerMessage item={item} sessionId={sessionId} />;
       // Harness text Somnio added for the agent (read back from vendor history) stays out of view.
       const text = stripHarness(item.text);
       return (
@@ -837,7 +837,7 @@ function foldable(it: TranscriptItem, last: boolean, busy: ReadonlySet<string>):
     }
     case "user":
       // A message another session sent folds with the calls around it.
-      return !!it.from && !last;
+      return isPeer(it) && !last;
     case "thinking":
       return !last; // Still streaming its peek while it is the newest row.
     case "notice":
@@ -1035,7 +1035,7 @@ export function Transcript({
           if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           const { it, i } = u;
           const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !it.from} />;
+          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
         })}
         </LiveTools.Provider>
         </WidgetPrompt.Provider>
@@ -1100,34 +1100,61 @@ function linkify(text: string): ReactNode[] {
   return out;
 }
 
-/** A message another session sent (or Somnio's report that nested sessions finished turns). */
-function PeerMessage({ item }: { item: Extract<TranscriptItem, { type: "user" }> }) {
-  const from = item.from!;
-  const agent = useStore((s) => s.agents.find((a) => a.id === from.agentId));
-  const [open, setOpen] = useState(from.kind !== "event");
+type UserItem = Extract<TranscriptItem, { type: "user" }>;
+
+/**
+ * The sender and text of a message from another session: the item's `from`, or the sender read from
+ * the somnio-message wrapper where history (vendor files, cloud) returned the wire text without one.
+ */
+export function peerOf(item: UserItem, agents: readonly { id: string; name: string }[] = []): { from: MessageSender; text: string } | null {
+  if (item.from) return { from: item.from, text: item.text };
+  const p = parsePeerMessage(item.text);
+  if (!p) return null;
+  const agentId = agents.find((a) => a.name === p.agentName || a.id === p.agentName)?.id ?? p.agentName;
+  return { from: { sessionId: p.sessionId, agentId, title: p.title, kind: "message" }, text: p.body };
+}
+
+const isPeer = (it: TranscriptItem): boolean => it.type === "user" && (!!it.from || it.text.trimStart().startsWith("<somnio-message"));
+
+/** Which messages from other sessions the person opened or closed, for the life of the client. */
+const peerFolds = new Map<string, boolean>();
+
+/** A message another session sent (or Somnio's report that nested sessions finished turns), folded to one row. */
+function PeerMessage({ item, sessionId }: { item: UserItem; sessionId: string }) {
+  const agents = useStore((s) => s.agents);
+  const view = useStore((s) => s.settings?.transcriptView ?? "normal");
+  const peer = peerOf(item, agents);
+  const key = `${sessionId}:${item.id}`;
+  const [user, setUser] = useState<boolean | undefined>(() => peerFolds.get(key));
+  const from = peer?.from;
+  const agent = from ? agents.find((a) => a.id === from.agentId) : undefined;
   // The sender's current title (it may have been renamed since), else the one sent with the message.
-  const live = useStore((s) => (from.sessionId ? s.sessions[from.sessionId]?.title : undefined));
+  const live = useStore((s) => (from?.sessionId ? s.sessions[from.sessionId]?.title : undefined));
   const home = useStore((s) => s.home);
-  const name = displayTitle(live || from.title || "", "", home) || from.agentId;
+  if (!peer || !from) return <div className="msg user"><UserBubble text={item.text} /></div>;
+  const open = user ?? view === "verbose";
+  const toggle = () => {
+    peerFolds.set(key, !open);
+    setUser(!open);
+  };
+  const name = displayTitle(live || from.title || "", "", home) || agent?.name || from.agentId;
   return (
-    <div className={`msg peer ${from.kind === "event" ? "event" : ""}`}>
-      <button className="peer-from" title={from.title} aria-label={name} onClick={() => from.sessionId && void openSession(from.sessionId)}>
-        <CornerDownLeft size={13} />
+    <div className={`msg peer ${open ? "open" : ""} ${from.kind === "event" ? "event" : ""}`}>
+      <div className="tool-head peer-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && toggle()} onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          toggle();
+        }}>
         <AgentMark agent={agent} id={from.agentId} size={15} />
-        <span className="peer-name">{name}</span>
-      </button>
-      {from.kind === "event" ? (
-        // A report starts folded; a click opens it and folds it again.
-        <div className={`bubble ${open ? "" : "clamped"}`} role="button" tabIndex={0} aria-expanded={open} onClick={() => !window.getSelection()?.toString() && setOpen(!open)} onKeyDown={(e) => {
-            if (e.key !== "Enter" && e.key !== " ") return;
-            e.preventDefault();
-            setOpen(!open);
+        <button className="peer-name" title={from.title} aria-label={name} onClick={(e) => {
+            e.stopPropagation();
+            if (from.sessionId) void openSession(from.sessionId);
           }}>
-          {item.text}
-        </div>
-      ) : (
-        <div className="bubble">{item.text}</div>
-      )}
+          {name}
+        </button>
+        <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
+      </div>
+      {open && <div className="bubble">{peer.text}</div>}
     </div>
   );
 }

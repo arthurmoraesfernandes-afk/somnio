@@ -47,6 +47,7 @@ import {
   type TranscriptItem,
   type UserResponse,
   TeamPatch,
+  peerAttr,
 } from "@somnio/protocol";
 
 import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catalog.js";
@@ -2533,7 +2534,7 @@ export class SessionManager extends EventEmitter {
 
   /** The text a vendor receives for a message from another session. */
   private wireMessage(from: Session, text: string): string {
-    const attr = (v: string) => v.replace(/[\r\n]+/g, " ").replace(/"/g, "'");
+    const attr = peerAttr;
     return `<somnio-message from_session="${from.summary.id}" from_agent="${attr(this.agentName(from.summary.agentId))}" from_title="${attr(from.summary.title)}">\n${text}\n</somnio-message>\n${PEER_GUARD} To answer it, call the somnio send_message tool with session_id "${from.summary.id}".`;
   }
 
