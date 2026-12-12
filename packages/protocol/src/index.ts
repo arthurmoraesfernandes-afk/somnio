@@ -410,22 +410,30 @@ export type SessionStatus =
 export interface SessionCloud {
   /** The GitHub repository (owner/name) the session works on. */
   repo?: string;
+  /** An attached session Somnio didn't start: the repository its cloud session reports (owner/name). Sessions it starts default to it. */
+  sourceRepo?: string;
   env?: string;
   url?: string;
   terminal?: string;
   /** The branch the cloud session works on (where it pushes). */
   branch?: string;
+  /** The existing branch it was started on (a pull request's head): it is told to push there, not to a new branch. */
+  startBranch?: string;
   /** The pull request the cloud session opened, when it names one. */
   pr?: number;
   /** Relay sessions: the agent's own session id inside the cloud container (it resumes from it). */
   agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
   handled?: number;
+  /** The reply ("cl-N" position) whose request results haven't gone out yet. */
+  answering?: number;
   /** Somnio was following it when it last stopped: it follows it again when it starts. */
   reattach?: boolean;
   /** Claude sessions: the model and effort the cloud session was last given (at creation, or with /model and /effort); "" is the CLI's default. */
   model?: string;
   effort?: string;
+  /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
+  imageRefs?: string[];
 }
 
 export interface SessionSummary {
@@ -892,11 +900,68 @@ export interface Draft {
   images?: ImageAttachment[];
 }
 
-export interface ImageAttachment {
+/** What an attachment is, from its media type: an image, audio (a voice note), video, or any other file. */
+export type MediaKind = "image" | "audio" | "video" | "file";
+
+/** How Somnio got an attachment to the agent (shown on the attachment in the transcript). */
+export type AttachmentVia =
+  /** As the vendor's own content block or flag. */
+  | "native"
+  /** Its speech as text (Somnio's dictation engine), the file beside it. */
+  | "transcript"
+  /** Key frames as images plus its speech as text, the file beside it. */
+  | "frames"
+  /** Saved where the agent can open it (the session's folder, or its repository for a cloud session), its path in the message. */
+  | "file";
+
+/**
+ * A file sent with a message: an image, audio (a recorded voice note), video, a PDF or any other file.
+ * The field that carries these is still called `images` on the wire, for compatibility.
+ */
+export interface Attachment {
   mediaType: string;
-  /** Base64 data without the data: prefix. */
+  /** Base64 data without the data: prefix. Empty when `path` holds the file (a large local file) or once delivered. */
   data: string;
   name?: string;
+  /** The file on the computer running Somnio, when the composer knows it (desktop app). */
+  path?: string;
+  /** Size in bytes. */
+  size?: number;
+  /** Set once it was delivered. */
+  via?: AttachmentVia;
+  /** Where the fallback put the file for the agent (a path in the session's folder, or a repository ref). */
+  placed?: string;
+  /** Its speech as text, when the fallback transcribed it. */
+  transcript?: string;
+  /** Why it could not be delivered in full (a fallback step failed); the rest still went. */
+  error?: string;
+}
+
+/** Kept for existing callers: every attachment, not only images. */
+export type ImageAttachment = Attachment;
+
+export function mediaKind(mediaType: string): MediaKind {
+  const t = String(mediaType || "").toLowerCase();
+  if (t.startsWith("image/")) return "image";
+  if (t.startsWith("audio/")) return "audio";
+  if (t.startsWith("video/")) return "video";
+  return "file";
+}
+
+/** What a session can take natively, per kind; every other kind goes through a fallback. pdf: PDFs as documents. */
+export interface MediaSupport {
+  image?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  pdf?: boolean;
+  /** PDFs, video and other files as embedded resources (ACP embeddedContext); the file is also saved where the agent can open it. */
+  embedded?: boolean;
+  /** Any file, placed by the driver itself (a cloud driver pushes them to the repository). */
+  file?: boolean;
+  /** Images that are local files go by their path: the CLI opens them itself (Codex localImage). */
+  imagePath?: boolean;
+  /** The largest file, in bytes, the vendor takes natively per kind; a larger one goes as a saved file. */
+  limit?: { image?: number; audio?: number; pdf?: number };
 }
 
 export type TranscriptItem =
@@ -1089,6 +1154,8 @@ export interface AppSettings {
   home?: HomeSettings;
   /** "somnio" (default): sessions run with Somnio's own system prompt (built from Harness sections); "native": each CLI's own. */
   systemPrompt?: "somnio" | "native";
+  /** Somnio's own GitHub access, the same for every agent: rules per repository and what local sessions get. */
+  github?: GithubSettings;
 }
 
 // ---------------------------------------------------------------------------
@@ -1529,7 +1596,8 @@ export interface CreateSessionParams {
    * checkout the CLI starts from, and cwd is ignored); env names the cloud environment or project.
    */
   /** session: an existing cloud session to follow instead of starting one (a claude.ai/code link or its id). */
-  cloud?: { repo?: string; env?: string; session?: string };
+  /** branch: an existing branch (a pull request's head) to start on and push to, instead of a new one. */
+  cloud?: { repo?: string; env?: string; session?: string; branch?: string };
   /** Start it as a Team (see SessionSummary.team): top-level only, and only when it starts. */
   team?: boolean;
 }
@@ -1682,13 +1750,86 @@ export interface CloudNeed {
   text: string;
 }
 
-/** The GitHub sign-in of the `gh` CLI on this machine, which cloud sessions and Somnio's git features use. */
+/** The GitHub sign-in of the `gh` CLI on this machine, and Somnio's own GitHub account when it holds one. */
 export interface GithubStatus {
   /** gh is installed. */
   installed: boolean;
   /** Signed-in account, when gh reports one. */
   login?: string;
   host?: string;
+  /** The account Somnio signed in itself; every session of every agent gets its access. */
+  somnio?: GithubAccount;
+  /** A GitHub OAuth client is configured, so Somnio can sign in with GitHub's device flow. */
+  deviceFlow?: boolean;
+}
+
+/** What a session may do in a repository through Somnio. Default "write". */
+export type GithubAccess = "none" | "read" | "write";
+
+/** A rule for the repositories it matches: "owner/name", "owner/*" or "*". The most specific match wins. */
+export interface GithubRepoRule {
+  repo: string;
+  access?: GithubAccess;
+  /** Sessions may merge pull requests. Default true. */
+  merge?: boolean;
+  /** Branch patterns ("main", "release/*") sessions may not push to or merge into. */
+  protected?: string[];
+}
+
+export interface GithubSettings {
+  rules?: GithubRepoRule[];
+  /**
+   * Local sessions get Somnio's GitHub access in git (github.com URLs rewritten to Somnio's git
+   * gateway through per-process GIT_CONFIG_* variables) and gh (GH_TOKEN). Default on while signed in.
+   */
+  sessions?: boolean;
+  /**
+   * Hand GH_TOKEN to sessions. Default on, and only while no rule limits anything
+   * (`githubUnrestricted`): gh's own calls are outside Somnio's rules.
+   */
+  ghToken?: boolean;
+  /** OAuth app client id for the device-flow sign-in (overrides the built-in one). */
+  clientId?: string;
+}
+
+/** No rule limits anything: every rule (if any) gives write access, merging and no protected branches. */
+export function githubUnrestricted(rules: GithubRepoRule[] | undefined): boolean {
+  return (rules ?? []).every((r) => !r || ((r.access ?? "write") === "write" && r.merge !== false && !(r.protected ?? []).some((b) => b.trim())));
+}
+
+/** Somnio's own GitHub sign-in. The token stays in Somnio's protected store. */
+export interface GithubAccount {
+  login: string;
+  /** How it was signed in: GitHub's device flow, the gh CLI's login, or a pasted token. */
+  source: "device" | "gh" | "token";
+  scopes?: string[];
+  /** ms since epoch. */
+  at: number;
+  /** Encrypted at rest with the OS keychain (desktop app); otherwise a file only this user can read. */
+  encrypted: boolean;
+}
+
+/** A device-flow sign-in in progress: the person enters userCode at verificationUri. */
+export interface GithubDeviceCode {
+  userCode: string;
+  verificationUri: string;
+  /** Seconds. */
+  expiresIn: number;
+}
+
+/** One GitHub action a session took through Somnio. */
+export interface GithubAuditEntry {
+  /** ms since epoch. */
+  at: number;
+  sessionId?: string;
+  agentId?: string;
+  /** Tool name, or "git-fetch" / "git-push". */
+  action: string;
+  repo?: string;
+  /** PR, issue, branch or ref the action touched. */
+  target?: string;
+  ok: boolean;
+  error?: string;
 }
 
 /** An agent listed in the public ACP registry (agentclientprotocol.com/registry). */
@@ -2109,6 +2250,15 @@ export interface RpcMethods {
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
   "github.repos": { params: void; result: GithubRepo[] };
+  /** Starts GitHub's device-flow sign-in for Somnio; github.changed follows when it completes. */
+  "github.signIn": { params: void; result: GithubDeviceCode };
+  /** Copies the gh CLI's GitHub login into Somnio's protected store. */
+  "github.importGh": { params: void; result: GithubStatus };
+  /** Signs Somnio in with a personal access token. */
+  "github.useToken": { params: { token: string }; result: GithubStatus };
+  "github.signOut": { params: void; result: GithubStatus };
+  /** The latest GitHub actions sessions took through Somnio, newest first. */
+  "github.audit": { params: { limit?: number; sessionId?: string }; result: GithubAuditEntry[] };
   /** What a cloud session of this agent needs before it can start (null: ready). repo: it will work on a GitHub repository. */
   "cloud.need": { params: { agentId: string; repo?: boolean }; result: CloudNeed | null };
   /** The setup script (and network hosts, secrets) a Claude Code cloud environment needs to run relay sessions of this agent (none: every enabled one). */
@@ -2270,6 +2420,8 @@ export interface ServerEvents {
   "tasks.changed": ScheduledTask[];
   /** Homes or sign-in state changed (a sign-in terminal ended, the profile switched). */
   "profile.changed": { vendor?: string };
+  /** Somnio's GitHub sign-in changed. */
+  "github.changed": GithubStatus;
   "terminal.data": { id: string; data: string };
   "terminal.exit": { id: string; code: number };
   "art.item": ArtItem;

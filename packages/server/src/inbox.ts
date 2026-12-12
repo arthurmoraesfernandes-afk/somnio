@@ -21,7 +21,7 @@ export function cloudNote(dataDir: string, sessionId: string): string {
     "<somnio-note>",
     `You were started from Somnio on the user's computer (your Somnio session id: ${sessionId}). Somnio runs coding agents of every vendor there and reads your replies.`,
     'To do something on that computer (start a session of any agent in one of its folders, message or read a Somnio session, start another cloud session Somnio follows), end your reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them there and sends you the results as the next message.',
-    'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd? (a folder on that computer), cloud? (true: run on the vendor cloud), repo? (owner/name for cloud)}, send_message {session_id, message}, read_session {session_id}, list_sessions; also swarm, council, ready (reviews), memory_*, team_* (in a Team); "tools/list" shows all with their arguments. A session you start reports back to you when its turn ends.',
+    'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd? (a folder on that computer), cloud? (true: run on the vendor cloud), repo? (owner/name for cloud), branch? (an existing branch, e.g. a pull request head, the cloud session works and pushes on)}, send_message {session_id, message, model?, effort?, mode?}, read_session {session_id}, list_sessions; also swarm, council, ready (reviews), memory_*, team_* (in a Team); "tools/list" shows all with their arguments. A session you start reports back to you when its turn ends.',
     `If list_computer_folders offers the user's folders you may also attach them directly. Or write the same request as JSON {"from":"${sessionId}","tool","arguments"} into ${path.join(dir, "<unique-name>.json")} after attaching only that folder; the answer appears as <unique-name>.result.json.`,
     "</somnio-note>",
   ].join("\n");
@@ -30,8 +30,8 @@ export function cloudNote(dataDir: string, sessionId: string): string {
 // A block can't span another opening tag, so a reply that names the tag in prose keeps its real requests.
 const REQUEST = /<somnio-request>\s*((?:(?!<somnio-request>)[\s\S])*?)\s*<\/somnio-request>/g;
 
-/** The requests at the end of a cloud reply (see the note above), at most `max`. */
-export function cloudRequests(text: string, max = 8): { tool: string; arguments: Record<string, unknown> }[] {
+/** The requests at the end of a cloud reply (see the note above), in order: all of them unless `max` says otherwise. */
+export function cloudRequests(text: string, max = Infinity): { tool: string; arguments: Record<string, unknown> }[] {
   const out: { tool: string; arguments: Record<string, unknown> }[] = [];
   for (const m of text.matchAll(REQUEST)) {
     if (out.length >= max) break;

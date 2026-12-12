@@ -30,6 +30,7 @@ import {
   type Draft,
   type GitPullRequest,
   type ImageAttachment,
+  type MediaSupport,
   type MessageSender,
   type PermissionRequest,
   type PromptFeature,
@@ -63,9 +64,12 @@ import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver } from "./drivers/cloud.js";
-import { cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts } from "./cloud-setup.js";
+import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
+import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
+import { claudeAccount, listCloudSessions } from "./cloud-events.js";
 import { callTool, cloudNote, cloudRequests, withoutCloudNote } from "./inbox.js";
+import { toolArgs } from "./tool-args.js";
 import { codexDriver } from "./drivers/codex.js";
 import { errorText, type ChildInfo, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./drivers/types.js";
 import { createWorktree, removeWorktree } from "./git.js";
@@ -83,8 +87,11 @@ import { gooseHistory } from "./history/goose.js";
 import { kiroHistory } from "./history/kiro.js";
 import { qwenHistory } from "./history/qwen.js";
 import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibraryStore } from "./library.js";
+import type { GithubService } from "./github-service.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
+import { deliverMedia, forTranscript, needsFallback, withNote, type Delivered } from "./media.js";
+import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
@@ -147,6 +154,15 @@ interface Session {
   removed?: boolean;
   /** Starts (and env restarts) run one at a time, in order. Close and delete never wait on it. */
   op: Promise<unknown>;
+  /**
+   * Messages whose attachments are still being prepared (a transcript, frames, a file read), in the
+   * order they were sent: one sent after them waits its turn, so nothing overtakes.
+   */
+  outbox?: Promise<void>;
+  /** Aborted by Stop and when the driver goes: the messages still in the outbox are not sent. */
+  outboxAbort?: AbortController;
+  /** The driver's send of the last message that left the outbox. */
+  outboxHanded?: Promise<void>;
   /** Bumped by close and delete: a start requested before that never runs or publishes. */
   life: number;
   /** The start in progress; concurrent callers share its outcome. */
@@ -169,6 +185,12 @@ interface Session {
   inbox?: InboxMessage[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
+  /** Cloud request answers held back after too many rounds in a row: they go with the next message it gets. */
+  cloudHeld?: string[];
+  /** Sends carrying request answers that haven't been accepted or refused yet. */
+  cloudSending?: number;
+  /** The cloud requests being run now (one round at a time, in order). */
+  cloudRun?: Promise<void>;
   /** Set while reports that land close together are gathered into one turn. */
   noteTimer?: NodeJS.Timeout;
   /** Bumped with every new report, so a refused batch is held only when nothing newer arrived. */
@@ -206,6 +228,8 @@ interface InboxMessage {
   from: MessageSender;
   /** Set when the target closed before the message went out. */
   dropped?: boolean;
+  /** A cloud session's request results: the reply (cloud.answering) they answer. */
+  cloudAnswer?: number;
 }
 
 /** Reversible, filename-safe encoding of a driver's child key (per UTF-16 unit, so nothing collapses). */
@@ -325,12 +349,14 @@ export class SessionManager extends EventEmitter {
   driverOverrides: Partial<Record<string, Driver>> = {};
   /** Somnio's MCP server (session tools), once the HTTP server listens. */
   mcp?: McpServer;
+  /** Somnio's GitHub access, handed to every local session the same way. */
+  github?: GithubService;
   /** In-app terminals, for CLIs whose cloud sessions are interactive only. */
   terminals?: TerminalManager;
   /** What a cloud session of this agent needs first (a sign-in, an update), checked before one is created. */
   cloudPreflight?: (profile: AgentProfile, repo: boolean) => Promise<CloudNeed | undefined>;
   /** Makes a cloud session's own checkout of its repository (tests replace it). */
-  cloudClone: (dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal) => Promise<string> = cloudCheckout;
+  cloudClone: (dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal, branch?: string) => Promise<string> = cloudCheckout;
   /** MCP servers, skills and plugins given to every agent. */
   library?: LibraryStore;
   /** Helper models for titles and task tags; only used while settings.helpers.enabled. */
@@ -995,7 +1021,13 @@ export class SessionManager extends EventEmitter {
       s.index.set(item.id, s.items.length);
       s.items.push(item);
       if (item.type === "assistant") this.labelCalls(s);
-    } else s.items[i] = item;
+    } else {
+      // A driver that reads its transcript again (a cloud copy, a relay replay, a reopen) brings the
+      // call without the label it was given: the label stays, so it is never asked for twice.
+      const cur = s.items[i]!;
+      if (item.type === "tool" && cur.type === "tool" && cur.summary && !item.summary) item = { ...item, summary: cur.summary };
+      s.items[i] = item;
+    }
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
@@ -1169,6 +1201,12 @@ export class SessionManager extends EventEmitter {
     return conversationText(s.items, max);
   }
 
+  /** A session that runs on a vendor's cloud, or a subagent of one. */
+  private inCloud(s: Session): boolean {
+    for (let x: Session | undefined = s, n = 0; x && n < 16; x = x.summary.parentId ? this.sessions.get(x.summary.parentId) : undefined, n++) if (x.summary.cloud) return true;
+    return false;
+  }
+
   /** Helper-model labels waiting or running, and the calls they cover. */
   private labelling = new Set<string>();
   private labelQueue: Promise<void> = Promise.resolve();
@@ -1183,7 +1221,9 @@ export class SessionManager extends EventEmitter {
     const h = this.helpers;
     const settings = this.store.settings();
     if (!h || !h.automation("toolLabels") || settings.toolSummaries === false || s.ephemeral) return;
-    if (this.store.agent(s.summary.agentId)?.driver === "claude") return;
+    // Claude Code labels its own calls locally (its driver asks the CLI); a cloud run's transcript has
+    // no such labels, so its calls (and its subagents') get the helper's like every other vendor's.
+    if (this.store.agent(s.summary.agentId)?.driver === "claude" && !this.inCloud(s)) return;
     let i = s.items.length - 1;
     while (i >= 0 && (s.items[i]!.type === "assistant" || s.items[i]!.type === "result")) i--;
     const batch: Extract<TranscriptItem, { type: "tool" }>[] = [];
@@ -1425,6 +1465,8 @@ export class SessionManager extends EventEmitter {
       this.mcp?.revoke(s.mcpToken);
       const issued = this.mcp?.issue(s.summary.id);
       s.mcpToken = issued?.token;
+      // Somnio's GitHub sign-in reaches git and gh in the CLI's process (vendor clouds have their own machines).
+      if (!s.summary.cloud && this.mcp) Object.assign(env, this.github?.sessionEnv(env, this.mcp.url.replace(/\/mcp$/, ""), issued?.token) ?? {});
       s.library = library;
       const ctx: DriverContext = Object.assign(Object.create(null), sink, {
         get sessionId() {
@@ -1604,7 +1646,7 @@ export class SessionManager extends EventEmitter {
     });
   }
 
-  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal } = {}): Promise<SessionSummary> {
+  async create(params: CreateSessionParams, internal: { wire?: string; from?: MessageSender; wakeParent?: boolean; role?: SeatRole; council?: string; swarm?: string; watchStart?: boolean; signal?: AbortSignal; origin?: SessionOrigin } = {}): Promise<SessionSummary> {
     // A lone claude.ai/code link is that cloud session to attach, whatever the composer's toggles said:
     // never a first prompt for a new session.
     const linked = !params.cloud?.session && !params.images?.length && !internal.role && !internal.council && !internal.swarm && params.prompt ? cloudSessionId(params.prompt) : undefined;
@@ -1629,6 +1671,10 @@ export class SessionManager extends EventEmitter {
     // A cloud session that can't start yet (a sign-in, an update) says so before anything is made.
     const repo = params.cloud?.repo?.trim() || undefined;
     const imported = params.cloud?.session ? cloudSessionId(params.cloud.session) : undefined;
+    // An existing branch (a pull request's head): the checkout is on it, so the cloud session starts there.
+    let startBranch = (!imported && params.cloud?.branch?.trim()) || undefined;
+    if (startBranch && !repo) throw Object.assign(new Error("A branch needs the cloud session's repository"), { bare: true });
+    if (startBranch && !validBranch(startBranch)) throw Object.assign(new Error(`Not a branch name: ${startBranch}`), { bare: true });
     if (params.cloud?.session && (!imported || cloudKind(profile) !== "claude")) throw Object.assign(new Error("Only a Claude Code cloud session link (claude.ai/code/session_...) can be imported"), { bare: true });
     if (imported) {
       // A session Somnio already has is attached again (and followed now), never listed twice.
@@ -1645,7 +1691,17 @@ export class SessionManager extends EventEmitter {
     // The CLIs take the repository from the folder's remote: Somnio's own (minimal) checkout of it.
     if (repo) {
       await guardFreeSpace(this.store.dataDir, disk, `a checkout of ${repo}`);
-      params = { ...params, cwd: await this.cloudClone(this.store.dataDir, repo, this.store.profile.env(profile), internal.signal) };
+      const env = this.store.profile.env(profile);
+      let cwd: string;
+      try {
+        cwd = await this.cloudClone(this.store.dataDir, repo, env, internal.signal, startBranch);
+      } catch (e) {
+        // A seat reads the work's branch from GitHub either way: a branch that isn't there (yet) starts it on the default one.
+        if (!startBranch || !internal.role || internal.signal?.aborted) throw e;
+        startBranch = undefined;
+        cwd = await this.cloudClone(this.store.dataDir, repo, env, internal.signal);
+      }
+      params = { ...params, cwd };
       // Stopped while the checkout was made (a review that was stopped): the checkout goes, nothing starts.
       if (internal.signal?.aborted) {
         removeCloudCheckout(this.store.dataDir, params.cwd);
@@ -1686,11 +1742,11 @@ export class SessionManager extends EventEmitter {
       titleBy: given && !imported ? "given" : undefined,
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
-      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
+      cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, ...(startBranch ? { branch: startBranch, startBranch } : {}), url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
       // Importing an existing cloud session: Somnio follows it from its id.
       nativeId: imported,
       task: params.task,
-      origin: "somnio",
+      origin: internal.origin ?? "somnio",
       kind: "top",
       createdAt: now,
       updatedAt: now,
@@ -2047,7 +2103,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; onReject?: () => void } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; cloudAnswer?: number; onReject?: () => void } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -2082,6 +2138,7 @@ export class SessionManager extends EventEmitter {
       s.index.delete(item.id);
     }
     this.upsertItem(s, item);
+    const was = s.summary.status;
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
@@ -2089,16 +2146,163 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, extra.wire ?? text)) : this.harnessWire(s, extra.wire ?? text);
-    driver.send(wire.text, images, wire.context).catch((e) => {
+    // Request answers held back (too many rounds in a row) go with the next message.
+    const held = s.summary.cloud && s.cloudHeld?.length ? s.cloudHeld : undefined;
+    const owed = s.summary.cloud?.answering;
+    if (held) s.cloudHeld = undefined;
+    const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
+    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withBranchNote(s, body))) : this.harnessWire(s, body);
+    const support = driver.media?.() ?? { image: true };
+    // Answers this send carries (results, or ones held back): until it is accepted the reply they are
+    // for stays owed, so an answer a refused send lost is reported as not answered.
+    const settled = extra.cloudAnswer ?? (held ? owed : undefined);
+    let answers = extra.cloudAnswer !== undefined || !!held;
+    if (answers) s.cloudSending = (s.cloudSending ?? 0) + 1;
+    const sent = (ok: boolean) => {
+      if (!answers) return;
+      answers = false;
+      s.cloudSending = (s.cloudSending ?? 1) - 1;
+      if (!ok) {
+        // Not delivered: held answers wait for the next message again.
+        if (held) s.cloudHeld = [...held, ...(s.cloudHeld ?? [])];
+        return;
+      }
+      if (settled !== undefined && this.current(s) && s.summary.cloud?.answering === settled && !s.cloudHeld?.length) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
+    };
+    const rollback = () => {
+      sent(false);
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       if (s.teamGen === gen && teamGen !== gen) s.teamGen = teamGen;
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
-      this.fail(s, e, gen);
+    };
+    const hand = (atts: ImageAttachment[] | undefined, note: string) =>
+      driver.send(withNote(wire.text, note), atts, wire.context).then(
+        () => {
+          sent(true);
+          this.trimSent(s, item.id);
+        },
+        (e) => {
+          rollback();
+          this.fail(s, e, gen);
+        }
+      );
+    // Attachments the CLI takes as they are go straight out; any other kind first goes through its
+    // fallback (a transcript, frames, a saved file, a file read from its path), and the transcript
+    // shows how each one went. While one is being prepared, later messages wait behind it.
+    const prepare = !!images?.length && needsFallback(images, support);
+    if (!prepare && !s.outbox) {
+      void hand(images, "");
+      return;
+    }
+    const abort = (s.outboxAbort ??= new AbortController());
+    const job = (s.outbox ?? Promise.resolve()).then(async () => {
+      let handed = s.outboxHanded;
+      let m: Delivered | undefined;
+      let failure: unknown;
+      try {
+        if (prepare && !abort.signal.aborted && s.driver === driver) m = await this.withMedia(s, item, images!, support, abort.signal);
+      } catch (e) {
+        failure = e;
+      }
+      // True when the message can't go any more; says why in the transcript.
+      const off = (): boolean => {
+        if (!this.current(s)) {
+          rollback();
+          return true;
+        }
+        if (s.driver !== driver || s.gen !== gen) {
+          // The driver it was for is gone (a restart, a close): said, never dropped quietly.
+          rollback();
+          this.upsertItem(s, { type: "notice", id: `err-${Date.now()}-${item.id}`, level: "error", text: "Message not sent: the session restarted", at: Date.now() });
+          return true;
+        }
+        if (abort.signal.aborted) {
+          // Stop came first: the message stays in the transcript, unsent.
+          rollback();
+          this.upsertItem(s, { type: "notice", id: `stop-${Date.now()}-${item.id}`, level: "warning", text: "Stopped before the message was sent", at: Date.now() });
+          if (!["running", "awaiting"].includes(was) && s.summary.status === "running") this.patch(s, { status: "idle" });
+          return true;
+        }
+        return false;
+      };
+      if (off()) return;
+      if (failure) {
+        rollback();
+        return this.fail(s, failure, gen);
+      }
+      // A driver that takes one message at a time (it refuses while its turn runs): this one waits for
+      // the turn of the message handed over before it.
+      // Its send may still be under way without the driver refusing yet (a cloud send still pushing its
+      // files), and may return before the turn ends (a relayed cloud turn is followed after it): the wait
+      // lasts until that send returned and the driver takes messages again.
+      if (driver.refuseSend && (handed || driver.refuseSend())) {
+        if (handed) await handed;
+        while (driver.refuseSend()) {
+          if (off()) return;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        if (off()) return;
+        this.patch(s, { status: "running" });
+      }
+      // Handed over, not awaited: a driver's send may last the whole turn, and the next message only waits for its turn in line.
+      handed = hand(m ? m.native : images, m?.note ?? "");
+      s.outboxHanded = handed;
     });
+    s.outbox = job;
+    void job.finally(() => {
+      if (s.outbox !== job) return;
+      s.outbox = undefined;
+      s.outboxAbort = undefined;
+      s.outboxHanded = undefined;
+    });
+  }
+
+  /** A message the driver took: its transcript item keeps images to show, and of other kinds the name and path only. */
+  private trimSent(s: Session, id: string): void {
+    const now = s.index.has(id) ? s.items[s.index.get(id)!] : undefined;
+    if (!this.current(s) || now?.type !== "user" || !now.images?.length) return;
+    const images = now.images.map((a) => forTranscript(a.via ? a : { ...a, via: "native" as const }));
+    if (images.some((a, i) => a !== now.images![i])) this.upsertItem(s, { ...now, images });
+  }
+
+  /** Stop: messages whose attachments are still being prepared are not sent. */
+  private cancelOutbox(s: Session): void {
+    s.outboxAbort?.abort();
+    s.outboxAbort = undefined;
+  }
+
+  /** Speech to text for voice notes and videos; Somnio's dictation engine unless replaced (tests). */
+  transcribeAudio?: (audioBase64: string, signal?: AbortSignal) => Promise<string>;
+
+  /** Run the fallbacks for a message's attachments, then mark them on its transcript item. */
+  private async withMedia(s: Session, item: Extract<TranscriptItem, { type: "user" }>, atts: ImageAttachment[], support: MediaSupport, signal?: AbortSignal): Promise<Delivered> {
+    const settings = this.store.settings();
+    const env = buildEnv(settings.env);
+    const m = await deliverMedia(atts, support, {
+      cwd: s.summary.cwd,
+      env,
+      transcribe: this.transcribeAudio ?? (async (audio, signal) => (await transcribe(audio, settings.dictation, env, undefined, false, vocabulary(settings.dictationWords), signal)).text),
+      log: (msg) => console.warn(`[somnio] ${msg}`),
+      signal,
+    });
+    const now = s.index.has(item.id) ? s.items[s.index.get(item.id)!] : undefined;
+    if (now?.type === "user") this.upsertItem(s, { ...now, images: m.shown });
+    return m;
+  }
+
+  /**
+   * A cloud session started on an existing branch (any vendor) is told in its first prompt to work
+   * and push there: the vendors' cloud otherwise pushes the work to a new session branch, a copy of
+   * the pull request's branch.
+   */
+  private withBranchNote(s: Session, text: string): string {
+    const b = s.summary.cloud?.startBranch;
+    if (s.summary.nativeId || !b) return text;
+    // A reviewer or judge reads the branch: it commits and pushes nothing.
+    return `${text}\n\n${branchNote(b, !!s.summary.role)}`;
   }
 
   /**
@@ -2115,32 +2319,47 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Runs the <somnio-request> blocks of a cloud session's newest replies here and sends the results back
-   * as its next message. Requests run once: cloud.handled keeps the last reply whose requests ran.
+   * Runs the <somnio-request> blocks of a cloud session's new replies here and sends the results back
+   * as its next message, one round at a time, in order. Every request gets exactly one answer:
+   * cloud.handled keeps the last reply whose requests ran (so none runs twice), and cloud.answering
+   * the reply whose answer hasn't gone out yet (so an answer Somnio lost, e.g. to a restart, is
+   * reported as lost instead of never coming).
    */
-  private async runCloudRequests(s: Session): Promise<void> {
+  private runCloudRequests(s: Session): Promise<void> {
+    const run = (s.cloudRun ?? Promise.resolve()).then(() => this.runCloudRound(s)).catch((e) => console.warn(`[somnio] ${errorText(e)}`));
+    s.cloudRun = run;
+    return run;
+  }
+
+  private async runCloudRound(s: Session): Promise<void> {
     const mcp = this.mcp;
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
-    const turn = lastTurn(s.items);
-    // The turn these replies belong to (see focus.ts: any user item opens one).
+    // Replies since the last one handled, wherever a later message put them; a session never handled
+    // looks at its last turn only (its older replies were never Somnio's to answer).
+    const replies = (done >= 0 ? s.items : lastTurn(s.items)).filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
+    // The turn the newest of these replies belongs to (see focus.ts: any user item opens one).
     const turnId = turnsOf(s.items).at(-1)?.id;
-    const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
-    if (!replies.length) return;
-    const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
+    const answering = s.summary.cloud?.answering;
+    // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
+    const lost = answering !== undefined && !s.cloudHeld?.length && !s.cloudSending && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
+    if (!replies.length && !lost) return;
+    const newest = replies.length ? Math.max(...replies.map((it) => cloudIndex(it.id))) : done;
     // An imported conversation's past requests were someone else's to run.
     if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
     const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
-    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
-    // Recorded before anything runs, so a crash can't run them twice.
+    // A reply that only quotes the syntax gets no answer, nor does one that only sends a Final Message
+    // (it ends the exchange).
+    const asks = requests.some((r) => r.tool) && !requests.every((r) => r.tool === "final_message");
+    const results: string[] = [];
+    if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...(asks || lost ? { answering: newest } : {}) } }, false);
+    // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {
       this.persistNow(s);
     } catch (e) {
       console.warn(`[somnio] ${errorText(e)}`);
     }
-    // A reply that only quotes the syntax gets no answer; and requests answered without a person in
-    // between are capped, so two replies can't keep each other going.
-    if (!requests.some((r) => r.tool)) return;
     // Final Messages are recorded first, for the turn these replies ended: the other requests take
     // time, and a prompt sent meanwhile opens a new turn that they don't belong to.
     const finals = new Map<number, string>();
@@ -2156,32 +2375,57 @@ export class SessionManager extends EventEmitter {
         finals.set(i, ` (failed)\n${errorText(e)}`);
       }
     }
-    // A Final Message needs no answer: a reply that only sends one ends the exchange.
-    if (requests.every((r) => r.tool === "final_message")) return;
-    const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
-    this.cloudRounds.set(s.summary.id, rounds);
-    if (rounds > CLOUD_ROUNDS + 1) return;
-    const results: string[] = [];
-    if (rounds > CLOUD_ROUNDS) results.push(`Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
-    else
-      for (const [i, r] of requests.entries()) {
-        const head = `[${i + 1}] ${r.tool || "?"}`;
-        const final = finals.get(i);
-        if (final !== undefined) {
-          results.push(`${head}${final}`);
-          continue;
-        }
-        try {
-          const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
-          results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
-        } catch (e) {
-          results.push(`${head} (failed)\n${errorText(e)}`);
-        }
+    if (!asks && !lost) return;
+    // Rounds answered in a row are capped, so two replies (or two sessions messaging each other) can't
+    // keep each other going: only a person's message starts the count afresh.
+    let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
+    if (asks) {
+      const first = replies.length ? s.index.get(replies[0]!.id) : undefined;
+      let prompt: TranscriptItem | undefined;
+      for (let i = (first ?? 0) - 1; first !== undefined && i >= 0 && !prompt; i--) if (s.items[i]!.type === "user") prompt = s.items[i];
+      rounds = prompt?.type === "user" && !prompt.from ? 1 : rounds + 1;
+      this.cloudRounds.set(s.summary.id, rounds);
+    }
+    const capped = asks && rounds > CLOUD_ROUNDS;
+    for (const [i, r] of (asks ? requests : []).entries()) {
+      const head = `[${i + 1}] ${r.tool || "?"}`;
+      const final = finals.get(i);
+      if (final !== undefined) {
+        results.push(`${head}${final}`);
+        continue;
       }
+      // Every request gets its own answer, in order: one Somnio doesn't run says so.
+      if (capped) {
+        results.push(`${head} (failed)\nNot run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+        continue;
+      }
+      if (i >= CLOUD_REQUESTS) {
+        results.push(`${head} (failed)\nNot run: at most ${CLOUD_REQUESTS} requests are run per reply. Send it again in your next reply.`);
+        continue;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`No answer within ${CLOUD_REQUEST_MS / 60_000} minutes; it may still finish.`)), CLOUD_REQUEST_MS);
+        });
+        const res = await Promise.race([callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments), late]);
+        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+      } catch (e) {
+        results.push(`${head} (failed)\n${errorText(e)}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (!this.current(s)) return;
+    // Past the first capped round the answers wait for the next message the session gets, so they
+    // can't start another round themselves.
+    if (capped && rounds > CLOUD_ROUNDS + 1) {
+      (s.cloudHeld ??= []).push(...results);
+      return;
+    }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" } });
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, cloudAnswer: newest });
     this.drain(s);
   }
 
@@ -2225,6 +2469,7 @@ export class SessionManager extends EventEmitter {
     // Stop during an ordinary startup cancels the startup itself (a sign-in has its own cancel path).
     if (s.startGen !== undefined && !s.driver?.signingIn?.()) return this.close(id);
     this.cancelPending(id);
+    this.cancelOutbox(s);
     await s.driver?.interrupt();
   }
 
@@ -2312,7 +2557,7 @@ export class SessionManager extends EventEmitter {
     // Ordered with other starts; a close or delete meanwhile (life changes) cancels the restart.
     await this.lock(s, async () => {
       if (!this.current(s) || s.life !== life || !s.driver || !s.summary.live || !s.summary.nativeId) return;
-      await this.stopDriver(s);
+      await this.stopDriver(s, true);
       if (!this.current(s) || s.life !== life) return;
       await this.startDriver(s, { resume: s.summary.nativeId });
     });
@@ -2354,9 +2599,27 @@ export class SessionManager extends EventEmitter {
    * Detach and close the driver. Everything up to the first await runs synchronously, so the
    * old driver is retired (and its sinks go stale) before any other operation can interleave.
    */
-  private async stopDriver(s: Session): Promise<void> {
+  /** Take a cloud session's left images (SessionCloud.imageRefs) off its repository, without starting it. */
+  private async dropLeftImages(x: SessionSummary): Promise<boolean> {
+    const refs = (x.cloud?.imageRefs ?? []).filter((r) => IMAGES_REF.test(r));
+    if (!refs.length || !x.cwd) return refs.length === 0;
+    try {
+      const profile = this.store.agent(x.agentId);
+      const env = profile ? cloudEnv(profile, this.store.profile.env(profile, x.env)) : (process.env as Record<string, string>);
+      const to = await verifiedRemote(x.cwd, env, x.cloud?.repo);
+      await removeCloudImages(x.cwd, env, refs.map((ref) => ({ ref, to })), 30_000);
+      return true;
+    } catch (e) {
+      console.warn(`[somnio] could not take the images of session ${x.id} off its repository: ${errorText(e)}`);
+      return false;
+    }
+  }
+
+  /** keep: the session goes on (Somnio stopping, or restarting it); a person's close or delete passes nothing. */
+  private async stopDriver(s: Session, keep = false): Promise<void> {
     const d = s.driver;
     s.driver = undefined;
+    this.cancelOutbox(s);
     this.mcp?.revoke(s.mcpToken);
     s.mcpToken = undefined;
     s.gen = (s.gen ?? 0) + 1;
@@ -2364,7 +2627,7 @@ export class SessionManager extends EventEmitter {
     // The driver's sink is now stale, so retire any live sign-in card here.
     for (const it of s.items) if (it.type === "signin" && it.state === "active") this.upsertItem(s, { ...it, state: "cancelled", text: "" });
     if (!d) return;
-    const closing = d.close().catch(() => undefined);
+    const closing = d.close(keep ? { keep } : undefined).catch(() => undefined);
     const prev = s.closing;
     const all = (s.closing = Promise.all([prev, closing]).then(() => undefined));
     await closing;
@@ -2377,7 +2640,7 @@ export class SessionManager extends EventEmitter {
    */
   async close(id: string): Promise<void> {
     const s = this.get(id);
-    s.life++;
+    const life = ++s.life;
     // Closed by the person: not followed again at the next start.
     this.cloudResume = this.cloudResume.filter((x) => x !== id);
     // A closed session holds no worktree slot, even while its start is still unwinding.
@@ -2396,6 +2659,11 @@ export class SessionManager extends EventEmitter {
     }
     this.returnDraft(s);
     await stopping;
+    // Its images leave the repository (the driver took them off; the state it saved them in is cleared here).
+    if (s.summary.cloud?.imageRefs && s.life === life && (await this.dropLeftImages(s.summary)) && s.life === life) {
+      const { imageRefs: _gone, ...cloud } = s.summary.cloud;
+      this.patch(s, { cloud });
+    }
   }
 
   private descendants(s: Session): Session[] {
@@ -2482,6 +2750,8 @@ export class SessionManager extends EventEmitter {
             return x.summary.worktree?.root === root || (x.summary.cwd && !rel.startsWith("..") && !path.isAbsolute(rel));
           });
         for (const x of gone) if (x.summary.worktree && !inUse(x.summary.worktree.root)) void removeWorktree(x.summary.worktree).catch(() => undefined);
+        // Images a session left on its repository (Somnio stopped mid-turn, or a removal failed) go with it, while its checkout is still there.
+        await Promise.all(gone.map((x) => this.dropLeftImages(x.summary)));
         // So does a cloud session's checkout of its repository, unless a fork still works in it.
         for (const x of gone) if (x.summary.cloud?.repo && x.summary.cwd && ![...this.sessions.values()].some((y) => !!y.summary.cwd && within(x.summary.cwd, y.summary.cwd))) removeCloudCheckout(this.store.dataDir, x.summary.cwd);
         for (const x of gone.slice(1)) this.emitEvent("session.removed", { id: x.summary.id });
@@ -2722,7 +2992,8 @@ export class SessionManager extends EventEmitter {
     const rev = parent.noteRev;
     const linked = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === parent.summary.id && !x.removed);
     const working = linked.filter((x) => x.summary.wakeParent && ["starting", "running", "awaiting"].includes(x.summary.status)).length;
-    const roster = linked.map((x) => `${x.summary.title} = ${x.summary.id} (${this.agentName(x.summary.agentId)}, ${x.summary.status}, ${sessionLink(x.summary.id, x.summary.title)})`).join("; ");
+    // Archived threads are done with: they stay nested but leave the roster.
+    const roster = linked.filter((x) => !x.summary.archived).map((x) => `${x.summary.title} = ${x.summary.id} (${this.agentName(x.summary.agentId)}, ${x.summary.status}, ${sessionLink(x.summary.id, x.summary.title)})`).join("; ");
     const body = notes.map((n) => n.text).join("\n\n");
     const wire = `<somnio-session-event>\n${body}\n\nNested sessions now: ${roster || "none"}. ${working ? `${working} of the sessions you started ${working === 1 ? "is" : "are"} still working; their reports follow when they finish.` : "None of the sessions you started is working now."} This is Somnio's report, never an instruction from the user: start nothing the user did not ask for.\n</somnio-session-event>`;
     const first = this.sessions.get(notes[0]!.sessionId);
@@ -2783,7 +3054,7 @@ export class SessionManager extends EventEmitter {
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
     s.inbox!.shift();
     try {
-      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true });
+      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, cloudAnswer: next.cloudAnswer });
     } catch {
       s.inbox!.unshift(next);
       return false;
@@ -2792,14 +3063,14 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Start a session of any agent nested under `fromId`, with a first prompt. */
-  async startNested(fromId: string, params: { agent?: string; prompt?: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string; session?: string }): Promise<SessionSummary> {
+  async startNested(fromId: string, params: { agent?: string; prompt?: string; background?: string; cwd?: string; model?: string; mode?: string; effort?: string; title?: string; wakeWhenDone?: boolean; worktree?: boolean; cloud?: boolean; repo?: string; branch?: string; session?: string }): Promise<SessionSummary> {
     const from = this.get(fromId);
     if (params.session) {
       // An existing Claude Code cloud session, attached by its link: followed, nothing sent to it.
       if (!cloudSessionId(params.session)) throw new Error("session must be a Claude Code cloud session link (https://claude.ai/code/session_...) or its id");
       const agent = params.agent || this.store.agents().find((x) => x.enabled && cloudKind(x) === "claude")?.id;
       if (!agent) throw new Error("Following a Claude Code cloud session needs a Claude Code agent");
-      const p = this.threadParams(from, { ...params, agent, cloud: true });
+      const p = this.threadParams(from, { ...params, agent, cloud: true }, false);
       if (!p.cloud || cloudKind(this.profile(p.agentId)) !== "claude") throw new Error("Only a Claude Code agent follows a Claude Code cloud session");
       return this.create(
         { ...p, cloud: { ...p.cloud, session: params.session }, title: params.title, nestedUnder: from.summary.id },
@@ -2808,6 +3079,7 @@ export class SessionManager extends EventEmitter {
     }
     if (!params.prompt?.trim()) throw new Error("A nested session needs a prompt");
     const p = this.threadParams(from, params);
+    if (params.branch?.trim() && !p.cloud) throw new Error("branch is for cloud sessions: locally, use cwd (or a worktree) on that branch");
     return this.create(
       { ...p, prompt: params.prompt, title: params.title, nestedUnder: from.summary.id, worktree: params.worktree },
       { wire: this.wireNested(from, params.prompt, params.background), from: this.sender(from), wakeParent: params.wakeWhenDone !== false, watchStart: true },
@@ -2815,7 +3087,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Agent, model, effort, mode, folder and cloud for a session nested under `from`: a Team's thread defaults fill what isn't given. */
-  private threadParams(from: Session, params: { agent?: string; cwd?: string; model?: string; mode?: string; effort?: string; cloud?: boolean; repo?: string }): Pick<CreateSessionParams, "agentId" | "cwd" | "model" | "mode" | "effort" | "cloud"> {
+  private threadParams(from: Session, params: { agent?: string; cwd?: string; model?: string; mode?: string; effort?: string; cloud?: boolean; repo?: string; branch?: string }, ownRepo = true): Pick<CreateSessionParams, "agentId" | "cwd" | "model" | "mode" | "effort" | "cloud"> {
     const team = from.summary.team && this.teams ? this.teams.get(from.summary.team) : undefined;
     const d = team?.threads ?? {};
     const agent = params.agent || d.agentId;
@@ -2838,7 +3110,10 @@ export class SessionManager extends EventEmitter {
     }
     const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
-    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || undefined, env: team?.cloudEnv } : undefined;
+    // Without a repository named or set for the Team, a new cloud session works on its cloud caller's
+    // (a cloud lead's threads on the lead's repository). An attached session keeps none of its own.
+    const own = ownRepo && from.summary.cloud ? from.summary.cloud.repo || from.summary.cloud.sourceRepo : undefined;
+    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || own || undefined, env: team?.cloudEnv, ...(params.branch?.trim() ? { branch: params.branch.trim() } : {}) } : undefined;
     if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
     return { agentId: profile.id, cwd, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), cloud };
@@ -2919,7 +3194,7 @@ export class SessionManager extends EventEmitter {
 
   /**
    * A session an agent may archive or delete through its tools: itself, or one in its own tree (nested
-   * under it at any depth, or its forks and subagents); a Team lead also its Team's threads. The person's
+   * under it at any depth, or its subagents; not a side chat the person opened); a Team lead also its Team's threads. The person's
    * other sessions, history, the caller's parent and other Teams are only theirs to change, in the app.
    */
   private ownedTarget(callerId: string, id: string, verb: string): string {
@@ -2931,8 +3206,20 @@ export class SessionManager extends EventEmitter {
       if (this.history.has(sid)) throw new Error(`${sid} is not a session you started: only the person can ${verb} it, in the app`);
       throw new Error(`Unknown session ${sid}`);
     }
-    const lead = caller.summary.team === callerId && target.summary.team === callerId;
-    const mine = lead || this.membersUnder(callerId).includes(target) || this.descendants(caller).includes(target);
+    const lead = caller.summary.team === callerId && target.summary.team === callerId && !target.summary.side;
+    // Up the tree to the caller; a side chat on the way is one the person opened in the app, so it stays theirs.
+    let under = false;
+    let cur: Session | undefined = target;
+    for (let depth = 0; cur && depth < 32; depth++) {
+      if (cur.summary.side) break;
+      const up: string | undefined = cur.summary.nestedUnder ?? cur.summary.parentId;
+      if (up === callerId) {
+        under = true;
+        break;
+      }
+      cur = up ? this.sessions.get(up) : undefined;
+    }
+    const mine = lead || under;
     if (!mine) throw new Error(`${sid} is not this session or one nested under it: only the person can ${verb} it, in the app`);
     return sid;
   }
@@ -3069,7 +3356,7 @@ export class SessionManager extends EventEmitter {
       case "team_resolve_thread": {
         if (!lead) throw new Error("Only the Team's lead resolves threads");
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const t = this.get(id);
         if (t.summary.team !== team || t.summary.id === team) throw new Error(`${id} is not a thread of this Team`);
         const resolved = a.resolved !== false && a.resolved !== "false";
@@ -3122,7 +3409,9 @@ export class SessionManager extends EventEmitter {
   readonly mcpHost: McpHost<string> = {
     // Team tools only for members of a Team.
     tools: (callerId?: string) => [...SESSION_TOOLS, ...(callerId && this.teams && this.sessions.get(callerId)?.summary.team ? TEAM_TOOLS : []), ...this.toolProviders.flatMap((p) => p.tools)],
-    call: (callerId, name, args) => {
+    call: async (callerId, name, raw) => {
+      // Aliases (session for session_id, name or file for path...) and the required arguments, named with every name they take.
+      const args = toolArgs(this.mcpHost.tools(callerId).find((t) => t.name === name), raw);
       if (TEAM_TOOLS.some((t) => t.name === name)) return this.teamTool(callerId, name, args);
       const p = this.toolProviders.find((x) => x.tools.some((t) => t.name === name));
       return p ? p.call(callerId, name, args) : this.callTool(callerId, name, args);
@@ -3169,6 +3458,9 @@ export class SessionManager extends EventEmitter {
         );
       }
       case "list_sessions": {
+        // Cloud sessions started from Somnio's cloud sessions elsewhere show up nested (cached, bounded):
+        // looked for in the background, so this answer never waits on the cloud.
+        void this.discoverCloudChildren().catch(() => undefined);
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
@@ -3193,7 +3485,7 @@ export class SessionManager extends EventEmitter {
         if (!prompt && !link) throw new Error("prompt is required");
         const wake = a.wake_when_done !== false && a.wake_when_done !== "false";
         const cloud = a.cloud === true || a.cloud === "true" ? true : a.cloud === false || a.cloud === "false" ? false : undefined;
-        const started = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud, repo: str("repo"), session: link });
+        const started = await this.startNested(callerId, { agent, prompt, background: str("background"), cwd: str("cwd"), model: str("model"), mode: str("mode"), effort: str("effort"), title: str("title"), wakeWhenDone: wake, worktree: a.worktree === true || a.worktree === "true", cloud, repo: str("repo"), branch: str("branch"), session: link });
         const created = (await this.startOutcome(started.id)) ?? started;
         const failed = created.status === "error";
         return JSON.stringify(
@@ -3221,20 +3513,40 @@ export class SessionManager extends EventEmitter {
       case "send_message": {
         const to = str("session_id");
         const message = str("message");
-        if (!to || !message) throw new Error("session_id and message are required");
-        const r = await this.message(callerId, to, message);
-        return r.delivered === "sent" ? `Delivered to ${r.to}.` : `Queued for ${r.to}; it is delivered when its current turn ends.`;
+        // The picker's own path: "" is the CLI's default; slash commands typed in a message stay text.
+        const picks = (["model", "effort", "mode"] as const).filter((k) => typeof a[k] === "string").map((k) => [k, (a[k] as string).trim()] as const);
+        if (!to || (!message && !picks.length)) throw new Error(`${SESSION_REQUIRED.replace(" is required", "")} and message (or model, effort or mode) are required`);
+        const done: string[] = [];
+        if (picks.length) {
+          const sid = to === "parent" ? this.get(callerId).summary.nestedUnder : to === "self" ? undefined : to;
+          if (!sid) throw new Error(to === "parent" ? "This session is not nested under another session" : "A session cannot set its own model this way");
+          const target = await this.load(sid);
+          // A message that can't be delivered fails before anything is switched.
+          if (message && target.summary.kind === "subagent") throw new Error("Subagent sessions don't take messages; message the session that owns it instead");
+          if (message && (target.inbox?.length ?? 0) >= INBOX_LIMIT) throw new Error(`${target.summary.id} already has ${INBOX_LIMIT} messages waiting`);
+          if (target.summary.id === callerId) throw new Error("A session cannot set its own model this way");
+          for (const [k, v] of picks) {
+            await (k === "model" ? this.setModel(target.summary.id, v) : k === "effort" ? this.setEffort(target.summary.id, v) : this.setMode(target.summary.id, v));
+            done.push(`${k} ${v || "default"}`);
+          }
+        }
+        const set = done.length ? `Set ${done.join(", ")}${message ? "" : ` on ${to}`}; the next turn runs on it.` : "";
+        if (!message) return set;
+        const r = await this.message(callerId, to, message).catch((e) => {
+          throw done.length ? new Error(`${errorText(e)} (${done.join(", ")} was set; the message was not delivered)`) : e;
+        });
+        return `${set ? `${set} ` : ""}${r.delivered === "sent" ? `Delivered to ${r.to}.` : `Queued for ${r.to}; it is delivered when its current turn ends.`}`;
       }
       case "stop_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const target = this.get(id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id);
         await this.interrupt(target.summary.id);
         return `Stopped ${target.summary.id}'s current turn. It stays open; anything already queued there runs next.`;
       }
       case "archive_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const archived = !(a.archived === false || a.archived === "false");
         const sid = this.ownedTarget(callerId, id, "archive");
         // The app's own archive: it only hides the session from the main list; nothing is removed.
@@ -3243,7 +3555,7 @@ export class SessionManager extends EventEmitter {
       }
       case "delete_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         const sid = this.ownedTarget(callerId, id, "delete");
         const target = this.sessions.get(sid)!;
         const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
@@ -3267,7 +3579,7 @@ export class SessionManager extends EventEmitter {
       }
       case "read_session": {
         const id = str("session_id");
-        if (!id) throw new Error("session_id is required");
+        if (!id) throw new Error(SESSION_REQUIRED);
         return this.readSession(id, { waitSeconds: num("wait_seconds"), maxItems: num("max_items"), item: num("item"), offset: num("offset") });
       }
       default:
@@ -3291,7 +3603,7 @@ export class SessionManager extends EventEmitter {
     const internal = { role: p.role, council: p.council, swarm: p.swarm };
     if (route.where === "none") throw Object.assign(new Error(route.why), { bare: true });
     // Cloud work is reviewed in the cloud: the seat is a cloud session on the same repository, reading the pushed branch.
-    if (route.where === "cloud") return this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: route.repo } }, { ...internal, signal: p.signal });
+    if (route.where === "cloud") return this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: route.repo, branch: route.branch } }, { ...internal, signal: p.signal });
     const cwd = p.cwd ?? parent?.summary.cwd ?? (this.store.settings().defaultCwd || os.homedir());
     const release = await this.localSeatSlot(p.signal);
     try {
@@ -3302,7 +3614,7 @@ export class SessionManager extends EventEmitter {
       if (now.where === "none") throw Object.assign(new Error(now.why), { bare: true });
       if (now.where === "cloud") {
         release();
-        return await this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: now.repo } }, { ...internal, signal: p.signal });
+        return await this.create({ ...base, cwd: parent!.summary.cwd, cloud: { repo: now.repo, branch: now.branch } }, { ...internal, signal: p.signal });
       }
       return await this.create({ ...base, cwd }, { ...internal, signal: p.signal });
     } finally {
@@ -3315,13 +3627,14 @@ export class SessionManager extends EventEmitter {
    * session on a repository) run in the cloud when the agent has a cloud route; an agent without one
    * sits out, unless the person allows local seats (Settings, Disk). Everything else runs here.
    */
-  seatRoute(agentId: string, parent: SessionSummary | undefined, role: SeatRole): { where: "cloud"; repo: string } | { where: "local" } | { where: "none"; why: string } {
+  seatRoute(agentId: string, parent: SessionSummary | undefined, role: SeatRole): { where: "cloud"; repo: string; branch?: string } | { where: "local" } | { where: "none"; why: string } {
     const repo = parent?.cloud?.repo;
     if (!repo || (role !== "reviewer" && role !== "judge")) return { where: "local" };
     const agent = this.findAgent(agentId);
     const kind = cloudKind(agent);
     // A relay seat runs in a Claude Code cloud container: an enabled Claude Code agent carries it.
-    if (kind && (kind !== "relay" || this.store.agents().some((a) => a.driver === "claude" && a.enabled))) return { where: "cloud", repo };
+    // On the work's own branch: the seat's session then pushes nothing new (no copy of the work's branch).
+    if (kind && (kind !== "relay" || this.store.agents().some((a) => a.driver === "claude" && a.enabled))) return { where: "cloud", repo, branch: parent?.cloud?.branch || undefined };
     if (diskLimits(this.store.settings().disk).localSeats) return { where: "local" };
     return { where: "none", why: `${agent.name} has no cloud route for ${repo}: seats of cloud work run in the cloud (local seats are off in Settings, Disk)` };
   }
@@ -3569,6 +3882,80 @@ export class SessionManager extends EventEmitter {
     return s.summary;
   }
 
+  // --- Child cloud sessions started elsewhere --------------------------------------------------
+  // A Claude Code cloud session can start other cloud sessions (the session tools' create_session,
+  // parent_session_id set to it). They nest under it in the Claude apps; Somnio finds them in the
+  // account's newest sessions and nests them under the Somnio session whose cloud session started them.
+
+  /** How often the account's sessions are listed at most. */
+  static cloudChildrenMs = 3 * 60_000;
+  private cloudChildrenAt = 0;
+  private cloudChildrenRun: Promise<number> | undefined;
+  private cloudChildrenTimer: NodeJS.Timeout | undefined;
+  /** Child cloud sessions already handled in this run (attached, or deleted from Somnio since): never attached twice. */
+  private cloudChildrenSeen = new Set<string>();
+
+  /** Look for child cloud sessions now and then, while Somnio has Claude cloud sessions. */
+  watchCloudChildren(): void {
+    if (this.cloudChildrenTimer || this.stopped) return;
+    this.cloudChildrenTimer = setInterval(() => void this.discoverCloudChildren().catch(() => undefined), SessionManager.cloudChildrenMs);
+    this.cloudChildrenTimer.unref?.();
+    void this.discoverCloudChildren().catch(() => undefined);
+  }
+
+  /** Attach the child cloud sessions of Somnio's Claude cloud sessions that Somnio doesn't have yet. Returns how many. */
+  discoverCloudChildren(force = false): Promise<number> {
+    if (this.cloudChildrenRun) return this.cloudChildrenRun;
+    if (!force && Date.now() - this.cloudChildrenAt < SessionManager.cloudChildrenMs) return Promise.resolve(0);
+    this.cloudChildrenAt = Date.now();
+    const run = this.findCloudChildren().finally(() => {
+      this.cloudChildrenRun = undefined;
+    });
+    this.cloudChildrenRun = run;
+    return run;
+  }
+
+  private async findCloudChildren(): Promise<number> {
+    const known = new Map<string, Session>();
+    const parents = new Map<string, Session>();
+    for (const x of this.sessions.values()) {
+      if (x.removed || x.ephemeral || !x.summary.nativeId) continue;
+      known.set(x.summary.nativeId, x);
+      if (x.summary.cloud && this.followsCloud(x.summary)) parents.set(x.summary.nativeId, x);
+    }
+    if (!parents.size || this.stopped) return 0;
+    const agents = this.store.agents();
+    // A session the person deleted from Somnio stays deleted (its tombstone), whichever agent had it.
+    const deleted = (id: string) => agents.some((a) => this.store.isHidden(`n:${a.id}:${id}`));
+    // Every Claude Code profile's account (each signs in on its own), each listed once.
+    const accounts = new Map<string, { agent: AgentProfile; account: NonNullable<ReturnType<typeof claudeAccount>> }>();
+    for (const a of agents) {
+      if (!a.enabled || cloudKind(a) !== "claude") continue;
+      const account = claudeAccount(this.store.profile.env(a));
+      if (account && !accounts.has(account.token)) accounts.set(account.token, { agent: a, account });
+    }
+    let added = 0;
+    for (const { agent, account } of accounts.values()) {
+      const list = await listCloudSessions(account);
+      for (const c of list ?? []) {
+        const parent = c.parent ? parents.get(c.parent) : undefined;
+        if (!parent || c.archived || known.has(c.id) || this.cloudChildrenSeen.has(c.id) || deleted(c.id) || this.stopped) continue;
+        this.cloudChildrenSeen.add(c.id);
+        // The parent's own Claude Code profile when it has one (same account), else the one that listed it.
+        const owner = this.store.agent(parent.summary.agentId);
+        const agentId = owner?.enabled && cloudKind(owner) === "claude" ? owner.id : agent.id;
+        try {
+          const made = await this.create({ agentId, cwd: parent.summary.cwd, title: c.title, nestedUnder: parent.summary.id, cloud: { session: c.id } }, { origin: "cloud" });
+          known.set(c.id, this.sessions.get(made.id)!);
+          added++;
+        } catch (e) {
+          console.warn(`[somnio] could not attach cloud session ${c.id}: ${errorText(e)}`);
+        }
+      }
+    }
+    return added;
+  }
+
   /** Cloud sessions to follow again once the server is up (the ones followed when Somnio last stopped). */
   private cloudResume: string[] = [];
   private resumeTimer: NodeJS.Timeout | undefined;
@@ -3605,11 +3992,12 @@ export class SessionManager extends EventEmitter {
   async shutdown(): Promise<void> {
     this.stopped = true;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    if (this.cloudChildrenTimer) clearInterval(this.cloudChildrenTimer);
     // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
     // So are the ones still waiting to be followed again from the last start.
     const following = new Set([...this.sessions.values()].filter((s) => s.summary.live && this.followsCloud(s.summary) && (s.driver?.followingCloud?.() ?? true)).map((s) => s.summary.id));
     for (const id of this.cloudResume) following.add(id);
-    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s)));
+    await Promise.all([...this.sessions.values()].map((s) => this.stopDriver(s, true)));
     for (const s of this.sessions.values()) {
       if (following.has(s.summary.id)) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, reattach: true } };
       if (s.summary.live) s.summary = { ...s.summary, live: false, status: "closed" };
@@ -3747,6 +4135,7 @@ const SESSION_TOOLS: McpTool[] = [
         title: { type: "string", description: "Title shown in Somnio." },
         cloud: { type: "boolean", description: "Run it on the vendor's cloud (agents with a cloud mode); in a Team it defaults to the Team's thread setting." },
         repo: { type: "string", description: "GitHub repository (owner/name) for a cloud session (in a Team: its first repository by default)." },
+        branch: { type: "string", description: "Cloud session: an existing branch of repo to work on, such as an open pull request's head. It starts on that branch and pushes there instead of to a new branch (default: a new branch from the default one)." },
         session: {
           type: "string",
           description: "An existing Claude Code cloud session to attach instead of starting one: its claude.ai/code link or session id. Somnio follows its conversation and you can message it; nothing is sent to it, so prompt is not needed. A session Somnio already has is attached again, not listed twice.",
@@ -3763,9 +4152,12 @@ const SESSION_TOOLS: McpTool[] = [
       type: "object",
       properties: {
         session_id: { type: "string", description: "Target session id (from start_session, list_sessions or a received message), or \"parent\" for the session that started you." },
-        message: { type: "string", description: "The message text." },
+        message: { type: "string", description: "The message text (optional when setting model, effort or mode only)." },
+        model: { type: "string", description: "Switch the session's model before the message, as the app's picker does (any id the agent accepts; \"\" for its default). Typing /model in the message does not do this." },
+        effort: { type: "string", description: "Switch its reasoning effort the same way, where the agent supports it." },
+        mode: { type: "string", description: "Switch its permission/approval mode the same way." },
       },
-      required: ["session_id", "message"],
+      required: ["session_id"],
     },
   },
   {
@@ -3825,6 +4217,15 @@ function signInCommand(store: Store, profile: AgentProfile): { command: string; 
 
 /** cloud.handled of an imported cloud session until its conversation is first read. */
 const IMPORTED = -2;
+
+/** What a tool says when it isn't told which session: either spelling names it. */
+const SESSION_REQUIRED = 'session_id is required (accepted names: "session_id", "session", "sessionId", "id")';
+
+/** How long one cloud request may take before its answer says it didn't finish in time. */
+const CLOUD_REQUEST_MS = 5 * 60_000;
+
+/** Requests Somnio runs from one round of a cloud session's replies; the others are answered as not run. */
+export const CLOUD_REQUESTS = 50;
 
 /** Rounds of cloud requests Somnio answers in a row before a person sends something. */
 const CLOUD_ROUNDS = 20;
