@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 import type { ImageAttachment } from "@somnio/protocol";
 
@@ -13,36 +10,8 @@ import type { ImageAttachment } from "@somnio/protocol";
  * its home; the token goes to this one host and nowhere else.
  */
 
-/** The API host (tests point it at a local server). */
-export const claudeCloudApi = { base: "https://api.anthropic.com" };
-
-interface Account {
-  token: string;
-  org?: string;
-}
-
-function readJson(file: string): any {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The CLI's account sign-in, where it keeps it in a file (<config>/.credentials.json: Windows and
- * Linux; macOS keeps it in the Keychain, which is left alone). Undefined when there is none or it has expired.
- */
-export function claudeAccount(env: Record<string, string>): Account | undefined {
-  const dir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const oauth = readJson(path.join(dir, ".credentials.json"))?.claudeAiOauth;
-  if (typeof oauth?.accessToken !== "string" || !oauth.accessToken) return undefined;
-  if (typeof oauth.expiresAt === "number" && oauth.expiresAt < Date.now() + 30_000) return undefined;
-  // With its own config folder the CLI keeps .claude.json inside it, else beside ~/.claude.
-  const conf = readJson(path.join(dir, ".claude.json")) ?? (env.CLAUDE_CONFIG_DIR ? undefined : readJson(path.join(os.homedir(), ".claude.json")));
-  const org = conf?.oauthAccount?.organizationUuid;
-  return { token: oauth.accessToken, org: typeof org === "string" && org ? org : undefined };
-}
+export { claudeCloudApi } from "./cloud-events.js";
+import { claudeCloudApi, type ClaudeAccount as Account } from "./cloud-events.js";
 
 /** Queue a user message (text, then its images) into a cloud session. Throws when it wasn't accepted. */
 export async function sendClaudeCloudImages(account: Account, sessionId: string, text: string, images: readonly ImageAttachment[]): Promise<void> {

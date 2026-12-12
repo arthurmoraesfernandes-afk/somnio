@@ -55,6 +55,8 @@ export interface DriverContext extends Sink {
   readonly hasTranscript?: boolean;
   /** Set for a session that runs on the vendor's cloud (the cloud driver). */
   readonly cloud?: SessionCloud;
+  /** The session's title as it stands. */
+  title?(): string;
   /**
    * Relay cloud sessions (agents without a cloud of their own): the Claude Code CLI that carries the
    * messages to its cloud and reads the conversation back, with its own environment.
@@ -98,6 +100,10 @@ export interface DriverSession {
    * through a fallback. Absent: images only.
    */
   media?(): MediaSupport;
+  /** Cloud sessions: read the cloud conversation back again now and follow it (a link pasted again). */
+  reattach?(): void;
+  /** Cloud sessions: true while the driver follows or watches the cloud conversation. */
+  followingCloud?(): boolean;
   /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
   send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
   interrupt(): Promise<void>;
