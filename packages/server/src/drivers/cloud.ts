@@ -1,12 +1,13 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 
-import { type ChoiceOption, cloudKind, type ImageAttachment, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
+import { type ChoiceOption, cloudKind, type ImageAttachment, type MediaSupport, mediaKind, type PlanEntry, type SessionCloud, type TranscriptItem } from "@somnio/protocol";
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { byteSize } from "../media.js";
 import { cloudImagesNote, IMAGES_FOLLOW_NOTE, IMAGES_REF, imageFiles, type ImagesRemote, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages, verifiedRemote } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
@@ -50,6 +51,9 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * turn ends, fails or is left, or the session closes. When no way works the send fails; images are
  * never left out quietly.
  */
+
+/** The largest image a Claude image block holds (Messages API). */
+const CLAUDE_IMAGE_MAX = 5 * 1024 * 1024;
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-Za-z]|\u001b[=>78]/g;
@@ -597,25 +601,38 @@ class CloudSession implements DriverSession {
     if (show) this.setCloud({ terminal: term.id });
   }
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  /**
+   * Codex takes images with -i and Claude as image blocks (or through the repository); every cloud
+   * driver places other files itself, in the session's repository, where the cloud can fetch them
+   * (a relayed agent too: it runs in a container with the repository checked out).
+   */
+  media(): MediaSupport {
+    return { image: this.kind === "codex" || this.kind === "claude", file: true };
+  }
+
+  async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
     this.paused = false;
-    if (this.kind === "codex") return this.codexTurn(text, images);
-    if (this.kind === "claude") {
-      // A model or effort picked since the last message goes first, so this message runs on it.
-      if (this.nativeId) await this.applyClaudeSettings();
-      if (images?.length) return this.claudeWithImages(text, images);
-      return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
-    }
-    if (this.kind === "relay") {
-      // The relay hook in the container fetches the images and hands them to the agent (cloud-relay-script.ts).
-      const deliver = (t: string) => {
+    // Images take each cloud's own route; every other file goes through the repository first, and so
+    // do the images of a relayed agent (the relay hook in the container fetches them, cloud-relay-script.ts),
+    // of a typed-into screen (it takes words only) and one too large for a Claude image block.
+    const own = this.kind === "codex" || this.kind === "claude";
+    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || !own || (this.kind === "claude" && byteSize(a) > CLAUDE_IMAGE_MAX)) ?? [];
+    const images = attachments?.filter((a) => !files.includes(a)) ?? [];
+    const deliver = async (t: string): Promise<void> => {
+      if (this.kind === "codex") return this.codexTurn(t, images);
+      if (this.kind === "claude") {
+        // A model or effort picked since the last message goes first, so this message runs on it.
+        if (this.nativeId) await this.applyClaudeSettings();
+        if (images.length) return this.claudeWithImages(t, images);
+        return this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t);
+      }
+      if (this.kind === "relay") {
         const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), t);
         return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
-      };
-      return images?.length ? this.viaRepo(text, images, true, deliver) : deliver(text);
-    }
-    // A typed-into screen takes words only: its images go through the repository.
-    return images?.length ? this.viaRepo(text, images, true, (t) => this.terminalSend(t)) : this.terminalSend(text);
+      }
+      return this.terminalSend(t);
+    };
+    return files.length ? this.viaRepo(text, files, true, deliver) : deliver(text);
   }
 
   /**

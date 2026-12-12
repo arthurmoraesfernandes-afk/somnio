@@ -33,7 +33,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
+import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
 import { focusRows, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
@@ -42,6 +42,7 @@ import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
 import { callLabel, groupLabel, groupSummary, inputView, isSomnioTool, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
+import { AttachmentFace } from "./Composer";
 import { SessionRef } from "./SessionRef";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
@@ -748,6 +749,26 @@ function UserBubble({ text }: { text: string }) {
   );
 }
 
+/** Attachments that can go out again: the ones still carrying their data or a local file, without delivery marks. */
+const resendable = (atts: Attachment[] | undefined): Attachment[] =>
+  (atts ?? []).filter((a) => a.data || a.path).map(({ via: _v, placed: _p, transcript: _t, error: _e, ...a }) => a);
+
+const VIA_LABEL = { native: "Sent", transcript: "Transcript", frames: "Frames", file: "File" } as const;
+
+/** A sent attachment that isn't shown as an image: its kind's face, and a chip saying how it reached the agent. */
+function SentAttachment({ att }: { att: Attachment }) {
+  const via = att.error ? "Partly sent" : att.via ? VIA_LABEL[att.via] : undefined;
+  const tip = [att.name, att.placed, att.transcript && `“${att.transcript}”`, att.error].filter(Boolean).join("\n");
+  return (
+    <div className={`sent-att ${mediaKind(att.mediaType)}${att.error ? " failed" : ""}`} title={tip}>
+      <div className="thumb">
+        <AttachmentFace att={att} />
+      </div>
+      {via && <span className="att-via">{via}</span>}
+    </div>
+  );
+}
+
 const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, retry }: { item: TranscriptItem; sessionId: string; cwd?: string; live: boolean; streaming: boolean; last?: boolean; retry?: boolean }) {
   switch (item.type) {
     case "user": {
@@ -756,7 +777,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       const text = stripHarness(item.text);
       return (
         <div className="msg user">
-          {item.images?.map((img, i) => <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} />)}
+          {item.images?.map((img, i) => (mediaKind(img.mediaType) === "image" && img.data && img.via !== "file" ? <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} /> : <SentAttachment key={i} att={img} />))}
           <UserBubble text={text} />
           {(text || !!item.images?.length) && (
             <div className="msg-actions">
@@ -765,11 +786,11 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
                 label="Edit"
                 onClick={() => {
                   // Into the composer, to change and send again.
-                  setDraft(sessionId, { text, images: item.images ?? [] });
+                  setDraft(sessionId, { text, images: resendable(item.images) });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
               />
-              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, item.images).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
+              {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, resendable(item.images)).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
               {text && <CopyButton text={text} />}
             </div>
           )}

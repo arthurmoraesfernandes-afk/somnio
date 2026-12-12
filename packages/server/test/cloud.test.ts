@@ -21,6 +21,7 @@ import { batchCommandLine, programOf, TerminalManager } from "../src/terminals.j
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { ANTIGRAVITY_CLOUD, ANTIGRAVITY_CLOUD_V1, BUILTIN_AGENTS } from "../src/defaults.js";
 import { Store } from "../src/store.js";
+import { RELAY_SCRIPT } from "../src/cloud-relay-script.js";
 import { Helpers, type Fetch } from "../src/helper-models.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
@@ -829,6 +830,64 @@ describe("cloud sessions", () => {
     await waitFor(() => repo.refs().length === 0);
   });
 
+  it("gives a cloud screen a voice note's transcript and other files through the repository", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });
+    m.transcribeAudio = async () => "use the staging env";
+    const repo = clonedRepo();
+    const s = await m.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
+    const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const pdf = { mediaType: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64"), name: "spec.pdf" };
+    const note = { mediaType: "audio/webm", data: Buffer.from("not really audio").toString("base64"), name: "note.webm" };
+    await m.send(s.id, "next step", [note, pdf]);
+    const ref = await waitFor(() => repo.refs()[0]);
+    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`Files attached to this message: 1-note.webm, 2-spec.pdf. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
+    expect(Buffer.from(execFileSync("git", ["cat-file", "blob", `${ref}:2-spec.pdf`], { cwd: repo.remote })).toString("base64")).toBe(pdf.data);
+    const user = (await items(s.id)).filter((i) => i.type === "user").at(-1) as { images: { via?: string }[] };
+    expect(user.images.map((a) => a.via)).toEqual([expect.stringMatching(/transcript|file/), "file"]);
+    await m.send(s.id, "bye");
+    await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
+    await waitFor(() => repo.refs().length === 0);
+  });
+
+  it("hands a relayed agent a message queued behind a voice note only once the turn before it has ended", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
+    fs.writeFileSync(script, RELAY_SCRIPT);
+    const store = tempStore();
+    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...GIT_LOCAL } });
+    store.saveAgent({ id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { ...GIT_LOCAL }, enabled: true });
+    mgr = new SessionManager(store);
+    terms = new TerminalManager(() => undefined);
+    mgr.terminals = terms;
+    const m = mgr;
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.transcribeAudio = async () => {
+      await gate;
+      return "use the staging env";
+    };
+    const s = await m.create({ agentId: "gemini", cwd: process.cwd(), prompt: "hello cloud", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 15_000);
+    // Whether the driver was still in a turn each time Somnio handed it a message.
+    const driver = (m as any).sessions.get(s.id).driver;
+    const send = driver.send.bind(driver);
+    const busy: boolean[] = [];
+    driver.send = (...a: unknown[]) => {
+      busy.push(!!driver.refuseSend());
+      return send(...a);
+    };
+    const note = { mediaType: "audio/webm", data: Buffer.from("not really audio").toString("base64"), name: "note.webm" };
+    await m.send(s.id, "listen", [note]);
+    await m.send(s.id, "and then this");
+    release();
+    const said = async (text: string) => (await m.open(s.id)).items.some((i) => i.type === "assistant" && typeof (i as { text?: string }).text === "string" && (i as { text: string }).text.startsWith(text));
+    await waitFor(() => said("You said: and then this"), 20_000);
+    expect(busy).toEqual([false, false]);
+  }, 40_000);
+
   it("takes a typed-into screen's images off the repository when the session closes", async () => {
     const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });
     const repo = clonedRepo();
@@ -867,9 +926,15 @@ describe("cloud sessions", () => {
     await m.send(s.id, "", [png]);
     await waitFor(() => replied(s.id, `reply: images:image/png=${PNG}`));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // A large local image comes by its path: its bytes are read for the block, never sent empty.
+    const onDisk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cloud-img-")), "big.jpg");
+    fs.writeFileSync(onDisk, Buffer.from(JPG, "base64"));
+    await m.send(s.id, "from disk", [{ mediaType: "image/jpeg", data: "", name: "big.jpg", path: onDisk }]);
+    await waitFor(() => replied(s.id, `reply:from disk images:image/jpeg=${JPG}`));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     // Nothing went to the repository, and the transcript shows each message once, with its images.
     expect(repo.refs()).toEqual([]);
-    expect(await users(s.id)).toEqual([["fix what the screenshot shows", 2], ["and this one", 1], ["", 1]]);
+    expect(await users(s.id)).toEqual([["fix what the screenshot shows", 2], ["and this one", 1], ["", 1], ["from disk", 1]]);
     expect(JSON.stringify(await items(s.id))).not.toContain("test-token");
   }, 20_000);
 
