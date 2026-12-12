@@ -52,11 +52,16 @@ for (const task of tasks) {
     const entries = runs.map((r) => ({ route: r.route, res: r.results.find((x) => x.task === task && x.caseId === i) })).filter((e) => e.res);
     entries.sort(() => Math.random() - 0.5);
     const list = entries.map((e, k) => `### Output ${k + 1}\n${e.res.error ? `(ERROR: ${e.res.error.slice(0, 120)})` : JSON.stringify(e.res.out, null, 1)}`).join("\n\n");
-    const prompt = `You grade outputs of small helper models in a coding-agent app. Task: ${task}.\nWhat a good output is: ${RUBRIC[task]}\n\nInput the model saw:\n<input>\n${input(task, i)}\n</input>\n\n${list}\n\nScore EVERY output 1-5 (5 = as good as a careful human would write, 4 = good with a small flaw, 3 = usable but clearly flawed, 2 = poor, 1 = wrong, empty, broken or error). An error or empty output is 1, except for the suggestion task where null is a legitimate answer if staying silent is right. Reply with ONLY JSON: {"scores":[{"output":1,"score":4,"why":"few words"}, ...]}`;
+    const prompt = `You grade outputs of small helper models in a coding-agent app. Task: ${task}.\nWhat a good output is: ${RUBRIC[task]}\n\nInput the model saw:\n<input>\n${input(task, i)}\n</input>\n\n${list}\n\nScore EVERY output (all ${entries.length}) 1-5 (5 = as good as a careful human would write, 4 = good with a small flaw, 3 = usable but clearly flawed, 2 = poor, 1 = wrong, empty, broken or error). An error or empty output is 1, except for the suggestion task where null is a legitimate answer if staying silent is right. Reply with ONLY JSON: {"scores":[{"output":1,"score":4,"why":"few words"}, ...]}`;
     const r = spawnSync("claude", ["-p", "--model", "sonnet", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], { input: prompt, env, encoding: "utf8", timeout: 240_000, cwd: os.tmpdir() });
-    const m = /\{[\s\S]*\}/.exec(r.stdout || "");
+    // The last {"scores": ...} object wins: the judge sometimes sends a draft and then a corrected one.
+    const out = r.stdout || "";
     let j;
-    try { j = JSON.parse(m[0]); } catch { console.error("judge failed", key, (r.stdout || r.stderr || "").slice(0, 200)); continue; }
+    for (let at = out.lastIndexOf('{"scores"'); at >= 0 && !j; at = out.lastIndexOf('{"scores"', at - 1)) {
+      const m = /\{[\s\S]*\}/.exec(out.slice(at));
+      try { j = JSON.parse(m[0]); } catch {}
+    }
+    if (!j) { console.error("judge failed", key, (out || r.stderr || "").slice(0, 200)); continue; }
     if (!Array.isArray(j.scores) || j.scores.length !== entries.length || j.scores.some((s) => typeof s.score !== "number")) { console.error("judge incomplete", key); continue; }
     scores[key] = Object.fromEntries(j.scores.map((s) => [entries[s.output - 1]?.route, { score: s.score, why: s.why }]).filter(([k]) => k));
     fs.writeFileSync(outFile, JSON.stringify(scores, null, 1));
