@@ -22,7 +22,8 @@ export function SessionRef({ id, children }: { id: string; children?: ReactNode 
       </span>
     );
   }
-  const label = summary ? displayTitle(summary.title, summary.cwd, home) || summary.agentId : children;
+  // Until the lookup answers (or if it fails), the link's own text, else the id.
+  const label = summary ? displayTitle(summary.title, summary.cwd, home) || summary.agentId : (children ?? id);
   const open = (e?: { stopPropagation(): void }) => {
     e?.stopPropagation();
     void openSession(id);

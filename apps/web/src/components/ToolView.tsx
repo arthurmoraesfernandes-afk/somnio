@@ -4,17 +4,20 @@ import { useState } from "react";
 import { parseSessionHref, type TranscriptItem } from "@somnio/protocol";
 
 import { openSession, useStore } from "../store";
-import { humanize, shapeOf, type Shape, type Spawn } from "../toolView";
+import { humanize, isSessionField, shapeOf, type Shape, type Spawn } from "../toolView";
 import { AgentMark } from "./ui";
 import { SessionRef } from "./SessionRef";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 
-/** A value as people read it: text, lists, tables and labelled fields instead of JSON. */
-export function Readable({ value, className = "" }: { value: unknown; className?: string }) {
+/**
+ * A value as people read it: text, lists, tables and labelled fields instead of JSON.
+ * `somnio`: the value is from one of Somnio's own tools, so its session-id fields open those sessions.
+ */
+export function Readable({ value, className = "", somnio = false }: { value: unknown; className?: string; somnio?: boolean }) {
   return (
     <div className={`readable ${className}`.trim()}>
-      <ShapeView shape={shapeOf(value)} />
+      <ShapeView shape={shapeOf(value)} somnio={somnio} />
     </div>
   );
 }
@@ -25,7 +28,7 @@ function Cell({ value }: { value: unknown }) {
   return <>{String(value)}</>;
 }
 
-function ShapeView({ shape, session }: { shape: Shape; session?: boolean }) {
+function ShapeView({ shape, somnio, session }: { shape: Shape; somnio: boolean; session?: boolean }) {
   switch (shape.kind) {
     case "empty":
       return <Minus size={11} className="rd-none" />;
@@ -44,7 +47,7 @@ function ShapeView({ shape, session }: { shape: Shape; session?: boolean }) {
         <ul className="rd-list">
           {shape.values.map((v, i) => (
             <li key={i}>
-              <ShapeView shape={v} />
+              <ShapeView shape={v} somnio={somnio} />
             </li>
           ))}
         </ul>
@@ -81,7 +84,7 @@ function ShapeView({ shape, session }: { shape: Shape; session?: boolean }) {
             <div key={k} className={v.kind === "text" && !v.long ? "" : "block"}>
               <dt>{humanize(k)}</dt>
               <dd>
-                <ShapeView shape={v} session={v.kind === "text" && isSessionField(k, shape.fields)} />
+                <ShapeView shape={v} somnio={somnio} session={somnio && v.kind === "text" && isSessionField(k, shape.fields)} />
               </dd>
             </div>
           ))}
@@ -143,10 +146,4 @@ export function SpawnCard({ item, spawn, statusIcon }: { item: ToolItem; spawn: 
       {open && item.output && (spawn.kind === "subagent" || item.status === "error" || !spawn.childId) && <Readable value={item.output} className="spawn-out" />}
     </div>
   );
-}
-
-/** Fields of Somnio's session tools that hold a session id (an `id` counts beside an `agent`). */
-function isSessionField(key: string, fields: [string, Shape][]): boolean {
-  if (/^(session_id|nested_under|nestedUnder|parent_session|lead|you|from_session)$/.test(key)) return true;
-  return key === "id" && fields.some(([k]) => k === "agent" || k === "agentName");
 }

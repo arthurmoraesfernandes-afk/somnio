@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
-import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, shapeOf, spawnOf, thinkingLabel, toolBaseName } from "../src/toolView";
+import { callLabel, groupLabel, groupSummary, inputView, isSessionField, isSomnioTool, mcpTitle, shapeOf, spawnOf, thinkingLabel, toolBaseName } from "../src/toolView";
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 const tool = (t: Partial<ToolItem>): ToolItem => ({ type: "tool", id: "t", name: "x", title: "x", status: "done", ...t });
@@ -92,5 +92,23 @@ describe("Claude-style labels", () => {
   it("titles thinking by its opening line", () => {
     expect(thinkingLabel("**Planning the release**\n\nFirst I will...")).toBe("Planning the release");
     expect(thinkingLabel("")).toBe("Thought");
+  });
+});
+
+describe("session ids in tool values", () => {
+  it("links sessions only in Somnio's own tools, whichever vendor calls them", () => {
+    for (const name of ["mcp__somnio__read_session", "somnio/read_session", "somnio.read_session"]) expect(isSomnioTool({ name, title: "" })).toBe(true);
+    expect(isSomnioTool({ name: "x", title: "somnio · list_sessions" })).toBe(true);
+    // Another server's fields called session_id, id or lead are its own ids, not Somnio sessions.
+    for (const name of ["mcp__playwright__browser_navigate", "mcp__github__get_pr", "mcp__notsomnio__read_session", "read_session", "Bash"]) expect(isSomnioTool({ name, title: name })).toBe(false);
+    expect(isSomnioTool({ name: "Bash", title: "echo somnio · x" })).toBe(false);
+  });
+
+  it("names the fields of Somnio's tools that hold a session id", () => {
+    expect(isSessionField("session_id", [])).toBe(true);
+    expect(isSessionField("lead", [])).toBe(true);
+    expect(isSessionField("id", [["id", "s1"], ["agent", "codex"]])).toBe(true);
+    expect(isSessionField("id", [["id", "s1"], ["name", "x"]])).toBe(false);
+    expect(isSessionField("title", [])).toBe(false);
   });
 });

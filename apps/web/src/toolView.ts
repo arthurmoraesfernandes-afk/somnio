@@ -31,6 +31,22 @@ export function toolBaseName(item: Pick<ToolItem, "name" | "title">): string {
   return pick(item.name || item.title || "");
 }
 
+/**
+ * Whether a call is to one of Somnio's own MCP tools (server "somnio"), whatever the vendor:
+ * `mcp__somnio__read_session`, `somnio/read_session`, `somnio.read_session`, `somnio · read_session`.
+ * Other servers' tools (another vendor's, Playwright, ...) never count, whatever their fields are called.
+ */
+export function isSomnioTool(item: Pick<ToolItem, "name" | "title">): boolean {
+  const named = (s: string | undefined) => !!s && /^(mcp__somnio__|somnio\s*(·|\/|\.)\s*)[\w-]+$/i.test(s.trim());
+  return named(item.name) || named(item.title);
+}
+
+/** Fields of Somnio's session tools that hold a session id (an `id` counts beside an `agent`). */
+export function isSessionField(key: string, fields: [string, unknown][]): boolean {
+  if (/^(session_id|nested_under|nestedUnder|parent_session|lead|you|from_session)$/.test(key)) return true;
+  return key === "id" && fields.some(([k]) => k === "agent" || k === "agentName");
+}
+
 /** Parses JSON a tool returned as text; anything else is undefined. */
 export function parseJson(text: string | undefined): unknown {
   const t = text?.trim();

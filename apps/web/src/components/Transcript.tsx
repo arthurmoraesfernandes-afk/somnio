@@ -39,7 +39,7 @@ import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
-import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
+import { callLabel, groupLabel, groupSummary, inputView, isSomnioTool, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
 import { SessionRef } from "./SessionRef";
 import { openDiff } from "./DiffDetail";
@@ -495,6 +495,7 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
   const coding = useCodingView();
   const { command, rest } = inputView(item, diffs.length > 0);
+  const somnio = isSomnioTool(item);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
   // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
   const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
@@ -504,8 +505,8 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
         <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
-      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
-      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" somnio={somnio} />}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" somnio={somnio} /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
     </>
   );
 }
