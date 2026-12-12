@@ -306,6 +306,8 @@ export interface BriefContext {
   index: string;
   /** The lead's title, the Team's name when it has none of its own. */
   leadTitle?: string;
+  /** Passive Memory is on, so its tools answer. */
+  passiveMemory?: boolean;
   /** How the CLI names a Somnio tool. */
   tool: (name: string) => string;
 }
@@ -313,33 +315,53 @@ export interface BriefContext {
 /**
  * What a member of a Team is told with the first prompt of each process: who it is in the Team,
  * the person's standing instructions, the context they added, where memory and output files live.
- * A cloud session runs on the vendor's machines, out of reach of Somnio's tools and these folders,
- * so it gets the memory index and is asked to return files in its replies.
+ * A lead only routes and merges: every piece of work goes to a thread, which owns it until it is
+ * reviewed, green and ready to merge.
+ * A cloud session runs on the vendor's machines, out of reach of these folders: it reaches Somnio's
+ * session, Team memory and output tools through <somnio-request> blocks in its replies (see inbox.ts),
+ * which the brief spells out for every vendor.
  */
 export function teamBrief(b: BriefContext): string {
-  const { config, session: s, tool } = b;
+  const { config, session: s } = b;
   const name = config.name || b.leadTitle || "Team";
   const lead = s.id === config.id;
   const cloud = !!s.cloud;
+  // In a request block a tool goes by its plain name.
+  const tool = cloud ? (n: string) => n : b.tool;
+  const relay =
+    'This session runs on the vendor\'s cloud. Somnio\'s tools reach it through your replies: end a reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them on the person\'s computer and sends the results as your next message. The tools named here are called that way, and so are Somnio\'s others (swarm, council, ready for reviews): "tools/list" shows all with their arguments.';
   const d = config.threads;
   const defaults = [d.agentId && `agent ${d.agentId}`, d.model && `model ${d.model}`, d.effort && `effort ${d.effort}`, d.mode && `permission mode ${d.mode}`, d.cloud && "on the vendor's cloud"].filter(Boolean).join(", ");
   const lines: string[] = [];
   if (lead) {
     lines.push(
-      `You lead the Team "${name}" in Somnio: one ongoing conversation where you coordinate a stream of related work for the person. They tell you what needs doing; you route each message.`,
-      cloud
-        ? "This lead runs on the vendor's cloud, where Somnio's session tools don't reach: do the work here yourself, and the person can start threads from the Team pane."
-        : `- A quick question: answer it here.\n- New work: give it its own thread with ${tool("start_session")} (it nests under you, starts with this Team's instructions and memory, runs in parallel and reports back when its turns end; you see its reports, not every step). Several unrelated tasks become separate threads. Write each thread a brief with the goal, what you already know and what is out of scope: it does not see this conversation.\n- A follow-up in an area a thread already works on: send it there with ${tool("send_message")}.\n- Any agent, model and effort can run a thread; name them in ${tool("start_session")} when a task calls for it${defaults ? `, otherwise threads run with the Team's defaults (${defaults})` : ""}.\n- After starting threads, end your turn: their reports wake you.\n- Mark a thread resolved with ${tool("team_resolve_thread")} once nothing is left to do in it. Throwaway or finished sessions can be archived with ${tool("archive_session")} or removed with ${tool("delete_session")}.`,
+      `You lead the Team "${name}" in Somnio: one ongoing conversation where you coordinate a stream of related work for the person. They tell you what needs doing; you route each message to a thread. You never do the work yourself, however small: you route, brief threads, relay follow-ups, merge what threads report reviewed and green, report outcomes to the person and resolve threads.`,
+      cloud ? relay : "",
+      [
+        `- Every piece of work, a quick fix included: give it its own thread with ${tool("start_session")} (it nests under you, starts with this Team's instructions and memory, runs in parallel and reports back when its turns end; you see its reports, not every step). Several unrelated tasks become separate threads. Write each thread a brief with the goal, what you already know and what is out of scope: it does not see this conversation.`,
+        `- A thread owns its piece until it is ready to merge: branch, draft pull request, CI green, reviewed (${tool("ready")} starts Somnio's review) with the findings fixed, pull request marked ready. You don't finish or fix a thread's work for it; once it reports its work reviewed and green, you merge it.`,
+        `- A follow-up, review comment or failure in an area a thread already works on: send it to that thread with ${tool("send_message")}${cloud ? ` (${tool("list_sessions")} and ${tool("read_session")} show the threads)` : ""}.`,
+        "- A question about the Team's state (what is running, done or waiting): answer it here from what you know.",
+        `- Any agent, model and effort can run a thread; name them in ${tool("start_session")} when a task calls for it${defaults ? `, otherwise threads run with the Team's defaults (${defaults})` : ""}.`,
+        "- After starting or messaging threads, end your turn: their reports wake you.",
+        `- To the person, name a thread by its title (${tool("start_session")} returns it; reports, ${tool("list_sessions")} and ${tool("team_info")} carry the current one), never by its session id: ids are for the tools only.`,
+        `- Mark a thread resolved with ${tool("team_resolve_thread")} once its work is merged, or nothing is left to do in it. Throwaway or finished sessions can be archived with ${tool("archive_session")} or removed with ${tool("delete_session")}.`,
+      ].join("\n"),
       "Reply to the person briefly, leading with the outcome or with what you need from them.",
     );
   } else {
     lines.push(
       `You are a thread of the Team "${name}" in Somnio, started by its lead (session ${s.nestedUnder ?? config.id}) to do one piece of work. Do it, check it, and end with a short report that leads with the result: your final reply goes back to the lead.`,
-      cloud ? "" : `If you are blocked on something only the person or the lead can give, say exactly what is missing (${tool("send_message")} to "parent" reaches the lead).`,
+      `You own this piece until it is ready to merge; the lead does none of it, and merges it. Where it changes a repository: work on a branch, open a draft pull request and get CI green. Get it reviewed (${tool("ready")} starts Somnio's review) and fix the findings until the review passes. Bring it up to date with the base branch (resolving conflicts with work that landed first), check it again, and mark it ready once CI is green on the result. Report with the pull request's link, the review's verdict and CI. Follow-ups for this piece come to you here.`,
+      cloud ? relay : "",
+      `If you are blocked on something only the person or the lead can give, say exactly what is missing (${tool("send_message")} to "parent" reaches the lead).`,
     );
   }
   if (cloud) {
-    lines.push("Somnio's Team memory and output folders are on the person's computer, out of reach from here: put files the person should receive in your reply or in the repository, and say in your reply anything worth remembering.");
+    lines.push(
+      `Somnio's Team memory and output folders are on the person's computer, reached the same way. Team memory holds notes every thread reads, one file per subject, with ${INDEX_FILE} as the index: read it with ${tool("team_memory_read")}, and save lasting requirements, decisions, preferences and pitfalls as you learn them with ${tool("team_memory_write")}, keeping ${INDEX_FILE} pointing at each file.${b.passiveMemory ? ` ${tool("memory_search")} finds what earlier sessions of any agent learned.` : ""}`,
+      `Team output: save files the person should receive with ${tool("team_output_write")}, or put them in the repository.`,
+    );
   } else {
     lines.push(
       `Team memory: ${b.dirs.memory} holds notes every thread reads, one file per subject, with ${INDEX_FILE} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them (${tool("team_memory_write")}, or your own file tools), and keep ${INDEX_FILE} pointing at each file.`,

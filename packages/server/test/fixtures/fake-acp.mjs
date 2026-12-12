@@ -69,6 +69,8 @@ rl.on("line", async (line) => {
       const sid = params.sessionId;
       const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
       if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
+      // Names the session from the start of its first prompt, as some agents do.
+      if (process.env.FAKE_ACP_TITLE) update(sid, { sessionUpdate: "session_info_update", title: text.slice(0, 60) });
       if (text === "crash") {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
@@ -83,7 +85,7 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "hang") {
+      if (text === "hang" || text.includes("HANG_NESTED")) {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
         await new Promise((r) => (cancelTurn = r));

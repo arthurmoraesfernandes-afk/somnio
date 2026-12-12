@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { startServer, type RunningServer } from "../src/server.js";
 import { readDesktopIndex } from "../src/history/claude-desktop.js";
-import { SessionManager } from "../src/sessions.js";
+import { reportBatch, SessionManager } from "../src/sessions.js";
 import { Store } from "../src/store.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -64,6 +64,66 @@ describe("nested sessions and messaging", () => {
     await expect(m.mcpHost.call(childId, "detach_session", { session_id: a.id })).rejects.toThrow(/Only this session/);
     await m.mcpHost.call(a.id, "detach_session", { session_id: childId });
     expect((await m.open(childId)).summary.nestedUnder).toBeUndefined();
+  });
+
+  it("reports each nested session's turn when it ends, while others still work, and batches close ones", async () => {
+    // A window wide enough that both quick turns land in it even on a slow CI runner.
+    const batchMs = reportBatch.ms;
+    reportBatch.ms = 2000;
+    onTestFinished(() => {
+      reportBatch.ms = batchMs;
+    });
+    const m = await setup();
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    const start = async (prompt: string, title: string) => JSON.parse(await m.mcpHost.call(a.id, "start_session", { agent: "beta", prompt, title })).session_id as string;
+    const busy = await start("HANG_NESTED", "Busy");
+    const one = await start("first", "One");
+    const two = await start("second", "Two");
+    const events = async () => (await m.open(a.id)).items.filter((i) => i.type === "user" && i.from?.kind === "event") as { text: string }[];
+    // Both finished turns arrive as one report, with the third session still working.
+    const got = await waitFor(async () => ((await events()).length ? await events() : undefined));
+    expect((await m.open(busy)).summary.status).toBe("running");
+    expect(got).toHaveLength(1);
+    expect(got[0]!.text).toContain(`The session "One" (${one}`);
+    expect(got[0]!.text).toContain(`The session "Two" (${two}`);
+    const wire = await waitFor(async () => {
+      const t = lastAssistant((await m.open(a.id)).items)?.text;
+      return t?.includes("<somnio-session-event>") ? t : undefined;
+    });
+    expect(wire).toContain(`Busy = ${busy} (Beta, running, [Busy](somnio://session/${busy}))`);
+    expect(wire).toContain("1 of the sessions you started is still working");
+    // The one still working reports when its own turn ends.
+    await m.interrupt(busy);
+    await waitFor(async () => (await events()).some((e) => e.text.includes(`The session "Busy" (${busy}`)));
+  });
+
+  it("keeps a given title, and never names a session from Somnio's own wrapper text", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nested-"));
+    const store = new Store(dataDir);
+    store.saveSettings({ scanHistory: false, systemPrompt: "native" });
+    for (const id of ["alpha", "beta"]) store.saveAgent({ id, name: id, driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { FAKE_ACP_TITLE: "1" }, enabled: true });
+    store.flush();
+    server = await startServer({ dataDir, port: 0 });
+    const m = server.manager;
+    const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    const done = async (id: string) => waitFor(async () => {
+      const o = await m.open(id);
+      return o.summary.status === "idle" && lastAssistant(o.items) ? o.summary : undefined;
+    });
+    // The agent names the session from its prompt's first characters: Somnio's context wrapper.
+    const given = JSON.parse(await m.mcpHost.call(a.id, "start_session", { agent: "beta", prompt: "probe access", title: "Access probe: Kimi" }));
+    expect((await done(given.session_id)).title).toBe("Access probe: Kimi");
+    const plain = JSON.parse(await m.mcpHost.call(a.id, "start_session", { agent: "beta", prompt: "probe access\nmore" }));
+    expect((await done(plain.session_id)).title).toBe("probe access");
+    // An agent's own title for a plain prompt still names the session, until the person renames it.
+    const top = await m.create({ agentId: "beta", cwd: process.cwd(), prompt: "x".repeat(70) });
+    expect((await done(top.id)).title).toBe("x".repeat(60));
+    m.update(top.id, { title: "Mine" });
+    await m.send(top.id, "another prompt");
+    await waitFor(async () => (await m.open(top.id)).items.filter((i) => i.type === "assistant").length === 2);
+    expect((await m.open(top.id)).summary.title).toBe("Mine");
   });
 
   it("delivers send_message across agents, queues it while the target is busy, and reads sessions", async () => {
@@ -143,7 +203,7 @@ describe("nested sessions and messaging", () => {
     store.saveAgent({ id: "ghost", name: "Ghost", driver: "acp", command: "somnio-no-such-cli", args: [], env: {}, enabled: true });
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
-    // A sibling that keeps working: ordinary reports wait for it, a start failure does not.
+    // A sibling that keeps working: no report waits for it.
     const busy = await m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: a.id, prompt: "hang", title: "Busy" }, { wakeParent: true });
     await waitFor(async () => (await m.open(busy.id)).summary.status === "running");
 
