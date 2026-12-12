@@ -5,7 +5,7 @@ import { RELAY_OUTPUT_TAG, RELAY_TAG, type AgentProfile, type CloudRelayRequest,
 
 import { AcpMapper } from "./drivers/acp.js";
 import type { DriverContext, Sink } from "./drivers/types.js";
-import { RELAY_SCRIPT } from "./cloud-relay-script.js";
+import { LOADER_ENV, RELAY_SCRIPT } from "./cloud-relay-script.js";
 import { folderTrust } from "./project-context.js";
 
 /**
@@ -18,41 +18,53 @@ export function relayCommand(command: string): string {
   return path.basename(command.replace(/\\/g, "/")).replace(/\.(cmd|bat|exe|ps1)$/i, "");
 }
 
-/** Variables that load code or pick programs: the relay never takes them from a message, so none are sent. */
-export const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|PERL5?LIB|PERL5OPT|RUBYOPT|RUBYLIB|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*|GIT_.*)$/i;
+/** Variables that load code, pick programs or move homes: never sent, never pinned (see cloud-relay-script). */
+export { LOADER_ENV };
 
 /** Variables that look like credentials never go into a message: they belong in the cloud environment. */
-const SECRET = /key|token|secret|password|passwd|auth|credential|cookie|headers?$|^env(ironment)?$/i;
-/** Values in well-known credential formats, URLs that carry a user and password or a key in their query. */
-const SECRET_VALUE = /[?&#;](api[_-]?key|key|token|access[_-]?token|auth|sig|signature|password|secret)=(?!\$\{|\{env:)[^&\s"']|\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
+const SECRET = /key|token|secret|password|passwd|auth|credential|cookie|signature|headers?$|^env(ironment)?$/i;
+/**
+ * Values in well-known credential formats, URLs that carry a user and password, or a query parameter
+ * whose name has key, token, secret, sig, auth or password in it (?client_secret=, ?X-Amz-Signature=).
+ */
+const SECRET_VALUE = /[?&#;][^=&\s"'#?]*(key|token|secret|sig|auth|passw(or)?d|credential)[^=&\s"']*=(?!\$\{|\{env:)[^&\s"']|\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})|[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
 
 /**
  * True when a value may hold a credential: a known key format, a URL with a password or a key in its
- * query, JSON (an agent's inline config) with a literal value under a credential-like key, or something
- * that looks like JSON but doesn't parse (JSONC), which Somnio can't look inside. A reference to a
- * variable (`${X}`, `{env:X}`) is no secret.
+ * query, JSON (an agent's inline config) with a literal value under a credential-like key, JSON nested
+ * as a string inside it, or something that looks like JSON or JSONC but doesn't parse (comments,
+ * trailing commas), which Somnio can't look inside. A reference to a variable (`${X}`, `{env:X}`) is
+ * no secret.
  */
-export function holdsSecret(value: string): boolean {
+export function holdsSecret(value: string, depth = 0): boolean {
+  if (depth > 12) return true;
   if (SECRET_VALUE.test(value)) return true;
   const t = value.trim();
-  if (!/^[[{]/.test(t)) return false;
+  if (/^(\$\{[^}]+\}|\{env:[^}]+\})$/.test(t)) return false;
+  if (/^(\/\/|\/\*)/.test(t)) return true;
+  if (!/^[[{"]/.test(t)) return false;
   let json: unknown;
   try {
     json = JSON.parse(t);
   } catch {
-    // JSONC (comments, trailing commas) or something else Somnio can't look inside: kept out.
-    return true;
+    // A quoted string that isn't JSON is a plain value; anything else is config Somnio can't read.
+    return t.startsWith("{") || t.startsWith("[");
   }
+  const reference = (v: string): boolean => /^\s*(\$\{[^}]+\}|\{env:[^}]+\})\s*$/.test(v);
   const literal = (v: unknown): boolean => {
-    if (typeof v === "string") return !!v && !/^\s*(\$\{[^}]+\}|\{env:[^}]+\})\s*$/.test(v);
+    if (typeof v === "string") return !!v && !reference(v);
     if (Array.isArray(v)) return v.some(literal);
     if (v && typeof v === "object") return Object.values(v).some(literal);
     return typeof v === "number";
   };
-  const walk = (v: unknown, depth: number): boolean => {
-    if (depth > 12 || !v || typeof v !== "object") return false;
-    if (Array.isArray(v)) return v.some((x) => walk(x, depth + 1));
-    return Object.entries(v).some(([k, x]) => (SECRET.test(k) && literal(x)) || (typeof x === "string" && SECRET_VALUE.test(x)) || walk(x, depth + 1));
+  // A string that is JSON itself (stringified config inside config) is looked into the same way.
+  const nested = (v: string): boolean => !reference(v) && /^\s*(["[{]|\/\/|\/\*)/.test(v) && holdsSecret(v, depth + 1);
+  const walk = (v: unknown, d: number): boolean => {
+    if (d > 12) return true;
+    if (typeof v === "string") return SECRET_VALUE.test(v) || nested(v);
+    if (!v || typeof v !== "object") return false;
+    if (Array.isArray(v)) return v.some((x) => walk(x, d + 1));
+    return Object.entries(v).some(([k, x]) => (SECRET.test(k) && literal(x)) || walk(x, d + 1));
   };
   return walk(json, 0);
 }
@@ -225,11 +237,13 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
   const hosts = new Set<string>();
   const secrets = new Set<string>();
   const seen = new Set<string>();
-  // What the relay may run: each profile's program, its exact arguments and the variables it sends.
-  const allow: { command: string; args: string[]; env: string[] }[] = [];
+  // What the relay may run: each profile's program, its exact arguments and the variables it runs with,
+  // values pinned here. A relay line only picks one of these; credentials stay out and come from the
+  // container's own environment.
+  const allow: { command: string; args: string[]; env: Record<string, string> }[] = [];
   for (const p of profiles) {
     const r = relayRequest(p, {});
-    if (/^[A-Za-z0-9._-]+$/.test(r.command)) allow.push({ command: r.command, args: r.args, env: Object.keys(r.env ?? {}) });
+    if (/^[A-Za-z0-9._-]+$/.test(r.command)) allow.push({ command: r.command, args: r.args, env: r.env ?? {} });
     const cmd = relayCommand(p.command);
     const known = INSTALL[cmd];
     const extra = profileNeeds(p);

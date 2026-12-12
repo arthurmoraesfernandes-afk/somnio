@@ -11,6 +11,18 @@
  *
  * Plain Node (18+), no dependencies, no template literals (it lives in a TS string).
  */
+
+/**
+ * Variables that load code, pick programs, move the agent's home or config, or change how it trusts the
+ * network: never relayed, and dropped from what an install pins. Shared by Somnio and the relay.
+ */
+export const LOADER_ENV_SOURCE =
+  "^(NODE_.*|PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_.*|TMPDIR|TEMP|TMP|SHELL|COMSPEC|BASH_ENV|BASH_FUNC_.*|ENV|ZDOTDIR|SHELLOPTS|PROMPT_COMMAND|PS4|IFS|" +
+  "PERL5?LIB|PERL5OPT|RUBYOPT|RUBYLIB|GEM_.*|BUNDLE_.*|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*|YARN_.*|BUN_.*|DENO_.*|GIT_.*|SSH_.*|.*_ASKPASS|EDITOR|VISUAL|PAGER|BROWSER|" +
+  "JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|JAVA_OPTIONS|CLASSPATH|ELECTRON_.*|(HTTPS?|ALL|NO|FTP)_PROXY|SSL_CERT_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|" +
+  "GCONV_PATH|LOCPATH|MALLOC_.*|GO(FLAGS|PATH|ROOT|TOOLCHAIN|PROXY)|CARGO_.*|RUSTC.*|RUSTFLAGS|DOTNET_.*|COREHOST_.*|PSMODULEPATH|TERMINFO.*)$";
+export const LOADER_ENV = new RegExp(LOADER_ENV_SOURCE, "i");
+
 export const RELAY_SCRIPT = String.raw`// Somnio cloud relay: runs a coding agent over ACP for messages that start with a <somnio-relay> line.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -26,13 +38,20 @@ const SETUP_MS = Number(process.env.SOMNIO_RELAY_SETUP_MS || 120000);
 const HOOK_SECONDS = 3600;
 
 // What this environment's setup script installed: each agent's program, its exact arguments and the
-// names of the variables a relay line may set for it. The hook runs nothing else.
+// variables, with their values, it runs with. The hook runs nothing else, and takes no value from a
+// relay line: the line only picks one of these launches. Credentials aren't in it; the agent reads them
+// from the container's own environment.
 const ALLOW_FILE = path.join(os.homedir(), ".somnio", "relay-allow.json");
-// Variables that load code or pick programs: never taken from a relay line.
-const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|PERL5?LIB|PERL5OPT|RUBYOPT|RUBYLIB|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*|GIT_.*)$/i;
-const spec = (x) => x && typeof x === "object" && typeof x.command === "string" && x.command && Array.isArray(x.args) && x.args.every((a) => typeof a === "string")
-  ? { command: x.command, args: x.args, env: (Array.isArray(x.env) ? x.env : []).filter((k) => typeof k === "string" && !LOADER_ENV.test(k)) }
-  : undefined;
+// Variables that load code, pick programs or move homes: never pinned, never taken from a relay line.
+const LOADER_ENV = new RegExp("${LOADER_ENV_SOURCE}", "i");
+// A launch: env is a map of pinned values (an older names-only list allows nothing).
+const spec = (x) => {
+  if (!x || typeof x !== "object" || typeof x.command !== "string" || !x.command || !Array.isArray(x.args) || !x.args.every((a) => typeof a === "string")) return undefined;
+  if (x.env !== undefined && (!x.env || typeof x.env !== "object" || Array.isArray(x.env))) return undefined;
+  const env = {};
+  for (const [k, v] of Object.entries(x.env || {})) if (typeof v === "string" && !LOADER_ENV.test(k)) env[k] = v;
+  return { command: x.command, args: x.args, env };
+};
 const readAllow = () => { try { const a = JSON.parse(fs.readFileSync(ALLOW_FILE, "utf8")); return Array.isArray(a) ? a.map(spec).filter(Boolean) : []; } catch { return []; } };
 
 if (process.argv.includes("--install")) {
@@ -48,7 +67,8 @@ else main().catch((e) => finish({ error: String((e && e.message) || e) }));
 
 function install(dirs, allow) {
   const specs = new Map();
-  for (const x of readAllow().concat(allow)) specs.set(JSON.stringify([x.command, x.args]), x);
+  const sorted = (env) => Object.keys(env).sort().map((k) => [k, env[k]]);
+  for (const x of readAllow().concat(allow)) specs.set(JSON.stringify([x.command, x.args, sorted(x.env)]), x);
   fs.mkdirSync(path.dirname(ALLOW_FILE), { recursive: true });
   fs.writeFileSync(ALLOW_FILE, JSON.stringify([...specs.values()]) + "\n");
   const self = path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
@@ -112,8 +132,32 @@ function finish(extra) {
   const body = JSON.stringify(result).replace(/</g, "\\u003c");
   process.stdout.write(JSON.stringify({ decision: "block", reason: "<" + OUT + ">\n" + body + "\n</" + OUT + ">" }));
   try { if (child && child.exitCode === null) child.kill(); } catch {}
-  try { if (lock) fs.writeFileSync(lock, "done"); } catch {}
+  try { if (lock) fs.writeFileSync(lock, JSON.stringify({ done: Date.now() })); } catch {}
   setTimeout(() => process.exit(0), 50);
+}
+
+/** Who holds a lock: the pid, when that process started (Linux: ticks since boot) and the boot it ran in. */
+function holder(pid) {
+  const h = { pid };
+  try { const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8"); h.start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]; } catch {}
+  try { h.boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch {}
+  return h;
+}
+
+/** True when another copy of the hook runs (or ran) this submission, so this one steps aside. */
+function stepAside(held, age) {
+  // A lock nobody can read (being written): give its writer a moment.
+  if (!held || typeof held !== "object") return age < 5000;
+  if (typeof held.done === "number") return held.done >= Date.now() - process.uptime() * 1000;
+  if (typeof held.pid !== "number") return false;
+  // The hook's own time limit is over: its holder is gone, whatever its pid now is.
+  if (age > HOOK_SECONDS * 1000 + 60000) return false;
+  try { process.kill(held.pid, 0); } catch (e) { if (!e || e.code !== "EPERM") return false; }
+  // The pid runs: the holder only if it is the same process (same boot, same start time).
+  const now = holder(held.pid);
+  if (held.boot && now.boot && held.boot !== now.boot) return false;
+  if (held.start && now.start && held.start !== now.start) return false;
+  return true;
 }
 
 /** Cut long strings (tool output first) until the result fits the transcript. */
@@ -141,19 +185,21 @@ async function main() {
   if (!m) process.exit(0);
   // The hook may be registered in more than one settings file: only the first copy runs the agent, the
   // others step aside (the first one's block decision stands for the prompt). Each message carries its
-  // own nonce, so a message sent again is a new key; the lock outlives the run (marked done) so a late
-  // copy of the hook doesn't run the agent twice, and a lock whose hook was killed is taken over.
+  // own nonce, so a message sent again is a new key. The lock names its holder (pid, the process's start
+  // time and the boot), so a hook that was killed, or a reused pid, doesn't hold it; once done it keeps
+  // the time it finished, so only a copy that started before then (one more copy of the same submission)
+  // steps aside, while a later submission of the same text runs.
   const key = createHash("sha256").update(String(input.session_id || "") + "\0" + prompt).digest("hex").slice(0, 32);
   const file = path.join(os.tmpdir(), "somnio-relay-" + key + ".lock");
+  const me = JSON.stringify(holder(process.pid));
   try {
-    fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+    fs.writeFileSync(file, me, { flag: "wx" });
   } catch {
-    let held = "";
+    let held;
     let age = Infinity;
-    try { held = fs.readFileSync(file, "utf8").trim(); age = Date.now() - fs.statSync(file).mtimeMs; } catch {}
-    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === "EPERM"; } };
-    if (held === "done" ? age < HOOK_SECONDS * 1000 : /^\d+$/.test(held) ? alive(Number(held)) : age < 5000) process.exit(0);
-    try { fs.writeFileSync(file, String(process.pid)); } catch {}
+    try { const raw = fs.readFileSync(file, "utf8"); age = Date.now() - fs.statSync(file).mtimeMs; held = JSON.parse(raw); } catch {}
+    if (stepAside(held, age)) process.exit(0);
+    try { fs.writeFileSync(file, me); } catch {}
   }
   lock = file;
   try { req = JSON.parse(m[1]); } catch { return finish({ error: "Somnio relay: unreadable request" }); }
@@ -161,19 +207,21 @@ async function main() {
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const name = req.name || req.agent || "agent";
   if (!req.command) return finish({ error: "Somnio relay: no command for " + name });
-  // Only what the environment's owner set up runs: a relay line can't start any other program, pass
-  // other arguments, or set variables the setup didn't name.
+  // Only what the environment's owner set up runs: a relay line can't start any other program or pass
+  // other arguments, and takes no variable's value. It only picks one of the installed launches of that
+  // program, the one whose variables are the line's; the values come from the install.
   const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   const args = Array.isArray(req.args) ? req.args : [];
   const match = readAllow().filter((x) => x.command === req.command && same(x.args, args));
   if (!match.length) return finish({ error: name + " (" + [req.command].concat(args).join(" ") + ") isn't set up in this cloud environment: add it to the environment's setup script" });
-  const names = new Set([].concat(...match.map((x) => x.env)));
-  const env = Object.assign({}, process.env);
-  const skipped = [];
-  for (const [k, v] of Object.entries(req.env && typeof req.env === "object" ? req.env : {})) {
-    if (names.has(k) && !LOADER_ENV.test(k) && typeof v === "string") env[k] = v;
-    else skipped.push(k);
+  const asked = req.env && typeof req.env === "object" && !Array.isArray(req.env) ? req.env : {};
+  const equal = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => Object.prototype.hasOwnProperty.call(b, k) && b[k] === a[k]);
+  const launch = match.find((x) => equal(x.env, asked));
+  if (!launch) {
+    const diff = Object.keys(asked).concat(...match.map((x) => Object.keys(x.env))).filter((k, i, all) => all.indexOf(k) === i && match.every((x) => x.env[k] !== asked[k]));
+    return finish({ error: name + "'s variables (" + diff.join(", ") + ") aren't the ones set up in this cloud environment: copy the setup script again" });
   }
+  const env = Object.assign({}, process.env, launch.env);
 
   // --- ACP over the agent's stdio ---
   let stderr = "";
@@ -262,7 +310,6 @@ async function main() {
   }
 
   const notice = (level, message) => collect({ sessionUpdate: "notice", level, message });
-  if (skipped.length) notice("warning", name + ": " + skipped.join(", ") + " isn't set up in this cloud environment: add it to the environment's setup script");
   const isAuth = (e) => e && (e.code === -32000 || /auth/i.test(String(e.message)));
 
   const init = await request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "somnio-relay", title: "Somnio relay", version: "1" } }, SETUP_MS);
