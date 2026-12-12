@@ -65,8 +65,10 @@ export interface AgentProfile {
   harness?: AgentHarness;
   /**
    * Arguments that run this CLI's own cloud session in a terminal (for CLIs whose cloud mode is
-   * interactive only); `{prompt}` becomes the first message and `{env}` the cloud environment or
-   * project. Claude Code and Codex have built-in cloud sessions and ignore it.
+   * interactive only); `{prompt}` becomes the first message, `{env}` the cloud environment or
+   * project, and `{id}` the CLI's own conversation id, read off its screen once it shows one, so a
+   * later message reopens the same conversation. A flag whose value is empty is left out. Claude
+   * Code and Codex have built-in cloud sessions and ignore it.
    */
   cloud?: string[];
 }
@@ -218,6 +220,26 @@ export const HARNESS_TAG = "somnio-harness";
 export function stripHarness(text: string): string {
   if (!text.includes(HARNESS_TAG)) return text;
   return text.replace(new RegExp(`\\s*<${HARNESS_TAG}>[\\s\\S]*?</${HARNESS_TAG}>\\s*`, "g"), "\n\n").trim();
+}
+
+/**
+ * A message from another session as the vendor received it (`<somnio-message from_session=… from_agent=…
+ * from_title=…>body</somnio-message>` plus Somnio's guard line), read back from vendor or cloud history
+ * where the item carries no `from`. `agentName` is the agent's display name; null if the text isn't one.
+ */
+export function parsePeerMessage(text: string): { sessionId: string; agentName: string; title: string; body: string } | null {
+  // Quoted values may hold ">" (escaped since, raw in older histories), so the tag ends at the first one outside quotes.
+  const m = /^\s*<somnio-message\b((?:[^>"]|"[^"]*")*)>\n?([\s\S]*?)\n?<\/somnio-message>/.exec(text);
+  if (!m) return null;
+  const attr = (n: string) => (new RegExp(`\\b${n}="([^"]*)"`).exec(m[1]!)?.[1] ?? "").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const sessionId = attr("from_session");
+  if (!sessionId) return null;
+  return { sessionId, agentName: attr("from_agent"), title: attr("from_title"), body: m[2]! };
+}
+
+/** An attribute value for the `<somnio-message>` tag: one line, and nothing that ends the value or the tag. */
+export function peerAttr(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/"/g, "'").replace(/&/g, "&amp;").replace(/>/g, "&gt;");
 }
 
 /**
@@ -464,8 +486,8 @@ export interface SessionSummary {
   swarm?: string;
   /** Review before ready: what this session's reviewers are and how the last review went. */
   review?: SessionReview;
-  /** The title came from a helper model (so a later topic change may rename it). */
-  titleBy?: "helper";
+  /** Who named it: a helper model (so a later topic change may rename it), or whoever started or renamed it (so the agent's own title leaves it alone). Unset: taken from the prompt. */
+  titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
   recap?: { text: string; at: number };
   /** Helper automations: what the user would likely type next. Cleared when they send. */
