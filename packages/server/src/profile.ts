@@ -46,6 +46,8 @@ interface Vendor {
   login: string[];
   /** A command whose exit code says whether the CLI is signed in (0 yes, 1 no). */
   status?: string[];
+  /** The profile's own arguments go before these commands, as its driver starts the CLI (`codex <args> app-server`). */
+  argsLead?: boolean;
   /** Otherwise a look at its files and environment; undefined when it can't tell. */
   signedIn?(s: Side): boolean | undefined;
 }
@@ -589,6 +591,7 @@ export const VENDORS: Record<string, Vendor> = {
     },
     login: ["login"],
     status: ["login", "status"],
+    argsLead: true,
     // When `codex login status` can't tell (an odd exit code, a slow start), its auth file can.
     signedIn: (s) => exists(path.join(s.dir, "auth.json")) || anyEnv(s, ["OPENAI_API_KEY", "CODEX_API_KEY"]),
   },
@@ -866,7 +869,7 @@ export class SomnioProfile {
         const resolved = found?.path ?? null;
         // A CLI that isn't installed can't be signed in, whatever keys or files are around.
         if (resolved) {
-          if (v.status) signedIn = await exitsZero(resolved, v.status, dst.env);
+          if (v.status) signedIn = await exitsZero(resolved, [...(v.argsLead ? a.args : []), ...v.status], dst.env);
           if (signedIn === undefined) signedIn = v.signedIn?.(dst);
         }
         return {
@@ -886,7 +889,8 @@ export class SomnioProfile {
   /** The sign-in command for a profile, run in its Somnio home. */
   login(profile: AgentProfile): { command: string; args: string[]; env: Record<string, string> } {
     const vendor = vendorOf(profile);
-    const args = profile.login?.length ? profile.login : vendor ? VENDORS[vendor].login : [];
+    const v = vendor ? VENDORS[vendor] : undefined;
+    const args = profile.login?.length ? profile.login : v ? [...(v.argsLead ? profile.args : []), ...v.login] : [];
     this.prepare(profile);
     return { command: profile.command, args, env: this.env(profile) };
   }
