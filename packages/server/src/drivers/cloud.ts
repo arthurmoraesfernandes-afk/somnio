@@ -8,6 +8,8 @@ import path from "node:path";
 
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSessionTitle } from "../cloud-events.js";
+import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
 import { withoutCloudNote } from "../inbox.js";
@@ -21,7 +23,9 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * - Claude Code: `claude --cloud "<task>"` creates the session (it needs a terminal, so it runs in a
  *   hidden one, where Somnio reads the session id off the screen, then exits); later messages go
  *   through `claude -p --cloud <id> --output-format json`. Neither returns the reply: Somnio reads the
- *   conversation back with `claude -p --teleport <id>` and a hook that blocks the prompt (see sync()).
+ *   conversation back from the session's events (cloud-events.ts) with the account the CLI signed in,
+ *   or, without a readable sign-in, with `claude -p --teleport <id>` and a hook that blocks the prompt
+ *   (see sync()).
  * - Codex: `codex exec --cloud --json` (and `codex exec resume --cloud <id>`) streams the cloud
  *   run's events, which become the transcript.
  * - Any other CLI with a cloud mode that is interactive only (Antigravity's --remote-agent, which
@@ -115,6 +119,34 @@ export function codexExecItem(raw: Record<string, any>, id: string, done: boolea
 }
 
 /** The first https link to the vendor's page for this run, anywhere in an event. */
+/** The last pull request of `repo` a cloud output links, and a branch it names in a branch field. */
+export function pushedIn(text: string, repo: string): { pr?: number; branch?: string } {
+  const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const link = `https://github\\.com/${esc}/pull/(\\d+)`;
+  let pr: number | undefined;
+  // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
+  // "Created"/"opened" (not "open the existing PR"), gh pr create's output, or a field naming the PR made.
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
+  let branch: string | undefined;
+  const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
+  const pats = [
+    // A branch field in the event stream (JSON, possibly escaped inside another string).
+    new RegExp(`\\\\?"(?:branch|branch_name|head_branch|git_branch|head_ref)\\\\?"\\s*:\\s*\\\\?"${name}\\\\?"`, "g"),
+    // A push command: git push [-u] origin [src:]name (the destination of a refspec).
+    new RegExp(`\\bgit push\\b(?:\\s+-[-\\w]+)*\\s+origin\\s+(?:[^\\s:]+:)?(?:refs/heads/)?${name}`, "g"),
+    // git's own report of a pushed branch: " * [new branch]      a -> a".
+    new RegExp(`\\[new branch\\]\\s+\\S+\\s+->\\s+${name}`, "g"),
+    // Prose: "pushed to branch `name`", "on branch name".
+    new RegExp(`\\bpushed\\b[^\\n]{0,40}?\\bbranch\\s+[\\x60'"*]*${name}`, "gi"),
+  ];
+  let at = -1;
+  for (const re of pats) for (const m of text.matchAll(re)) if (m.index! >= at && m[1] !== "HEAD" && !m[1]!.includes("..")) {
+    at = m.index!;
+    branch = m[1];
+  }
+  return { pr, branch };
+}
+
 function findUrl(v: unknown, depth = 0): string | undefined {
   if (depth > 4 || v === null || v === undefined) return undefined;
   if (typeof v === "string") return /^https:\/\/\S+$/.test(v) ? v : undefined;
@@ -267,8 +299,11 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   let k = 0;
   const out: TranscriptItem[] = [];
   let n = 0;
+  let t = 0;
   for (const it of parsed) {
-    const id = it.type === "tool" ? it.id : `cl-${n++}`;
+    // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
+    // give the rest the same positions.
+    const id = it.type === "tool" ? it.id : it.type === "thinking" ? `cl-th-${t++}` : `cl-${n++}`;
     if (it.type === "tool" && it.status === "running" && settled.has(it.id)) continue;
     if (it.type === "user") {
       const t = norm(it.text);
@@ -313,6 +348,24 @@ export const cloudPolling = { scale: 1 };
 
 /** How long a cloud session may take to start up (and show a send) before Somnio counts misses against it. */
 const CLOUD_STARTUP_MS = 10 * 60_000;
+
+/** The longest one turn is followed (a turn that never seems to end stops being polled). */
+const FOLLOW_MS = 12 * 3600_000;
+
+/** How often an idle cloud session is read again for turns started elsewhere. */
+const WATCH_MS = 45_000;
+
+/** The name an attached cloud session has until its own is read. */
+const IMPORT_TITLE = /^cloud session$/i;
+
+/** Thrown by a read while the events endpoint asked to wait: not counted as a miss. */
+const WAITING = new Error("waiting for the events endpoint");
+
+/** How long an idle session is watched without anything new. */
+const WATCH_IDLE_MS = 6 * 3600_000;
+
+/** How long the events endpoint is left alone after it refused a session. */
+const EVENTS_RETRY_MS = 10 * 60_000;
 
 class CloudSession implements DriverSession {
   private cloud: SessionCloud;
@@ -387,6 +440,18 @@ class CloudSession implements DriverSession {
     return undefined;
   }
 
+  /** True while Somnio follows or watches this cloud session (it is followed again after a restart). */
+  followingCloud(): boolean {
+    return !this.closed && (!!this.following || !!this.watchTimer || this.watching);
+  }
+
+  reattach(): void {
+    if (!this.claudeLike || !this.nativeId || this.closed) return;
+    this.paused = false;
+    this.eventsOffUntil = 0;
+    this.follow();
+  }
+
   private setCloud(patch: Partial<SessionCloud>): void {
     this.cloud = { ...this.cloud, ...patch };
     for (const k of Object.keys(this.cloud) as (keyof SessionCloud)[]) if (this.cloud[k] === undefined) delete this.cloud[k];
@@ -428,6 +493,7 @@ class CloudSession implements DriverSession {
   }
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
+    this.paused = false;
     if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
     if (this.kind === "relay") {
       if (images?.length) this.notice("warning", "Images don't reach cloud sessions");
@@ -527,19 +593,43 @@ class CloudSession implements DriverSession {
   }
 
   // --- Reading a Claude cloud transcript back --------------------------------------------------
-  // Claude Code has no live feed of a cloud session; `claude -p --teleport <id>` copies the whole
-  // conversation into a new local transcript. A UserPromptSubmit hook that blocks the prompt stops
-  // it before any model turn, so a copy costs nothing. Somnio reads the copy, deletes it, and polls
-  // that way while the cloud turn runs.
+  // Claude Code has no live feed of a cloud session in the CLI. Somnio reads the session's events
+  // (cloud-events.ts) with the account the CLI signed in: the whole conversation in order, thinking
+  // included, and after the first read only what is new. Without a readable sign-in (macOS keeps it
+  // in the Keychain; an expired one waits for the CLI to refresh it) or when the endpoint refuses,
+  // `claude -p --teleport <id>` copies the conversation into a new local transcript; a UserPromptSubmit
+  // hook that blocks the prompt stops it before any model turn, so a copy costs nothing. Somnio reads
+  // the copy and deletes it. A copy is the CLI's own read of the same events, which it caps at 100
+  // pages, so a long session's copy can miss part of it.
+  // Somnio polls while a turn runs, through long turns and errors; with the events endpoint it also
+  // keeps watching an idle session, so turns started elsewhere (its page, the Claude app) show up.
 
   private following: { timer?: NodeJS.Timeout; tries: number; since: number; read: boolean } | undefined;
   private syncing: Promise<void> | undefined;
+  private feed: CloudEventsFeed | undefined;
+  /** Until when the events endpoint is left alone after it refused this session (ms): copies meanwhile. */
+  private eventsOffUntil = 0;
+  /** Until when it is left alone after a busy or failed answer (ms): reads wait, no copy is taken. */
+  private eventsWaitUntil = 0;
+  /** When the idle watch last saw something new (ms). */
+  private watchSince = 0;
+  /** Where the last read came from. */
+  private via: "events" | "copy" | undefined;
+  private watchTimer: NodeJS.Timeout | undefined;
+  /** What each item last upserted held: an unchanged item isn't sent again. */
+  private shown = new Map<string, string>();
+
+  /** The account sign-in for the events endpoint, unless it refused this session a moment ago. */
+  private account() {
+    return Date.now() >= this.eventsOffUntil ? claudeAccount(this.cli.env) : undefined;
+  }
 
   /** Poll the cloud transcript until its last turn has ended. */
   private follow(): void {
     if (this.following?.timer) clearTimeout(this.following.timer);
-    // Only Somnio's own checkout of the repository can take a --teleport copy (it checks out branches).
-    if (!this.cloud.repo) {
+    this.stopWatch();
+    // Without the events endpoint only Somnio's own checkout of the repository can take a --teleport copy (it checks out branches).
+    if (!this.cloud.repo && !this.account()) {
       if (!this.warnedNoRepo) this.notice("info", "Replies to this cloud session show on its page");
       this.warnedNoRepo = true;
       this.ctx.patchSummary({ status: "idle" });
@@ -550,13 +640,20 @@ class CloudSession implements DriverSession {
     this.sameCopies = 0;
     this.lastCopy = "";
     this.ctx.patchSummary({ status: "running" });
-    this.schedule(6_000);
+    this.schedule(this.via === "events" ? 1_500 : 6_000);
   }
 
   private schedule(ms: number): void {
     const f = this.following;
     if (!f || this.closed) return;
     f.timer = setTimeout(() => void this.poll(), ms * cloudPolling.scale);
+  }
+
+  /** The wait before the next read: short while a turn is young, longer as it goes, long after misses. */
+  private delay(tries: number): number {
+    if (this.failures >= 5) return 120_000;
+    if (this.via === "events") return tries < 20 ? 3_000 : tries < 100 ? 6_000 : 15_000;
+    return tries < 6 ? 8_000 : tries < 20 ? 15_000 : tries < 60 ? 30_000 : 60_000;
   }
 
   private async poll(): Promise<void> {
@@ -570,13 +667,57 @@ class CloudSession implements DriverSession {
       this.ctx.log(`cloud sync: ${(e as Error).message}`);
     }
     if (this.following !== f || this.closed) return;
-    // About 45 minutes of polling at most, slower as it goes.
-    if (finished || f.tries >= 120) {
+    // A turn can run for hours: following stops when it ends, or after half a day.
+    if (finished || Date.now() - f.since > FOLLOW_MS * cloudPolling.scale) {
       this.following = undefined;
       this.ctx.patchSummary({ status: "idle" });
+      this.watch();
       return;
     }
-    this.schedule(f.tries < 6 ? 8_000 : f.tries < 20 ? 15_000 : 30_000);
+    this.schedule(this.delay(f.tries));
+  }
+
+  /**
+   * Keep reading an idle session, slowly, while the events endpoint answers (a copy costs a CLI run,
+   * so it isn't taken without a turn of Somnio's to follow): a turn started elsewhere is followed.
+   */
+  private watch(fresh = true): void {
+    this.stopWatch();
+    if (this.closed || this.paused || this.via !== "events" || !this.nativeId) return;
+    if (fresh) this.watchSince = Date.now();
+    // A session quiet for hours, or one that keeps failing, stops being watched (a send or a pasted link starts again).
+    if (Date.now() - this.watchSince > WATCH_IDLE_MS * cloudPolling.scale || this.failures >= 10) return;
+    this.watchTimer = setTimeout(async () => {
+      this.watchTimer = undefined;
+      this.watching = true;
+      try {
+        await this.watchOnce();
+      } finally {
+        this.watching = false;
+      }
+    }, WATCH_MS * cloudPolling.scale);
+  }
+
+  private watching = false;
+
+  private async watchOnce(): Promise<void> {
+    if (this.closed || this.following || this.paused) return;
+    const before = this.feed?.events.length ?? 0;
+    let ended = true;
+    try {
+      ended = await this.sync();
+    } catch (e) {
+      this.ctx.log(`cloud watch: ${(e as Error).message}`);
+    }
+    if (this.closed || this.following || this.paused) return;
+    const grew = (this.feed?.events.length ?? 0) > before;
+    if (!ended && grew) this.follow();
+    else this.watch(grew);
+  }
+
+  private stopWatch(): void {
+    if (this.watchTimer) clearTimeout(this.watchTimer);
+    this.watchTimer = undefined;
   }
 
   private lastCopy = "";
@@ -585,6 +726,8 @@ class CloudSession implements DriverSession {
   /** A session this driver just created, not read back yet: the cloud may take minutes to start. */
   private starting = false;
   private failures = 0;
+  /** Stopped by the person (interrupt): no watching until the next send. */
+  private paused = false;
 
   /** Refresh the transcript from the cloud once. True when the cloud's last turn has ended. */
   async sync(): Promise<boolean> {
@@ -595,38 +738,56 @@ class CloudSession implements DriverSession {
     }
     let finished = false;
     const job = (async () => {
-      let records: any[] | undefined;
+      let read: { records: any[]; ended?: boolean } | undefined;
       const f = this.following;
       const waited = f ? Date.now() - f.since : Infinity;
       try {
-        records = await this.teleportCopy();
+        read = await this.readCloud();
+        if (this.failures >= 5) this.notice("info", "Reading the cloud session again");
         this.failures = 0;
         if (f) f.read = true;
         this.starting = false;
       } catch (e) {
+        // Waiting for a busy events endpoint isn't a miss.
+        if (e === WAITING) return;
         this.ctx.log(`cloud sync: ${(e as Error).message}`);
-        // A cloud session that is still starting can't be copied yet: keep waiting quietly. Misses count
-        // once it has been read before, or after the start-up allowance; a few in a row stop and say why.
+        // A cloud session that is still starting can't be read yet: keep waiting quietly. Misses count
+        // once it has been read before, or after the start-up allowance. After a few in a row Somnio says
+        // why and keeps trying, slower; it stops after about an hour of misses.
         if (f && !f.read && waited < CLOUD_STARTUP_MS * cloudPolling.scale) return;
-        if (++this.failures >= 5) {
-          this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
-          finished = true;
-        }
+        if (++this.failures === 5) this.notice("warning", `Couldn't read the cloud session back: ${(e as Error).message}`);
+        if (this.failures >= 35) finished = true;
         return;
       }
-      if (!records || this.closed) return;
+      if (this.closed) return;
+      const records = read.records;
+      void this.nameImported(records);
+      // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
+      this.notePush(JSON.stringify(cloudRecords(records)));
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
       }
-      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
-      if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? []);
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
       this.lastCopy = key;
-      finished = claudeTurnEnded(records, unseen, this.sameCopies, waited / cloudPolling.scale);
-      for (const it of items) if (!this.closed) this.ctx.upsert(it);
+      // The events have each turn's result: the turn has ended when the newest message is one, and
+      // every send of Somnio's has arrived (a send that never does is given up on as with a copy).
+      // Events carry no stop reason while a message streams, so before any result has been seen
+      // (a first turn) "unchanged" counts only after many reads, not two.
+      const same = read.ended === undefined && this.via === "events" ? Math.floor(this.sameCopies / 20) : this.sameCopies;
+      const ended = claudeTurnEnded(records, unseen, same, waited / cloudPolling.scale);
+      finished = read.ended !== undefined ? (read.ended && unseen === 0) || (unseen > 0 && ended) : ended;
+      for (const it of items) {
+        if (this.closed) break;
+        const k = JSON.stringify(it);
+        if (this.shown.get(it.id) === k) continue;
+        this.shown.set(it.id, k);
+        this.ctx.upsert(it);
+      }
     })();
     this.syncing = job;
     try {
@@ -635,6 +796,62 @@ class CloudSession implements DriverSession {
       this.syncing = undefined;
     }
     return finished;
+  }
+
+  private named = false;
+  private nameTries = 0;
+
+  /** An attached session still named "Cloud session" takes its own title, or its first message's. */
+  private async nameImported(records: any[]): Promise<void> {
+    if (this.named || !IMPORT_TITLE.test(this.ctx.title?.() ?? "")) return;
+    this.named = true;
+    const account = this.account();
+    let title = account ? await fetchCloudSessionTitle(account, this.nativeId!) : undefined;
+    if (!title) {
+      const first = cloudRecords(records).find((r) => r.type === "user" && !r.isMeta && contentText(r.message?.content).trim() && !(Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "tool_result")));
+      title = first ? promptTitle(withoutCloudNote(contentText(first.message.content))) || undefined : undefined;
+    }
+    if (!title) {
+      // Tried again on a later read, a few times.
+      if (++this.nameTries < 5) this.named = false;
+      return;
+    }
+    if (!this.closed && IMPORT_TITLE.test(this.ctx.title?.() ?? "")) this.ctx.patchSummary({ title });
+  }
+
+  /**
+   * The cloud conversation's records: from the events endpoint when the account can read it, else a
+   * teleported copy (only in Somnio's own checkout of the repository). ended: whether the newest
+   * message is a turn's result, when the records have results at all.
+   */
+  private async readCloud(): Promise<{ records: any[]; ended?: boolean }> {
+    const account = this.account();
+    if (account && Date.now() < this.eventsWaitUntil) throw WAITING;
+    if (account) {
+      try {
+        this.feed ??= new CloudEventsFeed(this.nativeId!);
+        await this.feed.read(account);
+        this.via = "events";
+        const records = eventRecords(this.feed.events);
+        return { records, ended: records.some((r) => r.type === "result") ? eventsTurnEnded(records) : undefined };
+      } catch (e) {
+        const status = e instanceof CloudEventsError ? e.status : 0;
+        this.ctx.log(`cloud events: ${(e as Error).message}`);
+        // Refused (a sign-in without access to it, a session gone from this account), unreachable, or an
+        // answer it can't read: copies for a while (a minute when it may pass).
+        if (status !== 429 && status < 500) this.eventsOffUntil = Date.now() + EVENTS_RETRY_MS * (status === 0 || status === 200 ? 0.1 : 1);
+        else {
+          // Busy, failing or unreachable: wait as asked (or a minute) and try it again, without a copy meanwhile.
+          const after = e instanceof CloudEventsError && e.retryAfter ? e.retryAfter * 1000 : 60_000;
+          this.eventsWaitUntil = Date.now() + Math.min(after, 10 * 60_000) * cloudPolling.scale;
+          throw e;
+        }
+        if (!this.cloud.repo) throw e;
+      }
+    }
+    if (!this.cloud.repo) throw new Error("no sign-in to read it with");
+    this.via = "copy";
+    return { records: (await this.teleportCopy()) ?? [] };
   }
 
   /** Records of a fresh local copy of the cloud conversation (the copy itself is deleted). */
@@ -744,14 +961,41 @@ class CloudSession implements DriverSession {
     });
   }
 
+  private warnedResume = false;
+  private startedModel: string | undefined;
+  private startedEffort: string | undefined;
+
+  /** The branch and pull request the cloud session names in its output (Codex reports no branch field): reviews read them from GitHub. */
+  private notePush(text: string): void {
+    const repo = this.cloud.repo;
+    if (!repo || !text) return;
+    const found = pushedIn(text, repo);
+    const patch: Partial<SessionCloud> = {};
+    if (found.pr && found.pr !== this.cloud.pr) patch.pr = found.pr;
+    // Claude Code's records name the branch itself (gitBranch); output only fills it in when nothing did.
+    if (found.branch && found.branch !== this.cloud.branch && (this.kind === "codex" || !this.cloud.branch)) patch.branch = found.branch;
+    if (Object.keys(patch).length) this.setCloud(patch);
+  }
+
   private async codexTurn(text: string): Promise<void> {
     const run = ++this.runs;
     const args = [...this.ctx.profile.args, "exec"];
     if (this.nativeId) args.push("resume");
     args.push("--cloud", "--json");
-    if (this.cloud.env && !this.nativeId) args.push("--env", this.cloud.env);
-    if (this.ctx.model) args.push("-m", this.ctx.model);
-    if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
+    // A cloud thread keeps the environment and model it started with: `exec resume --cloud` refuses
+    // --env, -m and a reasoning effort, so they go only with the first turn.
+    if (!this.nativeId) {
+      if (this.cloud.env) args.push("--env", this.cloud.env);
+      if (this.ctx.model) args.push("-m", this.ctx.model);
+      if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
+    } else if (!this.warnedResume && ((this.ctx.model && this.ctx.model !== this.startedModel) || (this.ctx.effort && this.ctx.effort !== this.startedEffort))) {
+      this.warnedResume = true;
+      this.notice("info", "This cloud thread keeps the model and effort it started with");
+    }
+    if (!this.nativeId) {
+      this.startedModel = this.ctx.model;
+      this.startedEffort = this.ctx.effort;
+    }
     if (this.nativeId) args.push(this.nativeId);
     args.push("-");
     let ended = false;
@@ -767,6 +1011,7 @@ class CloudSession implements DriverSession {
       }
       const url = findUrl(ev);
       if (url && url !== this.cloud.url) this.setCloud({ url });
+      this.notePush(line);
       switch (ev.type) {
         case "thread.started":
           if (typeof ev.thread_id === "string" && ev.thread_id !== this.nativeId) {
@@ -831,6 +1076,8 @@ class CloudSession implements DriverSession {
     // A cloud turn can't be stopped from the CLI; Somnio stops waiting for it (its page can stop it).
     if (this.following?.timer) clearTimeout(this.following.timer);
     this.following = undefined;
+    this.paused = true;
+    this.stopWatch();
     if (this.child) killTree(this.child);
     else if (this.term) this.term.write("\u0003");
     this.ctx.patchSummary({ status: "idle" });
@@ -852,6 +1099,7 @@ class CloudSession implements DriverSession {
     this.closed = true;
     if (this.following?.timer) clearTimeout(this.following.timer);
     this.following = undefined;
+    this.stopWatch();
     if (this.child) killTree(this.child);
     if (this.copying) killTree(this.copying);
     // A cloud session that is still starting keeps its terminal: closing it would cancel the start.

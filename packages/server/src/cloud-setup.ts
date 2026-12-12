@@ -4,7 +4,35 @@ import path from "node:path";
 
 import { cloudKind, type AgentProfile, type CloudNeed, type GithubRepo } from "@somnio/protocol";
 
-import { resolveCommand } from "./proc.js";
+import { within } from "./disk.js";
+import { killTree, resolveCommand, spawnOwned } from "./proc.js";
+
+/**
+ * Run a clone in its own process tree, so a stop takes down gh and the git clone it started (killing
+ * the gh wrapper alone leaves git writing to disk). Resolves once the whole run has exited.
+ */
+function cloneRun(file: string, args: string[], env: Record<string, string>, timeout: number, signal?: AbortSignal): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolve) => {
+    const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
+    const child = spawnOwned(shell ? `"${file}"` : file, args, { cwd: process.cwd(), env, shell });
+    let stderr = "";
+    child.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-8000)));
+    child.stdout?.resume();
+    child.stdin?.end();
+    const stop = () => killTree(child);
+    const timer = setTimeout(stop, timeout);
+    signal?.addEventListener("abort", stop, { once: true });
+    // Stopped before the clone began (an abort event that already fired never fires again).
+    if (signal?.aborted) stop();
+    const done = (code: number) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve({ code, stderr });
+    };
+    child.once("error", (e) => done((stderr += String(e.message), 1)));
+    child.once("close", (code) => done(code ?? 1));
+  });
+}
 
 /**
  * What a cloud session needs before it can start, and the in-app fixes: a GitHub sign-in for the
@@ -12,12 +40,12 @@ import { resolveCommand } from "./proc.js";
  * new enough to start cloud runs from a script.
  */
 
-const run = (file: string, args: string[], opts: { env: Record<string, string>; cwd?: string; timeout?: number }): Promise<{ code: number; stdout: string; stderr: string }> =>
+const run = (file: string, args: string[], opts: { env: Record<string, string>; cwd?: string; timeout?: number; signal?: AbortSignal }): Promise<{ code: number; stdout: string; stderr: string }> =>
   new Promise((resolve) => {
     const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
     // A .cmd shim (npm's codex) needs a shell on Windows; only fixed arguments ever take that path,
     // and the path itself is quoted (it may hold a space).
-    execFile(shell ? `"${file}"` : file, args, { env: opts.env, cwd: opts.cwd, timeout: opts.timeout ?? 20000, windowsHide: true, shell, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+    execFile(shell ? `"${file}"` : file, args, { env: opts.env, cwd: opts.cwd, timeout: opts.timeout ?? 20000, windowsHide: true, shell, maxBuffer: 8 * 1024 * 1024, signal: opts.signal }, (err, stdout, stderr) =>
       resolve({ code: err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
     );
   });
@@ -124,11 +152,16 @@ export async function githubRepos(env: Record<string, string>): Promise<GithubRe
 
 /**
  * A checkout of the repository for the CLI to start its cloud session from (the CLIs take the
- * repository from the folder's git remote): a fresh shallow clone per session under
+ * repository from the folder's git remote): a fresh clone per session under
  * <dataDir>/cloud/<owner>/<name>/, so work pulled down into one session's folder is never touched
- * by another. removeCloudCheckout takes it away with its session.
+ * by another. The work happens on the vendor's machines, so the clone is as small as git makes it:
+ * one commit deep, no file contents until something reads them (blobless) and only the files at the
+ * top of the repository checked out (sparse). removeCloudCheckout takes it away with its session.
  */
-export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>): Promise<string> {
+/** One commit deep, blobless, sparse (top-level files only): a few kilobytes of a large repository. */
+export const CLONE_FLAGS = ["--depth", "1", "--filter=blob:none", "--sparse"];
+
+export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal): Promise<string> {
   if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
   const [owner, name] = repo.split("/") as [string, string];
   const dir = path.join(dataDir, "cloud", owner, name, `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
@@ -138,19 +171,157 @@ export async function cloudCheckout(dataDir: string, repo: string, env: Record<s
   const git = resolveCommand("git", env);
   if (!gh && !git) throw new Error("git is not installed");
   const c = gh
-    ? await run(gh, ["repo", "clone", repo, dir, "--", "--depth", "1"], { env: gitEnv, timeout: 300000 })
-    : await run(git!, ["clone", "--depth", "1", `https://github.com/${repo}.git`, dir], { env: gitEnv, timeout: 300000 });
-  if (c.code !== 0) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    ? await cloneRun(gh, ["repo", "clone", repo, dir, "--", ...CLONE_FLAGS], gitEnv, 300000, signal)
+    : await cloneRun(git!, ["clone", ...CLONE_FLAGS, `https://github.com/${repo}.git`, dir], gitEnv, 300000, signal);
+  if (c.code !== 0 || signal?.aborted) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (signal?.aborted) throw new Error("Stopped");
     throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
   }
   return dir;
 }
 
+/** Whether `cwd` is one of Somnio's per-session cloud checkouts (<dataDir>/cloud/<owner>/<name>/<id>). */
+export function isCloudCheckout(dataDir: string, cwd: string): boolean {
+  const rel = path.relative(path.join(dataDir, "cloud"), cwd);
+  return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(/[\\/]/).length === 3;
+}
+
 /** Remove a session's checkout, if it is one of Somnio's cloud checkouts. */
 export function removeCloudCheckout(dataDir: string, cwd: string): void {
-  const root = path.join(dataDir, "cloud");
-  const rel = path.relative(root, cwd);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.split(/[\\/]/).length !== 3) return;
+  if (!isCloudCheckout(dataDir, cwd)) return;
   fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }, () => undefined);
+}
+
+/**
+ * Remove the cloud checkouts no session uses any more (left by a crash, or by an older Somnio that
+ * did not clean up). `inUse` holds the folders of every session Somnio knows. Folders younger than
+ * `graceMs` stay: a session may be starting in one. Returns the folders removed.
+ */
+export function sweepCloudCheckouts(dataDir: string, inUse: Iterable<string>, graceMs = 10 * 60_000): string[] {
+  const root = path.join(dataDir, "cloud");
+  const keep = [...inUse];
+  const removed: string[] = [];
+  const list = (dir: string) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory());
+    } catch {
+      return [];
+    }
+  };
+  for (const owner of list(root)) {
+    for (const name of list(path.join(root, owner.name))) {
+      const repoDir = path.join(root, owner.name, name.name);
+      for (const one of list(repoDir)) {
+        const dir = path.join(repoDir, one.name);
+        // A session working in the checkout or anywhere inside it keeps it.
+        if (keep.some((c) => within(dir, c))) continue;
+        try {
+          if (Date.now() - fs.statSync(dir).mtimeMs < graceMs) continue;
+          fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+          removed.push(dir);
+        } catch {
+          /* in use (Windows) or gone: next start tries again */
+        }
+      }
+      try {
+        fs.rmdirSync(repoDir);
+      } catch {
+        /* not empty */
+      }
+    }
+  }
+  return removed;
+}
+
+/** What a branch of a GitHub repository changes against the default branch, read from GitHub. */
+export interface RemoteChange {
+  repo: string;
+  branch: string;
+  /** The default branch it is compared with. */
+  base: string;
+  /** The branch's head commit, when GitHub names it. */
+  head?: string;
+  /** The open pull request from the branch, if any. */
+  pr?: number;
+  files: string[];
+  /** The patches GitHub returns, as one unified diff (GitHub leaves out very large files). */
+  diff: string;
+}
+
+const BRANCH = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * Read cloud work's change through gh's own sign-in. A pull request (named, or the open one from the
+ * branch) is read as GitHub shows it, against its own base; a branch without one is compared with the
+ * default branch.
+ */
+export async function githubChange(repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>): Promise<RemoteChange> {
+  if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  const branch = ref.branch;
+  if (branch !== undefined && (!BRANCH.test(branch) || branch.includes(".."))) throw new Error(`Not a branch name: ${branch}`);
+  if (ref.pr !== undefined && !(Number.isInteger(ref.pr) && ref.pr > 0)) throw new Error(`Not a pull request number: ${ref.pr}`);
+  if (!branch && !ref.pr) throw new Error("No branch or pull request to read");
+  const gh = resolveCommand("gh", env);
+  if (!gh) throw new Error("GitHub CLI (gh) is not installed");
+  const api = async (p: string) => {
+    const r = await run(gh, ["api", p], { env, timeout: 30000 });
+    if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/).pop() || `gh api ${p} failed`);
+    return JSON.parse(r.stdout) as unknown;
+  };
+  type File = { filename?: string; previous_filename?: string; status?: string; patch?: string };
+  const asDiff = (list: File[]) =>
+    list
+      .filter((f) => f.filename)
+      .map((f) => `diff --git a/${f.previous_filename ?? f.filename} b/${f.filename}\n${f.status ? `# ${f.status}\n` : ""}${f.patch ?? "(no patch from GitHub: binary or too large; read the file)"}`)
+      .join("\n");
+  let pr = ref.pr;
+  if (!pr && branch) {
+    const [owner] = repo.split("/");
+    const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
+    pr = pulls[0]?.number;
+  }
+  let p: { head?: { ref?: string; sha?: string }; base?: { ref?: string } } | undefined;
+  if (pr) {
+    p = (await api(`repos/${repo}/pulls/${pr}`)) as typeof p;
+    // A pull request from another branch than the one the session works on is not its work.
+    if (branch && p?.head?.ref && p.head.ref !== branch) {
+      const [owner] = repo.split("/");
+      const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
+      pr = pulls[0]?.number;
+      p = pr ? ((await api(`repos/${repo}/pulls/${pr}`)) as typeof p) : undefined;
+    }
+  }
+  if (pr && p) {
+    const list: File[] = [];
+    // GitHub lists at most 3000 files, 100 a page.
+    for (let page = 1; page <= 30; page++) {
+      const got = (await api(`repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`)) as File[];
+      list.push(...got);
+      if (got.length < 100) break;
+    }
+    return { repo, branch: p.head?.ref || branch || `pull/${pr}`, base: p.base?.ref || "main", head: p.head?.sha, pr, files: list.map((f) => f.filename).filter((f): f is string => !!f), diff: asDiff(list) };
+  }
+  if (!branch) throw new Error(`Pull request #${ref.pr} is not open on ${repo}`);
+  const info = (await api(`repos/${repo}`)) as { default_branch?: string };
+  const base = info.default_branch || "main";
+  const enc = (b: string) => b.split("/").map(encodeURIComponent).join("/");
+  const cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch!)}`)) as { commits?: { sha?: string }[]; files?: File[] };
+  const files = (cmp.files ?? []).map((f) => f.filename).filter((f): f is string => !!f);
+  return { repo, branch: branch!, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []) };
+}
+
+/**
+ * Where a cloud session's work is, for seats that judge it (a council on a cloud session): the
+ * pushed branch or pull request, how to read it, and a warning that the local folder holds none of it.
+ */
+export function cloudWorkNote(s: { cloud?: { repo?: string; branch?: string; pr?: number } } | undefined): string {
+  const repo = s?.cloud?.repo;
+  if (!repo) return "";
+  const { branch, pr } = s!.cloud!;
+  if (!branch && !pr) return `The work is a cloud session on ${repo} that has not reported a pushed branch or pull request: judge only what the subject shows. The working folder is a minimal checkout that holds none of the work; do not judge it.`;
+  // The branch the session reported is its work; a PR is named only as where that branch may be up for review.
+  const where = branch ? `branch ${branch}${pr ? ` (pull request #${pr} if its head is ${branch}; otherwise ignore that PR)` : ""}` : `pull request #${pr}`;
+  const head = branch ? `refs/heads/${branch}` : `refs/pull/${pr}/head`;
+  return `The work is a cloud session on ${repo}, pushed to ${where}. Read it from GitHub (git fetch --depth=500 origin +${head}:refs/remotes/review/head, then diff it against its base). The working folder is a minimal checkout that holds none of the work; do not judge it.`;
 }

@@ -44,8 +44,8 @@ describe("helper automation catalog", () => {
 
   it("puts the plan models first when asked, the session's vendor ahead", () => {
     const run = (env: Record<string, string>) => llmRoutes("auto", env, { prefer: "codex" }).map((r) => r.via);
-    expect(run({ ...noPath, OPENROUTER_API_KEY: "o" })).toEqual(["openrouter"]);
-    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })).toHaveLength(1);
+    expect(run({ ...noPath, OPENROUTER_API_KEY: "o" })).toEqual(["openrouter", "openrouter"]);
+    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })).toHaveLength(2);
   });
 
   it("sends a route that just failed to the back of the line", async () => {
