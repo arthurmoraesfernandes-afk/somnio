@@ -12,10 +12,10 @@ import { resolveCommand, spawnPiped } from "./proc.js";
  *   0. With OPENROUTER_API_KEY, the free OpenRouter models that passed that task in the benchmark
  *      (FREE_MODELS; settings.helpers.free false skips them).
  *   1. OpenRouter's cheap paid models (OPENROUTER_API_KEY): PAID_MODELS per task (docs/helper-models-benchmark-paid.md),
- *      always with Hy4 Flash and Qwen 3.7 Flash in them (about $0.03 per 1,000 calls).
+ *      always with Hy4 Flash and DeepSeek V4.1 Flash in them (about $0.03 per 1,000 calls).
  *   2. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
  *      (the session's own vendor first). With settings.helpers.preferPlan false these go last.
- *   3. The rest of OPENROUTER_FAST (DeepSeek V4.1 Flash, GLM 5.3 Flash).
+ *   3. The rest of OPENROUTER_FAST (GLM 5.3 Flash).
  *   4. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
  * Or one named: "openrouter:<id>" (or a bare "vendor/model" id), "gemini:<model>", "claude:<model>", "codex:<model>".
  *
@@ -64,7 +64,6 @@ export const FINAL_PASSED: string[] = ["openrouter:nvidia/nemotron-3.5-super-vl:
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
 export const HY4_FLASH = "tencent/hy4-flash";
-export const QWEN_FLASH = "qwen/qwen3.7-flash";
 const LING = "inclusionai/ling-3.0-flash";
 const QWEN4 = "qwen/qwen4-35b-a3b";
 const INKLING = "thinkingmachines/inkling-2-mini";
@@ -72,28 +71,28 @@ const QWEN_38 = "qwen/qwen3.8-flash";
 const [DEEPSEEK, GLM] = OPENROUTER_FAST as [string, string];
 /**
  * Cheap paid OpenRouter models per task, best first (docs/helper-models-benchmark-paid.md,
- * 2026-12-11), tried after the free ones and before the plan. Hy4 Flash and Qwen 3.7 Flash
+ * 2026-12-11), tried after the free ones and before the plan. Hy4 Flash and DeepSeek V4.1 Flash
  * are added to any list that lacks them; "titleCodex" is session titles in Codex's style.
  * Dictation has none: it keeps the OPENROUTER_FAST chain (docs/dictation-cleanup-benchmark.md).
  */
 export const PAID_MODELS: Record<string, string[]> = {
-  title: [HY4_FLASH, QWEN_FLASH, DEEPSEEK],
-  titleCodex: [HY4_FLASH, QWEN_FLASH, QWEN_38],
-  topic: [HY4_FLASH, LING, QWEN_FLASH],
-  retitle: [QWEN4, HY4_FLASH, QWEN_FLASH],
-  suggestion: [LING, QWEN_FLASH, GLM],
-  status: [LING, QWEN_FLASH, HY4_FLASH],
+  title: [HY4_FLASH, DEEPSEEK],
+  titleCodex: [HY4_FLASH, DEEPSEEK, QWEN_38],
+  topic: [HY4_FLASH, LING, DEEPSEEK],
+  retitle: [QWEN4, HY4_FLASH, DEEPSEEK],
+  suggestion: [LING, DEEPSEEK, GLM],
+  status: [LING, DEEPSEEK, HY4_FLASH],
   toolLabels: [HY4_FLASH, LING, GLM],
-  progress: [QWEN_FLASH, HY4_FLASH, LING],
+  progress: [DEEPSEEK, HY4_FLASH, LING],
   commit: [HY4_FLASH, INKLING, DEEPSEEK],
-  prTexts: [HY4_FLASH, QWEN_FLASH, QWEN4],
-  branch: [LING, QWEN_FLASH, HY4_FLASH],
+  prTexts: [HY4_FLASH, DEEPSEEK, QWEN4],
+  branch: [LING, DEEPSEEK, HY4_FLASH],
   recap: [HY4_FLASH, GLM, DEEPSEEK],
 };
 /** The paid models that go ahead of the plan for a task, and the rest of OPENROUTER_FAST that goes after it. */
 export function paidModels(task?: string): { head: string[]; tail: string[] } {
   if (task === "dictation") return { head: [], tail: OPENROUTER_FAST };
-  const head = [...new Set([...(PAID_MODELS[task ?? ""] ?? []), HY4_FLASH, QWEN_FLASH])];
+  const head = [...new Set([...(PAID_MODELS[task ?? ""] ?? []), HY4_FLASH, DEEPSEEK])];
   return { head, tail: OPENROUTER_FAST.filter((m) => !head.includes(m)) };
 }
 export const GEMINI_FAST = "gemini-flash-lite-latest";
