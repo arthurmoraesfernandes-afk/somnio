@@ -667,8 +667,8 @@ class CloudSession implements DriverSession {
     try {
       await deliver(text.trim() ? `${text}\n\n${note}` : note);
     } catch (e) {
-      // Cut off by close, the message may have gone: its images stay (in the session's cloud state).
-      if (!this.closed) {
+      // Cut off by Somnio stopping, the message may have gone: its images stay (in the session's cloud state).
+      if (!this.closed || !this.keepImages) {
         this.imageRefs = this.imageRefs.filter((p) => p !== pushed);
         await this.removeImages([pushed]);
       }
@@ -677,6 +677,9 @@ class CloudSession implements DriverSession {
       this.delivering--;
     }
   }
+
+  /** Closed with the turn's images left for a later run of the session to take off. */
+  private keepImages = false;
 
   /** Messages naming images on the repository that are being handed to the cloud. */
   private delivering = 0;
@@ -1301,9 +1304,12 @@ class CloudSession implements DriverSession {
   }
   async setConfig(): Promise<void> {}
 
-  async close(): Promise<void> {
-    // A Claude turn still running (or a message still being handed over) may not have fetched its images yet.
-    const turnOpen = this.claudeLike && (!!this.following || this.delivering > 0);
+  async close(opts?: { keep?: boolean }): Promise<void> {
+    // Somnio stopping (or restarting the session) while a Claude turn runs, or its message is being
+    // handed over: the cloud may not have fetched the images yet, and the session is followed again.
+    // A person's close or delete takes them off whatever the turn is doing.
+    const turnOpen = !!opts?.keep && this.claudeLike && (!!this.following || this.delivering > 0);
+    this.keepImages = turnOpen;
     this.closed = true;
     if (this.following?.timer) clearTimeout(this.following.timer);
     this.following = undefined;

@@ -761,6 +761,59 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await mgr!.open(s.id)).summary.cloud?.imageRefs === undefined);
   }, 30_000);
 
+  it("takes a running turn's images off the repository when the person closes or deletes the session", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    await cloudApi(conf);
+    const m = setup(claudeAgent(conf));
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    const held = async () => {
+      const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+      await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+      editState(conf, (st) => (st.postStatus = 403));
+      await m.send(s.id, "HOLD look at this", [png]);
+      await waitFor(() => repo.refs().length === 1);
+      await waitFor(() => (m as any).sessions.get(s.id).driver?.following);
+      editState(conf, (st) => {
+        delete st.postStatus;
+        st.prompts = [];
+      });
+      return s.id;
+    };
+    // Closed by the person mid-turn: nothing will follow it again, so the images go now.
+    const closed = await held();
+    await m.close(closed);
+    expect(repo.refs()).toEqual([]);
+    expect((await m.open(closed)).summary.cloud?.imageRefs).toBeUndefined();
+    // Deleted mid-turn: its state goes with it, so the images can't wait for a later run.
+    const deleted = await held();
+    await m.delete(deleted);
+    expect(repo.refs()).toEqual([]);
+  }, 30_000);
+
+  it("takes a closed session's left images off the repository when it is deleted", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent(claudeAgent(conf));
+    const repo = clonedRepo();
+    const before = new SessionManager(store);
+    before.terminals = new TerminalManager(() => undefined);
+    before.cloudClone = async () => repo.clone;
+    const s = await before.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await before.open(s.id)).summary.status === "idle");
+    await before.shutdown();
+    before.terminals.shutdown();
+    const env = { ...(process.env as Record<string, string>), ...GIT_LOCAL };
+    const left = await pushCloudImages(repo.clone, env, [png], { repo: "octo/repo" });
+    const saved = store.loadSessions().find((x) => x.summary.id === s.id)!;
+    store.saveSession(s.id, () => ({ ...saved, summary: { ...saved.summary, live: false, status: "closed", cloud: { ...saved.summary.cloud, reattach: undefined, imageRefs: [left.ref] } } }));
+    store.flush();
+    mgr = new SessionManager(store);
+    // Never started again: deleting it still takes its images off.
+    await mgr.delete(s.id);
+    expect(repo.refs()).toEqual([]);
+  }, 20_000);
+
   it("takes images left by a crash off the repository when a session without a turn to wait for starts", async () => {
     const agy = { id: "agy", name: "Antigravity", driver: "acp" as const, command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true };
     const store = tempStore();
