@@ -17,12 +17,12 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function setup() {
+async function setup(env: Record<string, string> = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nested-"));
   const store = new Store(dataDir);
   store.saveSettings({ scanHistory: false, systemPrompt: "native" });
   // Two different "vendors", both fakes: nesting and messaging cross agent boundaries.
-  store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+  store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env, enabled: true });
   store.saveAgent({ id: "beta", name: "Beta", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
   store.saveAgent({ id: "gamma", name: "Gamma", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
   store.flush();
@@ -255,7 +255,7 @@ describe("nested sessions and messaging", () => {
   });
 
   it("archives, restores and deletes only sessions in the caller's own tree", async () => {
-    const m = await setup();
+    const m = await setup({ FAKE_ACP_FORK: "1" });
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     const other = await m.create({ agentId: "beta", cwd: process.cwd() });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(other.id)).summary.status === "idle");
@@ -274,6 +274,11 @@ describe("nested sessions and messaging", () => {
     await expect(m.mcpHost.call(b.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
     expect((await m.open(other.id)).summary.archived).toBeFalsy();
     expect((await m.open(a.id)).summary.id).toBe(a.id);
+
+    // A side chat the person opened on the agent's session stays theirs.
+    const side = await m.fork(a.id, true);
+    await expect(m.mcpHost.call(a.id, "delete_session", { session_id: side.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(a.id, "archive_session", { session_id: side.id })).rejects.toThrow(/only the person/);
 
     // A session nested deeper under the caller is in its tree.
     expect(await m.mcpHost.call(a.id, "delete_session", { session_id: c.id })).toMatch(/Deleted/);
