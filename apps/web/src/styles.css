@@ -921,6 +921,14 @@ select {
   background: var(--hover);
   color: var(--text);
 }
+.chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.chip:disabled:hover {
+  background: none;
+  color: var(--text-2);
+}
 .chip.on {
   color: var(--accent);
 }

@@ -422,6 +422,9 @@ export interface SessionCloud {
   handled?: number;
   /** Somnio was following it when it last stopped: it follows it again when it starts. */
   reattach?: boolean;
+  /** Claude sessions: the model and effort the cloud session was last given (at creation, or with /model and /effort); "" is the CLI's default. */
+  model?: string;
+  effort?: string;
 }
 
 export interface SessionSummary {
@@ -854,6 +857,8 @@ export interface SessionOptions {
   current?: AgentDefaults;
   /** Extra vendor-specific knobs (ACP config options, Codex sandbox...). */
   config: ConfigOption[];
+  /** Settings this session can no longer change (e.g. a Codex cloud thread keeps the model it started with). */
+  fixed?: ("model" | "mode" | "effort")[];
 }
 
 export interface ConfigOption {
