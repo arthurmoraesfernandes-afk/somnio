@@ -465,24 +465,25 @@ describe("cloud sessions", () => {
     ]);
   });
 
-  it("stops answering a cloud session that keeps asking", async () => {
+  it("keeps answering a cloud session that keeps asking, until the person stops it", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_LOOP: "1" }, enabled: true });
     m.mcp = new McpServer(m.mcpHost, "1");
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     m.cloudClone = async () => clone;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
-    const results = async () => (await items(s.id)).filter((i): i is Extract<TranscriptItem, { type: "tool" }> => i.type === "tool" && i.status !== "pending");
-    await waitFor(async () => (await results()).some((i) => i.status === "error" && i.output!.includes("Not run")), 30_000);
-    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    await new Promise((r) => setTimeout(r, 500));
-    // 20 answered rounds, one notice, then nothing more: the last request says it didn't run, sending nothing.
-    expect(await results()).toHaveLength(22);
-    const last = (await results()).at(-1)!;
-    expect(last).toMatchObject({ status: "error", output: "Not run: 20 rounds of requests in a row. Ask the user to continue." });
-    expect((await items(s.id)).filter((i) => i.type === "tool" && i.status === "pending")).toHaveLength(0);
-    expect((await items(s.id)).some((i) => i.type === "user" && i.text.includes("<somnio-result>"))).toBe(false);
-  }, 40_000);
+    const sent = () => (JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[]).filter((p) => p.startsWith("<somnio-result>"));
+    // Well past any count of rounds: every request runs, and none is refused.
+    await waitFor(() => sent().length >= 25, 60_000);
+    expect((await items(s.id)).some((i) => i.type === "tool" && i.status === "error")).toBe(false);
+    expect(sent().some((p) => p.includes("Not run"))).toBe(false);
+    // Stop halts it: nothing more goes out.
+    await m.interrupt(s.id);
+    await new Promise((r) => setTimeout(r, 1000));
+    const stopped = sent().length;
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(sent()).toHaveLength(stopped);
+  }, 90_000);
 
   it("reads requests whose JSON mentions the tag", () => {
     const ask = (prompt: string) => `<somnio-request>${JSON.stringify({ tool: "start_session", arguments: { agent: "claude", prompt } })}</somnio-request>`;
@@ -520,9 +521,9 @@ describe("cloud sessions", () => {
       { ok: false, text: "not valid JSON" },
       { ok: true, text: "" },
     ]);
-    expect(cloudResults("<somnio-result>\nNot run: 20 rounds.\n</somnio-result>", ["a", "b"])).toEqual([
-      { ok: false, text: "Not run: 20 rounds." },
-      { ok: false, text: "Not run: 20 rounds." },
+    expect(cloudResults("<somnio-result>\nNot run: stopped.\n</somnio-result>", ["a", "b"])).toEqual([
+      { ok: false, text: "Not run: stopped." },
+      { ok: false, text: "Not run: stopped." },
     ]);
     expect(cloudResults("please read <somnio-result>", ["a"])).toBeUndefined();
   });

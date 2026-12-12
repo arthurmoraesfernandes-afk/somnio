@@ -134,23 +134,36 @@ describe("cloud session requests", () => {
     await waitFor(async () => (await m.open(s.id)).summary.cloud?.answering === undefined);
   }, 20_000);
 
-  it("holds answers past the round cap for the next message instead of dropping them", async () => {
+  it("holds the answers of a round that finishes after Stop for the person's next message", async () => {
     const m = cloudManager({ FAKE_LOOP: "1" });
+    // The third request waits until released.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const mcp = m.mcp!;
+    const handle = mcp.handle.bind(mcp);
+    mcp.handle = async (caller, msg) => {
+      if ((msg as { method?: string }).method === "tools/call" && ++calls === 3) await gate;
+      return handle(caller, msg);
+    };
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO forever", cloud: { repo: "octo/repo" } });
-    const results = async () => m.sentToCloud().filter((p) => p.startsWith("<somnio-result>"));
-    await waitFor(async () => (await results()).some((p) => p.includes("Not run: 20 rounds")), 30_000);
-    // The capped round's reply asks again: its answer is held, not sent and not lost.
+    const results = () => m.sentToCloud().filter((p) => p.startsWith("<somnio-result>"));
+    await waitFor(() => calls === 3, 30_000);
+    // The person stops it while the request runs: its answer would start another turn, so it waits.
+    await m.interrupt(s.id);
+    release();
     await waitFor(() => ((m as any).sessions.get(s.id).cloudHeld?.length ?? 0) > 0, 10_000);
-    expect(await results()).toHaveLength(21);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(results()).toHaveLength(2);
     expect((await m.open(s.id)).summary.cloud?.answering).toBeDefined();
-    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    // The person's next message carries it, and starts the count afresh.
+    // The person's next message carries it, and requests run again.
     await m.send(s.id, "SAY:go on");
-    await waitFor(() => m.sentToCloud().some((p) => p.includes("Not run: 20 rounds") && p.includes("SAY:go on")), 10_000);
+    await waitFor(() => m.sentToCloud().some((p) => p.startsWith("<somnio-result>") && p.includes("SAY:go on")), 10_000);
     expect((m as any).sessions.get(s.id).cloudHeld).toBeUndefined();
+    await waitFor(async () => (await m.open(s.id)).summary.cloud?.answering === undefined, 10_000);
   }, 60_000);
 
-  it("stops two cloud sessions that keep messaging each other", async () => {
+  it("keeps two cloud sessions messaging each other going until the person stops one", async () => {
     const m = cloudManager({ FAKE_PING: "1" });
     // A second Claude Code with a cloud of its own (the fake keeps one conversation per config folder).
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
@@ -162,13 +175,17 @@ describe("cloud session requests", () => {
     // What each cloud got from Somnio as answers (each fake keeps its conversation in its config folder).
     const confs = { [a.id]: (m as any).store.agents().find((p: { id: string }) => p.id === "claude").env.CLAUDE_CONFIG_DIR, [b.id]: conf };
     const results = async (id: string) => (JSON.parse(fs.readFileSync(path.join(confs[id]!, "fake-cloud-state.json"), "utf8")).prompts as string[]).filter((p) => p.startsWith("<somnio-result>"));
-    // The peer messages never reset the count: one of them hits the cap and stops passing it on.
-    await waitFor(async () => [...(await results(a.id)), ...(await results(b.id))].some((t) => t.includes("Not run: 20 rounds")), 50_000);
-    await new Promise((r) => setTimeout(r, 1500));
-    const settled = (await results(a.id)).length + (await results(b.id)).length;
-    await new Promise((r) => setTimeout(r, 1500));
-    expect((await results(a.id)).length + (await results(b.id)).length).toBe(settled);
-  }, 70_000);
+    const total = async () => (await results(a.id)).length + (await results(b.id)).length;
+    // Past where the old cap stopped them: no count of rounds stands in their way.
+    await waitFor(async () => (await total()) > 24, 60_000);
+    expect([...(await results(a.id)), ...(await results(b.id))].some((t) => t.includes("Not run"))).toBe(false);
+    // Stop on one of them ends the exchange: its requests no longer run, so the other hears nothing more.
+    await m.interrupt(a.id);
+    await new Promise((r) => setTimeout(r, 2500));
+    const settled = await total();
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(await total()).toBe(settled);
+  }, 90_000);
 
   it("keeps held answers, and what they owe, when the send carrying them is refused", async () => {
     const m = cloudManager();
@@ -176,7 +193,7 @@ describe("cloud session requests", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.some((i) => i.type === "assistant"));
     const live = (m as any).sessions.get(s.id);
     (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: 0 } }, false);
-    live.cloudHeld = ["[1] list_agents (failed)\nNot run: 20 rounds of requests in a row. Ask the user to continue."];
+    live.cloudHeld = ["[1] list_agents\nagents"];
     live.driver.send = () => Promise.reject(new Error("refused"));
     await m.send(s.id, "SAY:go on").catch(() => undefined);
     await waitFor(() => live.cloudHeld?.length === 1);

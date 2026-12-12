@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -186,8 +186,10 @@ interface Session {
   inbox?: InboxMessage[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
-  /** Cloud request answers held back after too many rounds in a row: they go with the next message it gets. */
+  /** Cloud request answers held back since the person stopped the session: they go with the next message it gets. */
   cloudHeld?: string[];
+  /** The person stopped this cloud session: its requests don't run until they send it something (in memory only). */
+  cloudStopped?: boolean;
   /** Sends carrying request answers that haven't been accepted or refused yet. */
   cloudSending?: number;
   /** The cloud requests being run now (one round at a time, in order). */
@@ -233,6 +235,8 @@ interface InboxMessage {
   unseen?: boolean;
   /** A cloud session's request results: the reply (cloud.answering) they answer. */
   cloudAnswer?: number;
+  /** Those results' sections, held back instead if the person stops the session before they go. */
+  cloudResults?: string[];
 }
 
 /** Reversible, filename-safe encoding of a driver's child key (per UTF-16 unit, so nothing collapses). */
@@ -1336,7 +1340,11 @@ export class SessionManager extends EventEmitter {
       patchSummary: (p) => {
         if (stale()) return;
         // The driver keeps its own copy of the cloud facts: what Somnio itself tracks there stays.
-        if (p.cloud && s.summary.cloud?.handled !== undefined) p = { ...p, cloud: { ...p.cloud, handled: s.summary.cloud.handled } };
+        // (Which requests ran, and which answer is owed: the driver's copy of these is stale.)
+        if (p.cloud && s.summary.cloud) {
+          const { handled, ran, answering } = s.summary.cloud;
+          p = { ...p, cloud: { ...p.cloud, handled: handled ?? p.cloud.handled, ran, answering } };
+        }
         // The agent's own name for the session: a title someone gave, or a helper model wrote, stays, and
         // one the agent took from the text Somnio wrapped around its first prompt is not a name.
         if (p.title !== undefined && s === owner) {
@@ -2154,7 +2162,7 @@ export class SessionManager extends EventEmitter {
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
-    // Request answers held back (too many rounds in a row) go with the next message.
+    // Request answers held back (the person stopped the session) go with the next message.
     const held = s.summary.cloud && s.cloudHeld?.length ? s.cloudHeld : undefined;
     const owed = s.summary.cloud?.answering;
     if (held) s.cloudHeld = undefined;
@@ -2355,7 +2363,7 @@ export class SessionManager extends EventEmitter {
     // looks at its last turn only: its older replies were never Somnio's to answer), as rounds: each
     // user turn starts one, as in the cloud driver. The oldest goes first and gets its own answer, so
     // each answer matches its round. A round's requests are the tool calls the cloud driver made of its
-    // request blocks (cl-N-qK), every one, in order (one past the cap is settled as not run).
+    // request blocks (cl-N-qK), every one, in order (one past the per-reply limit is settled as not run).
     // The driver says which round each call belongs to: an answer has no message here, so a reply to
     // one can follow an older round's in the same turn.
     const roundOf = new Map<string, number>();
@@ -2402,15 +2410,35 @@ export class SessionManager extends EventEmitter {
     // An imported conversation's past requests were someone else's to run.
     if (done === IMPORTED) {
       for (const call of calls) if (call.status === "pending") record(call, { status: "error", output: RELAY_IMPORTED });
-      return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+      const keys = this.relayKeys(s);
+      const ran = calls.map((call) => keys.get(call.id)).filter((k): k is string => !!k);
+      return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...(ran.length ? { ran: [...(s.summary.cloud?.ran ?? []), ...ran].slice(-RAN_KEPT) } : {}) } }, false);
     }
     const tools = calls.map((call) => relayTool(call));
+    // Requests already taken up, whatever position this read gives them (see cloud.ran): their round
+    // was answered then, so they neither run nor get an answer again.
+    const keys = this.relayKeys(s);
+    const ran = new Set(s.summary.cloud?.ran ?? []);
+    const again = calls.map((call) => call.status === "pending" && ran.has(keys.get(call.id) ?? ""));
+    for (const [i, call] of calls.entries()) if (again[i]) record(call, { status: "done", output: RELAY_RAN });
+    if (again.some(Boolean)) {
+      console.warn(`[somnio] ${s.summary.id}: ${again.filter(Boolean).length} cloud request(s) already run were not run again`);
+      calls.splice(0, calls.length, ...calls.filter((_, i) => !again[i]));
+      tools.splice(0, tools.length, ...tools.filter((_, i) => !again[i]));
+      // Nothing new in it: the round was answered then.
+      if (!lost && !calls.some((call) => call.status === "pending")) {
+        this.patch(s, { cloud: { ...s.summary.cloud, handled: Math.max(newest, done) } }, false);
+        return more ? this.runCloudRound(s) : undefined;
+      }
+    }
     // A reply that only quotes the syntax gets no answer, nor does one that only sends a Final Message
     // (it ends the exchange).
     const asks = tools.some(Boolean) && !tools.every((t) => t === "final_message");
     const results: string[] = [];
     if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
-    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...(asks || lost ? { answering: newest } : {}) } }, false);
+    const took = calls.filter((call) => call.status === "pending").map((call) => keys.get(call.id)).filter((k): k is string => !!k);
+    const ledger = took.length ? { ran: [...(s.summary.cloud?.ran ?? []), ...took].slice(-RAN_KEPT) } : {};
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger, ...(asks || lost ? { answering: newest } : {}) } }, false);
     // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {
       this.persistNow(s);
@@ -2436,21 +2464,6 @@ export class SessionManager extends EventEmitter {
     }
     // Nothing to send: the next round, if any, goes now.
     if (!asks && !lost) return more ? this.runCloudRound(s) : undefined;
-    // Rounds answered in a row are capped, so two replies (or two sessions messaging each other) can't
-    // keep each other going: only a person's message starts the count afresh.
-    let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
-    if (asks) {
-      // Somnio's answers have no message of their own here, so the count starts afresh only at a
-      // person's message (typed here or in the cloud) it hasn't counted from yet.
-      const first = turn.length ? s.index.get(turn[0]!.id) : undefined;
-      let prompt: TranscriptItem | undefined;
-      for (let i = (first ?? 0) - 1; first !== undefined && i >= 0 && !prompt; i--) if (s.items[i]!.type === "user") prompt = s.items[i];
-      const fresh = prompt?.type === "user" && !prompt.from && this.cloudRoundsFrom.get(s.summary.id) !== prompt.id;
-      if (prompt) this.cloudRoundsFrom.set(s.summary.id, prompt.id);
-      rounds = fresh ? 1 : rounds + 1;
-      this.cloudRounds.set(s.summary.id, rounds);
-    }
-    const capped = asks && rounds > CLOUD_ROUNDS;
     for (const [i, call] of (asks ? calls : []).entries()) {
       const head = `[${i + 1}] ${tools[i] || "?"}`;
       const answer = (res: { ok: boolean; text: string }) => {
@@ -2463,13 +2476,14 @@ export class SessionManager extends EventEmitter {
         continue;
       }
       // Every request gets its own answer, in order: one Somnio doesn't run says so (the cloud driver
-      // settles those past the cap per round, or ones a later turn passed).
+      // settles those past the per-reply limit, or ones a later turn passed).
       if (call.status !== "pending") {
         results.push(`${head} (failed)\n${call.output ?? ""}`);
         continue;
       }
-      if (capped) {
-        answer({ ok: false, text: `Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.` });
+      // Stopped by the person: nothing more runs until they send it something.
+      if (s.cloudStopped) {
+        answer({ ok: false, text: RELAY_STOPPED });
         continue;
       }
       record(call, { status: "running" });
@@ -2486,22 +2500,58 @@ export class SessionManager extends EventEmitter {
       }
     }
     if (!this.current(s)) return;
-    // Past the first capped round the answers wait for the next message the session gets, so they
-    // can't start another round themselves.
-    if (capped && rounds > CLOUD_ROUNDS + 1) {
+    // Once the person stopped it, the answers wait for the next message the session gets, so they
+    // can't start another turn themselves.
+    if (s.cloudStopped) {
       (s.cloudHeld ??= []).push(...results);
       return more ? this.runCloudRound(s) : undefined;
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.
     const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest });
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results });
     this.drain(s);
+  }
+
+  /**
+   * Each relay call of a cloud session by what it asks and how many identical calls came before it, in
+   * the order the driver's latest read has them (the transcript as recorded otherwise). A later read
+   * that adds or drops items (another source, a restart) gives the same call the same key.
+   */
+  private relayKeys(s: Session): Map<string, string> {
+    const order = s.driver?.relayRounds?.().flat() ?? [];
+    const ids = order.length ? order : s.items.filter((it) => it.type === "tool" && RELAY_ID.test(it.id)).map((it) => it.id);
+    const seen = new Map<string, number>();
+    const out = new Map<string, string>();
+    for (const id of ids) {
+      const at = s.index.get(id);
+      const it = at === undefined ? undefined : s.items[at];
+      if (it?.type !== "tool") continue;
+      // With the words of the reply it came in, when it had any.
+      const replyAt = s.index.get(id.replace(/-q\d+$/, ""));
+      const reply = replyAt === undefined ? undefined : s.items[replyAt];
+      const what = createHash("sha256").update(`${it.name}\n${JSON.stringify(it.input ?? null)}\n${reply?.type === "assistant" ? reply.text : ""}`).digest("hex").slice(0, 16);
+      const n = seen.get(what) ?? 0;
+      seen.set(what, n + 1);
+      out.set(id, `${what}#${n}`);
+    }
+    return out;
+  }
+
+  /**
+   * The person stopped a cloud session: answers waiting to go out are held for the next message it
+   * gets (sending them would start another turn), and its requests don't run until the person sends.
+   */
+  private stopCloudRequests(s: Session): void {
+    s.cloudStopped = true;
+    const queued = s.inbox?.filter((m) => m.cloudAnswer !== undefined) ?? [];
+    if (!queued.length) return;
+    s.inbox = s.inbox!.filter((m) => m.cloudAnswer === undefined);
+    for (const m of queued) (s.cloudHeld ??= []).push(...(m.cloudResults ?? [m.text.replace(/^<somnio-result>\n|\n<\/somnio-result>$/g, "")]));
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
     const s = this.get(id);
-    this.cloudRounds.delete(id);
     const itemId = clientId ? `u_c${clientId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}` : `u_${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
     // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded.
     if (clientId) {
@@ -2523,6 +2573,8 @@ export class SessionManager extends EventEmitter {
       else if (!(await this.ensureStarted(s))) throw new Error("Session closed");
     }
     s.holdNotes = false;
+    // The person's own message lets a stopped cloud session's requests run again.
+    s.cloudStopped = undefined;
     // A send the client may replay (it carries a client id) is on disk before the vendor sees it, so a
     // replay after a crash finds it recorded instead of running it twice.
     this.dispatch(s, text, images, itemId, itemId.startsWith("u_c"));
@@ -2540,6 +2592,7 @@ export class SessionManager extends EventEmitter {
     if (s.startGen !== undefined && !s.driver?.signingIn?.()) return this.close(id);
     this.cancelPending(id);
     this.cancelOutbox(s);
+    if (s.summary.cloud) this.stopCloudRequests(s);
     await s.driver?.interrupt();
   }
 
@@ -2916,10 +2969,6 @@ export class SessionManager extends EventEmitter {
   private progressAt = new Map<string, number>();
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
-  /** Rounds of cloud requests answered since a person last sent to that session. */
-  private cloudRounds = new Map<string, number>();
-  /** The person's message each cloud session's round count started from. */
-  private cloudRoundsFrom = new Map<string, string>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {
@@ -4271,8 +4320,14 @@ const CLOUD_REQUEST_MS = 5 * 60_000;
 /** Requests Somnio runs from one round of a cloud session's replies; the others are answered as not run. */
 export const CLOUD_REQUESTS = RELAY_MAX;
 
-/** Rounds of cloud requests Somnio answers in a row before a person sends something. */
-const CLOUD_ROUNDS = 20;
+/** How many keys of requests already taken up a cloud session keeps (cloud.ran). */
+const RAN_KEPT = 500;
+
+/** What a request already taken up says when a later read shows it again (somewhere else). */
+const RELAY_RAN = "Already run: its answer went out then.";
+
+/** Why a stopped cloud session's requests didn't run. */
+const RELAY_STOPPED = "Not run: the user stopped this session. Wait for their next message.";
 
 /** The position of a cloud transcript item ("cl-N", or a request in that reply: "cl-N-q0"), or -1. */
 function cloudIndex(id: string): number {
