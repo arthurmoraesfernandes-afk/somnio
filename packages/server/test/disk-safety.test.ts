@@ -195,8 +195,13 @@ describe("worktrees", () => {
     diskProbe.free = async () => 100 * 1024 ** 3;
     const cwd = repo();
     const all = await Promise.allSettled([1, 2, 3, 4].map(() => m.create({ agentId: "alpha", cwd, worktree: true })));
-    expect(all.filter((r) => r.status === "fulfilled").length).toBe(2);
-    expect(all.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason.message))).toEqual([expect.stringMatching(/at most 2 at once/), expect.stringMatching(/at most 2 at once/)]);
+    // Only the cap turns a start away: the starts let through all get their worktree (no git lock or name clash).
+    const rejected = all.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason.message));
+    for (const msg of rejected) expect(msg).toMatch(/at most 2 at once/);
+    expect(rejected).toHaveLength(2);
+    const started = all.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<SessionSummary>).value);
+    expect(started).toHaveLength(2);
+    expect(new Set(started.map((s) => s.worktree?.root)).size).toBe(2);
   });
 });
 

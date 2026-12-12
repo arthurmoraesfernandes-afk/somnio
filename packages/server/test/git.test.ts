@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { branches, commit, createWorktree, switchBranch, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status } from "../src/git.js";
+import { branches, commit, createWorktree, isGitLockError, switchBranch, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status, worktreeAdd } from "../src/git.js";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 
@@ -63,6 +63,29 @@ describe("git operations", () => {
     await expect(switchBranch(dir, "--orphan")).rejects.toThrow();
     await expect(switchBranch(dir, "nope")).rejects.toThrow();
     expect(await branches(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-nogit-")))).toBeNull();
+  });
+
+  it("makes worktrees started at the same time with the same name, each on its own branch", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-wtp-"));
+    const wts = await Promise.all([1, 2, 3, 4, 5, 6].map(() => createWorktree(dir, base, "same")));
+    expect(new Set(wts.map((w) => w.branch)).size).toBe(6);
+    expect(new Set(wts.map((w) => w.root)).size).toBe(6);
+    for (const w of wts) expect(fs.existsSync(path.join(w.root, "a.txt"))).toBe(true);
+  });
+
+  it("retries a worktree add while another git holds a lock, and fails at once on other errors", async () => {
+    expect(isGitLockError(new Error("fatal: Unable to create '/r/.git/config.lock': File exists."))).toBe(true);
+    expect(isGitLockError(new Error("error: could not lock config file .git/config: File exists"))).toBe(true);
+    expect(isGitLockError(new Error("fatal: a branch named 'x' already exists"))).toBe(false);
+    // Another git process holds the new branch's ref lock for a moment: the add waits and then succeeds.
+    const lock = path.join(dir, ".git", "refs", "heads", "somnio", "locked.lock");
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, "");
+    setTimeout(() => fs.rmSync(lock, { force: true }), 150);
+    const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-wtl-")), "wt");
+    await worktreeAdd(dir, ["worktree", "add", "-b", "somnio/locked", root, "HEAD"], [100, 200, 400, 800]);
+    expect(fs.existsSync(path.join(root, "a.txt"))).toBe(true);
+    await expect(worktreeAdd(dir, ["worktree", "add", "-b", "somnio/locked", root + "2", "HEAD"], [10, 10])).rejects.toThrow(/already exists/);
   });
 
   it("returns null outside a repository", async () => {
