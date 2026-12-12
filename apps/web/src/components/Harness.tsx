@@ -18,6 +18,7 @@ import {
 
 import { rpc } from "../rpc";
 import { act, toggleSidebar, useStore } from "../store";
+import { TeamPrompts } from "./TeamPrompts";
 import { IconButton } from "./ui";
 
 type Family = (typeof PROMPT_FAMILIES)[number];
@@ -28,10 +29,13 @@ const ROLES = Object.keys(ROLE_NAME) as Role[];
 
 /** The editor's parts: the base prompt (roles and side chats included), the CLI's own tools, Somnio's tools. */
 type Area = "base" | "native" | "somnio";
-const AREAS: { id: Area; label: string }[] = [
+/** Harness's pages: the system prompt's parts, and the briefs Team members start with. */
+type Page = Area | "team";
+const AREAS: { id: Page; label: string }[] = [
   { id: "base", label: "Base prompt" },
   { id: "native", label: "Native tools" },
   { id: "somnio", label: "Somnio tools" },
+  { id: "team", label: "Team" },
 ];
 const areaOf = (id: string): Area => {
   const a = promptArea(id);
@@ -173,7 +177,7 @@ interface Turn extends PromptAgentTurn {
 /** Unsaved edits and the agent conversation outlive the view. */
 let keptDraft: PromptSection[] | null = null;
 let keptTurns: Turn[] = [];
-let keptArea: Area = "base";
+let keptArea: Page = "base";
 /**
  * The agent request in flight lives outside the page: leaving and coming back while it runs keeps
  * it busy, and its answer lands in whichever page is open (or waits for the next one).
@@ -222,7 +226,9 @@ export function Harness() {
   const defaultAgent = settings?.defaultAgentId ?? agents[0]?.id ?? "claude";
   const [views, setViews] = useState<PromptSectionView[]>([]);
   const [draft, setDraft] = useState<PromptSection[]>([]);
-  const [area, setAreaState] = useState<Area>(keptArea);
+  const [page, setAreaState] = useState<Page>(keptArea);
+  /** The system prompt part on screen; the Team page has its own editor. */
+  const area: Area = page === "team" ? "base" : page;
   const [scope, setScope] = useState<Scope>(() => (keptArea === "native" ? { kind: "vendor", family: famOf(agents.find((a) => a.id === defaultAgent) ?? agents[0]) } : { kind: "all" }));
   const [models, setModels] = useState<ChoiceOption[]>([]);
   const [previewOn, setPreviewOn] = useState(false);
@@ -263,7 +269,7 @@ export function Harness() {
   const label = scopeLabel(scope);
   const when = scopeWhen(scope, agents);
   useEffect(() => setFocus(null), [scope, area]);
-  const setArea = (a: Area) => {
+  const setArea = (a: Page) => {
     keptArea = a;
     setAreaState(a);
     if (a === "native") setScope((s) => (pinsFamily(s) ? s : { kind: "vendor", family: famOf(agents.find((x) => x.id === defaultAgent) ?? agents[0]) }));
@@ -395,150 +401,154 @@ export function Harness() {
           </div>
         )}
         {AREAS.map((a) => (
-          <button key={a.id} type="button" className={`sp-area ${area === a.id ? "on" : ""}`} aria-current={area === a.id ? "page" : undefined} onClick={() => setArea(a.id)}>
+          <button key={a.id} type="button" className={`sp-area ${page === a.id ? "on" : ""}`} aria-current={page === a.id ? "page" : undefined} onClick={() => setArea(a.id)}>
             {a.label}
           </button>
         ))}
       </nav>
 
-      <div className="sp-main">
-        <div className="sp-top">
-          <select className="sp-select" value={scopeValue} aria-label="Applies to" title="Whose prompt to show; edits by the system prompt agent apply to them" onChange={(e) => pickScope(e.target.value)}>
-            {area !== "native" && (
+      {page === "team" ? (
+        <TeamPrompts />
+      ) : (
+        <div className="sp-main">
+          <div className="sp-top">
+            <select className="sp-select" value={scopeValue} aria-label="Applies to" title="Whose prompt to show; edits by the system prompt agent apply to them" onChange={(e) => pickScope(e.target.value)}>
+              {area !== "native" && (
+                <>
+                  <option value="all">Every session</option>
+                  <option value="top">Top sessions</option>
+                  <option value="nested">Sub-sessions</option>
+                  <option value="side">Side chats</option>
+                  <optgroup label="Agent roles">
+                    {ROLES.map((r) => (
+                      <option key={r} value={`role:${r}`}>
+                        {ROLE_NAME[r]}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              )}
+              <option value="vendor">One vendor</option>
+              <option value="model">One model</option>
+            </select>
+            {scope.kind === "vendor" && (
+              <select className="sp-select" value={scope.family} aria-label="Vendor" onChange={(e) => setScope({ kind: "vendor", family: e.target.value as Family })}>
+                {PROMPT_FAMILIES.map((f) => (
+                  <option key={f} value={f}>
+                    {FAMILY_NAME[f]}
+                  </option>
+                ))}
+              </select>
+            )}
+            {scope.kind === "model" && (
               <>
-                <option value="all">Every session</option>
-                <option value="top">Top sessions</option>
-                <option value="nested">Sub-sessions</option>
-                <option value="side">Side chats</option>
-                <optgroup label="Agent roles">
-                  {ROLES.map((r) => (
-                    <option key={r} value={`role:${r}`}>
-                      {ROLE_NAME[r]}
+                <select
+                  className="sp-select"
+                  value={scope.agentId}
+                  aria-label="Agent"
+                  onChange={(e) => {
+                    const a = agents.find((x) => x.id === e.target.value);
+                    setScope({ kind: "model", agentId: e.target.value, model: a?.defaultModel ?? "" });
+                  }}
+                >
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
                     </option>
                   ))}
-                </optgroup>
+                </select>
+                <select className="sp-select" value={scope.model} aria-label="Model" onChange={(e) => setScope({ ...scope, model: e.target.value })}>
+                  {!scope.model && <option value="">Pick a model</option>}
+                  {modelList.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label || m.id}
+                    </option>
+                  ))}
+                </select>
               </>
             )}
-            <option value="vendor">One vendor</option>
-            <option value="model">One model</option>
-          </select>
-          {scope.kind === "vendor" && (
-            <select className="sp-select" value={scope.family} aria-label="Vendor" onChange={(e) => setScope({ kind: "vendor", family: e.target.value as Family })}>
-              {PROMPT_FAMILIES.map((f) => (
-                <option key={f} value={f}>
-                  {FAMILY_NAME[f]}
-                </option>
-              ))}
-            </select>
-          )}
-          {scope.kind === "model" && (
-            <>
-              <select
-                className="sp-select"
-                value={scope.agentId}
-                aria-label="Agent"
-                onChange={(e) => {
-                  const a = agents.find((x) => x.id === e.target.value);
-                  setScope({ kind: "model", agentId: e.target.value, model: a?.defaultModel ?? "" });
+            <div className="grow" />
+            <button type="button" className={`btn sm ${previewOn ? "" : "ghost"}`} aria-pressed={previewOn} title="The prompt with its variables filled in, as a session gets it" onClick={() => setPreviewOn(!previewOn)}>
+              Preview
+            </button>
+            <button type="button" className={`btn sm ${dirty ? "primary" : "ghost"}`} disabled={!dirty || busy} title="Ctrl+S" onClick={() => void save()}>
+              {dirty ? "Save" : "Saved"}
+            </button>
+          </div>
+
+          <div className="sp-content">
+            {previewOn ? (
+              <textarea className="harness-text" readOnly value={preview?.text ?? ""} aria-label="Preview" spellCheck={false} />
+            ) : (
+              <div className="sp-doc" aria-label={AREAS.find((a) => a.id === area)!.label}>
+                {blocks.map((s) => (
+                  <Block
+                    key={s.id}
+                    sec={s}
+                    tip={`Loads for: ${whenText(s.when, agents)}`}
+                    flash={flash === s.id}
+                    disabled={busy}
+                    onFocus={() => setFocus(s.id)}
+                    onChange={(body) => setDraft((d) => d.map((x) => (x.id === s.id ? { ...x, body } : x)))}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="sp-agent">
+            {(turns.length > 0 || busy) && (
+              <div className="sp-turns" ref={turnsRef}>
+                {turns.map((t, i) => (
+                  <div key={i} className={`sp-turn ${t.role} ${t.error ? "error" : ""}`}>
+                    <span>{t.text}</span>
+                    {t.undo && (
+                      <button
+                        type="button"
+                        className="sp-link"
+                        onClick={() => {
+                          setDraft(t.undo!);
+                          setTurns((all) => all.map((x, j) => (j === i ? { ...x, undo: undefined, text: `${x.text} (undone)` } : x)));
+                        }}
+                      >
+                        Undo
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {busy && <div className="sp-turn agent busy">Editing…</div>}
+              </div>
+            )}
+            {!turns.length && !busy && (
+              <div className="sp-hints">
+                {HINTS[area].map((h) => (
+                  <button key={h} type="button" className="sp-hint" onClick={() => (setAsk(h), askRef.current?.focus())}>
+                    {h}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="sp-ask">
+              <textarea
+                ref={askRef}
+                rows={1}
+                value={ask}
+                disabled={busy}
+                aria-label="Ask the system prompt agent"
+                placeholder={`Tell the system prompt agent what to change for ${label}`}
+                onChange={(e) => setAsk(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void send();
+                  }
                 }}
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              <select className="sp-select" value={scope.model} aria-label="Model" onChange={(e) => setScope({ ...scope, model: e.target.value })}>
-                {!scope.model && <option value="">Pick a model</option>}
-                {modelList.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label || m.id}
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-          <div className="grow" />
-          <button type="button" className={`btn sm ${previewOn ? "" : "ghost"}`} aria-pressed={previewOn} title="The prompt with its variables filled in, as a session gets it" onClick={() => setPreviewOn(!previewOn)}>
-            Preview
-          </button>
-          <button type="button" className={`btn sm ${dirty ? "primary" : "ghost"}`} disabled={!dirty || busy} title="Ctrl+S" onClick={() => void save()}>
-            {dirty ? "Save" : "Saved"}
-          </button>
-        </div>
-
-        <div className="sp-content">
-          {previewOn ? (
-            <textarea className="harness-text" readOnly value={preview?.text ?? ""} aria-label="Preview" spellCheck={false} />
-          ) : (
-            <div className="sp-doc" aria-label={AREAS.find((a) => a.id === area)!.label}>
-              {blocks.map((s) => (
-                <Block
-                  key={s.id}
-                  sec={s}
-                  tip={`Loads for: ${whenText(s.when, agents)}`}
-                  flash={flash === s.id}
-                  disabled={busy}
-                  onFocus={() => setFocus(s.id)}
-                  onChange={(body) => setDraft((d) => d.map((x) => (x.id === s.id ? { ...x, body } : x)))}
-                />
-              ))}
+              />
+              <IconButton icon={ArrowUp} label="Send" className="sp-send" disabled={busy || !ask.trim()} onClick={() => void send()} />
             </div>
-          )}
-        </div>
-
-        <div className="sp-agent">
-          {(turns.length > 0 || busy) && (
-            <div className="sp-turns" ref={turnsRef}>
-              {turns.map((t, i) => (
-                <div key={i} className={`sp-turn ${t.role} ${t.error ? "error" : ""}`}>
-                  <span>{t.text}</span>
-                  {t.undo && (
-                    <button
-                      type="button"
-                      className="sp-link"
-                      onClick={() => {
-                        setDraft(t.undo!);
-                        setTurns((all) => all.map((x, j) => (j === i ? { ...x, undo: undefined, text: `${x.text} (undone)` } : x)));
-                      }}
-                    >
-                      Undo
-                    </button>
-                  )}
-                </div>
-              ))}
-              {busy && <div className="sp-turn agent busy">Editing…</div>}
-            </div>
-          )}
-          {!turns.length && !busy && (
-            <div className="sp-hints">
-              {HINTS[area].map((h) => (
-                <button key={h} type="button" className="sp-hint" onClick={() => (setAsk(h), askRef.current?.focus())}>
-                  {h}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="sp-ask">
-            <textarea
-              ref={askRef}
-              rows={1}
-              value={ask}
-              disabled={busy}
-              aria-label="Ask the system prompt agent"
-              placeholder={`Tell the system prompt agent what to change for ${label}`}
-              onChange={(e) => setAsk(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-            />
-            <IconButton icon={ArrowUp} label="Send" className="sp-send" disabled={busy || !ask.trim()} onClick={() => void send()} />
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

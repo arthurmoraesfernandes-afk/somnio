@@ -1663,6 +1663,31 @@ export interface TeamConfig {
 
 export type TeamArea = "memory" | "outputs";
 
+/**
+ * The texts a Team member starts with (see packages/server/src/team-prompts.ts): the lead's brief,
+ * a thread's, the part both get (memory, output, the person's context and instructions) and the
+ * cloud relay paragraph. Defaults ship with Somnio; an edit is stored and wins over later defaults.
+ */
+export type TeamPromptId = "lead" | "thread" | "shared" | "relay";
+export const TEAM_PROMPT_IDS: readonly TeamPromptId[] = ["lead", "thread", "shared", "relay"];
+/**
+ * Variables a Team prompt can use. {{tool:x}} names Somnio's tool x as the CLI shows it; {{if:cloud}},
+ * {{if:local}} and {{if:passiveMemory}} are empty unless true. A line with an empty variable is
+ * dropped, and so is a [[...]] part (which may span lines) holding one.
+ */
+export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink"] as const;
+
+export interface TeamPromptView {
+  id: TeamPromptId;
+  /** The text in effect: the edit, or the default. */
+  text: string;
+  /** What Somnio ships now. */
+  default: string;
+  edited: boolean;
+  /** Edited, and the default changed since the edit was saved: the edit stays in effect. */
+  stale: boolean;
+}
+
 export interface TeamFile {
   /** Relative to the area's folder, "/" separated. */
   path: string;
@@ -2356,6 +2381,10 @@ export interface RpcMethods {
   "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
   /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
   "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
+  /** The Team prompts as Harness edits them. They reach each member's next agent process. */
+  "teamPrompts.get": { params: void; result: TeamPromptView[] };
+  /** text: the edit (the default's own text, or null, resets it). Saving an unchanged stale edit keeps it against the new default. */
+  "teamPrompts.save": { params: { id: TeamPromptId; text: string | null }; result: TeamPromptView[] };
 }
 
 /** What an artifact holds; pages (html, react) run sandboxed, the rest render natively. */
