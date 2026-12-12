@@ -236,6 +236,29 @@ describe("TeamStore", () => {
     }
     expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
   });
+
+  it("lets the lead set the thread defaults", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    await m.mcpHost.call(lead.id, "team_update", { agent: "beta", mode: "auto", model: "b-large", cloud: false });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto", model: "b-large" });
+    await m.mcpHost.call(lead.id, "team_update", { model: "" });
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta", mode: "auto" });
+    expect(m.teams!.get(lead.id).threads.model).toBeUndefined();
+    await expect(m.mcpHost.call(lead.id, "team_update", {})).rejects.toThrow(/Nothing/);
+  });
+
+  it("resolves the thread agent and refuses unknown ones", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    await m.mcpHost.call(lead.id, "team_update", { agent: " BETA " });
+    expect(m.teams!.get(lead.id).threads.agentId).toBe("beta");
+    await expect(m.mcpHost.call(lead.id, "team_update", { agent: "nope", mode: "auto" })).rejects.toThrow(/Unknown agent "nope"/);
+    expect(m.teams!.get(lead.id).threads).toMatchObject({ agentId: "beta" });
+    expect(m.teams!.get(lead.id).threads.mode).toBeUndefined();
+    await m.mcpHost.call(lead.id, "team_update", { agent: "" });
+    expect(m.teams!.get(lead.id).threads.agentId).toBeUndefined();
+  });
 });
 
 describe("Team thread names", () => {
