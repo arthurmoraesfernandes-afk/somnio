@@ -2791,6 +2791,26 @@ export class SessionManager extends EventEmitter {
     return { text: parts.join("\n\n") };
   }
 
+  /**
+   * A session an agent may archive or delete through its tools: itself, or one in its own tree (nested
+   * under it at any depth, or its forks and subagents); a Team lead also its Team's threads. The person's
+   * other sessions, history, the caller's parent and other Teams are only theirs to change, in the app.
+   */
+  private ownedTarget(callerId: string, id: string, verb: string): string {
+    const caller = this.get(callerId);
+    const sid = id === "self" ? callerId : id === "parent" ? caller.summary.nestedUnder ?? caller.summary.parentId ?? id : id;
+    if (sid === callerId) return sid;
+    const target = this.sessions.get(sid);
+    if (!target || target.removed) {
+      if (this.history.has(sid)) throw new Error(`${sid} is not a session you started: only the person can ${verb} it, in the app`);
+      throw new Error(`Unknown session ${sid}`);
+    }
+    const lead = caller.summary.team === callerId && target.summary.team === callerId;
+    const mine = lead || this.membersUnder(callerId).includes(target) || this.descendants(caller).includes(target);
+    if (!mine) throw new Error(`${sid} is not this session or one nested under it: only the person can ${verb} it, in the app`);
+    return sid;
+  }
+
   /** Every session nested under this one (at any depth), with their subagents. */
   private membersUnder(id: string): Session[] {
     const out: Session[] = [];
@@ -3073,7 +3093,7 @@ export class SessionManager extends EventEmitter {
         const id = str("session_id");
         if (!id) throw new Error("session_id is required");
         const archived = !(a.archived === false || a.archived === "false");
-        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        const sid = this.ownedTarget(callerId, id, "archive");
         // The app's own archive: it only hides the session from the main list; nothing is removed.
         const u = this.update(sid, { archived });
         return archived ? `Archived ${u.id}. It is hidden from the main list; archive_session with archived=false restores it.` : `Restored ${u.id} to the main list.`;
@@ -3081,12 +3101,13 @@ export class SessionManager extends EventEmitter {
       case "delete_session": {
         const id = str("session_id");
         if (!id) throw new Error("session_id is required");
-        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
-        if (!this.sessions.has(sid) && !this.history.has(sid)) throw new Error(`Unknown session ${sid}`);
+        const sid = this.ownedTarget(callerId, id, "delete");
+        const target = this.sessions.get(sid)!;
         const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
+        const under = this.descendants(target).length;
         // The app's own delete: stops it, removes it from Somnio (and a cloud checkout), keeps the vendor's history files.
         await this.delete(sid);
-        return `Deleted ${sid} from Somnio.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
+        return `Deleted ${sid} from Somnio${under ? `, with ${under} fork(s) and subagent(s) of it` : ""}.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
       }
       case "detach_session": {
         const id = str("session_id") ?? "self";
@@ -3584,11 +3605,11 @@ const SESSION_TOOLS: McpTool[] = [
   },
   {
     name: "archive_session",
-    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Any session, including sessions of other agents.",
+    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Only this session (\"self\") or one nested under it (a Team lead: also its threads).",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." },
+        session_id: { type: "string", description: "A session nested under you, or \"self\"." },
         archived: { type: "boolean", description: "true (default) archives; false restores it to the main list." },
       },
       required: ["session_id"],
@@ -3596,8 +3617,8 @@ const SESSION_TOOLS: McpTool[] = [
   },
   {
     name: "delete_session",
-    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Sessions nested under it stay as top-level sessions. Not reversible; use archive_session to keep it restorable.",
-    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." } }, required: ["session_id"] },
+    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Its forks and subagents go with it; sessions nested under it stay as top-level sessions. Only this session (\"self\") or one nested under it (a Team lead: also its threads). Not reversible; use archive_session to keep it restorable.",
+    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "A session nested under you, or \"self\"." } }, required: ["session_id"] },
   },
   {
     name: "detach_session",
