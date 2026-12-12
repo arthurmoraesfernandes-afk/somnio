@@ -43,8 +43,10 @@ const fetcher = async (url, init) => {
     const m = meter.getStore();
     if (m) m.requests++;
     if (res.ok && m) {
-      const u = (await res.clone().json().catch(() => null))?.usage;
+      const j = await res.clone().json().catch(() => null);
+      const u = j?.usage;
       if (u) { m.inTokens += u.prompt_tokens || 0; m.outTokens += u.completion_tokens || 0; }
+      m.raw.push(String(j?.choices?.[0]?.message?.content ?? "") + (j?.choices?.[0]?.finish_reason ? ` [finish: ${j.choices[0].finish_reason}]` : ""));
     }
     if (res.status === 429) {
       if (m) m.rl++;

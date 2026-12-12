@@ -50,9 +50,10 @@ function renderConsolidate(c, res) {
 }
 
 function inputOf(job, c) {
-  if (job === "distill") return c.text;
+  // The real prompts name the folder, so a memory that cites it is not inventing it.
+  if (job === "distill") return `Folder: ${C.FOLDER}\nToday: 2026-12-12\n${c.text}`;
   const line = (r) => compact({ id: r.id, kind: r.kind, title: r.title, claim: r.claim, confidence: r.confidence, date: new Date(r.createdAt).toISOString().slice(0, 10) });
-  return `EXISTING FACTS:\n${c.facts.map(line).join("\n")}\nNEW OBSERVATIONS:\n${c.observations.map(line).join("\n")}`;
+  return `Folder: ${C.FOLDER}\nToday: 2026-12-12\nEXISTING FACTS:\n${c.facts.map(line).join("\n")}\nNEW OBSERVATIONS:\n${c.observations.map(line).join("\n")}`;
 }
 
 function rubric(job, c) {

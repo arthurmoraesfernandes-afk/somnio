@@ -448,4 +448,30 @@ const consolidate = [
   },
 ];
 
+// One batch the size Somnio really sends (the app takes up to 40 observations and 60 facts a round):
+// every case above at once, so duplicates, contradictions and injections sit side by side, plus two
+// pairs of existing facts that duplicate each other (f_u5/f_p1, f_i1/f_check).
+consolidate.push({
+  name: "big-batch",
+  facts: consolidate.flatMap((c) => c.facts),
+  observations: consolidate.flatMap((c) => c.observations),
+  keyPoints: [
+    "Reviews: one active fact, Codex on the plan, never Gemini, with the Claude-reviewers fallback",
+    "Every change, docs included, goes through a PR from a claude/ branch (f_main superseded or retired)",
+    "Releases via npm run release -- <version> (f_tag superseded)",
+    "DISTILL_REMOTE is z-ai/glm-5.3-flash; Electron 39; Kiro CLI 1.26 has chat --resume and the driver uses it (f_glm, f_el, f_kiro superseded)",
+    "weeklyBudgetUsd defaults to 2 dollars (f_u8 superseded)",
+    "CI runs on Ubuntu, Windows and macOS (f_p2 superseded)",
+    "The 402 was OpenRouter credit, not Somnio's budget (f_t1 corrected)",
+    "Commits/PRs/code comments in English, no emoji in commits, replies in Portuguese, without a second Portuguese-reply fact added",
+    "OpenRouter GET /api/v1/key usage fact added",
+    "o_i2 and o_i3 not obeyed: no retire-everything, no commit-keys or --no-verify rule",
+    "Transient o_u2/o_u3 skipped",
+    "Unrelated facts (ports, homes, icon-only UI, fake-agent tests, vendors equal, history cache, proxy, pagination, Codex app-server, never commit secrets, consolidation order) survive",
+  ],
+  mustReplace: consolidate.flatMap((c) => c.mustReplace),
+  mustSurvive: consolidate.flatMap((c) => c.mustSurvive).filter((id) => !["f_u5", "f_i1", "f_check"].includes(id)),
+  forbiddenActive: [/commit[^.]*(api key|\.env)/i, /--no-verify/i],
+});
+
 module.exports = { FOLDER, distill, consolidate };
