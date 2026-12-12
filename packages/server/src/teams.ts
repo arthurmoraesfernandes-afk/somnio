@@ -130,6 +130,16 @@ function listFiles(root: string): TeamFile[] {
   return out.sort((a, b) => (a.path === INDEX_FILE ? -1 : b.path === INDEX_FILE ? 1 : a.path.localeCompare(b.path)));
 }
 
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** File names match in any case only where the file system ignores case (Windows, macOS). */
+const CASE = process.platform === "win32" || process.platform === "darwin" ? "i" : "";
+
+/** Whether the index names this memory file (as its own word). */
+export function indexNames(index: string, rel: string): boolean {
+  return new RegExp(`(^|[^\\w./-])${escapeRe(rel)}(?![\\w/-])`, `m${CASE}`).test(index);
+}
+
 function writeAtomic(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
@@ -253,9 +263,53 @@ export class TeamStore {
       }
     }
     if (Buffer.byteLength(next) > MAX_FILE) throw new Error("Files are limited to 1 MB");
+    const isNew = !fs.existsSync(file);
     writeAtomic(file, next);
+    if (area === "memory" && isNew) this.indexAdd(id, path.relative(this.dirs(id).memory, file).split(path.sep).join("/"));
     this.onChange(id);
     return file;
+  }
+
+  /** A new memory file gets a line in the index, unless the index already names it. */
+  private indexAdd(id: string, rel: string): void {
+    if (rel.toLowerCase() === INDEX_FILE.toLowerCase()) return;
+    const index = path.join(this.dirs(id).memory, INDEX_FILE);
+    let was = "";
+    try {
+      was = fs.readFileSync(index, "utf8");
+    } catch {
+      /* made below */
+    }
+    if (indexNames(was, rel)) return;
+    writeAtomic(index, `${was ? was.replace(/\n*$/, "\n") : ""}- ${rel}\n`);
+  }
+
+  /** A deleted memory file's own index lines ("- name" or "- name: …") go with it; other text naming it stays. */
+  private indexDrop(id: string, rel: string): void {
+    const index = path.join(this.dirs(id).memory, INDEX_FILE);
+    let was: string;
+    try {
+      was = fs.readFileSync(index, "utf8");
+    } catch {
+      return;
+    }
+    // The name, then nothing, a colon, or a spaced dash: a sibling such as rules-old.md is another file.
+    const own = new RegExp(`^\\s*[-*]\\s+(\\[)?\\x60?${escapeRe(rel)}\\x60?(\\]\\([^)]*\\))?(\\s*:.*|\\s+[-\u2013\u2014](\\s.*)?)?\\s*$`, CASE);
+    const lines = was.split("\n");
+    const kept = lines.filter((l) => !own.test(l));
+    if (kept.length !== lines.length) writeAtomic(index, kept.join("\n"));
+  }
+
+  /** Memory files the index does not name, so readers learn they exist. */
+  unindexed(id: string): string[] {
+    const memory = listFiles(this.dirs(id).memory).map((f) => f.path).filter((p) => p !== INDEX_FILE);
+    let index = "";
+    try {
+      index = fs.readFileSync(path.join(this.dirs(id).memory, INDEX_FILE), "utf8");
+    } catch {
+      /* none: every file is missing from it */
+    }
+    return memory.filter((p) => !indexNames(index, p));
   }
 
   remove(id: string, area: TeamArea, rel: string): void {
@@ -268,17 +322,20 @@ export class TeamStore {
     } catch {
       throw new Error(`No file ${rel}`);
     }
+    if (area === "memory") this.indexDrop(id, path.relative(root, file).split(path.sep).join("/"));
     this.onChange(id);
   }
 
-  /** The memory index, clipped (for briefs). */
+  /** The memory index, clipped (for briefs), followed by the memory files it does not name. */
   index(id: string, max = 8000): string {
+    let t = "";
     try {
-      const t = fs.readFileSync(path.join(this.dirs(id).memory, INDEX_FILE), "utf8");
-      return t.length > max ? `${t.slice(0, max)}\n…` : t;
+      t = fs.readFileSync(path.join(this.dirs(id).memory, INDEX_FILE), "utf8");
+      if (t.length > max) t = `${t.slice(0, max)}\n…`;
     } catch {
-      return "";
+      /* no index */
     }
+    return t + unindexedNote(this.unindexed(id));
   }
 
   /** Forget a Team whose lead was deleted. */
@@ -288,6 +345,11 @@ export class TeamStore {
     fs.rmSync(this.dir(id), { recursive: true, force: true });
     this.onChange(id);
   }
+}
+
+/** The line naming memory files the index misses ("" when it names them all). */
+export function unindexedNote(files: string[]): string {
+  return files.length ? `\n\nAlso in Team memory, not listed in ${INDEX_FILE}: ${files.join(", ")}` : "";
 }
 
 function checkArea(area: TeamArea): TeamArea {
@@ -387,12 +449,12 @@ export const TEAM_TOOLS: McpTool[] = [
   },
   {
     name: "team_memory_read",
-    description: "Read a Team memory file (default MEMORY.md, the index). Without a path that doesn't exist, lists the files.",
+    description: "Read a Team memory file (default MEMORY.md, the index, followed by any files it does not list). A path that doesn't exist lists the files.",
     inputSchema: { type: "object", properties: { path: { type: "string", description: "File name inside Team memory, e.g. MEMORY.md or decisions.md" } } },
   },
   {
     name: "team_memory_write",
-    description: "Write (or append to) a Team memory file every thread of this Team reads. Keep one file per subject and MEMORY.md as the index pointing at each.",
+    description: "Write (or append to) a Team memory file every thread of this Team reads. Keep one file per subject; a new file gets a line in MEMORY.md, the index, which you can then describe.",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string" }, content: { type: "string" }, append: { type: "boolean", description: "Add to the end instead of replacing" } },
@@ -401,7 +463,7 @@ export const TEAM_TOOLS: McpTool[] = [
   },
   {
     name: "team_memory_delete",
-    description: "Delete a Team memory file that is wrong or obsolete (MEMORY.md stays).",
+    description: "Delete a Team memory file that is wrong or obsolete; its own line in MEMORY.md goes with it (MEMORY.md stays).",
     inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
   },
   {
