@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import http from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { TranscriptItem } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudApi } from "../src/cloud-claude-api.js";
+import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
+import { cloudImagesRepo, pushCloudImages, verifiedRemote } from "../src/cloud-images.js";
+import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
 import { claudeCloudItems, claudeCloudSession, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
@@ -22,11 +24,12 @@ cloudPolling.scale = 0.01;
 
 let mgr: SessionManager | undefined;
 let terms: TerminalManager | undefined;
-let api: http.Server | undefined;
+let api: Awaited<ReturnType<typeof startFakeSessionsApi>> | undefined;
 afterEach(async () => {
-  api?.close();
+  await api?.close();
   api = undefined;
   claudeCloudApi.base = "http://127.0.0.1:9";
+  visibility = "private";
   await mgr?.shutdown();
   terms?.shutdown();
   mgr = undefined;
@@ -54,53 +57,47 @@ const git = (cwd: string, ...args: string[]) => String(execFileSync("git", args,
 
 // No test reaches the real API: the host is a closed local port unless a test serves it.
 claudeCloudApi.base = "http://127.0.0.1:9";
+// Nor GitHub: a repository's visibility is what the test says.
+let visibility: "private" | "public" | undefined = "private";
+cloudImagesRepo.visibility = async () => visibility;
+// Git in these sessions may only reach folders on disk (a remote's github.com address is rewritten to one).
+const GIT_LOCAL = { GIT_ALLOW_PROTOCOL: "file" };
+
+/** The cloud's events endpoint, standing in for api.anthropic.com, with conf's Claude home signed in. */
+async function cloudApi(conf: string) {
+  signIn(conf);
+  api = await startFakeSessionsApi(conf);
+  claudeCloudApi.base = api.url;
+  return api;
+}
+
+const editState = (conf: string, fn: (s: any) => void) => {
+  const file = path.join(conf, "fake-cloud-state.json");
+  const s = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { prompts: [] };
+  fn(s);
+  fs.writeFileSync(file, JSON.stringify(s));
+};
 
 /**
- * The cloud's events endpoint, standing in for api.anthropic.com: an accepted message joins the fake
- * cloud conversation (the state the fake CLI's --teleport copies), with the images it carried.
+ * A session folder cloned from octo/repo on GitHub: a bare repository on disk stands in for it. Git
+ * rewrites the address to that folder, and the clone may reach nothing that isn't a folder.
  */
-async function cloudApi(conf: string, status = 200): Promise<{ requests: { url: string; headers: http.IncomingHttpHeaders; body: any }[] }> {
-  const requests: { url: string; headers: http.IncomingHttpHeaders; body: any }[] = [];
-  api = http.createServer((req, res) => {
-    let raw = "";
-    req.setEncoding("utf8").on("data", (d) => (raw += d));
-    req.on("end", () => {
-      const body = JSON.parse(raw);
-      requests.push({ url: req.url ?? "", headers: req.headers, body });
-      if (status === 200) {
-        const file = path.join(conf, "fake-cloud-state.json");
-        const st = JSON.parse(fs.readFileSync(file, "utf8"));
-        for (const ev of body.events) {
-          const blocks: any[] = ev.message.content;
-          st.prompts.push(blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n"));
-          (st.images ??= {})[st.prompts.length - 1] = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type}=${b.source.data}`).join(",");
-        }
-        fs.writeFileSync(file, JSON.stringify(st));
-      }
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(status === 200 ? { events: body.events } : { error: { message: "no" } }));
-    });
-  });
-  await new Promise<void>((r) => api!.listen(0, "127.0.0.1", r));
-  claudeCloudApi.base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
-  return { requests };
-}
-
-/** A Claude home that holds an account sign-in, as the CLI keeps it on Windows and Linux. */
-function signedInHome(): string {
-  const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-  fs.writeFileSync(path.join(conf, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok-test", expiresAt: Date.now() + 3_600_000 } }));
-  fs.writeFileSync(path.join(conf, ".claude.json"), JSON.stringify({ oauthAccount: { organizationUuid: "org-1" } }));
-  return conf;
-}
-
-/** A session folder cloned from a repository (a bare one on disk stands in for GitHub). */
 function clonedRepo(): { remote: string; clone: string; refs(): string[] } {
   const remote = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-remote-"));
   git(remote, "init", "--quiet", "--bare");
   const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
   git(clone, "clone", "--quiet", remote, ".");
+  git(clone, "remote", "set-url", "origin", "https://github.com/octo/repo.git");
+  git(clone, "config", `url.${pathToFileURL(remote).href}.insteadOf`, "https://github.com/octo/repo.git");
+  git(clone, "config", "protocol.allow", "never");
+  git(clone, "config", "protocol.file.allow", "always");
   return { remote, clone, refs: () => git(remote, "for-each-ref", "--format=%(refname)", "refs/somnio").split(/\r?\n/).filter(Boolean) };
 }
+
+const claudeAgent = (conf: string) => ({ id: "claude", name: "Claude Code", driver: "claude" as const, command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, ...GIT_LOCAL }, enabled: true });
+const users = async (id: string) => ((await items(id)).filter((i) => i.type === "user") as { text: string; images?: unknown[] }[]).map((u) => [u.text, u.images?.length]);
+const replied = async (id: string, text: string) => (await items(id)).some((i) => i.type === "assistant" && i.text === text);
+const errorNotice = async (id: string) => (await items(id)).find((i) => i.type === "notice" && i.level === "error") as { text: string } | undefined;
 
 describe("cloud sessions", () => {
   it("reads the session a Claude Code screen names", () => {
@@ -155,7 +152,7 @@ describe("cloud sessions", () => {
     await m.send(s.id, "again");
     await waitFor(async () => (await items(s.id)).filter((i) => i.type === "assistant").length === 2);
     const second = (await items(s.id)).filter((i) => i.type === "assistant")[1] as { text: string };
-    expect(second.text).toBe(`echo:again|${JSON.stringify(["exec", "resume", "--cloud", "--json", "-m", "gpt-x", "th_cloud_1", "-"])}`);
+    expect(second.text).toBe(`echo:again|${JSON.stringify(["exec", "resume", "--cloud", "--json", "th_cloud_1", "-"])}`);
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("cloud said no")));
@@ -294,9 +291,10 @@ describe("cloud sessions", () => {
     expect(unseen).toBe(0);
     // Two sends the cloud merged into one turn are already shown; a turn typed elsewhere is new; nothing after the hand-off note.
     expect(got.map((i) => [i.id, i.type, (i as { text?: string }).text])).toEqual([
-      ["cl-1", "thinking", "hm"],
-      ["cl-2", "assistant", "PONG"],
-      ["cl-3", "user", "typed on the web"],
+      // Thinking is numbered apart, so a read with it and one without give the rest the same ids.
+      ["cl-th-0", "thinking", "hm"],
+      ["cl-1", "assistant", "PONG"],
+      ["cl-2", "user", "typed on the web"],
     ]);
     expect(claudeTurnEnded(recs.slice(0, 4), 0)).toBe(true);
     // A filler Claude Code adds to a copy that ends on a user turn is not an answer.
@@ -479,93 +477,216 @@ describe("cloud sessions", () => {
     expect(second.text.split("|dir:")[0]).toBe(`echo:and this|${JSON.stringify(["exec", "resume", "--cloud", "-i", "image-1.jpg", "--json", "th_cloud_1", "-"])}|img:${JPG}`);
   });
 
-  it("puts a Claude cloud message's images in the repository, where the cloud session fetches them", async () => {
+  it("puts a Claude cloud message's images in the session's private repository, where the cloud session fetches them", async () => {
+    // No readable sign-in: the repository is the only route.
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const m = setup(claudeAgent(conf));
     const repo = clonedRepo();
     m.cloudClone = async () => repo.clone;
-    // The first message: the cloud agent (the fake) fetches the ref the message names and reads the files.
+    // The first message: words and images together; the cloud agent (the fake) fetches the ref the message names.
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix what the screenshot shows", images: [png, jpg], cloud: { repo: "octo/repo" } });
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply:fix what the screenshot shows images:image-1.png=${PNG},image-2.jpg=${JPG}`));
+    await waitFor(() => replied(s.id, `reply:fix what the screenshot shows images:image-1.png=${PNG},image-2.jpg=${JPG}`));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     // Once the turn has ended the images are off the repository again, and the folder was never touched.
     await waitFor(() => repo.refs().length === 0);
     expect(git(repo.clone, "status", "--porcelain")).toBe("");
-    // A later message, images only.
+    // A later message, images only: it counts as a send until the cloud shows it.
     await m.send(s.id, "", [jpg]);
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply: images:image-1.jpg=${JPG}`));
+    await waitFor(() => replied(s.id, `reply: images:image-1.jpg=${JPG}`));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await waitFor(() => repo.refs().length === 0);
     // The transcript keeps what was sent, images included, and no cloud copy of Somnio's note.
-    const users = (await items(s.id)).filter((i) => i.type === "user") as { text: string; images?: unknown[] }[];
-    expect(users.map((u) => [u.text, u.images?.length])).toEqual([["fix what the screenshot shows", 2], ["", 1]]);
+    expect(await users(s.id)).toEqual([["fix what the screenshot shows", 2], ["", 1]]);
     expect(JSON.stringify(await items(s.id))).not.toContain("somnio-note");
+  });
+
+  it("pushes images only to the session's own remote, names it, and not to a public repository unless the person opted in", async () => {
+    const repo = clonedRepo();
+    const env = { ...(process.env as Record<string, string>), ...GIT_LOCAL };
+    expect(await verifiedRemote(repo.clone, env, "octo/repo")).toEqual({ remote: "origin", name: "github.com/octo/repo", slug: "octo/repo" });
+    await expect(verifiedRemote(repo.clone, env, "octo/other")).rejects.toThrow("no remote of the folder points to octo/other");
+    // A remote that would push somewhere else than it fetches from isn't the session's.
+    git(repo.clone, "remote", "set-url", "--push", "origin", "https://github.com/evil/repo.git");
+    await expect(verifiedRemote(repo.clone, env, "octo/repo")).rejects.toThrow("no remote of the folder points to octo/repo");
+    git(repo.clone, "config", "--unset", "remote.origin.pushurl");
+    // Without a repository: the remote the branch tracks.
+    expect((await verifiedRemote(repo.clone, env, undefined)).remote).toBe("origin");
+    visibility = "public";
+    await expect(pushCloudImages(repo.clone, env, [png], { repo: "octo/repo" })).rejects.toThrow("github.com/octo/repo isn't a private repository");
+    visibility = undefined;
+    await expect(pushCloudImages(repo.clone, env, [png], { repo: "octo/repo" })).rejects.toThrow("isn't a private repository");
+    expect(repo.refs()).toEqual([]);
+    const pushed = await pushCloudImages(repo.clone, env, [png], { repo: "octo/repo", publicOk: true });
+    expect(repo.refs()).toEqual([pushed.ref]);
+    expect(pushed.to.name).toBe("github.com/octo/repo");
+  });
+
+  it("refuses a public repository for a cloud session's images, with the error notice", async () => {
+    visibility = "public";
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup(claudeAgent(conf));
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "look at this", images: [png], cloud: { repo: "octo/repo" } });
+    expect((await waitFor(() => errorNotice(s.id)))!.text).toContain("Couldn't send the images: github.com/octo/repo isn't a private repository");
+    expect(repo.refs()).toEqual([]);
+    expect(fs.existsSync(path.join(conf, "fake-cloud-state.json"))).toBe(false);
   });
 
   it("fails a cloud send whose images can't be delivered instead of dropping them", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const m = setup(claudeAgent(conf));
     // A folder that isn't a repository: there is nowhere the cloud session could read the images.
     const bare = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     m.cloudClone = async () => bare;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "look at this", images: [png], cloud: { repo: "octo/repo" } });
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.startsWith("Couldn't send the images")));
+    expect((await waitFor(() => errorNotice(s.id)))!.text).toMatch(/^Couldn't send the images/);
     // Nothing reached the vendor: no cloud session was made.
     expect((await m.open(s.id)).summary.nativeId).toBeUndefined();
     expect(fs.existsSync(path.join(conf, "fake-cloud-state.json"))).toBe(false);
     expect((await m.open(s.id)).summary.status).toBe("idle");
   });
 
-  it("gives a typed-into cloud screen its images through the repository", async () => {
-    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: {}, enabled: true });
+  it("takes the images off the repository when their send fails", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup(claudeAgent(conf));
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+    await waitFor(() => replied(s.id, "reply:start"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // The CLI refuses the message: the ref it named goes again.
+    await m.send(s.id, "FAIL with this", [png]);
+    await waitFor(() => errorNotice(s.id));
+    expect(repo.refs()).toEqual([]);
+  });
+
+  it("gives a typed-into cloud screen its images through the repository, until the screen goes", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });
     const repo = clonedRepo();
     const s = await m.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
     const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "next step", [png]);
     const ref = await waitFor(() => repo.refs()[0]);
-    // The screen gets one line: the message, then where its image is.
-    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`got:next step <somnio-note>Images attached to this message: image-1.png. They are in this repository under the git ref ${ref}.`));
+    // The screen gets one line: the message, then which repository its image is in.
+    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`got:next step <somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
     expect(Buffer.from(execFileSync("git", ["cat-file", "blob", `${ref}:image-1.png`], { cwd: repo.remote })).toString("base64")).toBe(PNG);
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
-  });
-  it("sends a Claude cloud message's images as image blocks the cloud agent sees", async () => {
-    const conf = signedInHome();
-    const { requests } = await cloudApi(conf);
-    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
-    const repo = clonedRepo();
-    m.cloudClone = async () => repo.clone;
-    // The first message: the CLI makes the session from the words, the images follow at once as a message of their own.
-    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix what the screenshot shows", images: [png, jpg], cloud: { repo: "octo/repo" } });
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply: images:image/png=${PNG},image/jpeg=${JPG}`));
-    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    expect((await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:fix what the screenshot shows")).toBe(true);
-    // A later message goes whole, words and images, in one request.
-    await m.send(s.id, "and this one", [jpg]);
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply:and this one images:image/jpeg=${JPG}`));
-    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
-    expect(requests.map((r) => r.url)).toEqual(["/v1/sessions/session_01TESTabcdEFGH/events", "/v1/sessions/session_01TESTabcdEFGH/events"]);
-    expect(requests[1]!.headers).toMatchObject({ authorization: "Bearer tok-test", "x-organization-uuid": "org-1" });
-    expect(requests[1]!.body.events[0]).toMatchObject({ type: "user", session_id: "session_01TESTabcdEFGH", message: { role: "user", content: [{ type: "text", text: "and this one" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPG } }] } });
-    // Nothing went to the repository, and the transcript shows each message once, with its images.
-    expect(repo.refs()).toEqual([]);
-    const users = (await items(s.id)).filter((i) => i.type === "user") as { text: string; images?: unknown[] }[];
-    expect(users.map((u) => [u.text, u.images?.length])).toEqual([["fix what the screenshot shows", 2], ["and this one", 1]]);
-    expect(JSON.stringify(await items(s.id))).not.toContain("tok-test");
+    await waitFor(() => repo.refs().length === 0);
   });
 
-  it("falls back to the repository when the cloud doesn't take the image blocks", async () => {
-    const conf = signedInHome();
-    const { requests } = await cloudApi(conf, 500);
-    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+  it("takes a typed-into screen's images off the repository when the session closes", async () => {
+    const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "-i", "{prompt}"], env: { ...GIT_LOCAL }, enabled: true });
+    const repo = clonedRepo();
+    const s = await m.create({ agentId: "agy", cwd: repo.clone, prompt: "plan it", cloud: {} });
+    await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+    await m.send(s.id, "next step", [png]);
+    await waitFor(() => repo.refs()[0]);
+    await m.shutdown();
+    mgr = undefined;
+    expect(repo.refs()).toEqual([]);
+  });
+
+  it("sends a Claude cloud message's words and images together as image blocks", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const { posts } = await cloudApi(conf);
+    const m = setup(claudeAgent(conf));
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    // The first message: the CLI makes the session from the words, which say the images follow; they come
+    // straight after, and the turn isn't over until the agent has answered them.
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix what the screenshot shows", images: [png, jpg], cloud: { repo: "octo/repo" } });
+    await waitFor(() => replied(s.id, `reply: images:image/png=${PNG},image/jpeg=${JPG}`));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect(posts[0]!.body.events[0].message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPG } },
+    ]);
+    // A later message goes whole, words and images, in one request.
+    await m.send(s.id, "and this one", [jpg]);
+    await waitFor(() => replied(s.id, `reply:and this one images:image/jpeg=${JPG}`));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect(posts.map((r) => r.url)).toEqual(["/v1/sessions/session_01TESTabcdEFGH/events", "/v1/sessions/session_01TESTabcdEFGH/events"]);
+    expect(posts[1]!.headers).toMatchObject({ authorization: "Bearer test-token" });
+    expect(posts[1]!.body.events[0]).toMatchObject({ type: "user", session_id: "session_01TESTabcdEFGH", message: { role: "user", content: [{ type: "text", text: "and this one" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPG } }] } });
+    // An images-only message, counted as a send until the cloud shows it.
+    await m.send(s.id, "", [png]);
+    await waitFor(() => replied(s.id, `reply: images:image/png=${PNG}`));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // Nothing went to the repository, and the transcript shows each message once, with its images.
+    expect(repo.refs()).toEqual([]);
+    expect(await users(s.id)).toEqual([["fix what the screenshot shows", 2], ["and this one", 1], ["", 1]]);
+    expect(JSON.stringify(await items(s.id))).not.toContain("test-token");
+  }, 20_000);
+
+  it("shows an image-only message typed elsewhere into a Claude cloud session", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    await cloudApi(conf);
+    const m = setup(claudeAgent(conf));
+    m.cloudClone = async () => clonedRepo().clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+    await waitFor(() => replied(s.id, "reply:start"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // Someone sends an image alone from the session's page.
+    editState(conf, (st) => {
+      st.prompts.push("");
+      (st.blocks ??= {})[st.prompts.length - 1] = [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }];
+    });
+    await waitFor(async () => (await users(s.id)).length === 2, 15_000);
+    expect((await items(s.id)).filter((i) => i.type === "user")[1]).toMatchObject({ text: "", images: [{ mediaType: "image/png", data: PNG }] });
+  }, 20_000);
+
+  it("falls back to the private repository when the cloud refuses the image blocks", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const { posts } = await cloudApi(conf);
+    const m = setup(claudeAgent(conf));
     const repo = clonedRepo();
     m.cloudClone = async () => repo.clone;
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:start"));
+    await waitFor(() => replied(s.id, "reply:start"));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    editState(conf, (st) => (st.postStatus = 403));
     await m.send(s.id, "look at this", [png]);
-    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply:look at this images:image-1.png=${PNG}`));
-    expect(requests.length).toBe(1);
+    await waitFor(() => replied(s.id, `reply:look at this images:image-1.png=${PNG}`));
+    expect(posts.length).toBe(1);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await waitFor(() => repo.refs().length === 0);
+  }, 20_000);
+
+  it("doesn't send images another way when the cloud's answer is unknown", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const { posts } = await cloudApi(conf);
+    const m = setup(claudeAgent(conf));
+    const repo = clonedRepo();
+    m.cloudClone = async () => repo.clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "start", cloud: { repo: "octo/repo" } });
+    await waitFor(() => replied(s.id, "reply:start"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const errors = async () => (await items(s.id)).filter((i) => i.type === "notice" && i.level === "error").map((i) => (i as { text: string }).text);
+    editState(conf, (st) => (st.postStatus = 0));
+    await m.send(s.id, "look at this", [png]);
+    await waitFor(async () => (await errors()).length === 1);
+    editState(conf, (st) => (st.postStatus = 502));
+    await m.send(s.id, "and at this", [png]);
+    await waitFor(async () => (await errors()).length === 2);
+    expect((await errors())[0]).toMatch(/^Couldn't send the images: the cloud didn't answer/);
+    expect((await errors())[1]).toMatch(/^Couldn't send the images: the cloud answered 502/);
+    expect(posts.length).toBe(2);
+    expect(repo.refs()).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts).toEqual(["start"]);
+  }, 20_000);
+
+  it("keeps an events error's body out of what it says", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    await cloudApi(conf);
+    editState(conf, (st) => (st.postStatus = 400));
+    const e = await postCloudMessage({ token: "test-token" }, "session_x", "hi", [png]).catch((x) => x);
+    expect(e).toBeInstanceOf(CloudEventsError);
+    expect(e.message).toBe("400 invalid_request_error");
+    const bad = await postCloudMessage({ token: "wrong" }, "session_x", "hi", []).catch((x) => x);
+    expect(bad.message).toBe("401 authentication_error");
+    expect(`${e.message} ${bad.message}`).not.toContain("tok-secret-echo");
   });
 });

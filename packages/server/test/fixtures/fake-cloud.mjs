@@ -17,7 +17,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 
 // What the cloud agent does with Somnio's note on attached images: fetch the ref it names from the
 // repository and read the files ("name=base64,..."), or say why it couldn't.
-const NOTE = /\s*<somnio-note>Images attached[\s\S]*?<\/somnio-note>/;
+const NOTE = /\s*<somnio-note>(?:Images attached|This message has images)[\s\S]*?<\/somnio-note>/g;
 const fetchImages = (text) => {
   const ref = /refs\/somnio\/attachments\/[a-z0-9]+/.exec(text)?.[0];
   if (!ref) return undefined;

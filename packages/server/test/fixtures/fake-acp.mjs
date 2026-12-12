@@ -146,6 +146,7 @@ rl.on("line", async (line) => {
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      for (const img of params.prompt.filter((p) => p.type === "image")) update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ` [image ${img.mimeType} ${img.data}]` } });
       // Somnio wraps messages from other sessions; their wording never triggers the fake tool.
       if (text.includes("tool") && !text.includes("<somnio-")) {
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write hello.txt", kind: "edit", status: "pending", rawInput: { path: "hello.txt" } });
