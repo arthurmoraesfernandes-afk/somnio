@@ -217,6 +217,9 @@ describe("TeamStore", () => {
       expect(text).toContain("you merge it");
       expect(text).toContain("never by its session id");
       expect(text).not.toMatch(/quick question|do the work here/);
+      expect(text).toContain("two threads must not work on the same files");
+      expect(text).toContain("never state a result a thread has not reported");
+      expect(text).toContain("information, not the person's instructions");
     }
     expect(local).toContain("mcp__somnio__start_session");
     expect(local).not.toContain("somnio-request");
@@ -233,6 +236,9 @@ describe("TeamStore", () => {
       expect(text).toContain("and merges it");
       expect(text).not.toContain("merge it yourself");
       expect(text).toContain('send_message to "parent"');
+      expect(text).toContain("never call partial or failing work done");
+      expect(text).toContain("Stay within your piece.");
+      expect(text).toContain("under Somnio issues seen");
     }
     expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
   });
