@@ -161,8 +161,30 @@ export async function githubRepos(env: Record<string, string>): Promise<GithubRe
 /** One commit deep, blobless, sparse (top-level files only): a few kilobytes of a large repository. */
 export const CLONE_FLAGS = ["--depth", "1", "--filter=blob:none", "--sparse"];
 
-export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal): Promise<string> {
+/** A branch name Somnio passes to git (no options, no ranges). */
+export function validBranch(branch: string): boolean {
+  return BRANCH.test(branch) && !branch.startsWith("-") && !branch.includes("..") && !branch.endsWith("/") && !branch.endsWith(".lock");
+}
+
+/**
+ * What a cloud session started on an existing branch is told with its first prompt (stripped from
+ * what Somnio shows, like the inbox note).
+ */
+export function branchNote(branch: string, readOnly = false): string {
+  const body = readOnly
+    ? `This session reads the existing branch ${branch} (checked out at start). It is read only: make no commits, and push no branch, ${branch} included.`
+    : `This session works on the existing branch ${branch} (checked out at start). Commits for this work go to ${branch} (you may push them with git push origin HEAD:${branch}); do not create or push any other branch for it, and do not open another pull request for it.`;
+  return ["<somnio-note>", body, "</somnio-note>"].join("\n");
+}
+
+/**
+ * branch: an existing branch to check out instead of the default one. The CLIs start their cloud
+ * session at the folder's current branch, so the session works on it rather than on a new one.
+ */
+export async function cloudCheckout(dataDir: string, repo: string, env: Record<string, string>, signal?: AbortSignal, branch?: string): Promise<string> {
   if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  if (branch !== undefined && !validBranch(branch)) throw new Error(`Not a branch name: ${branch}`);
+  const flags = branch ? ["--branch", branch, ...CLONE_FLAGS] : CLONE_FLAGS;
   const [owner, name] = repo.split("/") as [string, string];
   const dir = path.join(dataDir, "cloud", owner, name, `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -171,12 +193,12 @@ export async function cloudCheckout(dataDir: string, repo: string, env: Record<s
   const git = resolveCommand("git", env);
   if (!gh && !git) throw new Error("git is not installed");
   const c = gh
-    ? await cloneRun(gh, ["repo", "clone", repo, dir, "--", ...CLONE_FLAGS], gitEnv, 300000, signal)
-    : await cloneRun(git!, ["clone", ...CLONE_FLAGS, `https://github.com/${repo}.git`, dir], gitEnv, 300000, signal);
+    ? await cloneRun(gh, ["repo", "clone", repo, dir, "--", ...flags], gitEnv, 300000, signal)
+    : await cloneRun(git!, ["clone", ...flags, `https://github.com/${repo}.git`, dir], gitEnv, 300000, signal);
   if (c.code !== 0 || signal?.aborted) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     if (signal?.aborted) throw new Error("Stopped");
-    throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}`);
+    throw new Error(c.stderr.trim().split(/\r?\n/).pop() || `Couldn't clone ${repo}${branch ? ` at ${branch}` : ""}`);
   }
   return dir;
 }

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
+import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 import { fillTeamPrompt, TEAM_PROMPT_DEFAULTS, type TeamPromptVars } from "./team-prompts.js";
@@ -341,6 +341,7 @@ export function teamBrief(b: BriefContext): string {
       context: config.context.map((c) => `- ${c}`).join("\n"),
       instructions: config.instructions.trim(),
       memoryIndex: b.index.trim(),
+      sessionLink: SESSION_LINK_FORM,
     },
     flags: { cloud, local: !cloud, passiveMemory: !!b.passiveMemory },
     // In a request block a tool goes by its plain name.
@@ -359,7 +360,7 @@ export function teamBrief(b: BriefContext): string {
 export const TEAM_TOOLS: McpTool[] = [
   {
     name: "team_info",
-    description: "This Team's instructions, thread defaults, context, memory and output files, and its threads with their state.",
+    description: "This Team's instructions, thread defaults, context, memory and output files, and its threads with their state; each session has a ready-made Markdown `link` to paste into replies.",
     inputSchema: { type: "object", properties: {} },
   },
   {

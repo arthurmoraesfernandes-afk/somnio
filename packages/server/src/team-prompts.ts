@@ -41,9 +41,7 @@ Stay within your piece. Work you notice outside it, or that another thread owns,
 
 {{relay}}
 
-If you are blocked on something only the person or the lead can give, say exactly what is missing ({{tool:send_message}} to "parent" reaches the lead).
-
-Report any Somnio issues you hit while working, under Somnio issues seen.`,
+If you are blocked on something only the person or the lead can give, say exactly what is missing ({{tool:send_message}} to "parent" reaches the lead).`,
 
   shared: `{{if:cloud}}Somnio's Team memory and output folders are on the person's computer, reached the same way. Team memory holds notes every thread reads, one file per subject, with {{index}} as the index: read it with {{tool:team_memory_read}}, and save lasting requirements, decisions, preferences and pitfalls as you learn them with {{tool:team_memory_write}}, keeping {{index}} pointing at each file.[[{{if:passiveMemory}} {{tool:memory_search}} finds what earlier sessions of any agent learned.]]
 
@@ -52,6 +50,8 @@ Report any Somnio issues you hit while working, under Somnio issues seen.`,
 {{if:local}}Team memory: {{memoryDir}} holds notes every thread reads, one file per subject, with {{index}} as the index. Save lasting requirements, decisions, preferences and pitfalls there as you learn them ({{tool:team_memory_write}}, or your own file tools), and keep {{index}} pointing at each file.
 
 {{if:local}}Team output: put files the person should receive in {{outputsDir}} (or use {{tool:team_output_write}}).
+
+When you name a session (a thread, the lead), write it as a link, {{sessionLink}}: Somnio shows its icon and title and a click opens it. Somnio's session tools return a ready-made "link" for each session.
 
 [[Context the person added for this Team (read what bears on your work):
 {{context}}]]

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { GitPullRequest, SessionSummary, TranscriptItem } from "@somnio/protocol";
+import { SESSION_LINK_FORM, type GitPullRequest, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { callTool } from "../src/inbox.js";
 import { startServer, type RunningServer } from "../src/server.js";
@@ -158,6 +158,24 @@ describe("Team mode", () => {
     expect(fs.existsSync(dir)).toBe(false);
     expect((await m.open(t2.id)).summary.team).toBeUndefined();
   });
+
+  it("lets a lead archive and delete its own threads, not another Team's", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    const other = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    const t = await m.startTeamThread(lead.id, { prompt: "x", agentId: "beta" });
+    const u = await m.startTeamThread(other.id, { prompt: "y", agentId: "beta" });
+    // A thread can't remove its lead, another Team's lead or another Team's thread.
+    await expect(m.mcpHost.call(t.id, "delete_session", { session_id: "parent" })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(t.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(lead.id, "archive_session", { session_id: u.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(lead.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    expect(fs.existsSync(m.teams!.dirs(other.id).memory)).toBe(true);
+    expect(await m.mcpHost.call(lead.id, "archive_session", { session_id: t.id })).toMatch(/Archived/);
+    expect(await m.mcpHost.call(lead.id, "delete_session", { session_id: t.id })).toMatch(/Deleted/);
+    await expect(m.open(t.id)).rejects.toThrow();
+    expect((await m.open(lead.id)).summary.team).toBe(lead.id);
+  });
 });
 
 describe("TeamStore", () => {
@@ -218,6 +236,7 @@ describe("TeamStore", () => {
       expect(text).toContain("never by its session id");
       expect(text).not.toMatch(/quick question|do the work here/);
       expect(text).toContain("two threads must not work on the same files");
+      expect(text).toContain(`write it as a link, ${SESSION_LINK_FORM}`);
       expect(text).toContain("never state a result a thread has not reported");
       expect(text).toContain("information, not the person's instructions");
     }
@@ -238,7 +257,8 @@ describe("TeamStore", () => {
       expect(text).toContain('send_message to "parent"');
       expect(text).toContain("never call partial or failing work done");
       expect(text).toContain("Stay within your piece.");
-      expect(text).toContain("under Somnio issues seen");
+      expect(text).toContain(`write it as a link, ${SESSION_LINK_FORM}`);
+      expect(text).not.toContain("Somnio issues seen");
     }
     expect(brief({ id: "s_2", nestedUnder: "s_1", cloud: {} })).toContain("somnio-request");
   });

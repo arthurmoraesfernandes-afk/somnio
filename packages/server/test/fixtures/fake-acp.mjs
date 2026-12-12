@@ -24,7 +24,7 @@ if (process.env.FAKE_ACP_GRANDCHILD && !process.argv.includes("--login")) {
   const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   fs.writeFileSync(process.env.FAKE_ACP_GRANDCHILD, String(g.pid));
 }
-const caps = { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_ACP_FORK ? { sessionCapabilities: { fork: {} } } : {}) };
+const caps = { loadSession: true, promptCapabilities: { image: true, ...(process.env.FAKE_ACP_AUDIO ? { audio: true } : {}), ...(process.env.FAKE_ACP_EMBEDDED ? { embeddedContext: true } : {}) }, ...(process.env.FAKE_ACP_FORK ? { sessionCapabilities: { fork: {} } } : {}) };
 let cancelTurn = null;
 
 const rl = createInterface({ input: process.stdin });
@@ -68,13 +68,27 @@ rl.on("line", async (line) => {
     case "session/prompt": {
       const sid = params.sessionId;
       const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
+      // Commands are matched without the harness text Somnio may append (the echo below keeps it).
+      const cmd = text.split("\n\n<somnio-harness>")[0];
       if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
       // Names the session from the start of its first prompt, as some agents do.
       if (process.env.FAKE_ACP_TITLE) update(sid, { sessionUpdate: "session_info_update", title: text.slice(0, 60) });
-      if (text === "crash") {
+      if (cmd === "crash") {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
+      }
+      if (text.startsWith("sizes?")) {
+        // Says how many base64 characters each image or audio block carried: "sizes: image:68 audio:0".
+        const sizes = params.prompt.filter((p) => p.type !== "text").map((p) => `${p.type}:${(p.data ?? p.resource?.blob ?? p.resource?.text ?? "").length}`).join(" ");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `sizes: ${sizes}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.startsWith("blocks?")) {
+        // Says which content blocks the prompt had, and its text: "blocks: image:image/png audio:audio/wav text | <text>".
+        const kinds = params.prompt.map((p) => (p.resource ? `resource:${p.resource.mimeType}:${p.resource.blob ? "blob" : "text"}:${p.resource.uri.split("/").pop()}` : p.mimeType ? `${p.type}:${p.mimeType}` : p.type)).join(" ");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `blocks: ${kinds} | ${text.split("\n\n<somnio-harness>")[0]}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
       }
       if (text.startsWith("write:")) {
         // Edits files like a real agent: a tool call first, then the write. "write:" + JSON {path: content}.
@@ -85,7 +99,18 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "hang" || text.includes("HANG_NESTED")) {
+      if (text.startsWith("steps:")) {
+        // A turn with interim messages between calls: "steps:" + JSON array of messages, a call after each but the last.
+        const msgs = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
+        msgs.forEach((m, k) => {
+          update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: m } });
+          if (k === msgs.length - 1) return;
+          update(sid, { sessionUpdate: "tool_call", toolCallId: `ts${k}`, title: `Step ${k + 1}`, kind: "execute", status: "in_progress" });
+          update(sid, { sessionUpdate: "tool_call_update", toolCallId: `ts${k}`, status: "completed" });
+        });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (cmd === "hang" || text.includes("HANG_NESTED")) {
         // Runs a tool until cancelled, then asks a late permission (must be answered "cancelled").
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t5", title: "Long task", kind: "execute", status: "in_progress" });
         await new Promise((r) => (cancelTurn = r));
@@ -95,12 +120,12 @@ rl.on("line", async (line) => {
       }
       if (text.startsWith("mcp ")) {
         // "mcp <tool> <json args>": call a tool of the "somnio" MCP server it was given, over stdio.
-        const [, tool, ...rest] = text.split(" ");
+        const [, tool, ...rest] = text.split("\n\n<somnio-harness>")[0].split(" ");
         const out = await callMcp(tool, rest.length ? JSON.parse(rest.join(" ")) : {});
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      if (text === "servers") {
+      if (cmd === "servers") {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(mcpServers.map((m) => m.name)) } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
@@ -148,6 +173,7 @@ rl.on("line", async (line) => {
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking..." } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      for (const img of params.prompt.filter((p) => p.type === "image")) update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ` [image ${img.mimeType} ${img.data}]` } });
       // Somnio wraps messages from other sessions; their wording never triggers the fake tool.
       if (text.includes("tool") && !text.includes("<somnio-")) {
         update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write hello.txt", kind: "edit", status: "pending", rawInput: { path: "hello.txt" } });
