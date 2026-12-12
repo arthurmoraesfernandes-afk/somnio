@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FREE_MODELS, FREE_SUPER, HY4_FLASH, Helpers, OPENROUTER_FAST, PAID_MODELS, QWEN_FLASH, classifierRoute, llmRoutes, paidModels, type Fetch, type Run } from "../src/helper-models.js";
+import { FREE_MODELS, FREE_SUPER, HY4_FLASH, Helpers, OPENROUTER_FAST, PAID_MODELS, classifierRoute, llmRoutes, paidModels, type Fetch, type Run } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -26,12 +26,13 @@ function fakeFetch(handlers: [RegExp, (body: any) => { status?: number; json: un
 }
 
 const noPath = { PATH: "" };
+const DEEPSEEK = "deepseek/deepseek-v4.1-flash";
 
 describe("helper models", () => {
   it("routes the fast LLM through what the machine has, cloud first", () => {
     expect(llmRoutes("auto", noPath)).toEqual([]);
     expect(llmRoutes(undefined, { ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }).map((r) => r.via)).toEqual(["openrouter", "openrouter", "gemini"]);
-    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })[0]!.model).toBe([HY4_FLASH, QWEN_FLASH].join(","));
+    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })[0]!.model).toBe([HY4_FLASH, DEEPSEEK].join(","));
     expect(llmRoutes("z-ai/glm-5.3-flash", noPath)).toEqual([{ via: "openrouter", model: "z-ai/glm-5.3-flash" }]);
     expect(llmRoutes("claude:haiku", noPath)).toEqual([{ via: "claude", model: "haiku" }]);
     expect(llmRoutes("nonsense", noPath)).toEqual([]);
@@ -52,7 +53,7 @@ describe("helper models", () => {
     expect(await h.title("the export button does nothing on safari")).toBe("Fix Safari export button");
     const c = net.calls[0]!;
     expect(c.headers.Authorization).toBe("Bearer or-key");
-    expect(c.body.models).toEqual([HY4_FLASH, QWEN_FLASH, "deepseek/deepseek-v4.1-flash"]);
+    expect(c.body.models).toEqual([HY4_FLASH, DEEPSEEK]);
     expect(c.body.messages).toHaveLength(1);
     expect(c.body.messages[0].content).toContain("<input>\nthe export button does nothing on safari\n</input>");
   });
@@ -95,7 +96,7 @@ describe("helper models", () => {
 
   it("tries the free models that passed a task first, then the usual chain", async () => {
     const env = { ...noPath, OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "g" };
-    expect(llmRoutes("auto", env, undefined, FREE_MODELS.status, "status").map((r) => r.model)).toEqual([FREE_MODELS.status!.join(","), PAID_MODELS.status!.join(","), "deepseek/deepseek-v4.1-flash,z-ai/glm-5.3-flash", "gemini-flash-lite-latest"]);
+    expect(llmRoutes("auto", env, undefined, FREE_MODELS.status, "status").map((r) => r.model)).toEqual([FREE_MODELS.status!.join(","), PAID_MODELS.status!.join(","), "z-ai/glm-5.3-flash", "gemini-flash-lite-latest"]);
     // A named model, or no OpenRouter key, leaves free models out.
     expect(llmRoutes("claude:haiku", env, undefined, FREE_MODELS.status)).toEqual([{ via: "claude", model: "haiku" }]);
     expect(llmRoutes("auto", { ...noPath, GEMINI_API_KEY: "g" }, undefined, FREE_MODELS.status).map((r) => r.via)).toEqual(["gemini"]);
@@ -127,20 +128,21 @@ describe("helper models", () => {
     expect(net.calls.map((c) => c.body.model ?? "fallback")).toEqual([FREE_SUPER, FREE_SUPER, "fallback"]);
   });
 
-  it("puts Hy4 Flash and Qwen 3.7 Flash ahead of the plan, then the rest of the paid routes", () => {
+  it("puts Hy4 Flash and DeepSeek V4.1 Flash ahead of the plan, then the rest of the paid routes", () => {
     // claude and codex on PATH: empty executables, never run here.
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-plan-"));
     for (const n of ["claude", "codex"]) for (const f of [n, `${n}.cmd`]) fs.writeFileSync(path.join(bin, f), "", { mode: 0o755 });
     const env = { PATH: "", OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "g" };
     // Every task's paid list has both, whatever the benchmark table lists first.
-    for (const task of Object.keys(PAID_MODELS)) expect(paidModels(task).head).toEqual(expect.arrayContaining([HY4_FLASH, QWEN_FLASH]));
-    expect(paidModels("retitle").head).toEqual(["qwen/qwen4-35b-a3b", HY4_FLASH, QWEN_FLASH]);
-    expect(paidModels("toolLabels").head).toEqual([HY4_FLASH, "inclusionai/ling-3.0-flash", "z-ai/glm-5.3-flash", QWEN_FLASH]);
+    for (const task of Object.keys(PAID_MODELS)) expect(paidModels(task).head).toEqual(expect.arrayContaining([HY4_FLASH, DEEPSEEK]));
+    expect(paidModels("retitle").head).toEqual(["qwen/qwen4-35b-a3b", HY4_FLASH, DEEPSEEK]);
+    expect(paidModels("toolLabels").head).toEqual([HY4_FLASH, "inclusionai/ling-3.0-flash", "z-ai/glm-5.3-flash", DEEPSEEK]);
     expect(paidModels("dictation")).toEqual({ head: [], tail: OPENROUTER_FAST });
     // At most three models per OpenRouter request.
     const tl = llmRoutes("auto", env, undefined, undefined, "toolLabels").filter((r) => r.via === "openrouter");
-    expect(tl.map((r) => r.model.split(",").length)).toEqual([3, 1, 1]);
+    expect(tl.map((r) => r.model.split(",").length)).toEqual([3, 1]);
     const free = FREE_MODELS.title;
+    for (const list of Object.values(PAID_MODELS)) expect(list).not.toContain("qwen/qwen3.7-flash");
     const models = (r: ReturnType<typeof llmRoutes>) => r.map((x) => (x.via === "openrouter" ? x.model : `${x.via}:${x.model}`));
     // Local plan routes need claude/codex on PATH: fake ones.
     const withPlan = { ...env, PATH: bin, PATHEXT: ".CMD;.EXE" };
@@ -150,7 +152,7 @@ describe("helper models", () => {
     {
       expect(auto.slice(0, 2)).toEqual([free!.join(","), paidModels("title").head.join(",")]);
       expect(auto.indexOf("codex:gpt-6-luna")).toBeGreaterThan(iClaude);
-      expect(auto.indexOf("tencent/hy4-flash,qwen/qwen3.7-flash,deepseek/deepseek-v4.1-flash")).toBeLessThan(iClaude);
+      expect(auto.indexOf("tencent/hy4-flash,deepseek/deepseek-v4.1-flash")).toBeLessThan(iClaude);
       expect(iClaude).toBeLessThan(auto.indexOf("z-ai/glm-5.3-flash"));
       expect(iClaude).toBeLessThan(auto.indexOf("gemini:gemini-flash-lite-latest"));
       // preferPlan off: the plan goes last.
