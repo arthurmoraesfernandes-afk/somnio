@@ -1,15 +1,16 @@
-import { Boxes, Landmark, ChevronDown, ChevronRight, Loader2, Workflow, X, Circle, CircleCheck } from "lucide-react";
+import { Loader2, Circle, CircleCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
+import { treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
 import { SwarmBranch, swarmLive, useSwarmRuns } from "./Swarm";
 import { countText, PopHead, StateWord } from "./BranchKit";
-import { AgentMark, IconButton, Popover, relTime } from "./ui";
+import { Popover, relTime } from "./ui";
 
 const WORKING: readonly SessionStatus[] = ["running", "starting", "awaiting"];
 export const isWorking = (s: SessionStatus) => WORKING.includes(s);
@@ -70,7 +71,7 @@ function useChildIds(id: string): string[] {
  * The session's subagents with what each did, fetched while `active` and refreshed as they change.
  * Before the first answer the store's summaries stand in.
  */
-export function useSubagents(id: string, active: boolean): SubagentInfo[] {
+export function useSubagents(id: string, active: boolean): SubagentRow[] {
   const ids = useChildIds(id);
   const connected = useStore((s) => s.connected);
   // Changes whenever a child's summary does (status, model, activity).
@@ -81,12 +82,13 @@ export function useSubagents(id: string, active: boolean): SubagentInfo[] {
       ids
         .map((c) => sessions[c])
         .filter((v): v is NonNullable<typeof v> => !!v)
-        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
+        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
     [ids, sessions],
   );
   const [infos, setInfos] = useState<{ id: string; list: SubagentInfo[] } | null>(null);
   useEffect(() => {
-    if (!active || !connected) return;
+    // Asked once per session even while closed, so the button shows for children the list never loaded.
+    if (!connected || (!active && infos?.id === id)) return;
     let live = true;
     // Bursts of updates (a subagent streaming) are fetched at most every 800 ms.
     const t = setTimeout(() => {
@@ -100,20 +102,32 @@ export function useSubagents(id: string, active: boolean): SubagentInfo[] {
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, active, connected, sig]);
-  // Only subagents: nested sessions are sessions of their own, listed under their parent in the sidebar.
-  if (!infos || infos.id !== id) return sortSubs(fallback.filter((f) => f.kind === "subagent"));
+  }, [id, active, connected, active ? sig : ""]);
+  // Every kind is listed: the vendor's subagents and teammates, and nested sessions of any vendor.
+  if (!infos || infos.id !== id) return treeOrder(fallback);
   // Summaries the store has since updated keep their newer status.
   const byId = new Map(fallback.map((f) => [f.id, f]));
-  return sortSubs(infos.list.filter((i) => i.kind === "subagent").map((i) => {
-    const f = byId.get(i.id);
-    return f && f.status !== i.status ? { ...i, status: f.status, lastAt: Math.max(i.lastAt, f.lastAt) } : i;
-  }));
+  const known = new Set(infos.list.map((i) => i.id));
+  return treeOrder([
+    ...infos.list.map((i) => {
+      const f = byId.get(i.id);
+      return f && f.status !== i.status ? { ...i, status: f.status, lastAt: Math.max(i.lastAt, f.lastAt) } : i;
+    }),
+    // Children the store heard of since the last answer show until the next one.
+    ...fallback.filter((f) => !known.has(f.id)),
+  ]);
 }
 
-/** Working first, then by latest activity. */
-function sortSubs(list: SubagentInfo[]): SubagentInfo[] {
-  return [...list].sort((a, b) => Number(isWorking(b.status)) - Number(isWorking(a.status)) || b.lastAt - a.lastAt);
+/** The words a row carries for what it is: teammate, or the agent (and "cloud") for a nested session. */
+function KindWords({ a }: { a: SubagentInfo }) {
+  const agent = useStore((s) => s.agents.find((x) => x.id === a.agentId)?.name ?? a.agentId);
+  return (
+    <>
+      {a.kind === "teammate" && <span className="sa-word">teammate</span>}
+      {a.kind === "nested" && <span className="sa-word">{agent}</span>}
+      {a.cloud && <span className="sa-word">cloud</span>}
+    </>
+  );
 }
 
 /** Re-render every second while something works, so running times count up. */
@@ -168,10 +182,10 @@ export type SidePane = "subagents" | "council" | "swarm" | "team";
 type BranchProps = { id: string; paneOpen: boolean; onPane: () => void };
 
 /** The button's top-level branches, each with its own list and side pane. */
-const BRANCHES: { key: SidePane; icon: typeof Workflow; label: string }[] = [
-  { key: "subagents", icon: Workflow, label: "Subagents" },
-  { key: "council", icon: Landmark, label: "Council" },
-  { key: "swarm", icon: Boxes, label: "Swarm" },
+const BRANCHES: { key: SidePane; label: string }[] = [
+  { key: "subagents", label: "Subagents" },
+  { key: "council", label: "Council" },
+  { key: "swarm", label: "Swarm" },
 ];
 
 /**
@@ -211,7 +225,6 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   return (
     <>
       <button ref={ref} className={`chip value subagents-chip ${open || pane ? "active" : ""} ${busy ? "busy" : ""}`} aria-label={names} title={names} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <lead.icon size={14} />
         <span>{lead.label}</span>
         {count > 0 && <span className="chip-n">{count}</span>}
       </button>
@@ -234,7 +247,7 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   );
 }
 
-function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentInfo[]; close: () => void }) {
+function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentRow[]; close: () => void }) {
   const home = useStore((s) => s.home);
   const working = list.filter((s) => isWorking(s.status)).length;
   const now = useTick(working > 0);
@@ -242,10 +255,11 @@ function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list
     <div className="subagents" role="list">
       <PopHead text={countText(working, list.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
       {list.map((s) => (
-        <button key={s.id} role="listitem" className="sub-row" onClick={() => (close(), void openSession(s.id))} title={s.title}>
+        <button key={s.id} role="listitem" className="sub-row" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
           <span className="sub-text">
             <span className="sub-line">
               <span className={`sub-title ${isWorking(s.status) ? "busy" : ""}`}>{displayTitle(s.title, "", home) || "…"}</span>
+              <KindWords a={s} />
               <StateWord state={s.status} />
             </span>
             <Meta a={s} now={now} />
@@ -260,21 +274,34 @@ type Group = "working" | "done" | "failed";
 const GROUP_OF = (s: SessionStatus): Group => (isWorking(s) ? "working" : s === "error" ? "failed" : "done");
 const GROUP_LABEL: Record<Group, string> = { working: "Running", done: "Done", failed: "Failed" };
 
-/** The session's subagents in detail, beside the transcript: grouped by state, each a card that opens to its brief and plan. */
+/**
+ * Everything under the session in detail, beside the transcript: each row nested under the one that
+ * started it, filtered by state, each a card that opens to its brief and plan.
+ */
 export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void }) {
   const home = useStore((s) => s.home);
-  const agents = useStore((s) => s.agents);
   const list = useSubagents(id, true);
   const now = useTick(list.some((s) => isWorking(s.status)));
-  const [folded, setFolded] = useState<Set<Group>>(() => new Set());
+  const [filter, setFilter] = useState<Group | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const toggle = <T,>(set: Set<T>, v: T) => {
-    const next = new Set(set);
+  const toggle = (v: string) => {
+    const next = new Set(expanded);
     if (next.has(v)) next.delete(v);
     else next.add(v);
-    return next;
+    setExpanded(next);
   };
-  const groups = (["working", "done", "failed"] as Group[]).map((g) => [g, list.filter((s) => GROUP_OF(s.status) === g)] as const).filter(([, l]) => l.length);
+  const counts = (["working", "done", "failed"] as Group[]).map((g) => [g, list.filter((s) => GROUP_OF(s.status) === g).length] as const).filter(([, n]) => n);
+  // A filtered row keeps the rows it nests under, so the tree reads the same.
+  const shown = useMemo(() => {
+    if (!filter) return list;
+    const byId = new Map(list.map((s) => [s.id, s]));
+    const keep = new Set<string>();
+    for (const s of list) {
+      if (GROUP_OF(s.status) !== filter) continue;
+      for (let cur: SubagentRow | undefined = s, d = 0; cur && !keep.has(cur.id) && d < 32; cur = cur.under ? byId.get(cur.under) : undefined, d++) keep.add(cur.id);
+    }
+    return list.filter((s) => keep.has(s.id));
+  }, [list, filter]);
 
   return (
     <aside className="file-view sa-pane" aria-label="Subagents">
@@ -282,73 +309,75 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
         <span className="sa-pane-title">Subagents</span>
         <span className="sa-count">{list.length}</span>
         <div className="grow" />
-        <IconButton icon={X} label="Close" size={14} onClick={onClose} />
+        <button className="txt-btn" onClick={onClose}>
+          Close
+        </button>
       </header>
+      {counts.length > 1 && (
+        <div className="seg sa-filter" role="tablist">
+          <button role="tab" aria-selected={!filter} className={!filter ? "on" : ""} onClick={() => setFilter(null)}>
+            <span>All</span>
+            <span className="chip-n">{list.length}</span>
+          </button>
+          {counts.map(([g, n]) => (
+            <button key={g} role="tab" aria-selected={filter === g} className={filter === g ? "on" : ""} onClick={() => setFilter(filter === g ? null : g)}>
+              <span>{GROUP_LABEL[g]}</span>
+              <span className="chip-n">{n}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="sa-body">
-        {groups.map(([g, l]) => {
-          const isFolded = folded.has(g);
+        {shown.map((s) => {
+          const open = expanded.has(s.id);
+          const done = s.plan?.filter((p) => p.status === "completed").length ?? 0;
           return (
-            <section key={g} className={`sa-group g-${g}`}>
-              <button className="sa-group-head" aria-expanded={!isFolded} onClick={() => setFolded(toggle(folded, g))}>
-                <span>{GROUP_LABEL[g]}</span>
-                <span className="sa-count">{l.length}</span>
-                {isFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              </button>
-              {!isFolded &&
-                l.map((s) => {
-                  const open = expanded.has(s.id);
-                  const done = s.plan?.filter((p) => p.status === "completed").length ?? 0;
-                  return (
-                    <article key={s.id} className={`sa-card ${open ? "open" : ""}`}>
-                      <div className="sa-card-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => setExpanded(toggle(expanded, s.id))} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setExpanded(toggle(expanded, s.id)))}>
-                        <span className="sa-card-title" title={s.title}>
-                          {displayTitle(s.title, "", home) || "…"}
-                        </span>
-                        <span className="sa-card-time" title={new Date(s.lastAt).toLocaleString()}>
-                          {isWorking(s.status) ? duration(workedMs(s, now)) : relTime(s.lastAt)}
-                        </span>
-                        {s.status === "awaiting" && <StateWord state={s.status} />}
-                        <button
-                          className="txt-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void openSession(s.id);
-                          }}
-                        >
-                          Open
-                        </button>
-                      </div>
-                      {s.progress && isWorking(s.status) && <p className="sa-progress">{s.progress}</p>}
-                      {s.latest && <p className={`sa-latest ${open ? "" : "clamp"}`}>{s.latest}</p>}
-                      <div className="sa-card-foot">
-                        <AgentMark agent={agents.find((a) => a.id === s.agentId)} id={s.agentId} size={13} />
-                        {s.kind === "nested" && <span className="sa-word">nested</span>}
-                        <Meta a={s} now={now} />
-                        {s.plan?.length ? (
-                          <span className="sa-chip" title={`${done}/${s.plan.length}`}>
-                            {`${done} of ${s.plan.length} steps`}
-                          </span>
-                        ) : null}
-                      </div>
-                      {open && (
-                        <div className="sa-detail">
-                          {s.task && <pre className="sa-task">{s.task}</pre>}
-                          {!!s.plan?.length && (
-                            <ul className="sa-plan">
-                              {s.plan.map((p, i) => (
-                                <li key={i} className={`p-${p.status}`}>
-                                  {p.status === "completed" ? <CircleCheck size={12} /> : p.status === "in_progress" ? <Loader2 size={12} className="spin" /> : <Circle size={12} />}
-                                  <span>{p.content}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-            </section>
+            <article key={s.id} className={`sa-card ${open ? "open" : ""}`} style={s.depth ? { marginLeft: s.depth * 16 } : undefined}>
+              <div className="sa-card-head" role="button" tabIndex={0} aria-expanded={open} onClick={() => toggle(s.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle(s.id))}>
+                <span className="sa-card-title" title={s.title}>
+                  {displayTitle(s.title, "", home) || "…"}
+                </span>
+                <span className="sa-card-time" title={new Date(s.lastAt).toLocaleString()}>
+                  {isWorking(s.status) ? duration(workedMs(s, now)) : relTime(s.lastAt)}
+                </span>
+                <StateWord state={s.status} />
+                <button
+                  className="txt-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void openSession(s.id);
+                  }}
+                >
+                  Open
+                </button>
+              </div>
+              {s.progress && isWorking(s.status) && <p className="sa-progress">{s.progress}</p>}
+              {s.latest && <p className={`sa-latest ${open ? "" : "clamp"}`}>{s.latest}</p>}
+              <div className="sa-card-foot">
+                <KindWords a={s} />
+                <Meta a={s} now={now} />
+                {s.plan?.length ? (
+                  <span className="sa-chip" title={`${done}/${s.plan.length}`}>
+                    {`${done} of ${s.plan.length} steps`}
+                  </span>
+                ) : null}
+              </div>
+              {open && (
+                <div className="sa-detail">
+                  {s.task && <pre className="sa-task">{s.task}</pre>}
+                  {!!s.plan?.length && (
+                    <ul className="sa-plan">
+                      {s.plan.map((p, i) => (
+                        <li key={i} className={`p-${p.status}`}>
+                          {p.status === "completed" ? <CircleCheck size={12} /> : p.status === "in_progress" ? <Loader2 size={12} className="spin" /> : <Circle size={12} />}
+                          <span>{p.content}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </article>
           );
         })}
       </div>

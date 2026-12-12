@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -54,6 +56,65 @@ describe("subagent stats", () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ kind: "subagent", title: "helper", agentId: "codex", latest: "sub says hi", tools: 0 });
     expect(list[0]!.lastAt).toBeGreaterThanOrEqual(list[0]!.startedAt);
+  });
+});
+
+describe("everything under a session", () => {
+  it("lists nested sessions of any vendor beside the vendor's subagents, deeper ones under their parent", async () => {
+    const store = tempStore();
+    store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
+    store.saveAgent({ id: "acp", name: "ACP", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    mgr = new SessionManager(store);
+    const lead = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access", title: "Lead" });
+    await waitFor(async () => (await mgr!.open(lead.id)).summary.status === "idle");
+    await mgr.send(lead.id, "hi");
+    const perm = (await waitFor(async () => (await mgr!.open(lead.id)).items.find((i) => i.type === "permission"))) as any;
+    mgr.respond(lead.id, perm.request.requestId, { kind: "permission", optionId: "acceptForSession" });
+    const thread = await mgr.create({ agentId: "acp", cwd: process.cwd(), nestedUnder: lead.id, prompt: "hello", title: "Thread" });
+    const inner = await mgr.create({ agentId: "codex", cwd: process.cwd(), nestedUnder: thread.id, title: "Inner" });
+    const list = await waitFor(async () => {
+      const l = await mgr!.subagents(lead.id);
+      return l.some((i) => i.title === "helper") && l.length >= 3 ? l : undefined;
+    });
+    const by = Object.fromEntries(list.map((i) => [i.title, i]));
+    expect(by.helper).toMatchObject({ kind: "subagent", agentId: "codex" });
+    expect(by.helper!.under).toBeUndefined();
+    expect(by.Thread).toMatchObject({ id: thread.id, kind: "nested", agentId: "acp" });
+    expect(by.Thread!.under).toBeUndefined();
+    expect(by.Inner).toMatchObject({ id: inner.id, kind: "nested", under: thread.id });
+    // The thread's own list starts from it.
+    expect((await mgr.subagents(thread.id)).map((i) => [i.title, i.under])).toEqual([["Inner", undefined]]);
+  });
+
+  it("tells agent-team teammates from subagents, from the history the CLI wrote", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-team-"));
+    const proj = path.join(root, "-proj");
+    const id = "11111111-0000-4000-8000-000000000001";
+    const row = (r: object) => JSON.stringify({ sessionId: id, cwd: "/proj", entrypoint: "cli", ...r });
+    const at = (s: number) => new Date(1_800_000_000_000 + s * 1000).toISOString();
+    fs.mkdirSync(path.join(proj, id, "subagents"), { recursive: true });
+    fs.writeFileSync(
+      path.join(proj, `${id}.jsonl`),
+      [
+        row({ type: "user", uuid: "u", timestamp: at(0), message: { role: "user", content: "Form a team" } }),
+        row({ type: "assistant", uuid: "a", timestamp: at(1), message: { id: "m1", role: "assistant", model: "claude-sonnet-5-5", content: [
+          { type: "tool_use", id: "t1", name: "Agent", input: { description: "Research", prompt: "Look around", name: "researcher", team_name: "session-1" } },
+          { type: "tool_use", id: "t2", name: "Agent", input: { description: "Explore", prompt: "Find files" } },
+        ] } }),
+        row({ type: "user", uuid: "r1", timestamp: at(2), toolUseResult: { agentId: "mate" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "done" }] } }),
+        row({ type: "user", uuid: "r2", timestamp: at(3), toolUseResult: { agentId: "sub" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "found" }] } }),
+      ].join("\n") + "\n",
+    );
+    for (const [agent, text] of [["mate", "Look around"], ["sub", "Find files"]] as const)
+      fs.writeFileSync(path.join(proj, id, "subagents", `agent-${agent}.jsonl`), JSON.stringify({ type: "user", uuid: `${agent}-u`, sessionId: id, isSidechain: true, agentId: agent, timestamp: at(1), message: { role: "user", content: text } }) + "\n");
+    const store = tempStore();
+    store.saveSettings({ scanHistory: true });
+    store.saveAgent({ ...store.agent("claude")!, historyDir: root });
+    for (const a of store.agents()) if (a.id !== "claude") store.saveAgent({ ...a, enabled: false });
+    mgr = new SessionManager(store);
+    await mgr.refreshHistory();
+    const list = await mgr.subagents(`h:claude:${id}`);
+    expect(Object.fromEntries(list.map((i) => [i.id.split(":").pop(), i.kind]))).toEqual({ "agent-mate": "teammate", "agent-sub": "subagent" });
   });
 });
 

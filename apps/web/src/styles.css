@@ -3355,6 +3355,15 @@ select {
   overflow: auto;
   padding: 8px 10px 20px;
 }
+.sa-filter {
+  margin: 8px 10px 0;
+  align-self: flex-start;
+}
+.sa-filter button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .sa-group + .sa-group {
   margin-top: 10px;
 }
