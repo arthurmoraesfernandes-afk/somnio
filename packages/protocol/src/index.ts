@@ -9,6 +9,7 @@
 
 export * from "./vendor-settings";
 export * from "./helper-automations";
+export * from "./session-link";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -501,6 +502,8 @@ export interface SessionSummary {
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
+  view?: TranscriptView;
   /**
    * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
    * always a top-level session started as a Team; its nested sessions (threads) and subagents are
@@ -934,7 +937,22 @@ export type TranscriptItem =
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
   | { type: "question"; id: string; request: QuestionRequest; answers?: Record<string, string>; at?: number }
   /** costUsd: this turn's estimated price; sessionCostUsd: the running total for the session so far. */
-  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number };
+  | { type: "result"; id: string; text?: string; isError?: boolean; costUsd?: number; sessionCostUsd?: number; durationMs?: number; turns?: number; at?: number }
+  /**
+   * A turn's Final Message (the Focus view): everything the agent said during the turn, as one
+   * message. `turn` is the id of the prompt (user item) that opened the turn; `sources` the
+   * assistant items it was made from, which stay in the transcript. `by`: a helper model that passed
+   * Somnio's fidelity benchmark, or the session's own agent (Somnio's final_message tool).
+   * `model` and `costUsd` say what a helper model spent on it. Other views don't show it.
+   */
+  | { type: "final"; id: string; turn: string; text: string; sources: string[]; by: "helper" | "agent"; model?: string; costUsd?: number; at?: number };
+
+/**
+ * How a transcript is shown: "normal" folds thinking and tools, "thinking" opens thinking,
+ * "verbose" opens everything, "focus" shows each finished turn as its Final Message with the
+ * turn's calls folded under it (the default for nested sessions and subagents).
+ */
+export type TranscriptView = "normal" | "thinking" | "verbose" | "focus";
 
 /** The session a message came from. */
 export interface MessageSender {
@@ -1963,6 +1981,8 @@ export interface RpcMethods {
   /** Rescan history now; the list hears about changes through events. */
   "sessions.refreshHistory": { params: void; result: { changed: number; removed: number } };
   "sessions.create": { params: CreateSessionParams; result: SessionSummary };
+  /** Current summaries for session ids (live, closed or history); null for one that no longer exists. For links in replies. */
+  "sessions.summaries": { params: { ids: string[] }; result: (SessionSummary | null)[] };
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };
@@ -1984,7 +2004,7 @@ export interface RpcMethods {
   "sessions.respond": { params: { id: string; requestId: string; response: UserResponse }; result: void };
   /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
   "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
-  "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean }; result: SessionSummary };
+  "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }; result: SessionSummary };
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
