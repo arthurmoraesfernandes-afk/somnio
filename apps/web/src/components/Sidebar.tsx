@@ -1,7 +1,7 @@
 import { Archive, Blocks, Cloud, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { branchRoot, listedUnder, originAllowed, sessionMatches, type SessionOrigin, type SessionSummary } from "@somnio/protocol";
+import { branchRoot, listedUnder, originAllowed, sessionMatches, teamThreadState, type GitPullRequest, type SessionOrigin, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -9,16 +9,22 @@ import { CLOUD_GROUP, repoName, compareSessions, groupRows, PINNED_GROUP, ORIGIN
 import { act, deleteSession, getState, leaveNarrowSidebar, loadMoreSessions, openSession as storeOpenSession, openSplit, setListQuery, setView as storeSetView, toggleSidebar, useStore } from "../store";
 import { AgentMark, IconButton, Logo, OriginIcon, Popover, StatusDot, baseName, relTime } from "./ui";
 import { displayTitle } from "../tools";
+import { threadSig, useTeamPrs } from "../teamPrs";
+import { isThread, threadName, withoutResolvedThreads } from "../teamThreads";
+import { ThreadWord } from "./ThreadMark";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
 interface Node {
   s: SessionSummary;
   children: Node[];
+  /** A Team's thread: where it stands, as the Team pane's Threads tab shows it. */
+  thread?: { state: TeamThreadState; pr?: GitPullRequest };
 }
 
-function buildTree(list: SessionSummary[], order: ListSort): Node[] {
-  const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [] }]));
+function buildTree(list: SessionSummary[], order: ListSort, prs: Record<string, GitPullRequest>): Node[] {
+  const now = Date.now();
+  const nodes = new Map<string, Node>(list.map((s) => [s.id, { s, children: [], thread: isThread(s) ? { state: teamThreadState(s, prs[s.id], now), pr: prs[s.id] } : undefined }]));
   const roots: Node[] = [];
   for (const n of nodes.values()) {
     // Nested sessions (any vendor) sit under the session that started them; subagents are not
@@ -113,8 +119,18 @@ export function Sidebar() {
     return rows.filter((s) => keep.has(s.id));
   }, [sessions, list.ids, q, pendingDelete, q.updatedWithin ? tick : 0]);
 
+  // A Team's threads nest under its lead while their work is open; resolved ones (marked, merged,
+  // gone quiet) leave the list and stay in the Team pane. The archive view and a search show all.
+  const teams = useMemo(() => {
+    const sigs: Record<string, string[]> = {};
+    for (const s of visible) if (isThread(s)) (sigs[s.team!] ??= []).push(threadSig(s));
+    return Object.fromEntries(Object.entries(sigs).map(([id, l]) => [id, l.sort().join("|")]));
+  }, [visible]);
+  const prs = useTeamPrs(teams);
+  const shown = useMemo(() => (q.archived || q.query ? visible : withoutResolvedThreads(visible, prs)), [visible, prs, q.archived, q.query, tick]);
+
   const listView = useListView();
-  const tree = useMemo(() => buildTree(visible, listView.sort), [visible, listView.sort]);
+  const tree = useMemo(() => buildTree(shown, listView.sort, prs), [shown, listView.sort, prs]);
   const groups = useMemo(() => groupRows(tree, listView.group, (id) => agents.find((a) => a.id === id)?.name ?? id), [tree, listView.group, agents]);
   const filtersBtn = useRef<HTMLSpanElement>(null);
 
@@ -461,12 +477,14 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             }}
           />
         ) : (
-          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(s.title, s.cwd, home) || "…"}</span>
+          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(node.thread ? threadName(s) : s.title, s.cwd, home) || "…"}</span>
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}
         {s.team === s.id && <Users size={11} className="sb-team" aria-label="Team" />}
-        {s.status === "idle" && (s.turnState?.state === "blocked" || s.turnState?.state === "failed") && (
+        {node.thread ? (
+          <ThreadWord s={s} state={node.thread.state} pr={node.thread.pr} />
+        ) : s.status === "idle" && (s.turnState?.state === "blocked" || s.turnState?.state === "failed") && (
           <span className={`sb-turn ${s.turnState.state}`} title={s.turnState.needs || s.turnState.detail} aria-label={s.turnState.needs || s.turnState.detail}>
             {s.turnState.state === "blocked" ? <CircleAlert size={12} /> : <CircleX size={12} />}
           </span>

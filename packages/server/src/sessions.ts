@@ -19,13 +19,16 @@ import {
   harnessSupport,
   listedUnder,
   originAllowed,
+  idLikeTitle,
   sessionMatches,
+  teamThreadState,
   type AgentProfile,
   type AgentReadiness,
   type ContextUsage,
   type HistoryFormat,
   type CreateSessionParams,
   type Draft,
+  type GitPullRequest,
   type ImageAttachment,
   type MessageSender,
   type PermissionRequest,
@@ -48,6 +51,7 @@ import {
   type SlashCommand,
   type TranscriptItem,
   type UserResponse,
+  TeamPatch,
   peerAttr,
 } from "@somnio/protocol";
 
@@ -89,7 +93,7 @@ import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
-import { TEAM_TOOLS, teamBrief, threadState, type TeamStore } from "./teams.js";
+import { TEAM_TOOLS, teamBrief, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
 const storeKeys = new Map<string, string>();
@@ -332,6 +336,8 @@ export class SessionManager extends EventEmitter {
   memory?: PassiveMemory;
   /** Team mode: each Team's standing context, memory and output files. */
   teams?: TeamStore;
+  /** Pull requests of Teams' threads (set by the server; absent, threads show none). */
+  threadPrs?: ThreadPrs;
   /** An agent's models (the server sets it), for the list_models tool. */
   modelsFor?: (agentId: string, cwd?: string) => Promise<{ id: string; label?: string }[]>;
   /** Whether each agent can run here: installed and, where its CLI can tell, signed in (the server sets it). */
@@ -1594,12 +1600,14 @@ export class SessionManager extends EventEmitter {
     }
     const now = Date.now();
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
+    // An id handed over as a title (agents do that) is no name: the prompt names the session instead.
+    const given = idLikeTitle(params.title) ? undefined : params.title;
     const s = record({
       id,
       agentId: profile.id,
-      title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
+      title: given || (params.prompt && promptTitle(params.prompt)) || "New session",
       // An attached cloud session's "Cloud session" placeholder is not a name: its own title replaces it.
-      titleBy: params.title && !imported ? "given" : undefined,
+      titleBy: given && !imported ? "given" : undefined,
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,
@@ -1653,7 +1661,7 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] could not save settings: ${errorText(e)}`);
     }
     this.emitEvent("session.summary", s.summary);
-    if (params.prompt) this.autoName(s, params.prompt, !params.title);
+    if (params.prompt) this.autoName(s, params.prompt, !given);
     // Set before the startup begins: a missing CLI fails before the caller gets the summary back.
     if (internal.watchStart) s.startWatched = true;
     this.ensureStarted(s).then(
@@ -2161,6 +2169,8 @@ export class SessionManager extends EventEmitter {
   /** Apply a setting through the live driver; a stale answer (older request, other generation, deleted) is dropped. */
   private async setting(id: string, key: "model" | "mode" | "effort", value: string, apply: (d: DriverSession) => Promise<Published>): Promise<void> {
     const s = this.get(id);
+    // A setting the session can't change any more (its driver said so) isn't shown as changed either.
+    if (s.options.fixed?.includes(key) && !(s.driver && s.summary.live)) throw Object.assign(new Error(`This session keeps the ${key === "mode" ? "permission mode" : key} it started with`), { bare: true });
     const seq = (s.setSeq[key] = (s.setSeq[key] ?? 0) + 1);
     const gen = s.gen;
     const published = s.driver && s.summary.live ? await apply(s.driver) : undefined;
@@ -2799,6 +2809,26 @@ export class SessionManager extends EventEmitter {
     return { text: parts.join("\n\n") };
   }
 
+  /**
+   * A session an agent may archive or delete through its tools: itself, or one in its own tree (nested
+   * under it at any depth, or its forks and subagents); a Team lead also its Team's threads. The person's
+   * other sessions, history, the caller's parent and other Teams are only theirs to change, in the app.
+   */
+  private ownedTarget(callerId: string, id: string, verb: string): string {
+    const caller = this.get(callerId);
+    const sid = id === "self" ? callerId : id === "parent" ? caller.summary.nestedUnder ?? caller.summary.parentId ?? id : id;
+    if (sid === callerId) return sid;
+    const target = this.sessions.get(sid);
+    if (!target || target.removed) {
+      if (this.history.has(sid)) throw new Error(`${sid} is not a session you started: only the person can ${verb} it, in the app`);
+      throw new Error(`Unknown session ${sid}`);
+    }
+    const lead = caller.summary.team === callerId && target.summary.team === callerId;
+    const mine = lead || this.membersUnder(callerId).includes(target) || this.descendants(caller).includes(target);
+    if (!mine) throw new Error(`${sid} is not this session or one nested under it: only the person can ${verb} it, in the app`);
+    return sid;
+  }
+
   /** Every session nested under this one (at any depth), with their subagents. */
   private membersUnder(id: string): Session[] {
     const out: Session[] = [];
@@ -2821,10 +2851,36 @@ export class SessionManager extends EventEmitter {
   /** A Team's threads: its sessions other than the lead and subagents, newest first. */
   teamThreads(id: string): SessionSummary[] {
     const team = this.teamOf(id);
-    return [...this.sessions.values()]
-      .filter((x) => !x.removed && !x.ephemeral && x.summary.team === team && x.summary.id !== team && x.summary.kind !== "subagent")
+    const threads = [...this.sessions.values()].filter((x) => !x.removed && !x.ephemeral && x.summary.team === team && x.summary.id !== team && x.summary.kind !== "subagent");
+    // A thread stored with an id for a name (made before ids were refused) is named from its first prompt.
+    for (const x of threads) if (idLikeTitle(x.summary.title)) this.nameFromPrompt(x);
+    return threads
       .map((x) => x.summary)
       .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** Replace an id-like title with one from the session's first prompt (then the helper's, when on). */
+  private nameFromPrompt(x: Session): void {
+    const first = x.items.find((i) => i.type === "user") as { text?: string } | undefined;
+    const title = (first?.text && promptTitle(first.text)) || "";
+    if (!title || idLikeTitle(title)) return;
+    this.patch(x, { title }, false);
+    this.autoName(x, first!.text!);
+  }
+
+  /** The pull requests of a Team's open threads, by thread id. */
+  async teamPrs(id: string): Promise<Record<string, GitPullRequest>> {
+    return (await this.threadPrs?.get(this.teamThreads(id))) ?? {};
+  }
+
+  /** The threads as the lead reads them: each with where it stands and its pull request. */
+  private async teamThreadsInfo(team: string) {
+    const threads = this.teamThreads(team);
+    const prs = (await this.threadPrs?.get(threads)) ?? {};
+    return threads.map((t) => {
+      const pr = prs[t.id];
+      return { ...briefSummary(t, this.agentName(t.agentId)), state: teamThreadState(t, pr), ...(pr ? { pr: { number: pr.number, url: pr.url, state: pr.state, draft: pr.draft, review: pr.review, checks: pr.summary } } : {}) };
+    });
   }
 
   /** The person starts a thread from the Team pane: it nests under the lead and reports to it. */
@@ -2850,7 +2906,7 @@ export class SessionManager extends EventEmitter {
             team: { name: v.config.name || this.sessions.get(team)?.summary.title || "Team", lead: team, lead_link: this.linkOf(team), you: callerId, you_link: this.linkOf(callerId), instructions: v.config.instructions, context: v.config.context, threadDefaults: v.config.threads, env: Object.keys(v.config.env), repos: v.config.repos, cloudEnv: v.config.cloudEnv },
             memory: { dir: v.dirs.memory, files: v.memory.map((f) => f.path) },
             outputs: { dir: v.dirs.outputs, files: v.outputs.map((f) => f.path) },
-            threads: this.teamThreads(team).map((t) => ({ ...briefSummary(t, this.agentName(t.agentId)), state: threadState(t) })),
+            threads: await this.teamThreadsInfo(team),
           },
           null,
           1,
@@ -2886,7 +2942,14 @@ export class SessionManager extends EventEmitter {
       }
       case "team_update": {
         if (!lead) throw new Error("Only the Team's lead changes its instructions");
-        const patch: { instructions?: string; name?: string } = {};
+        const patch: TeamPatch = {};
+        const cur = teams.get(team).threads;
+        const threads = { ...cur };
+        const keys = { agent: "agentId", model: "model", effort: "effort", mode: "mode" } as const;
+        for (const [arg, key] of Object.entries(keys)) if (str(arg) !== undefined) threads[key as "agentId"] = str(arg)!.trim() || undefined;
+        if (threads.agentId && str("agent") !== undefined) threads.agentId = this.findAgent(threads.agentId).id;
+        if (a.cloud !== undefined) threads.cloud = a.cloud === true || a.cloud === "true" || undefined;
+        if (Object.keys(threads).some((k) => threads[k as keyof typeof threads] !== cur[k as keyof typeof cur])) patch.threads = threads;
         if (str("instructions") !== undefined) patch.instructions = str("instructions");
         if (str("name")?.trim()) patch.name = str("name")!.trim();
         if (!Object.keys(patch).length) throw new Error("Nothing to change");
@@ -3051,7 +3114,7 @@ export class SessionManager extends EventEmitter {
         const id = str("session_id");
         if (!id) throw new Error("session_id is required");
         const archived = !(a.archived === false || a.archived === "false");
-        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
+        const sid = this.ownedTarget(callerId, id, "archive");
         // The app's own archive: it only hides the session from the main list; nothing is removed.
         const u = this.update(sid, { archived });
         return archived ? `Archived ${u.id}. It is hidden from the main list; archive_session with archived=false restores it.` : `Restored ${u.id} to the main list.`;
@@ -3059,12 +3122,13 @@ export class SessionManager extends EventEmitter {
       case "delete_session": {
         const id = str("session_id");
         if (!id) throw new Error("session_id is required");
-        const sid = id === "parent" ? this.get(callerId).summary.nestedUnder ?? id : id === "self" ? callerId : id;
-        if (!this.sessions.has(sid) && !this.history.has(sid)) throw new Error(`Unknown session ${sid}`);
+        const sid = this.ownedTarget(callerId, id, "delete");
+        const target = this.sessions.get(sid)!;
         const nested = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === sid && !x.removed).length;
+        const under = this.descendants(target).length;
         // The app's own delete: stops it, removes it from Somnio (and a cloud checkout), keeps the vendor's history files.
         await this.delete(sid);
-        return `Deleted ${sid} from Somnio.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
+        return `Deleted ${sid} from Somnio${under ? `, with ${under} fork(s) and subagent(s) of it` : ""}.${nested ? ` ${nested} nested session(s) stay as top-level sessions.` : ""}`;
       }
       case "detach_session": {
         const id = str("session_id") ?? "self";
@@ -3563,11 +3627,11 @@ const SESSION_TOOLS: McpTool[] = [
   },
   {
     name: "archive_session",
-    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Any session, including sessions of other agents.",
+    description: "Archive a session, as the app's archive does: it is hidden from the main list and can be restored (archived=false). Nothing is deleted. Only this session (\"self\") or one nested under it (a Team lead: also its threads).",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." },
+        session_id: { type: "string", description: "A session nested under you, or \"self\"." },
         archived: { type: "boolean", description: "true (default) archives; false restores it to the main list." },
       },
       required: ["session_id"],
@@ -3575,8 +3639,8 @@ const SESSION_TOOLS: McpTool[] = [
   },
   {
     name: "delete_session",
-    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Sessions nested under it stay as top-level sessions. Not reversible; use archive_session to keep it restorable.",
-    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "Session id, \"parent\" or \"self\"." } }, required: ["session_id"] },
+    description: "Delete a session from Somnio, as the app's delete does: it is stopped first if live and removed from the list (a cloud session's local checkout is cleaned up too). The vendor CLI's own history files are not touched. Its forks and subagents go with it; sessions nested under it stay as top-level sessions. Only this session (\"self\") or one nested under it (a Team lead: also its threads). Not reversible; use archive_session to keep it restorable.",
+    inputSchema: { type: "object", properties: { session_id: { type: "string", description: "A session nested under you, or \"self\"." } }, required: ["session_id"] },
   },
   {
     name: "detach_session",

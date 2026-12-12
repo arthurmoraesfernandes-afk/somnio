@@ -379,7 +379,11 @@ class CloudSession implements DriverSession {
   private closed = false;
   private readonly kind: ReturnType<typeof cloudKind>;
 
-  /** Relay sessions: the agent's model, mode and effort for the next message (the pickers change them). */
+  /**
+   * The model, mode and effort picked for this session. Relay sessions send them with each message;
+   * a Claude session starts with them and gets /model and /effort for later picks; a Codex thread
+   * starts with them.
+   */
   private model: string | undefined;
   private mode: string | undefined;
   private effort: string | undefined;
@@ -424,13 +428,46 @@ class CloudSession implements DriverSession {
       }
     }
     this.ctx.patchSummary({ cloud: { ...this.cloud }, status: "idle" });
+    this.publishFixed();
+    // A session attached by its link (or started before Somnio recorded what it gave it) runs what it
+    // runs: only later picks are sent to it.
+    if (this.kind === "claude" && this.nativeId && this.cloud.model === undefined) this.setCloud({ model: this.model ?? "", effort: this.effort ?? "" });
     if (this.kind === "claude") {
       this.ctx.setOptions({ modes: CLAUDE_CLOUD_MODES });
       if (this.ctx.mode !== this.claudeMode()) this.ctx.patchSummary({ mode: this.claudeMode() });
       // Reopened: catch up with whatever the cloud session did meanwhile.
       if (this.nativeId) this.follow();
     }
-    if (this.kind === "relay" && this.nativeId) this.follow();
+    if (this.kind === "relay" && this.nativeId) {
+      // Reopened: turns already in the transcript are read again, and don't undo the model and mode
+      // the session has now (picked while it was closed, or read before).
+      const n = this.sentCount();
+      this.picked = { model: this.model ? n : 0, mode: this.mode ? n : 0 };
+      this.follow();
+    }
+  }
+
+  /**
+   * The pickers this session can't apply any more: a Claude cloud session keeps its permission mode
+   * once created, a Codex cloud thread its model and effort (`exec resume --cloud` refuses them), and
+   * a terminal cloud screen takes its own (typed there).
+   */
+  private fixedNow(): ("model" | "mode" | "effort")[] {
+    if (this.kind === "terminal") return ["model", "mode", "effort"];
+    if (this.kind === "codex" && this.nativeId) return ["model", "effort"];
+    if (this.kind === "claude" && this.nativeId) return ["mode"];
+    return [];
+  }
+
+  private publishFixed(): void {
+    const fixed = this.fixedNow();
+    if (fixed.length || this.kind === "codex" || this.kind === "claude") this.ctx.setOptions({ fixed });
+  }
+
+  private refuseFixed(key: "model" | "mode" | "effort"): void {
+    if (!this.fixedNow().includes(key)) return;
+    const what = key === "mode" ? "permission mode" : key;
+    throw Object.assign(new Error(this.kind === "terminal" ? `Set the ${what} in the cloud session's terminal` : `This cloud session keeps the ${what} it started with`), { bare: true });
   }
 
   refuseSend(): string | undefined {
@@ -495,7 +532,12 @@ class CloudSession implements DriverSession {
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
     this.paused = false;
-    if (this.kind === "claude") return this.nativeId ? this.claudeMessage(text) : this.claudeCreate(text);
+    if (this.kind === "claude") {
+      if (!this.nativeId) return this.claudeCreate(text);
+      // A model or effort picked since the last message goes first, so this message runs on it.
+      await this.applyClaudeSettings();
+      return this.claudeMessage(text);
+    }
     if (this.kind === "relay") {
       if (images?.length) this.notice("warning", "Images don't reach cloud sessions");
       const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), text);
@@ -507,7 +549,7 @@ class CloudSession implements DriverSession {
 
   /** The permission mode a Claude cloud session starts in: the chosen one when the cloud offers it, else Auto. */
   private claudeMode(): string {
-    return CLAUDE_CLOUD_MODES.some((m) => m.id === this.ctx.mode) ? this.ctx.mode! : "auto";
+    return CLAUDE_CLOUD_MODES.some((m) => m.id === this.mode) ? this.mode! : "auto";
   }
 
   private claudeLaunchArgs(): string[] {
@@ -515,8 +557,8 @@ class CloudSession implements DriverSession {
     // own model doesn't run there.
     if (this.kind === "relay") return [...this.cli.args];
     const args = [...this.ctx.profile.args, "--permission-mode", this.claudeMode()];
-    if (this.ctx.model) args.push("--model", this.ctx.model);
-    if (this.ctx.effort) args.push("--effort", this.ctx.effort);
+    if (this.model) args.push("--model", this.model);
+    if (this.effort) args.push("--effort", this.effort);
     return args;
   }
 
@@ -526,6 +568,7 @@ class CloudSession implements DriverSession {
     const args = [...this.claudeLaunchArgs(), `--cloud=${text}`];
     // --environment takes only self-hosted environments (ccpool_...); Anthropic's own run the default one.
     if (this.cloud.env?.startsWith("ccpool_")) args.push("--environment", this.cloud.env);
+    if (this.kind === "claude") this.setCloud({ model: this.model ?? "", effort: this.effort ?? "" });
     this.ctx.patchSummary({ status: "running" });
     this.starting = true;
     await new Promise<void>((resolve, reject) => {
@@ -547,6 +590,7 @@ class CloudSession implements DriverSession {
             this.nativeId = found.id;
             this.ctx.patchSummary({ nativeId: found.id });
             this.setCloud({ url: found.url?.replace(/[?#].*$/, "") ?? `https://claude.ai/code/${found.id}` });
+            this.publishFixed();
             // The session exists: follow it now, whether or not the CLI's screen closes on its own.
             done();
             return;
@@ -575,6 +619,34 @@ class CloudSession implements DriverSession {
   }
 
   private async claudeMessage(text: string): Promise<void> {
+    await this.claudeQueue(text);
+    this.follow();
+  }
+
+  private applyChain: Promise<void> = Promise.resolve();
+
+  /**
+   * Give a Claude cloud session the model and effort picked since it last got them: cloud sessions
+   * take `/model <id>` and `/effort <level>` as messages (queued after a running turn). Serialized,
+   * so a pick and a send don't both send the same command.
+   */
+  private applyClaudeSettings(): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (this.kind !== "claude" || !this.nativeId || this.closed) return;
+      for (const key of ["model", "effort"] as const) {
+        const want = this[key] ?? "";
+        if (want === (this.cloud[key] ?? "")) continue;
+        await this.claudeQueue(`/${key} ${want || (key === "model" ? "default" : "auto")}`);
+        this.setCloud({ [key]: want });
+      }
+    };
+    const p = this.applyChain.then(run, run);
+    this.applyChain = p.catch(() => undefined);
+    return p;
+  }
+
+  /** Queue one message into the Claude cloud session (`claude -p --cloud <id>`). */
+  private async claudeQueue(text: string): Promise<void> {
     const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
@@ -590,7 +662,6 @@ class CloudSession implements DriverSession {
       throw new Error(res?.error || out.stderr.trim().split(/\r?\n/).pop() || `claude exited with code ${out.code}`);
     }
     if (res.url && !this.cloud.url) this.setCloud({ url: res.url.replace(/[?#].*$/, "") });
-    this.follow();
   }
 
   // --- Reading a Claude cloud transcript back --------------------------------------------------
@@ -894,16 +965,17 @@ class CloudSession implements DriverSession {
    */
   private relaySync(records: any[], waited: number): boolean {
     const { results, missing } = relayResults(cloudRecords(records));
-    for (const r of results) {
+    for (const [i, r] of results.entries()) {
       if (this.closed) return true;
       applyRelayResult(this.ctx, r);
       if (this.relayTurns.has(r.turn)) continue;
       this.relayTurns.add(r.turn);
       // A turn read for the first time also brings the agent's state: its session, mode and model.
       if (r.nativeId && r.nativeId !== this.cloud.agentSession) this.setCloud({ agentSession: r.nativeId });
+      // A turn sent before the person's latest pick doesn't undo it (the pick goes with the next message).
       const patch: { mode?: string; model?: string } = {};
-      if (r.mode) patch.mode = this.mode = r.mode;
-      if (r.model) patch.model = this.model = r.model;
+      if (r.mode && i >= this.picked.mode) patch.mode = this.mode = r.mode;
+      if (r.model && i >= this.picked.model) patch.model = this.model = r.model;
       if (patch.mode || patch.model) this.ctx.patchSummary(patch);
     }
     if (missing) {
@@ -911,14 +983,21 @@ class CloudSession implements DriverSession {
       this.relayWarned = true;
       return true;
     }
-    const sent = (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
-    if (results.length >= sent) return true;
+    if (results.length >= this.sentCount()) return true;
     this.sameCopies = results.length === this.relaySeen ? this.sameCopies + 1 : 0;
     this.relaySeen = results.length;
     return this.sameCopies >= 6 && waited / cloudPolling.scale >= CLOUD_STARTUP_MS;
   }
 
   private relaySeen = -1;
+
+  /** Relay sessions: the index of the first message sent with the latest model and mode picks. */
+  private picked = { model: 0, mode: 0 };
+
+  /** Messages sent so far (each relay message has one turn back). */
+  private sentCount(): number {
+    return (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
+  }
 
   /** Run the CLI to completion with text on stdin. */
   private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
@@ -962,9 +1041,6 @@ class CloudSession implements DriverSession {
     });
   }
 
-  private warnedResume = false;
-  private startedModel: string | undefined;
-  private startedEffort: string | undefined;
 
   /** The branch and pull request the cloud session names in its output (Codex reports no branch field): reviews read them from GitHub. */
   private notePush(text: string): void {
@@ -987,15 +1063,8 @@ class CloudSession implements DriverSession {
     // --env, -m and a reasoning effort, so they go only with the first turn.
     if (!this.nativeId) {
       if (this.cloud.env) args.push("--env", this.cloud.env);
-      if (this.ctx.model) args.push("-m", this.ctx.model);
-      if (this.ctx.effort) args.push("-c", `model_reasoning_effort="${this.ctx.effort}"`);
-    } else if (!this.warnedResume && ((this.ctx.model && this.ctx.model !== this.startedModel) || (this.ctx.effort && this.ctx.effort !== this.startedEffort))) {
-      this.warnedResume = true;
-      this.notice("info", "This cloud thread keeps the model and effort it started with");
-    }
-    if (!this.nativeId) {
-      this.startedModel = this.ctx.model;
-      this.startedEffort = this.ctx.effort;
+      if (this.model) args.push("-m", this.model);
+      if (this.effort) args.push("-c", `model_reasoning_effort="${this.effort}"`);
     }
     if (this.nativeId) args.push(this.nativeId);
     args.push("-");
@@ -1018,6 +1087,7 @@ class CloudSession implements DriverSession {
           if (typeof ev.thread_id === "string" && ev.thread_id !== this.nativeId) {
             this.nativeId = ev.thread_id;
             this.ctx.patchSummary({ nativeId: ev.thread_id });
+            this.publishFixed();
           }
           break;
         case "item.started":
@@ -1084,15 +1154,34 @@ class CloudSession implements DriverSession {
     this.ctx.patchSummary({ status: "idle" });
   }
 
-  // A relay session's choices go with its next message; the others are set on the vendor's page.
+  // A relay session's choices go with its next message; a Claude session gets /model and /effort now
+  // (or before the next message while one is being sent); a Codex thread's go with its first turn.
   async setModel(model: string): Promise<void> {
-    this.model = model;
+    this.refuseFixed("model");
+    this.picked.model = this.sentCount();
+    await this.pick("model", model);
   }
   async setMode(mode: string): Promise<void> {
+    this.refuseFixed("mode");
+    this.picked.mode = this.sentCount();
     this.mode = mode;
   }
   async setEffort(effort: string): Promise<void> {
-    this.effort = effort;
+    this.refuseFixed("effort");
+    await this.pick("effort", effort);
+  }
+
+  private async pick(key: "model" | "effort", value: string): Promise<void> {
+    const before = this[key];
+    this[key] = value || undefined;
+    if (this.kind !== "claude" || !this.nativeId || this.child) return;
+    try {
+      await this.applyClaudeSettings();
+    } catch (e) {
+      // Not applied: the picker keeps showing what the session runs.
+      this[key] = before;
+      throw e;
+    }
   }
   async setConfig(): Promise<void> {}
 

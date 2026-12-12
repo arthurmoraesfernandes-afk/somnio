@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { SESSION_LINK_FORM, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamView } from "@somnio/protocol";
+import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 
@@ -411,8 +411,19 @@ export const TEAM_TOOLS: McpTool[] = [
   },
   {
     name: "team_update",
-    description: "Lead only: change the Team's standing instructions or name when the person asks to.",
-    inputSchema: { type: "object", properties: { instructions: { type: "string" }, name: { type: "string" } } },
+    description: "Lead only: change the Team's standing instructions, name or thread defaults when the person asks to. Thread defaults are what new threads start with; an empty string clears one. Mode \"auto\" means each CLI's own auto-approve mode where it has one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instructions: { type: "string" },
+        name: { type: "string" },
+        agent: { type: "string", description: "Default agent for new threads" },
+        model: { type: "string" },
+        effort: { type: "string" },
+        mode: { type: "string", description: "Default permission mode, e.g. auto" },
+        cloud: { type: "boolean", description: "Start threads on the vendor's cloud" },
+      },
+    },
   },
   {
     name: "team_resolve_thread",
@@ -421,10 +432,77 @@ export const TEAM_TOOLS: McpTool[] = [
   },
 ];
 
-/** A thread's state as the Team pane groups it. */
-export function threadState(s: SessionSummary): "waiting" | "working" | "idle" | "resolved" {
-  if (s.archived) return "resolved";
-  if (s.status === "awaiting" || s.status === "error" || s.turnState?.state === "blocked" || s.turnState?.state === "failed") return "waiting";
-  if (s.status === "running" || s.status === "starting") return "working";
-  return "idle";
+/** How long a looked-up pull request is reused: open ones change, merged and closed ones don't, and a failed lookup isn't hammered. */
+const PR_TTL = { open: 45_000, settled: 10 * 60_000, none: 60_000, failed: 5 * 60_000 };
+/** Most threads looked up per call (newest first) and at once. */
+const PR_MAX = 40;
+const PR_PARALLEL = 4;
+
+export type PrLookup = (target: TeamPrTarget) => Promise<{ pr: GitPullRequest | null } | null>;
+
+/**
+ * The pull requests of Teams' threads: looked up per branch or checkout (see teamPrTargets),
+ * bounded, cached and shared between threads and callers.
+ */
+export class ThreadPrs {
+  private cache = new Map<string, { pr: GitPullRequest | null; until: number }>();
+  private pending = new Map<string, Promise<void>>();
+
+  constructor(
+    private lookup: PrLookup,
+    private now: () => number = Date.now,
+  ) {}
+
+  private key(t: TeamPrTarget): string {
+    return "cwd" in t ? `cwd:${t.cwd}` : `gh:${t.repo}#${t.branch}`;
+  }
+
+  private refresh(t: TeamPrTarget): Promise<void> {
+    const key = this.key(t);
+    let p = this.pending.get(key);
+    if (!p) {
+      p = this.lookup(t)
+        .catch(() => null)
+        .then((r) => {
+          const pr = r?.pr ?? null;
+          const ttl = !r ? PR_TTL.failed : !pr ? PR_TTL.none : pr.state === "open" ? PR_TTL.open : PR_TTL.settled;
+          this.cache.set(key, { pr, until: this.now() + ttl });
+          this.pending.delete(key);
+        });
+      this.pending.set(key, p);
+    }
+    return p;
+  }
+
+  /** What is already known, without looking anything up. */
+  peek(threads: SessionSummary[]): Record<string, GitPullRequest> {
+    const out: Record<string, GitPullRequest> = {};
+    for (const [id, t] of Object.entries(teamPrTargets(threads))) {
+      const pr = this.cache.get(this.key(t))?.pr;
+      // A checkout answers for whatever branch it is on: only the thread's own pull request counts.
+      if (pr && teamPrOwned(t, pr)) out[id] = pr;
+    }
+    return out;
+  }
+
+  /** The threads' pull requests, looking up the ones not known or gone stale. */
+  async get(threads: SessionSummary[]): Promise<Record<string, GitPullRequest>> {
+    const targets = teamPrTargets(threads);
+    const newest = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
+    const due = new Map<string, TeamPrTarget>();
+    for (const s of newest) {
+      const t = targets[s.id];
+      if (!t || due.size >= PR_MAX) continue;
+      const hit = this.cache.get(this.key(t));
+      if (!hit || hit.until <= this.now()) due.set(this.key(t), t);
+    }
+    const queue = [...due.values()];
+    await Promise.all(
+      Array.from({ length: Math.min(PR_PARALLEL, queue.length) }, async () => {
+        for (let t = queue.shift(); t; t = queue.shift()) await this.refresh(t);
+      }),
+    );
+    if (this.cache.size > 2000) this.cache.clear();
+    return this.peek(threads);
+  }
 }
