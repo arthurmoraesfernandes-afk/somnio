@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { RELAY_OUTPUT_TAG, RELAY_TAG, type AgentProfile, type CloudRelayRequest, type CloudRelayResult, type CloudRelaySetup, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { AcpMapper } from "./drivers/acp.js";
 import type { DriverContext, Sink } from "./drivers/types.js";
-import { RELAY_SCRIPT } from "./cloud-relay-script.js";
+import { LOADER_ENV, RELAY_SCRIPT } from "./cloud-relay-script.js";
 import { folderTrust } from "./project-context.js";
 
 /**
@@ -17,13 +18,83 @@ export function relayCommand(command: string): string {
   return path.basename(command.replace(/\\/g, "/")).replace(/\.(cmd|bat|exe|ps1)$/i, "");
 }
 
+/** Variables that load code, pick programs or move homes: never sent, never pinned (see cloud-relay-script). */
+export { LOADER_ENV };
+
 /** Variables that look like credentials never go into a message: they belong in the cloud environment. */
-const SECRET = /key|token|secret|password|passwd|auth|credential|cookie/i;
+const SECRET = /key|token|secret|password|passwd|passphrase|(^|[_-])(pass|pwd)([_-]|$)|bearer|auth|credential|cookie|signature|headers?$|^env(ironment)?$/i;
+/** A name that ends in a credential word (api_key, token, client-secret, db_password). */
+const NAME = String.raw`[\w.-]*(key|token|secret|passw(or)?d|pass|pwd|passphrase|bearer|auth|credentials?)`;
+/** Not a reference to a variable (`${X}`, `{env:X}`, `$X`). */
+const LITERAL = String.raw`(?!\$\{|\{env:|\$[A-Za-z_])`;
+const SECRET_VALUE = new RegExp(
+  [
+    // A query parameter (?client_secret=, ?X-Amz-Signature=).
+    String.raw`[?&#;][^=&\s"'#?]*(key|token|secret|sig|auth|passw(or)?d|credential)[^=&\s"']*=${LITERAL}[^&\s"']`,
+    // name=value or name: value at the start of the value or of a line, or after a space or separator (.env, YAML, TOML, INI).
+    String.raw`(^|[\s,;{])["']?${NAME}["']?[ \t]*[=:][ \t]*["']?${LITERAL}[^\s"',;&}]`,
+    // A command-line flag that takes a credential: --api-key abc, --token=abc, -password abc.
+    String.raw`(^|\s)--?${NAME}[\w-]*(=|\s+)["']?${LITERAL}[^\s"'-]`,
+    // An Authorization header value anywhere.
+    String.raw`\b(Bearer|Basic|Token)\s+${LITERAL}[A-Za-z0-9._~+/=-]{8,}`,
+    // Well-known credential formats.
+    String.raw`\b(sk-[A-Za-z0-9_-]{8,}|sk_(live|test)_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[ousr]_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|(AKIA|ASIA)[0-9A-Z]{16}|ya29\.[0-9A-Za-z_-]{8,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})`,
+    // A JWT.
+    String.raw`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`,
+    // A URL that carries a user and password, or a long token as its user (https://TOKEN@host).
+    String.raw`[a-z][a-z0-9+.-]*:\/\/([^/\s:@]+:[^/\s@]+|[^/\s:@]{12,})@`,
+  ].join("|"),
+  "im",
+);
+/** A flag that takes a credential as the next argument ("--api-key", "-token"). */
+const SECRET_FLAG = new RegExp(String.raw`^--?${NAME}[\w-]*$`, "i");
+
+/**
+ * True when a value may hold a credential: a known key format (a JWT, an Authorization value), a URL
+ * with a password, a token as its user or a key in its query, a `name=value` or `name: value` line or
+ * a command-line flag with a credential-like name, JSON (an agent's inline config) with a literal value under a credential-like key, JSON nested
+ * as a string inside it, or something that looks like JSON or JSONC but doesn't parse (comments,
+ * trailing commas), which Somnio can't look inside. A reference to a variable (`${X}`, `{env:X}`) is
+ * no secret.
+ */
+export function holdsSecret(value: string, depth = 0): boolean {
+  if (depth > 12) return true;
+  if (SECRET_VALUE.test(value)) return true;
+  const t = value.trim();
+  if (/^(\$\{[^}]+\}|\{env:[^}]+\})$/.test(t)) return false;
+  if (/^(\/\/|\/\*)/.test(t)) return true;
+  if (!/^[[{"]/.test(t)) return false;
+  let json: unknown;
+  try {
+    json = JSON.parse(t);
+  } catch {
+    // A quoted string that isn't JSON is a plain value; anything else is config Somnio can't read.
+    return t.startsWith("{") || t.startsWith("[");
+  }
+  const reference = (v: string): boolean => /^\s*(\$\{[^}]+\}|\{env:[^}]+\})\s*$/.test(v);
+  const literal = (v: unknown): boolean => {
+    if (typeof v === "string") return !!v && !reference(v);
+    if (Array.isArray(v)) return v.some(literal);
+    if (v && typeof v === "object") return Object.values(v).some(literal);
+    return typeof v === "number";
+  };
+  // A string that is JSON itself (stringified config inside config) is looked into the same way.
+  const nested = (v: string): boolean => !reference(v) && /^\s*(["[{]|\/\/|\/\*)/.test(v) && holdsSecret(v, depth + 1);
+  const walk = (v: unknown, d: number): boolean => {
+    if (d > 12) return true;
+    if (typeof v === "string") return SECRET_VALUE.test(v) || nested(v);
+    if (!v || typeof v !== "object") return false;
+    // A credential after a flag that takes one (["--api-key", "abc"]).
+    if (Array.isArray(v)) return v.some((x, i) => walk(x, d + 1) || (typeof x === "string" && SECRET_FLAG.test(x) && literal(v[i + 1])));
+    return Object.entries(v).some(([k, x]) => (SECRET.test(k) && literal(x)) || walk(x, d + 1));
+  };
+  return walk(json, 0);
+}
 
 export function relayRequest(profile: AgentProfile, opts: { model?: string; mode?: string; effort?: string; resume?: string }): CloudRelayRequest {
   // The checkout counts as trusted, as locally (Gemini only acts on its own, e.g. in YOLO, in a trusted folder).
   const trust = folderTrust(profile, ".", profile.env ?? {}, undefined);
-  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && typeof v === "string" && !v.includes("${"))) };
+  const env = { ...trust, ...Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k, v]) => !SECRET.test(k) && !LOADER_ENV.test(k) && typeof v === "string" && !v.includes("${") && !holdsSecret(v))) };
   return {
     v: 1,
     agent: profile.id,
@@ -44,7 +115,7 @@ export function relayRequest(profile: AgentProfile, opts: { model?: string; mode
  * in the agent's name; Somnio then says the setup is missing.
  */
 export function relayPrompt(req: CloudRelayRequest, text: string): string {
-  const json = JSON.stringify({ ...req, note: "Somnio relay request. If you are reading this, the relay hook is not installed in this cloud environment: reply exactly RELAY_MISSING and do nothing else." }).replace(/</g, "\\u003c");
+  const json = JSON.stringify({ ...req, nonce: req.nonce ?? randomUUID(), note: "Somnio relay request. If you are reading this, the relay hook is not installed in this cloud environment: reply exactly RELAY_MISSING and do nothing else." }).replace(/</g, "\\u003c");
   return `<${RELAY_TAG}>${json}</${RELAY_TAG}>\n${text}`;
 }
 
@@ -61,13 +132,17 @@ function contentText(content: unknown): string {
   return "";
 }
 
+const RELAY_LINE = new RegExp(`^\\s*<${RELAY_TAG}>`);
+
 /**
  * The relay's turns in a Claude cloud transcript, in order: each is the reason of a blocked prompt,
- * which Claude Code records as a system message. missing: a Claude model answered a relay message
- * instead (the environment has no relay hook).
+ * which Claude Code records as a system message. missing: the latest relay message reached a Claude
+ * model unblocked and it answered (the environment has no relay hook). Ordinary messages typed on the
+ * session's page, and Claude's answers to them, don't count.
  */
 export function relayResults(records: any[]): { results: CloudRelayResult[]; missing: boolean } {
   const results: CloudRelayResult[] = [];
+  let pending = false;
   let missing = false;
   for (const r of records) {
     if (r?.type === "system") {
@@ -75,11 +150,21 @@ export function relayResults(records: any[]): { results: CloudRelayResult[]; mis
       if (!m) continue;
       try {
         const res = JSON.parse(m[1]!) as CloudRelayResult;
-        if (res && res.v === 1 && typeof res.turn === "string" && Array.isArray(res.updates)) results.push(res);
+        if (res && res.v === 1 && typeof res.turn === "string" && Array.isArray(res.updates)) {
+          results.push(res);
+          pending = missing = false;
+        }
       } catch {
         /* cut or not ours */
       }
-    } else if (r?.type === "assistant" && !r.isApiErrorMessage) {
+    } else if (r?.type === "user" && !r.isMeta) {
+      if (RELAY_LINE.test(contentText(r.message?.content))) {
+        pending = true;
+        missing = false;
+      } else if (typeof r.message?.content === "string" || (Array.isArray(r.message?.content) && r.message.content.some((c: any) => c?.type === "text"))) {
+        pending = false;
+      }
+    } else if (pending && r?.type === "assistant" && !r.isApiErrorMessage) {
       const t = contentText(r.message?.content).trim();
       if (t && !/^No response requested\.?$/.test(t)) missing = true;
     }
@@ -174,7 +259,13 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
   const hosts = new Set<string>();
   const secrets = new Set<string>();
   const seen = new Set<string>();
+  // What the relay may run: each profile's program, its exact arguments and the variables it runs with,
+  // values pinned here. A relay line only picks one of these; credentials stay out and come from the
+  // container's own environment.
+  const allow: { command: string; args: string[]; env: Record<string, string> }[] = [];
   for (const p of profiles) {
+    const r = relayRequest(p, {});
+    if (/^[A-Za-z0-9._-]+$/.test(r.command)) allow.push({ command: r.command, args: r.args, env: r.env ?? {} });
     const cmd = relayCommand(p.command);
     const known = INSTALL[cmd];
     const extra = profileNeeds(p);
@@ -184,6 +275,6 @@ export function relaySetup(profiles: AgentProfile[]): CloudRelaySetup {
     seen.add(cmd);
     lines.push(known ? `command -v ${cmd} >/dev/null 2>&1 || ${known.install}` : `command -v ${cmd} >/dev/null 2>&1 || echo "somnio: install ${cmd} here" >&2`);
   }
-  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", 'node ~/.somnio/cloud-relay.mjs --install "$PWD"');
+  lines.push("mkdir -p ~/.somnio", "cat > ~/.somnio/cloud-relay.mjs <<'SOMNIO_RELAY'", RELAY_SCRIPT.trimEnd(), "SOMNIO_RELAY", `node ~/.somnio/cloud-relay.mjs --install "$PWD" --allow '${Buffer.from(JSON.stringify(allow)).toString("base64")}'`);
   return { script: lines.join("\n") + "\n", hosts: [...hosts], secrets: [...secrets] };
 }
