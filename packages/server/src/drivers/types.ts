@@ -55,6 +55,8 @@ export interface DriverContext extends Sink {
   readonly hasTranscript?: boolean;
   /** Set for a session that runs on the vendor's cloud (the cloud driver). */
   readonly cloud?: SessionCloud;
+  /** Cloud sessions: the last reply ("cl-N" position) whose requests Somnio handled, as it stands. */
+  handled?(): number | undefined;
   /** The session's title as it stands. */
   title?(): string;
   /**
@@ -100,6 +102,8 @@ export interface DriverSession {
    * through a fallback. Absent: images only.
    */
   media?(): MediaSupport;
+  /** Cloud sessions: the relay rounds of the last read, each round's call ids in order (see claudeCloudItems). */
+  relayRounds?(): string[][];
   /** Cloud sessions: read the cloud conversation back again now and follow it (a link pasted again). */
   reattach?(): void;
   /** Cloud sessions: true while the driver follows or watches the cloud conversation. */
