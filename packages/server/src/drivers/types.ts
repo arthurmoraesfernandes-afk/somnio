@@ -92,6 +92,8 @@ export interface DriverSession {
    * Checked before the user item is recorded, in the same tick as send().
    */
   refuseSend?(): string | undefined;
+  /** Cloud sessions: read the cloud conversation back again now and follow it (a link pasted again). */
+  reattach?(): void;
   /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
   send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
   interrupt(): Promise<void>;

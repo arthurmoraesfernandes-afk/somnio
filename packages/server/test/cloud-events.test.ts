@@ -1,0 +1,177 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { claudeAccount, claudeCloudApi, eventRecords, eventsTurnEnded } from "../src/cloud-events.js";
+import { cloudPolling } from "../src/drivers/cloud.js";
+import { SessionManager } from "../src/sessions.js";
+import { Store } from "../src/store.js";
+import { TerminalManager } from "../src/terminals.js";
+import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
+import { fixtures, tempStore, waitFor } from "./helpers.js";
+
+const fake = path.join(fixtures, "fake-cloud.mjs");
+cloudPolling.scale = 0.01;
+
+let mgr: SessionManager | undefined;
+let terms: TerminalManager | undefined;
+let api: Awaited<ReturnType<typeof startFakeSessionsApi>> | undefined;
+afterEach(async () => {
+  await mgr?.shutdown();
+  terms?.shutdown();
+  await api?.close();
+  mgr = undefined;
+  terms = undefined;
+  api = undefined;
+});
+
+/** A signed-in Claude Code agent whose cloud is fake-cloud.mjs, read back through the fake events endpoint. */
+async function setup(opts: { store?: Store; conf?: string; signedIn?: boolean } = {}) {
+  const conf = opts.conf ?? fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+  if (opts.signedIn !== false) signIn(conf);
+  api ??= await startFakeSessionsApi(conf);
+  claudeCloudApi.base = api.url;
+  const store = opts.store ?? tempStore();
+  store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+  const m = new SessionManager(store);
+  mgr = m;
+  terms ??= new TerminalManager(() => undefined);
+  m.terminals = terms;
+  const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+  m.cloudClone = async () => clone;
+  const state = path.join(conf, "fake-cloud-state.json");
+  const edit = (fn: (s: any) => void) => {
+    const s = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : { prompts: [] };
+    fn(s);
+    fs.writeFileSync(state, JSON.stringify(s));
+  };
+  const copies = () => (fs.existsSync(path.join(conf, "fake-cloud-copies")) ? Number(fs.readFileSync(path.join(conf, "fake-cloud-copies"), "utf8")) : 0);
+  return { m, conf, store, edit, copies };
+}
+
+const texts = async (id: string, type: string) => (await mgr!.open(id)).items.filter((i) => i.type === type).map((i) => (i as { text: string }).text);
+
+describe("cloud sessions read from their events", () => {
+  it("reads events in either shape, without a subagent's own, and knows a finished turn", () => {
+    const recs = eventRecords([
+      { type: "user", uuid: "u1", message: { role: "user", content: "hi" }, parent_tool_use_id: null },
+      // The shape the session tools list: keyed by kind, the SDK message inside.
+      { created_at: "2026-01-01T00:00:00Z", assistant: { uuid: "a1", internal_anthropic_catchall: { message: { role: "assistant", content: [{ type: "text", text: "yo" }] }, parent_tool_use_id: null } } },
+      { assistant: { uuid: "s1", internal_anthropic_catchall: { message: { role: "assistant", content: [{ type: "text", text: "sub" }] }, parent_tool_use_id: "toolu_1" } } },
+      { type: "stream_event", uuid: "x" },
+      { result: { uuid: "r1", internal_anthropic_catchall: { subtype: "success" } } },
+    ]);
+    expect(recs.map((r) => [r.type, r.uuid])).toEqual([
+      ["user", "u1"],
+      ["assistant", "a1"],
+      ["result", "r1"],
+    ]);
+    expect(recs[1].timestamp).toBe("2026-01-01T00:00:00Z");
+    expect(eventsTurnEnded(recs)).toBe(true);
+    expect(eventsTurnEnded(recs.slice(0, 2))).toBe(false);
+  });
+
+  it("reads only Somnio's own Claude home, and no expired sign-in", () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    expect(claudeAccount({})).toBeUndefined();
+    expect(claudeAccount({ CLAUDE_CONFIG_DIR: conf })).toBeUndefined();
+    fs.writeFileSync(path.join(conf, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "t", expiresAt: Date.now() - 1 } }));
+    expect(claudeAccount({ CLAUDE_CONFIG_DIR: conf })).toBeUndefined();
+    fs.writeFileSync(path.join(conf, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "t", expiresAt: Date.now() + 3600_000 } }));
+    fs.writeFileSync(path.join(conf, ".claude.json"), JSON.stringify({ oauthAccount: { organizationUuid: "org-1" } }));
+    expect(claudeAccount({ CLAUDE_CONFIG_DIR: conf })).toEqual({ token: "t", org: "org-1" });
+  });
+
+  it("shows the whole conversation, thinking included, across pages, without taking copies", async () => {
+    const { m, copies } = await setup();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "LONG fix it", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:LONG fix it"), 15_000);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const replies = await texts(s.id, "assistant");
+    expect(replies).toHaveLength(251);
+    expect(replies.slice(0, 2)).toEqual(["part:0", "part:1"]);
+    expect(replies).not.toContain("subagent noise");
+    expect(await texts(s.id, "thinking")).toEqual([expect.stringContaining("thought:LONG fix it")]);
+    expect(await texts(s.id, "user")).toEqual(["LONG fix it"]);
+    // Paged back from the newest, then only what came after.
+    expect(api!.requests.some((q) => q.before_id)).toBe(true);
+    expect(api!.requests.some((q) => q.after_id)).toBe(true);
+    expect(copies()).toBe(0);
+    // A follow-up: each reply once, in order.
+    await m.send(s.id, "and a test");
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:and a test"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    expect((await texts(s.id, "assistant")).slice(-2)).toEqual(["reply:LONG fix it", "reply:and a test"]);
+    expect(await texts(s.id, "user")).toEqual(["LONG fix it", "and a test"]);
+    expect(copies()).toBe(0);
+  }, 30_000);
+
+  it("follows a turn until its result, however long it runs, and turns started elsewhere", async () => {
+    const { m, edit } = await setup();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "HOLD on", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "thinking")).length === 1);
+    // Many polls without a result: still running.
+    const reads = api!.requests.length;
+    await waitFor(() => api!.requests.length > reads + 10);
+    expect((await m.open(s.id)).summary.status).toBe("running");
+    edit((st) => (st.release = true));
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:HOLD on"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // Someone types into the session on its page: Somnio picks it up while idle.
+    edit((st) => st.prompts.push("from the app"));
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:from the app"), 15_000);
+    expect(await texts(s.id, "user")).toEqual(["HOLD on", "from the app"]);
+  }, 30_000);
+
+  it("falls back to a copy when the events endpoint refuses, or there is no sign-in", async () => {
+    const { m, edit, copies } = await setup();
+    edit((st) => (st.eventsStatus = 403));
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "fix the bug", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:fix the bug"));
+    expect(copies()).toBeGreaterThan(0);
+    expect(await texts(s.id, "thinking")).toEqual([]);
+  }, 20_000);
+
+  it("follows the cloud sessions it was following again after a restart, but not one the person closed", async () => {
+    const first = await setup();
+    const a = await first.m.create({ agentId: "claude", cwd: process.cwd(), prompt: "one", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(a.id, "assistant")).includes("reply:one"));
+    await waitFor(async () => (await first.m.open(a.id)).summary.status === "idle");
+    await first.m.shutdown();
+    // The cloud went on meanwhile.
+    first.edit((st) => st.prompts.push("while Somnio was closed"));
+    const again = await setup({ store: new Store(first.store.dataDir), conf: first.conf });
+    expect((await again.m.open(a.id)).summary.status).toBe("closed");
+    again.m.resumeCloud(0);
+    await waitFor(async () => (await texts(a.id, "assistant")).includes("reply:while Somnio was closed"), 15_000);
+    await waitFor(async () => (await again.m.open(a.id)).summary.live);
+    expect((await again.m.open(a.id)).summary.cloud?.reattach).toBeUndefined();
+    // Closed by the person: stays closed through the next restart.
+    await again.m.close(a.id);
+    await again.m.shutdown();
+    const third = await setup({ store: new Store(first.store.dataDir), conf: first.conf });
+    third.m.resumeCloud(0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await third.m.open(a.id)).summary).toMatchObject({ status: "closed", live: false });
+  }, 40_000);
+
+  it("lets a session attach a cloud session by its link, without a repository, and only once", async () => {
+    const { m, edit } = await setup();
+    edit((st) => st.prompts.push("started on the web"));
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "lead", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    await expect(m.mcpHost.call(lead.id, "start_session", { session: "not a link" })).rejects.toThrow(/link/);
+    const out = JSON.parse(String(await m.mcpHost.call(lead.id, "start_session", { session: "https://claude.ai/code/session_01WEBabcdEFGH" })));
+    const s = await m.open(out.session_id);
+    expect(s.summary).toMatchObject({ nativeId: "session_01WEBabcdEFGH", nestedUnder: lead.id, cloud: { url: "https://claude.ai/code/session_01WEBabcdEFGH" } });
+    expect(s.summary.cloud?.repo).toBeUndefined();
+    await waitFor(async () => (await texts(out.session_id, "assistant")).includes("reply:started on the web"));
+    // The same link again: the session Somnio has, followed again, not a second one.
+    await m.close(out.session_id);
+    const again = JSON.parse(String(await m.mcpHost.call(lead.id, "start_session", { session: "session_01WEBabcdEFGH" })));
+    expect(again.session_id).toBe(out.session_id);
+    await waitFor(async () => (await m.open(out.session_id)).summary.live);
+    expect(m.list().filter((x) => x.nativeId === "session_01WEBabcdEFGH")).toHaveLength(1);
+  }, 30_000);
+});

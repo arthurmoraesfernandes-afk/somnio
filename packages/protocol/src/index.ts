@@ -397,6 +397,8 @@ export interface SessionCloud {
   agentSession?: string;
   /** The last reply ("cl-N" position) whose <somnio-request> blocks Somnio ran. */
   handled?: number;
+  /** Somnio was following it when it last stopped: it follows it again when it starts. */
+  reattach?: boolean;
 }
 
 export interface SessionSummary {
