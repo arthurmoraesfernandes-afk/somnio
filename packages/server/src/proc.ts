@@ -236,6 +236,11 @@ export function killTree(child: ChildProcess | undefined): void {
     child.kill();
     return;
   }
+  // Its tree is ended from its own thread, which still holds the program while it runs (see ThreadChild.killTree).
+  if (child instanceof ThreadChild) {
+    child.killTree();
+    return;
+  }
   if (!child?.pid) return;
   const pid = child.pid;
   if (!POSIX) {
