@@ -24,7 +24,7 @@ if (process.env.FAKE_ACP_GRANDCHILD && !process.argv.includes("--login")) {
   const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   fs.writeFileSync(process.env.FAKE_ACP_GRANDCHILD, String(g.pid));
 }
-const caps = { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_ACP_FORK ? { sessionCapabilities: { fork: {} } } : {}) };
+const caps = { loadSession: true, promptCapabilities: { image: true, ...(process.env.FAKE_ACP_AUDIO ? { audio: true } : {}), ...(process.env.FAKE_ACP_EMBEDDED ? { embeddedContext: true } : {}) }, ...(process.env.FAKE_ACP_FORK ? { sessionCapabilities: { fork: {} } } : {}) };
 let cancelTurn = null;
 
 const rl = createInterface({ input: process.stdin });
@@ -77,6 +77,18 @@ rl.on("line", async (line) => {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);
         return;
+      }
+      if (text.startsWith("sizes?")) {
+        // Says how many base64 characters each image or audio block carried: "sizes: image:68 audio:0".
+        const sizes = params.prompt.filter((p) => p.type !== "text").map((p) => `${p.type}:${(p.data ?? p.resource?.blob ?? p.resource?.text ?? "").length}`).join(" ");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `sizes: ${sizes}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (text.startsWith("blocks?")) {
+        // Says which content blocks the prompt had, and its text: "blocks: image:image/png audio:audio/wav text | <text>".
+        const kinds = params.prompt.map((p) => (p.resource ? `resource:${p.resource.mimeType}:${p.resource.blob ? "blob" : "text"}:${p.resource.uri.split("/").pop()}` : p.mimeType ? `${p.type}:${p.mimeType}` : p.type)).join(" ");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `blocks: ${kinds} | ${text.split("\n\n<somnio-harness>")[0]}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
       }
       if (text.startsWith("write:")) {
         // Edits files like a real agent: a tool call first, then the write. "write:" + JSON {path: content}.

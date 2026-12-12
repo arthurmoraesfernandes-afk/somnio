@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { attachmentBytes } from "./media.js";
+
 /**
  * Reading a Claude Code cloud session from its events endpoint (`GET /v1/sessions/<id>/events`), the
  * feed the Claude apps and the CLI's own teleport read. Pages come newest first with `before_id` /
@@ -221,11 +223,11 @@ export class CloudEventsFeed {
  * status 0 when no answer came (the message may or may not have arrived). The answer's body is never
  * kept: only its status and error type, which are safe to log.
  */
-export async function postCloudMessage(account: ClaudeAccount, sessionId: string, text: string, images: readonly { mediaType: string; data: string }[]): Promise<void> {
+export async function postCloudMessage(account: ClaudeAccount, sessionId: string, text: string, images: readonly { mediaType: string; data: string; path?: string }[]): Promise<void> {
   if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new CloudEventsError(400, "not a cloud session id");
   const content: unknown[] = [];
   if (text.trim()) content.push({ type: "text", text });
-  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
+  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data || attachmentBytes(img).toString("base64") } });
   const event = { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } };
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;

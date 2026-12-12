@@ -30,6 +30,7 @@ import {
   type Draft,
   type GitPullRequest,
   type ImageAttachment,
+  type MediaSupport,
   type MessageSender,
   type PermissionRequest,
   type PromptFeature,
@@ -87,6 +88,8 @@ import { libraryCommand, withLibraryCommands, type LaunchLibrary, type LibrarySt
 import type { GithubService } from "./github-service.js";
 import type { McpHost, McpServer, McpTool } from "./mcp.js";
 import { buildEnv, resolveCommand } from "./proc.js";
+import { deliverMedia, forTranscript, needsFallback, withNote, type Delivered } from "./media.js";
+import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
@@ -149,6 +152,15 @@ interface Session {
   removed?: boolean;
   /** Starts (and env restarts) run one at a time, in order. Close and delete never wait on it. */
   op: Promise<unknown>;
+  /**
+   * Messages whose attachments are still being prepared (a transcript, frames, a file read), in the
+   * order they were sent: one sent after them waits its turn, so nothing overtakes.
+   */
+  outbox?: Promise<void>;
+  /** Aborted by Stop and when the driver goes: the messages still in the outbox are not sent. */
+  outboxAbort?: AbortController;
+  /** The driver's send of the last message that left the outbox. */
+  outboxHanded?: Promise<void>;
   /** Bumped by close and delete: a start requested before that never runs or publishes. */
   life: number;
   /** The start in progress; concurrent callers share its outcome. */
@@ -2102,6 +2114,7 @@ export class SessionManager extends EventEmitter {
       s.index.delete(item.id);
     }
     this.upsertItem(s, item);
+    const was = s.summary.status;
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
@@ -2110,15 +2123,125 @@ export class SessionManager extends EventEmitter {
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
     const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, extra.wire ?? text)) : this.harnessWire(s, extra.wire ?? text);
-    driver.send(wire.text, images, wire.context).catch((e) => {
+    const support = driver.media?.() ?? { image: true };
+    const rollback = () => {
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       if (s.teamGen === gen && teamGen !== gen) s.teamGen = teamGen;
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
-      this.fail(s, e, gen);
+    };
+    const hand = (atts: ImageAttachment[] | undefined, note: string) =>
+      driver.send(withNote(wire.text, note), atts, wire.context).then(
+        () => this.trimSent(s, item.id),
+        (e) => {
+          rollback();
+          this.fail(s, e, gen);
+        }
+      );
+    // Attachments the CLI takes as they are go straight out; any other kind first goes through its
+    // fallback (a transcript, frames, a saved file, a file read from its path), and the transcript
+    // shows how each one went. While one is being prepared, later messages wait behind it.
+    const prepare = !!images?.length && needsFallback(images, support);
+    if (!prepare && !s.outbox) {
+      void hand(images, "");
+      return;
+    }
+    const abort = (s.outboxAbort ??= new AbortController());
+    const job = (s.outbox ?? Promise.resolve()).then(async () => {
+      let handed = s.outboxHanded;
+      let m: Delivered | undefined;
+      let failure: unknown;
+      try {
+        if (prepare && !abort.signal.aborted && s.driver === driver) m = await this.withMedia(s, item, images!, support, abort.signal);
+      } catch (e) {
+        failure = e;
+      }
+      // True when the message can't go any more; says why in the transcript.
+      const off = (): boolean => {
+        if (!this.current(s)) {
+          rollback();
+          return true;
+        }
+        if (s.driver !== driver || s.gen !== gen) {
+          // The driver it was for is gone (a restart, a close): said, never dropped quietly.
+          rollback();
+          this.upsertItem(s, { type: "notice", id: `err-${Date.now()}-${item.id}`, level: "error", text: "Message not sent: the session restarted", at: Date.now() });
+          return true;
+        }
+        if (abort.signal.aborted) {
+          // Stop came first: the message stays in the transcript, unsent.
+          rollback();
+          this.upsertItem(s, { type: "notice", id: `stop-${Date.now()}-${item.id}`, level: "warning", text: "Stopped before the message was sent", at: Date.now() });
+          if (!["running", "awaiting"].includes(was) && s.summary.status === "running") this.patch(s, { status: "idle" });
+          return true;
+        }
+        return false;
+      };
+      if (off()) return;
+      if (failure) {
+        rollback();
+        return this.fail(s, failure, gen);
+      }
+      // A driver that takes one message at a time (it refuses while its turn runs): this one waits for
+      // the turn of the message handed over before it.
+      // Its send may still be under way without the driver refusing yet (a cloud send still pushing its
+      // files), and may return before the turn ends (a relayed cloud turn is followed after it): the wait
+      // lasts until that send returned and the driver takes messages again.
+      if (driver.refuseSend && (handed || driver.refuseSend())) {
+        if (handed) await handed;
+        while (driver.refuseSend()) {
+          if (off()) return;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        if (off()) return;
+        this.patch(s, { status: "running" });
+      }
+      // Handed over, not awaited: a driver's send may last the whole turn, and the next message only waits for its turn in line.
+      handed = hand(m ? m.native : images, m?.note ?? "");
+      s.outboxHanded = handed;
     });
+    s.outbox = job;
+    void job.finally(() => {
+      if (s.outbox !== job) return;
+      s.outbox = undefined;
+      s.outboxAbort = undefined;
+      s.outboxHanded = undefined;
+    });
+  }
+
+  /** A message the driver took: its transcript item keeps images to show, and of other kinds the name and path only. */
+  private trimSent(s: Session, id: string): void {
+    const now = s.index.has(id) ? s.items[s.index.get(id)!] : undefined;
+    if (!this.current(s) || now?.type !== "user" || !now.images?.length) return;
+    const images = now.images.map((a) => forTranscript(a.via ? a : { ...a, via: "native" as const }));
+    if (images.some((a, i) => a !== now.images![i])) this.upsertItem(s, { ...now, images });
+  }
+
+  /** Stop: messages whose attachments are still being prepared are not sent. */
+  private cancelOutbox(s: Session): void {
+    s.outboxAbort?.abort();
+    s.outboxAbort = undefined;
+  }
+
+  /** Speech to text for voice notes and videos; Somnio's dictation engine unless replaced (tests). */
+  transcribeAudio?: (audioBase64: string, signal?: AbortSignal) => Promise<string>;
+
+  /** Run the fallbacks for a message's attachments, then mark them on its transcript item. */
+  private async withMedia(s: Session, item: Extract<TranscriptItem, { type: "user" }>, atts: ImageAttachment[], support: MediaSupport, signal?: AbortSignal): Promise<Delivered> {
+    const settings = this.store.settings();
+    const env = buildEnv(settings.env);
+    const m = await deliverMedia(atts, support, {
+      cwd: s.summary.cwd,
+      env,
+      transcribe: this.transcribeAudio ?? (async (audio, signal) => (await transcribe(audio, settings.dictation, env, undefined, false, vocabulary(settings.dictationWords), signal)).text),
+      log: (msg) => console.warn(`[somnio] ${msg}`),
+      signal,
+    });
+    const now = s.index.has(item.id) ? s.items[s.index.get(item.id)!] : undefined;
+    if (now?.type === "user") this.upsertItem(s, { ...now, images: m.shown });
+    return m;
   }
 
   /**
@@ -2245,6 +2368,7 @@ export class SessionManager extends EventEmitter {
     // Stop during an ordinary startup cancels the startup itself (a sign-in has its own cancel path).
     if (s.startGen !== undefined && !s.driver?.signingIn?.()) return this.close(id);
     this.cancelPending(id);
+    this.cancelOutbox(s);
     await s.driver?.interrupt();
   }
 
@@ -2394,6 +2518,7 @@ export class SessionManager extends EventEmitter {
   private async stopDriver(s: Session, keep = false): Promise<void> {
     const d = s.driver;
     s.driver = undefined;
+    this.cancelOutbox(s);
     this.mcp?.revoke(s.mcpToken);
     s.mcpToken = undefined;
     s.gen = (s.gen ?? 0) + 1;

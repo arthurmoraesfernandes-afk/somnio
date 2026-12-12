@@ -894,11 +894,68 @@ export interface Draft {
   images?: ImageAttachment[];
 }
 
-export interface ImageAttachment {
+/** What an attachment is, from its media type: an image, audio (a voice note), video, or any other file. */
+export type MediaKind = "image" | "audio" | "video" | "file";
+
+/** How Somnio got an attachment to the agent (shown on the attachment in the transcript). */
+export type AttachmentVia =
+  /** As the vendor's own content block or flag. */
+  | "native"
+  /** Its speech as text (Somnio's dictation engine), the file beside it. */
+  | "transcript"
+  /** Key frames as images plus its speech as text, the file beside it. */
+  | "frames"
+  /** Saved where the agent can open it (the session's folder, or its repository for a cloud session), its path in the message. */
+  | "file";
+
+/**
+ * A file sent with a message: an image, audio (a recorded voice note), video, a PDF or any other file.
+ * The field that carries these is still called `images` on the wire, for compatibility.
+ */
+export interface Attachment {
   mediaType: string;
-  /** Base64 data without the data: prefix. */
+  /** Base64 data without the data: prefix. Empty when `path` holds the file (a large local file) or once delivered. */
   data: string;
   name?: string;
+  /** The file on the computer running Somnio, when the composer knows it (desktop app). */
+  path?: string;
+  /** Size in bytes. */
+  size?: number;
+  /** Set once it was delivered. */
+  via?: AttachmentVia;
+  /** Where the fallback put the file for the agent (a path in the session's folder, or a repository ref). */
+  placed?: string;
+  /** Its speech as text, when the fallback transcribed it. */
+  transcript?: string;
+  /** Why it could not be delivered in full (a fallback step failed); the rest still went. */
+  error?: string;
+}
+
+/** Kept for existing callers: every attachment, not only images. */
+export type ImageAttachment = Attachment;
+
+export function mediaKind(mediaType: string): MediaKind {
+  const t = String(mediaType || "").toLowerCase();
+  if (t.startsWith("image/")) return "image";
+  if (t.startsWith("audio/")) return "audio";
+  if (t.startsWith("video/")) return "video";
+  return "file";
+}
+
+/** What a session can take natively, per kind; every other kind goes through a fallback. pdf: PDFs as documents. */
+export interface MediaSupport {
+  image?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  pdf?: boolean;
+  /** PDFs, video and other files as embedded resources (ACP embeddedContext); the file is also saved where the agent can open it. */
+  embedded?: boolean;
+  /** Any file, placed by the driver itself (a cloud driver pushes them to the repository). */
+  file?: boolean;
+  /** Images that are local files go by their path: the CLI opens them itself (Codex localImage). */
+  imagePath?: boolean;
+  /** The largest file, in bytes, the vendor takes natively per kind; a larger one goes as a saved file. */
+  limit?: { image?: number; audio?: number; pdf?: number };
 }
 
 export type TranscriptItem =

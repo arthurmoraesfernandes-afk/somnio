@@ -4,6 +4,7 @@ import type {
   ChoiceOption,
   ContextUsage,
   ImageAttachment,
+  MediaSupport,
   PermissionRequest,
   QuestionRequest,
   SessionCloud,
@@ -94,6 +95,11 @@ export interface DriverSession {
    * Checked before the user item is recorded, in the same tick as send().
    */
   refuseSend?(): string | undefined;
+  /**
+   * The attachment kinds the CLI takes natively (see media.ts); every other kind reaches send() only
+   * through a fallback. Absent: images only.
+   */
+  media?(): MediaSupport;
   /** Cloud sessions: read the cloud conversation back again now and follow it (a link pasted again). */
   reattach?(): void;
   /** Cloud sessions: true while the driver follows or watches the cloud conversation. */
