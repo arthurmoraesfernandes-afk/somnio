@@ -63,7 +63,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
@@ -102,6 +102,7 @@ import { branchName, conversationText, lastTurn, progress, recap, retitle as new
 import type { PassiveMemory } from "./memory.js";
 import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
+import { TeamPromptStore } from "./team-prompts.js";
 import { TEAM_TOOLS, teamBrief, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -228,6 +229,8 @@ interface InboxMessage {
   from: MessageSender;
   /** Set when the target closed before the message went out. */
   dropped?: boolean;
+  /** Sent without a message of its own in the transcript (a cloud session's results, shown as tool results). */
+  unseen?: boolean;
   /** A cloud session's request results: the reply (cloud.answering) they answer. */
   cloudAnswer?: number;
 }
@@ -373,12 +376,15 @@ export class SessionManager extends EventEmitter {
   readiness?: () => Promise<Map<string, AgentReadiness>>;
   /** Somnio's system prompt sections, as edited in Harness. */
   readonly prompts: PromptStore;
+  /** Team briefs as edited in Harness; read at each member's process start (teamWire). */
+  readonly teamPrompts: TeamPromptStore;
   /** Features the server offers sessions beyond the session tools (browser, artifacts, reviews...), for prompt sections. */
   promptFeatures?: () => PromptFeature[];
 
   constructor(private readonly store: Store) {
     super();
     this.prompts = new PromptStore(store.dataDir);
+    this.teamPrompts = new TeamPromptStore(store.dataDir);
     for (const s of store.loadSessions()) {
       const summary = { ...s.summary };
       // A cloud session's terminal ended with the run that had it.
@@ -395,8 +401,9 @@ export class SessionManager extends EventEmitter {
         summary.status = "closed";
       }
       const raw = s.items ?? [];
-      const items = raw.map(retireSignIn);
-      const scrubbed = items.some((it, i) => it !== raw[i]);
+      // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
+      const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
+      const scrubbed = items.length !== raw.length || items.some((it, i) => it !== raw[i]);
       // An unsent first prompt survives a restart, as a draft handed back to the composer.
       const draft = s.draft ? { ...s.draft, returned: true } : undefined;
       // Records saved before `unloaded` existed: an empty vendor-history record was promoted unopened.
@@ -1486,6 +1493,7 @@ export class SessionManager extends EventEmitter {
         cloud: s.summary.cloud,
         title: () => s.summary.title,
         transcript: () => s.items,
+        handled: () => s.summary.cloud?.handled,
         relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
         terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
@@ -2103,7 +2111,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; cloudAnswer?: number; onReject?: () => void } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; cloudAnswer?: number; onReject?: () => void } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -2137,7 +2145,7 @@ export class SessionManager extends EventEmitter {
       s.items.pop();
       s.index.delete(item.id);
     }
-    this.upsertItem(s, item);
+    if (!extra.unseen) this.upsertItem(s, item);
     const was = s.summary.status;
     this.patch(s, { status: "running" });
     const sysGen = s.harnessGen;
@@ -2326,11 +2334,12 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Runs the <somnio-request> blocks of a cloud session's new replies here and sends the results back
-   * as its next message, one round at a time, in order. Every request gets exactly one answer:
-   * cloud.handled keeps the last reply whose requests ran (so none runs twice), and cloud.answering
-   * the reply whose answer hasn't gone out yet (so an answer Somnio lost, e.g. to a restart, is
-   * reported as lost instead of never coming).
+   * Runs the requests of a cloud session's newest replies here (the cloud driver shows each
+   * <somnio-request> block as a tool call) and sends the results back as its next message, which the
+   * transcript carries as those calls' results; one round at a time, in order. Every request gets
+   * exactly one answer: cloud.handled keeps the last reply whose requests ran (so none runs twice), and
+   * cloud.answering the reply whose answer hasn't gone out yet (so an answer Somnio lost, e.g. to a
+   * restart, is reported as lost instead of never coming).
    */
   private runCloudRequests(s: Session): Promise<void> {
     const run = (s.cloudRun ?? Promise.resolve()).then(() => this.runCloudRound(s)).catch((e) => console.warn(`[somnio] ${errorText(e)}`));
@@ -2342,22 +2351,63 @@ export class SessionManager extends EventEmitter {
     const mcp = this.mcp;
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
-    // Replies since the last one handled, wherever a later message put them; a session never handled
-    // looks at its last turn only (its older replies were never Somnio's to answer).
-    const replies = (done >= 0 ? s.items : lastTurn(s.items)).filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
-    // The turn the newest of these replies belongs to (see focus.ts: any user item opens one).
-    const turnId = turnsOf(s.items).at(-1)?.id;
+    // Replies since the last one handled, wherever a later message put them (a session never handled
+    // looks at its last turn only: its older replies were never Somnio's to answer), as rounds: each
+    // user turn starts one, as in the cloud driver. The oldest goes first and gets its own answer, so
+    // each answer matches its round. A round's requests are the tool calls the cloud driver made of its
+    // request blocks (cl-N-qK), every one, in order (one past the cap is settled as not run).
+    // The driver says which round each call belongs to: an answer has no message here, so a reply to
+    // one can follow an older round's in the same turn.
+    const roundOf = new Map<string, number>();
+    for (const [i, ids] of (s.driver?.relayRounds?.() ?? []).entries()) for (const id of ids) roundOf.set(id, i);
+    const waiting: { turnId?: string; round?: number; items: TranscriptItem[] }[] = [];
+    let open: (typeof waiting)[number] | undefined;
+    let prompt: string | undefined;
+    for (const it of done >= 0 ? s.items : lastTurn(s.items)) {
+      if (it.type === "user") {
+        prompt = it.id;
+        open = undefined;
+      } else if ((it.type === "assistant" || it.type === "tool") && cloudIndex(it.id) > done) {
+        const round = it.type === "tool" ? roundOf.get(it.id) : undefined;
+        if (open && round !== undefined && open.round !== undefined && round !== open.round) {
+          // The reply these calls came from opens the new round with them.
+          const at = cloudIndex(it.id);
+          const reply = open.items.filter((x) => cloudIndex(x.id) === at);
+          open.items = open.items.filter((x) => cloudIndex(x.id) !== at);
+          waiting.push((open = { turnId: prompt, items: reply }));
+        }
+        if (!open) waiting.push((open = { turnId: prompt, items: [] }));
+        if (round !== undefined) open.round = round;
+        open.items.push(it);
+      }
+    }
+    // (A round its reply moved out of is left empty.)
+    waiting.splice(0, waiting.length, ...waiting.filter((r) => r.items.length));
+    // An imported conversation's past requests are settled all at once.
+    const turn = done === IMPORTED ? waiting.flatMap((r) => r.items) : (waiting[0]?.items ?? []);
+    const more = done !== IMPORTED && waiting.length > 1;
+    const calls = turn.filter((it): it is Extract<TranscriptItem, { type: "tool" }> => it.type === "tool" && RELAY_ID.test(it.id));
+    // The turn these replies belong to (see focus.ts: any user item opens one).
+    const turnId = waiting[0]?.turnId ?? turnsOf(s.items).at(-1)?.id;
     const answering = s.summary.cloud?.answering;
     // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
     const lost = answering !== undefined && !s.cloudHeld?.length && !s.cloudSending && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
-    if (!replies.length && !lost) return;
-    const newest = replies.length ? Math.max(...replies.map((it) => cloudIndex(it.id))) : done;
+    if (!turn.length && !lost) return;
+    const newest = turn.length ? Math.max(...turn.map((it) => cloudIndex(it.id))) : done;
+    const record = (call: (typeof calls)[number], patch: { status: "running" | "done" | "error"; output?: string }) => {
+      const at = s.index.get(call.id);
+      const now = at === undefined ? undefined : s.items[at];
+      if (this.current(s) && now?.type === "tool") this.upsertItem(s, { ...now, ...patch });
+    };
     // An imported conversation's past requests were someone else's to run.
-    if (done === IMPORTED) return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
-    const requests = cloudRequests(replies.map((it) => it.text).join("\n"));
+    if (done === IMPORTED) {
+      for (const call of calls) if (call.status === "pending") record(call, { status: "error", output: RELAY_IMPORTED });
+      return this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+    }
+    const tools = calls.map((call) => relayTool(call));
     // A reply that only quotes the syntax gets no answer, nor does one that only sends a Final Message
     // (it ends the exchange).
-    const asks = requests.some((r) => r.tool) && !requests.every((r) => r.tool === "final_message");
+    const asks = tools.some(Boolean) && !tools.every((t) => t === "final_message");
     const results: string[] = [];
     if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...(asks || lost ? { answering: newest } : {}) } }, false);
@@ -2369,56 +2419,68 @@ export class SessionManager extends EventEmitter {
     }
     // Final Messages are recorded first, for the turn these replies ended: the other requests take
     // time, and a prompt sent meanwhile opens a new turn that they don't belong to.
-    const finals = new Map<number, string>();
-    for (const [i, r] of requests.entries()) {
-      if (r.tool !== "final_message") continue;
+    const answers = new Map<number, { ok: boolean; text: string }>();
+    for (const [i, call] of calls.entries()) {
+      if (tools[i] !== "final_message" || call.status !== "pending") continue;
       try {
-        const text = typeof r.arguments?.text === "string" ? r.arguments.text.trim() : "";
+        const input = call.input as { text?: unknown } | undefined;
+        const text = typeof input?.text === "string" ? input.text.trim() : "";
         if (!text) throw new Error("text is required");
         this.agentFinal(s, text, turnId);
-        finals.set(i, "\nRecorded as this turn's Final Message.");
+        answers.set(i, { ok: true, text: "Recorded as this turn's Final Message." });
       } catch (e) {
         console.warn(`[somnio] ${errorText(e)}`);
-        finals.set(i, ` (failed)\n${errorText(e)}`);
+        answers.set(i, { ok: false, text: errorText(e) });
       }
+      record(call, { status: answers.get(i)!.ok ? "done" : "error", output: answers.get(i)!.text });
     }
-    if (!asks && !lost) return;
+    // Nothing to send: the next round, if any, goes now.
+    if (!asks && !lost) return more ? this.runCloudRound(s) : undefined;
     // Rounds answered in a row are capped, so two replies (or two sessions messaging each other) can't
     // keep each other going: only a person's message starts the count afresh.
     let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
     if (asks) {
-      const first = replies.length ? s.index.get(replies[0]!.id) : undefined;
+      // Somnio's answers have no message of their own here, so the count starts afresh only at a
+      // person's message (typed here or in the cloud) it hasn't counted from yet.
+      const first = turn.length ? s.index.get(turn[0]!.id) : undefined;
       let prompt: TranscriptItem | undefined;
       for (let i = (first ?? 0) - 1; first !== undefined && i >= 0 && !prompt; i--) if (s.items[i]!.type === "user") prompt = s.items[i];
-      rounds = prompt?.type === "user" && !prompt.from ? 1 : rounds + 1;
+      const fresh = prompt?.type === "user" && !prompt.from && this.cloudRoundsFrom.get(s.summary.id) !== prompt.id;
+      if (prompt) this.cloudRoundsFrom.set(s.summary.id, prompt.id);
+      rounds = fresh ? 1 : rounds + 1;
       this.cloudRounds.set(s.summary.id, rounds);
     }
     const capped = asks && rounds > CLOUD_ROUNDS;
-    for (const [i, r] of (asks ? requests : []).entries()) {
-      const head = `[${i + 1}] ${r.tool || "?"}`;
-      const final = finals.get(i);
+    for (const [i, call] of (asks ? calls : []).entries()) {
+      const head = `[${i + 1}] ${tools[i] || "?"}`;
+      const answer = (res: { ok: boolean; text: string }) => {
+        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+        record(call, { status: res.ok ? "done" : "error", output: res.text });
+      };
+      const final = answers.get(i);
       if (final !== undefined) {
-        results.push(`${head}${final}`);
+        results.push(`${head}${final.ok ? "" : " (failed)"}\n${final.text}`);
         continue;
       }
-      // Every request gets its own answer, in order: one Somnio doesn't run says so.
+      // Every request gets its own answer, in order: one Somnio doesn't run says so (the cloud driver
+      // settles those past the cap per round, or ones a later turn passed).
+      if (call.status !== "pending") {
+        results.push(`${head} (failed)\n${call.output ?? ""}`);
+        continue;
+      }
       if (capped) {
-        results.push(`${head} (failed)\nNot run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.`);
+        answer({ ok: false, text: `Not run: ${CLOUD_ROUNDS} rounds of requests in a row. Ask the user to continue.` });
         continue;
       }
-      if (i >= CLOUD_REQUESTS) {
-        results.push(`${head} (failed)\nNot run: at most ${CLOUD_REQUESTS} requests are run per reply. Send it again in your next reply.`);
-        continue;
-      }
+      record(call, { status: "running" });
       let timer: NodeJS.Timeout | undefined;
       try {
         const late = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`No answer within ${CLOUD_REQUEST_MS / 60_000} minutes; it may still finish.`)), CLOUD_REQUEST_MS);
         });
-        const res = await Promise.race([callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments), late]);
-        results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);
+        answer(await Promise.race([callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, tools[i]!, call.input), late]));
       } catch (e) {
-        results.push(`${head} (failed)\n${errorText(e)}`);
+        answer({ ok: false, text: errorText(e) });
       } finally {
         clearTimeout(timer);
       }
@@ -2428,11 +2490,12 @@ export class SessionManager extends EventEmitter {
     // can't start another round themselves.
     if (capped && rounds > CLOUD_ROUNDS + 1) {
       (s.cloudHeld ??= []).push(...results);
-      return;
+      return more ? this.runCloudRound(s) : undefined;
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
+    // The transcript already carries it, as the calls' results.
     const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, cloudAnswer: newest });
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest });
     this.drain(s);
   }
 
@@ -2855,6 +2918,8 @@ export class SessionManager extends EventEmitter {
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
   /** Rounds of cloud requests answered since a person last sent to that session. */
   private cloudRounds = new Map<string, number>();
+  /** The person's message each cloud session's round count started from. */
+  private cloudRoundsFrom = new Map<string, string>();
 
   /** The session's subagents and the nested sessions started from it (side chats aside), with what each did. */
   async subagents(id: string): Promise<SubagentInfo[]> {
@@ -3061,7 +3126,7 @@ export class SessionManager extends EventEmitter {
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
     s.inbox!.shift();
     try {
-      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, cloudAnswer: next.cloudAnswer });
+      this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, unseen: next.unseen, cloudAnswer: next.cloudAnswer });
     } catch {
       s.inbox!.unshift(next);
       return false;
@@ -3158,7 +3223,7 @@ export class SessionManager extends EventEmitter {
     try {
       const profile = this.store.agent(x.agentId);
       const family = profile ? harnessFamily(profile) : "other";
-      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n) });
+      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts() });
     } catch (e) {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;
@@ -4204,13 +4269,13 @@ const SESSION_REQUIRED = 'session_id is required (accepted names: "session_id", 
 const CLOUD_REQUEST_MS = 5 * 60_000;
 
 /** Requests Somnio runs from one round of a cloud session's replies; the others are answered as not run. */
-export const CLOUD_REQUESTS = 50;
+export const CLOUD_REQUESTS = RELAY_MAX;
 
 /** Rounds of cloud requests Somnio answers in a row before a person sends something. */
 const CLOUD_ROUNDS = 20;
 
-/** The position of a cloud transcript item ("cl-N"), or -1. */
+/** The position of a cloud transcript item ("cl-N", or a request in that reply: "cl-N-q0"), or -1. */
 function cloudIndex(id: string): number {
-  const m = /^cl-(\d+)$/.exec(id);
+  const m = /^cl-(\d+)(?:-q\d+)?$/.exec(id);
   return m ? Number(m[1]) : -1;
 }
