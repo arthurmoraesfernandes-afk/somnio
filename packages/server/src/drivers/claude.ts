@@ -569,9 +569,12 @@ class ClaudeSession implements DriverSession {
     }
   }
 
-  /** Images and PDFs go as the Messages API's image and document blocks. */
+  /**
+   * Images and PDFs go as the Messages API's image and document blocks. A request holds 32 MB, base64
+   * included, so a PDF above 24 MB of bytes can't go that way: it is saved for the agent to open.
+   */
   media(): MediaSupport {
-    return { image: true, pdf: true };
+    return { image: true, pdf: true, limit: { pdf: 24 * 1024 * 1024 } };
   }
 
   async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {

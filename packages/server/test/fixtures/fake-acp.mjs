@@ -74,6 +74,12 @@ rl.on("line", async (line) => {
         setTimeout(() => process.exit(4), 100);
         return;
       }
+      if (text.startsWith("sizes?")) {
+        // Says how many base64 characters each image or audio block carried: "sizes: image:68 audio:0".
+        const sizes = params.prompt.filter((p) => p.type !== "text").map((p) => `${p.type}:${(p.data ?? p.resource?.blob ?? p.resource?.text ?? "").length}`).join(" ");
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `sizes: ${sizes}` } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text.startsWith("blocks?")) {
         // Says which content blocks the prompt had, and its text: "blocks: image:image/png audio:audio/wav text | <text>".
         const kinds = params.prompt.map((p) => (p.resource ? `resource:${p.resource.mimeType}:${p.resource.blob ? "blob" : "text"}:${p.resource.uri.split("/").pop()}` : p.mimeType ? `${p.type}:${p.mimeType}` : p.type)).join(" ");

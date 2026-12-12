@@ -573,6 +573,12 @@ describe("cloud sessions", () => {
     expect(repo.refs()).toEqual([]);
     const users = (await items(s.id)).filter((i) => i.type === "user") as { text: string; images?: unknown[] }[];
     expect(users.map((u) => [u.text, u.images?.length])).toEqual([["fix what the screenshot shows", 2], ["and this one", 1]]);
+    // A large local image comes by its path: its bytes are read for the block, never sent empty.
+    const onDisk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cloud-img-")), "big.jpg");
+    fs.writeFileSync(onDisk, Buffer.from(JPG, "base64"));
+    await m.send(s.id, "from disk", [{ mediaType: "image/jpeg", data: "", name: "big.jpg", path: onDisk }]);
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === `reply:from disk images:image/jpeg=${JPG}`));
+    expect(repo.refs()).toEqual([]);
     expect(JSON.stringify(await items(s.id))).not.toContain("tok-test");
   });
 

@@ -7,8 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Attachment } from "@somnio/protocol";
 
 import { claudeBlock } from "../src/drivers/claude.js";
+import { codexImage } from "../src/drivers/codex.js";
 import { imageFileNames } from "../src/cloud-images.js";
-import { ATTACHMENTS_DIR, deliverMedia, needsFallback, safeName } from "../src/media.js";
+import { ATTACHMENTS_DIR, deliverMedia, forTranscript, needsFallback, safeName } from "../src/media.js";
 import { resolveCommand } from "../src/proc.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -181,5 +182,172 @@ describe("attachments in a session", () => {
     expect(r.text).toMatch(/^blocks: resource:application\/pdf:blob:[\w-]+spec\.pdf resource:text\/plain:text:[\w-]+notes\.txt text \| blocks\?\n\n<attachments>\n- PDF "spec\.pdf": attached; also saved at \.somnio\/attachments\//);
     const user = (await m.open(s.id)).items.find((i) => i.type === "user") as { images: Attachment[] };
     expect(user.images.map((a) => a.via)).toEqual(["native", "native"]);
+  });
+});
+
+describe("large local files, sent by their path", () => {
+  const onDisk = (name: string, bytes: Buffer) => {
+    const file = path.join(tmp(), name);
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const png = Buffer.from(PNG, "base64");
+
+  it("reads a file the session takes natively, so its block is never empty", async () => {
+    const file = onDisk("big.png", png);
+    const att: Attachment = { mediaType: "image/png", data: "", name: "big.png", path: file, size: png.length };
+    expect(needsFallback([att], { image: true })).toBe(true);
+    const m = await deliverMedia([att], { image: true }, { cwd: tmp(), env });
+    expect(m.native).toHaveLength(1);
+    expect(m.native[0]!.data).toBe(PNG);
+    expect(m.shown[0]!.via).toBe("native");
+    expect(claudeBlock(m.native[0]!)).toMatchObject({ type: "image", source: { data: PNG } });
+  });
+
+  it("leaves an image on disk for a CLI that opens it itself (Codex localImage)", async () => {
+    const file = onDisk("big.png", png);
+    const att: Attachment = { mediaType: "image/png", data: "", name: "big.png", path: file };
+    const m = await deliverMedia([att], { image: true, imagePath: true }, { cwd: tmp(), env });
+    expect(m.native).toEqual([att]);
+    expect(codexImage(m.native[0]!)).toEqual({ type: "localImage", path: file });
+    expect(codexImage(image)).toEqual({ type: "image", url: `data:image/png;base64,${PNG}` });
+  });
+
+  it("saves a file above the vendor's limit instead of sending it natively", async () => {
+    const cwd = tmp();
+    const file = onDisk("book.pdf", Buffer.alloc(4096, 1));
+    // The size the client states is not trusted: the file on disk is measured.
+    const att: Attachment = { mediaType: "application/pdf", data: "", name: "book.pdf", path: file, size: 10 };
+    const support = { image: true, pdf: true, limit: { pdf: 1024, image: 16 } };
+    const m = await deliverMedia([att, image], support, { cwd, env });
+    expect(m.native).toEqual([]);
+    expect(m.shown.map((a) => [a.via, a.data])).toEqual([["file", ""], ["file", PNG]]);
+    expect(m.note).toMatch(/PDF "book\.pdf": saved at \.somnio\/attachments\/.*book\.pdf/);
+    expect(fs.readFileSync(path.join(cwd, m.shown[0]!.placed!)).length).toBe(4096);
+    // Under the limit it goes as a document, read from disk.
+    const ok = await deliverMedia([att], { pdf: true }, { cwd, env });
+    expect(Buffer.from(ok.native[0]!.data, "base64").length).toBe(4096);
+  });
+
+  it("turns an unreadable file into an error on the attachment; the rest of the message still goes", async () => {
+    const missing: Attachment = { mediaType: "image/png", data: "", name: "gone.png", path: path.join(tmp(), "gone.png") };
+    const gone: Attachment = { mediaType: "audio/wav", data: "", name: "gone.wav", path: path.join(tmp(), "gone.wav") };
+    const m = await deliverMedia([missing, image, gone], { image: true }, { cwd: tmp(), env, transcribe: async () => "x" });
+    expect(m.native).toEqual([image]);
+    expect(m.shown[0]!.error).toMatch(/not attached/);
+    expect(m.shown[2]!.error).toBeTruthy();
+    expect(m.note).toContain('"gone.png": could not be delivered');
+  });
+
+  it("hands a driver that places files the path, never the bytes", async () => {
+    const file = onDisk("data.bin", Buffer.alloc(2048, 7));
+    const att: Attachment = { mediaType: "application/octet-stream", data: "", name: "data.bin", path: file };
+    const m = await deliverMedia([att], { file: true }, { cwd: tmp(), env });
+    expect(m.native).toEqual([att]);
+  });
+
+  it("stops at once when cancelled", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    await expect(deliverMedia([voice], {}, { cwd: tmp(), env, signal: abort.signal })).rejects.toThrow("Cancelled");
+  });
+
+  it("keeps images to show in the transcript and drops other data", () => {
+    expect(forTranscript(image)).toBe(image);
+    expect(forTranscript(voice)).toMatchObject({ data: "", size: Buffer.from(voice.data, "base64").length });
+  });
+});
+
+describe("the order and fate of messages with attachments", () => {
+  let mgr: SessionManager | undefined;
+  afterEach(async () => {
+    await mgr?.shutdown();
+    mgr = undefined;
+  });
+  /** A session of the fake agent whose transcription waits until release() is called. */
+  const setup = async (audio = false) => {
+    const store = tempStore();
+    store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: audio ? { FAKE_ACP_AUDIO: "1" } : {}, enabled: true });
+    const m = (mgr = new SessionManager(store));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let asked = 0;
+    m.transcribeAudio = async () => {
+      asked++;
+      await gate;
+      return "deploy on friday";
+    };
+    const s = await m.create({ agentId: "fake", cwd: tmp() });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    return { m, id: s.id, release, asked: () => asked };
+  };
+  const items = async (m: SessionManager, id: string) => (await m.open(id)).items;
+  const replies = async (m: SessionManager, id: string) => (await items(m, id)).filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text);
+
+  it("sends a path-only image with its bytes", async () => {
+    const { m, id } = await setup();
+    const file = path.join(tmp(), "big.png");
+    fs.writeFileSync(file, Buffer.from(PNG, "base64"));
+    await m.send(id, "sizes?", [{ mediaType: "image/png", data: "", name: "big.png", path: file }]);
+    await waitFor(async () => (await replies(m, id)).some((t) => t.startsWith("sizes:")));
+    expect(await replies(m, id)).toContain(`sizes: image:${PNG.length}`);
+  });
+
+  it("keeps a follow-up behind a message whose attachment is still being transcribed", async () => {
+    const { m, id, release, asked } = await setup();
+    await m.send(id, "blocks? one", [voice]);
+    await m.send(id, "blocks? two");
+    await waitFor(() => asked() === 1);
+    await new Promise((r) => setTimeout(r, 150));
+    // Neither went yet: the second waits its turn.
+    expect(await replies(m, id)).toEqual([]);
+    release();
+    await waitFor(async () => (await replies(m, id)).length === 2);
+    const got = await replies(m, id);
+    expect(got[0]).toMatch(/^blocks: text \| blocks\? one\n\n<attachments>/);
+    expect(got[1]).toBe("blocks: text | blocks? two");
+  });
+
+  it("does not send a message stopped while its attachment was being prepared", async () => {
+    const { m, id, release, asked } = await setup();
+    await m.send(id, "blocks? one", [voice]);
+    await m.send(id, "blocks? two");
+    await waitFor(() => asked() === 1);
+    await m.interrupt(id);
+    release();
+    await waitFor(async () => (await items(m, id)).filter((i) => i.type === "notice" && i.text === "Stopped before the message was sent").length === 2);
+    await waitFor(async () => (await m.open(id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await replies(m, id)).toEqual([]);
+    // The session goes on: the next message is sent as usual.
+    await m.send(id, "blocks? three");
+    await waitFor(async () => (await replies(m, id)).length === 1);
+    expect(await replies(m, id)).toEqual(["blocks: text | blocks? three"]);
+  });
+
+  it("says so when the driver was replaced before the message could go", async () => {
+    const { m, id, release, asked } = await setup();
+    await m.send(id, "blocks? one", [voice]);
+    await waitFor(() => asked() === 1);
+    await m.close(id);
+    release();
+    await waitFor(async () => (await items(m, id)).some((i) => i.type === "notice" && i.text === "Message not sent: the session restarted"));
+    expect(await replies(m, id)).toEqual([]);
+  });
+
+  it("drops the data of sent attachments from the transcript when no fallback ran", async () => {
+    const { m, id } = await setup(true);
+    await m.send(id, "blocks?", [voice, image]);
+    await waitFor(async () => (await replies(m, id)).length === 1);
+    expect(await replies(m, id)).toEqual(["blocks: audio:audio/wav image:image/png text | blocks?"]);
+    const user = (await waitFor(async () => {
+      const u = (await items(m, id)).find((i) => i.type === "user") as { images: Attachment[] };
+      return u.images[0]!.via ? u : undefined;
+    })) as { images: Attachment[] };
+    expect(user.images.map((a) => [a.via, a.data])).toEqual([
+      ["native", ""],
+      ["native", PNG],
+    ]);
+    expect(user.images[0]!.size).toBe(Buffer.from(voice.data, "base64").length);
   });
 });

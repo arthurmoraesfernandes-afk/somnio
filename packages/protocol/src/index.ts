@@ -920,6 +920,10 @@ export interface MediaSupport {
   embedded?: boolean;
   /** Any file, placed by the driver itself (a cloud driver pushes them to the repository). */
   file?: boolean;
+  /** Images that are local files go by their path: the CLI opens them itself (Codex localImage). */
+  imagePath?: boolean;
+  /** The largest file, in bytes, the vendor takes natively per kind; a larger one goes as a saved file. */
+  limit?: { image?: number; audio?: number; pdf?: number };
 }
 
 export type TranscriptItem =

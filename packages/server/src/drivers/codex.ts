@@ -546,15 +546,15 @@ class CodexSession implements DriverSession {
     }
   }
 
-  /** Images go as the app-server's image input; it has no audio, video or file input. */
+  /** Images go as the app-server's image input (a local file by its path); it has no audio, video or file input. */
   media(): MediaSupport {
-    return { image: true };
+    return { image: true, imagePath: true };
   }
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
     if (!this.peer || !this.threadId) throw new Error("Codex session is not ready");
     const input: any[] = [{ type: "text", text, text_elements: [] }];
-    for (const img of images ?? []) input.push({ type: "image", url: `data:${img.mediaType};base64,${img.data}` });
+    for (const img of images ?? []) input.push(codexImage(img));
     const params: Record<string, unknown> = { threadId: this.threadId, input };
     if (this.model) params.model = this.model;
     if (this.effort) params.effort = this.effort;
@@ -677,4 +677,10 @@ export function codexDefaults(config: any, models: any[] | undefined): AgentDefa
   const approval = str(config?.approval_policy) ?? (config?.approval_policy == null ? "on-request" : undefined);
   const sandbox = str(config?.sandbox_mode) ?? "workspace-write";
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approval ? { mode: presetFor(approval, sandbox) } : {}) };
+}
+
+/** An image as app-server input: a local file by its path (Codex reads it), else its data as a data URL. */
+export function codexImage(img: ImageAttachment): Record<string, unknown> {
+  if (!img.data && img.path) return { type: "localImage", path: img.path };
+  return { type: "image", url: `data:${img.mediaType};base64,${img.data}` };
 }

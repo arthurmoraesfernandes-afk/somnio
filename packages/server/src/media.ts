@@ -28,6 +28,8 @@ const MAX_FRAMES = 6;
 const FRAME_EVERY = 5;
 /** The largest file sent as an embedded resource (inline data models take); a larger one is only saved. */
 export const MAX_EMBED = 20 * 1024 * 1024;
+/** The largest image, audio or PDF sent as the vendor's own block when the driver names no limit; a larger one is saved as a file. */
+export const MAX_NATIVE = 20 * 1024 * 1024;
 /** A transcript the message carries in full; a longer one is cut (the file is beside it). */
 const MAX_TRANSCRIPT = 20_000;
 
@@ -38,6 +40,8 @@ export interface MediaDeps {
   /** Speech to text (Somnio's dictation engine): base64 audio in, text out. */
   transcribe?(audioBase64: string): Promise<string>;
   log?(message: string): void;
+  /** Aborted when the message is cancelled (Stop): the steps under way end and nothing more starts. */
+  signal?: AbortSignal;
 }
 
 export interface Delivered {
@@ -59,13 +63,27 @@ export function attachmentBytes(att: Attachment): Buffer {
 /** Whether the session takes this attachment as it is. */
 export function takesNatively(att: Attachment, support: MediaSupport): boolean {
   const kind = mediaKind(att.mediaType);
-  if (kind === "image" || kind === "audio") return !!support[kind];
+  const size = byteSize(att);
+  // Above the vendor's limit the block would be refused (or the whole message): the file is saved instead.
+  if (kind === "image" || kind === "audio") return !!support[kind] && size <= (support.limit?.[kind] ?? MAX_NATIVE);
   // `file` means the driver places files itself: that is a fallback, not the CLI taking them.
-  if (kind === "file" && isPdf(att) && support.pdf) return true;
-  return !!support.embedded && byteSize(att) <= MAX_EMBED;
+  if (kind === "file" && isPdf(att) && support.pdf) return size <= (support.limit?.pdf ?? MAX_NATIVE);
+  return !!support.embedded && size <= MAX_EMBED;
 }
 
-const byteSize = (att: Attachment) => att.size ?? (att.data ? Buffer.byteLength(att.data, "base64") : att.path ? safeStat(att.path) : 0);
+/** The attachment's size in bytes: of its data, else of the local file it names (never the size the client said). */
+export const byteSize = (att: Attachment) => (att.data ? Buffer.byteLength(att.data, "base64") : att.path ? safeStat(att.path) : (att.size ?? 0));
+
+/** True when the attachment's bytes are still on disk only (a large local file sent by its path). */
+const pathOnly = (att: Attachment) => !att.data && !!att.path;
+
+/** The attachment with its bytes as data, read from the local file it names when it came by path. Throws when unreadable. */
+export function loaded(att: Attachment): Attachment {
+  if (!pathOnly(att)) return att;
+  const data = attachmentBytes(att).toString("base64");
+  if (!data) throw new Error("the file is empty");
+  return { ...att, data };
+}
 const safeStat = (p: string) => {
   try {
     return fs.statSync(p).size;
@@ -76,9 +94,17 @@ const safeStat = (p: string) => {
 
 const isPdf = (att: Attachment) => att.mediaType.toLowerCase() === "application/pdf" || /\.pdf$/i.test(att.name ?? "");
 
-/** True when any attachment needs a fallback step that takes time (transcription, frames, a file write). */
+/**
+ * True when any attachment needs a step before the driver can take it: a fallback (transcription,
+ * frames, a file write) or reading a file that came by its path.
+ */
 export function needsFallback(atts: readonly Attachment[] | undefined, support: MediaSupport): boolean {
-  return !!atts?.some((a) => (!takesNatively(a, support) || embeds(a, support)) && !(support.file && (mediaKind(a.mediaType) === "file" || mediaKind(a.mediaType) === "image")));
+  return !!atts?.some((a) => {
+    const kind = mediaKind(a.mediaType);
+    // A driver that places files itself reads them from their path (cloud-images.ts).
+    if (support.file && (kind === "file" || kind === "image")) return false;
+    return pathOnly(a) || !takesNatively(a, support) || embeds(a, support);
+  });
 }
 
 /** Sent as an embedded resource: the file is also saved locally, as a model may not read every kind. */
@@ -122,9 +148,9 @@ export function placeLocally(cwd: string, att: Attachment, i: number): string {
   return path.relative(cwd, file).split(path.sep).join("/");
 }
 
-function run(file: string, args: string[], env: Record<string, string>, timeout = 120_000): Promise<Buffer> {
+function run(file: string, args: string[], env: Record<string, string>, signal?: AbortSignal, timeout = 120_000): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { env, timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: "buffer" }, (err, stdout, stderr) => {
+    execFile(file, args, { env, timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: "buffer", signal }, (err, stdout, stderr) => {
       if (err) return reject(new Error(String(stderr).trim().split(/\r?\n/).slice(-2).join(" ") || err.message));
       resolve(stdout);
     });
@@ -140,10 +166,10 @@ function scratch(att: Attachment, i: number): { file: string; dir: string; remov
 }
 
 /** The audio as 16 kHz mono WAV (what every dictation engine takes), or as it is when ffmpeg is missing. */
-async function speechWav(file: string, env: Record<string, string>, fallback: () => Buffer): Promise<Buffer | null> {
+async function speechWav(file: string, env: Record<string, string>, fallback: () => Buffer, signal?: AbortSignal): Promise<Buffer | null> {
   const ffmpeg = resolveCommand("ffmpeg", env);
   if (!ffmpeg) return fallback();
-  const out = await run(ffmpeg, ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "-"], env).catch((e: Error) => {
+  const out = await run(ffmpeg, ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "-"], env, signal).catch((e: Error) => {
     // A video without sound has no audio stream to take.
     if (/does not contain any stream|matches no streams|Output file.*does not contain/i.test(e.message)) return null;
     throw e;
@@ -152,18 +178,18 @@ async function speechWav(file: string, env: Record<string, string>, fallback: ()
 }
 
 /** Evenly spaced frames of a video as JPEG images (needs ffmpeg). */
-async function videoFrames(file: string, dir: string, env: Record<string, string>): Promise<Attachment[]> {
+async function videoFrames(file: string, dir: string, env: Record<string, string>, signal?: AbortSignal): Promise<Attachment[]> {
   const ffmpeg = resolveCommand("ffmpeg", env);
   const ffprobe = resolveCommand("ffprobe", env);
   if (!ffmpeg) throw new Error("ffmpeg is not installed");
   let duration = 0;
-  if (ffprobe) duration = Number(String(await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file], env).catch(() => "")).trim()) || 0;
+  if (ffprobe) duration = Number(String(await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file], env, signal).catch(() => "")).trim()) || 0;
   const n = duration > 0 ? Math.min(MAX_FRAMES, Math.max(1, Math.ceil(duration / FRAME_EVERY))) : 1;
   const frames: Attachment[] = [];
   for (let k = 0; k < n; k++) {
     const at = duration > 0 ? (duration * (k + 0.5)) / n : 0;
     const out = path.join(dir, `frame-${k + 1}.jpg`);
-    await run(ffmpeg, ["-v", "error", "-y", "-ss", at.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-q:v", "4", out], env);
+    await run(ffmpeg, ["-v", "error", "-y", "-ss", at.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-q:v", "4", out], env, signal);
     if (fs.existsSync(out)) frames.push({ mediaType: "image/jpeg", data: fs.readFileSync(out).toString("base64"), name: `frame-${k + 1}.jpg` });
   }
   if (!frames.length) throw new Error("no frames");
@@ -173,12 +199,18 @@ async function videoFrames(file: string, dir: string, env: Record<string, string
 const label = (att: Attachment, i: number) => att.name || (att.path ? path.basename(att.path) : `${mediaKind(att.mediaType)} ${i + 1}`);
 const clip = (t: string) => (t.length > MAX_TRANSCRIPT ? `${t.slice(0, MAX_TRANSCRIPT)}…` : t);
 
+/** The largest image the transcript keeps as data (it shows it); a larger one keeps its path only. */
+const MAX_SHOWN = 8 * 1024 * 1024;
+
 /** What the transcript keeps of a delivered attachment: images keep their data, other kinds their path and transcript only. */
-function forTranscript(att: Attachment): Attachment {
-  if (mediaKind(att.mediaType) === "image") return att;
-  const size = att.size ?? (att.data ? Buffer.byteLength(att.data, "base64") : undefined);
+export function forTranscript(att: Attachment): Attachment {
+  if (mediaKind(att.mediaType) === "image" && att.data.length <= (MAX_SHOWN * 4) / 3 + 4) return att;
+  const size = att.data ? Buffer.byteLength(att.data, "base64") : att.size;
   return { ...att, data: "", ...(size !== undefined ? { size } : {}) };
 }
+
+/** Thrown out of deliverMedia when its signal aborts. */
+const cancelled = () => Object.assign(new Error("Cancelled"), { name: "AbortError" });
 
 /**
  * Split a message's attachments into what the session takes natively and the fallbacks for the rest.
@@ -190,10 +222,21 @@ export async function deliverMedia(atts: readonly Attachment[], support: MediaSu
   const lines: string[] = [];
   const shown: Attachment[] = [];
   for (const [i, att] of atts.entries()) {
+    if (deps.signal?.aborted) throw cancelled();
     const kind: MediaKind = mediaKind(att.mediaType);
     const name = label(att, i);
+    const errors: string[] = [];
+    // The session takes it as it is. A file that came by its path is read now (Codex opens images
+    // itself); one that can't be read goes on as a saved file, with the reason on it.
+    let full: Attachment | undefined;
     if (takesNatively(att, support)) {
-      const full = att.data || !att.path ? att : { ...att, data: attachmentBytes(att).toString("base64") };
+      try {
+        full = kind === "image" && support.imagePath && pathOnly(att) ? att : loaded(att);
+      } catch (e) {
+        errors.push(`not attached: ${(e as Error).message}`);
+      }
+    }
+    if (full) {
       let placed: string | undefined;
       if (embeds(att, support)) {
         try {
@@ -208,11 +251,11 @@ export async function deliverMedia(atts: readonly Attachment[], support: MediaSu
       continue;
     }
     const out: Attachment = { ...att };
-    const errors: string[] = [];
-    // Where the raw file goes: to the driver (it places files itself) or into the session's folder.
+    // Where the raw file goes: to the driver (it places files itself, reading one that came by its
+    // path from there) or into the session's folder.
     const place = (): string | undefined => {
       if (support.file) {
-        native.push(att.data || !att.path ? att : { ...att, data: attachmentBytes(att).toString("base64") });
+        native.push(att);
         return undefined;
       }
       try {
@@ -228,23 +271,35 @@ export async function deliverMedia(atts: readonly Attachment[], support: MediaSu
         return undefined;
       }
       try {
-        const wav = await speechWav(file, deps.env, () => attachmentBytes(att));
+        const wav = await speechWav(file, deps.env, () => attachmentBytes(att), deps.signal);
         if (!wav) return "";
         return (await deps.transcribe(wav.toString("base64"))).trim();
       } catch (e) {
+        if (deps.signal?.aborted) throw cancelled();
         errors.push(`not transcribed: ${(e as Error).message}`);
         return undefined;
       }
     };
     if (kind === "audio" || kind === "video") {
-      const tmp = scratch(att, i);
+      let tmp: ReturnType<typeof scratch> | undefined;
       try {
+        tmp = scratch(att, i);
+      } catch (e) {
+        errors.push(`not read: ${(e as Error).message}`);
+      }
+      if (!tmp) {
+        out.via = "file";
+        const where = place();
+        if (where) lines.push(`- ${kind === "audio" ? "Voice note" : "Video"} "${name}": saved at ${where}; open it with your tools.`);
+        else if (!support.file) lines.push(`- ${kind === "audio" ? "Voice note" : "Video"} "${name}": could not be delivered (${errors.join("; ")}).`);
+      } else try {
         let frames: Attachment[] = [];
         if (kind === "video") {
           if (support.image) {
             try {
-              frames = await videoFrames(tmp.file, tmp.dir, deps.env);
+              frames = await videoFrames(tmp.file, tmp.dir, deps.env, deps.signal);
             } catch (e) {
+              if (deps.signal?.aborted) throw cancelled();
               errors.push(`no frames: ${(e as Error).message}`);
             }
           }

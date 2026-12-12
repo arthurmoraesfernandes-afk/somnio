@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { sendClaudeCloudImages } from "../cloud-claude-api.js";
+import { byteSize } from "../media.js";
 import { cloudImagesNote, imageFiles, pushCloudImages, removeCloudImages } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
@@ -46,6 +47,9 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * the message says where they are (see cloud-images.ts). When no way works the send fails; images are
  * never left out quietly.
  */
+
+/** The largest image a Claude image block holds (Messages API). */
+const CLAUDE_IMAGE_MAX = 5 * 1024 * 1024;
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-Za-z]|\u001b[=>78]/g;
@@ -499,7 +503,8 @@ class CloudSession implements DriverSession {
   async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
     this.paused = false;
     // Files go through the repository for every vendor; images take each cloud's own route below.
-    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || (this.kind !== "codex" && this.kind !== "claude")) ?? [];
+    // An image too large for a Claude image block goes through the repository as well.
+    const files = attachments?.filter((a) => mediaKind(a.mediaType) !== "image" || (this.kind !== "codex" && this.kind !== "claude") || (this.kind === "claude" && byteSize(a) > CLAUDE_IMAGE_MAX)) ?? [];
     const images = attachments?.filter((a) => !files.includes(a));
     if (files.length) text = await this.withImages(text, files);
     if (this.kind === "codex") return this.codexTurn(text, images);

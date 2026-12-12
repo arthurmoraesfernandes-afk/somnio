@@ -48,6 +48,17 @@ the draft before sending, so no vendor sees audio. Engines: OpenAI, Groq, Gemini
 local whisper (`voice.ts`). The new voice note (+ menu) records audio as an attachment instead,
 delivered natively (Gemini) or as T.
 
+## Sizes and order
+
+- A large local file comes from the desktop app by its path. The server reads it before the driver gets it;
+  Codex opens a local image itself (`localImage`), and a cloud driver reads it when it pushes it.
+- A file above what the vendor takes natively goes as **P** (or **R**): 20 MB by default, PDFs for Claude
+  24 MB (a request holds 32 MB with base64), images for a Claude cloud session 5 MB.
+- A file that can't be read is an error on that attachment; the rest of the message still goes.
+- While a message's attachments are being prepared, later messages wait behind it. Stop cancels the ones
+  not yet sent; if the session restarts meanwhile, the transcript says the message was not sent.
+- Once sent, the session file keeps images to show and, of every other kind, the name, size and path only.
+
 ## Follow-ups
 
 - Codex: try the app-server's `localAudio` input once Codex credentials are available here, and switch

@@ -11,6 +11,7 @@ import type { ImageAttachment } from "@somnio/protocol";
  */
 
 export { claudeCloudApi } from "./cloud-events.js";
+import { attachmentBytes } from "./media.js";
 import { claudeCloudApi, type ClaudeAccount as Account } from "./cloud-events.js";
 
 /** Queue a user message (text, then its images) into a cloud session. Throws when it wasn't accepted. */
@@ -18,7 +19,7 @@ export async function sendClaudeCloudImages(account: Account, sessionId: string,
   if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new Error("not a cloud session id");
   const content: unknown[] = [];
   if (text.trim()) content.push({ type: "text", text });
-  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
+  for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data || attachmentBytes(img).toString("base64") } });
   const event = { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } };
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;
