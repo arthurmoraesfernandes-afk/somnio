@@ -552,9 +552,12 @@ function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Parti
 }
 
 const LLM_OPTIONS: ChoiceOption[] = [
+  "tencent/hy4-flash",
+  "qwen/qwen3.7-flash",
+  "inclusionai/ling-3.0-flash",
+  "qwen/qwen4-35b-a3b",
   "deepseek/deepseek-v4.1-flash",
   "z-ai/glm-5.3-flash",
-  "tencent/hy4-flash",
   "anthropic/claude-haiku-5.5",
   "openai/gpt-6-luna",
   "nvidia/nemotron-3.5-super-vl:free",

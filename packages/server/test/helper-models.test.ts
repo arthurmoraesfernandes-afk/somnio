@@ -1,14 +1,16 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FREE_MODELS, FREE_SUPER, Helpers, OPENROUTER_FAST, classifierRoute, llmRoutes, type Fetch, type Run } from "../src/helper-models.js";
+import { FREE_MODELS, FREE_SUPER, HY4_FLASH, Helpers, OPENROUTER_FAST, PAID_MODELS, QWEN_FLASH, classifierRoute, llmRoutes, paidModels, type Fetch, type Run } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 type Call = { url: string; headers: Record<string, string>; body: any };
 
 /** A fake network: each handler answers the URLs it matches, in order; the calls are recorded. */
-function fakeFetch(handlers: [RegExp, (body: any) => { status?: number; json: unknown }][]): { fetch: Fetch; calls: Call[] } {
+function fakeFetch(handlers: [RegExp, (body: any) => { status?: number; json: unknown; headers?: Record<string, string> }][]): { fetch: Fetch; calls: Call[] } {
   const calls: Call[] = [];
   const fetch: Fetch = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -17,7 +19,8 @@ function fakeFetch(handlers: [RegExp, (body: any) => { status?: number; json: un
     if (!h) return { ok: false, status: 404, text: async () => "not found" };
     const r = h[1](body);
     const status = r.status ?? 200;
-    return { ok: status < 400, status, text: async () => JSON.stringify(r.json) };
+    const headers = r.headers ?? {};
+    return { ok: status < 400, status, text: async () => JSON.stringify(r.json), headers: { get: (n: string) => headers[n] ?? null } };
   };
   return { fetch, calls };
 }
@@ -27,8 +30,8 @@ const noPath = { PATH: "" };
 describe("helper models", () => {
   it("routes the fast LLM through what the machine has, cloud first", () => {
     expect(llmRoutes("auto", noPath)).toEqual([]);
-    expect(llmRoutes(undefined, { ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }).map((r) => r.via)).toEqual(["openrouter", "gemini"]);
-    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })[0]!.model).toBe(OPENROUTER_FAST.join(","));
+    expect(llmRoutes(undefined, { ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }).map((r) => r.via)).toEqual(["openrouter", "openrouter", "gemini"]);
+    expect(llmRoutes("auto", { ...noPath, OPENROUTER_API_KEY: "o" })[0]!.model).toBe([HY4_FLASH, QWEN_FLASH].join(","));
     expect(llmRoutes("z-ai/glm-5.3-flash", noPath)).toEqual([{ via: "openrouter", model: "z-ai/glm-5.3-flash" }]);
     expect(llmRoutes("claude:haiku", noPath)).toEqual([{ via: "claude", model: "haiku" }]);
     expect(llmRoutes("nonsense", noPath)).toEqual([]);
@@ -49,7 +52,7 @@ describe("helper models", () => {
     expect(await h.title("the export button does nothing on safari")).toBe("Fix Safari export button");
     const c = net.calls[0]!;
     expect(c.headers.Authorization).toBe("Bearer or-key");
-    expect(c.body.models).toEqual(OPENROUTER_FAST);
+    expect(c.body.models).toEqual([HY4_FLASH, QWEN_FLASH, "deepseek/deepseek-v4.1-flash"]);
     expect(c.body.messages).toHaveLength(1);
     expect(c.body.messages[0].content).toContain("<input>\nthe export button does nothing on safari\n</input>");
   });
@@ -87,12 +90,12 @@ describe("helper models", () => {
       [/openrouter/, () => ({ json: { choices: [{ message: { content: "Feature." } }] } })],
     ]);
     const f = new Helpers(() => ({ enabled: true, free: false }), () => ({ ...noPath, GEMINI_API_KEY: "g", OPENROUTER_API_KEY: "o" }), down.fetch);
-    expect(await f.classify("Kind?", "add it", options)).toEqual({ choice: "feature", engine: "openrouter:deepseek/deepseek-v4.1-flash" });
+    expect(await f.classify("Kind?", "add it", options)).toEqual({ choice: "feature", engine: `openrouter:${HY4_FLASH}` });
   });
 
   it("tries the free models that passed a task first, then the usual chain", async () => {
     const env = { ...noPath, OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "g" };
-    expect(llmRoutes("auto", env, undefined, FREE_MODELS.status).map((r) => r.model)).toEqual([FREE_MODELS.status!.join(","), OPENROUTER_FAST.join(","), "gemini-flash-lite-latest"]);
+    expect(llmRoutes("auto", env, undefined, FREE_MODELS.status, "status").map((r) => r.model)).toEqual([FREE_MODELS.status!.join(","), PAID_MODELS.status!.join(","), "deepseek/deepseek-v4.1-flash,z-ai/glm-5.3-flash", "gemini-flash-lite-latest"]);
     // A named model, or no OpenRouter key, leaves free models out.
     expect(llmRoutes("claude:haiku", env, undefined, FREE_MODELS.status)).toEqual([{ via: "claude", model: "haiku" }]);
     expect(llmRoutes("auto", { ...noPath, GEMINI_API_KEY: "g" }, undefined, FREE_MODELS.status).map((r) => r.via)).toEqual(["gemini"]);
@@ -114,7 +117,7 @@ describe("helper models", () => {
     const off = fakeFetch([[/openrouter/, () => ({ json: { choices: [{ message: { content: '{"title":"Paid title"}' } }] } })]]);
     const o = new Helpers(() => ({ enabled: true, free: false }), () => env, off.fetch);
     expect(await o.title("x")).toBe("Paid title");
-    expect(off.calls[0]!.body.models).toEqual(OPENROUTER_FAST);
+    expect(off.calls[0]!.body.models).toEqual(paidModels("title").head);
   });
 
   it("falls back from a rate-limited free model to the next route", async () => {
@@ -122,6 +125,101 @@ describe("helper models", () => {
     const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
     expect(await h.title("x")).toBe("Paid title");
     expect(net.calls.map((c) => c.body.model ?? "fallback")).toEqual([FREE_SUPER, FREE_SUPER, "fallback"]);
+  });
+
+  it("puts Hy4 Flash and Qwen 3.7 Flash ahead of the plan, then the rest of the paid routes", () => {
+    // claude and codex on PATH: empty executables, never run here.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-plan-"));
+    for (const n of ["claude", "codex"]) for (const f of [n, `${n}.cmd`]) fs.writeFileSync(path.join(bin, f), "", { mode: 0o755 });
+    const env = { PATH: "", OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "g" };
+    // Every task's paid list has both, whatever the benchmark table lists first.
+    for (const task of Object.keys(PAID_MODELS)) expect(paidModels(task).head).toEqual(expect.arrayContaining([HY4_FLASH, QWEN_FLASH]));
+    expect(paidModels("retitle").head).toEqual(["qwen/qwen4-35b-a3b", HY4_FLASH, QWEN_FLASH]);
+    expect(paidModels("toolLabels").head).toEqual([HY4_FLASH, "inclusionai/ling-3.0-flash", "z-ai/glm-5.3-flash", QWEN_FLASH]);
+    expect(paidModels("dictation")).toEqual({ head: [], tail: OPENROUTER_FAST });
+    // At most three models per OpenRouter request.
+    const tl = llmRoutes("auto", env, undefined, undefined, "toolLabels").filter((r) => r.via === "openrouter");
+    expect(tl.map((r) => r.model.split(",").length)).toEqual([3, 1, 1]);
+    const free = FREE_MODELS.title;
+    const models = (r: ReturnType<typeof llmRoutes>) => r.map((x) => (x.via === "openrouter" ? x.model : `${x.via}:${x.model}`));
+    // Local plan routes need claude/codex on PATH: fake ones.
+    const withPlan = { ...env, PATH: bin, PATHEXT: ".CMD;.EXE" };
+    const auto = models(llmRoutes("auto", withPlan, { prefer: "claude" }, free, "title"));
+    const iClaude = auto.indexOf("claude:haiku");
+    expect(iClaude).toBeGreaterThan(0);
+    {
+      expect(auto.slice(0, 2)).toEqual([free!.join(","), paidModels("title").head.join(",")]);
+      expect(auto.indexOf("codex:gpt-6-luna")).toBeGreaterThan(iClaude);
+      expect(auto.indexOf("tencent/hy4-flash,qwen/qwen3.7-flash,deepseek/deepseek-v4.1-flash")).toBeLessThan(iClaude);
+      expect(iClaude).toBeLessThan(auto.indexOf("z-ai/glm-5.3-flash"));
+      expect(iClaude).toBeLessThan(auto.indexOf("gemini:gemini-flash-lite-latest"));
+      // preferPlan off: the plan goes last.
+      const last = models(llmRoutes("auto", withPlan, undefined, free, "title"));
+      expect(last.slice(-2)).toEqual(["claude:haiku", "codex:gpt-6-luna"]);
+    }
+  });
+
+  it("skips every free route until the reset time once the free daily cap is spent", async () => {
+    const reset = Date.now() + 3 * 3_600_000;
+    const cap = { status: 429, headers: { "X-RateLimit-Reset": String(reset) }, json: { error: { code: 429, message: "Rate limit exceeded: free-models-per-day", metadata: { limit_source: "openrouter_free_tier_daily" } } } };
+    const net = fakeFetch([[/openrouter/, (body) => (String(body.model ?? body.models?.[0]).endsWith(":free") ? cap : { json: { choices: [{ message: { content: /Answer with exactly one/.test(body.messages[0].content) ? "bugfix" : '{"title":"Paid title"}' } }] } })]]);
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    expect(await h.title("x")).toBe("Paid title");
+    // One free request (no reasoning retry), then the paid route.
+    expect(net.calls.map((c) => c.body.model ?? c.body.models[0])).toEqual([FREE_SUPER, HY4_FLASH]);
+    // Another task whose free models differ: no free request at all while capped.
+    net.calls.length = 0;
+    expect((await h.classify("Kind?", "fix it", { bugfix: "", feature: "" }, "topic")).engine).toBe(`openrouter:${HY4_FLASH}`);
+    expect(net.calls.some((c) => String(c.body.model ?? c.body.models?.[0]).endsWith(":free"))).toBe(false);
+    expect(h.status().llm.some((l) => l.endsWith(":free"))).toBe(false);
+    // After the reset time the free models are back.
+    const later = Date.now() + 4 * 3_600_000;
+    const real = Date.now;
+    Date.now = () => later;
+    try {
+      net.calls.length = 0;
+      expect(h.status().llm[0]).toBe(`openrouter:${FREE_SUPER}`);
+      await h.title("x");
+      expect(net.calls[0]!.body.model).toBe(FREE_SUPER);
+    } finally {
+      Date.now = real;
+    }
+  });
+
+  it("takes the reset from the error body, or waits for midnight UTC, and a plain 429 only backs off that route", async () => {
+    const bodyReset = Date.now() + 2 * 3_600_000;
+    const net = fakeFetch([[/openrouter/, (body) => (String(body.model ?? body.models?.[0]).endsWith(":free") ? { status: 429, json: { error: { message: "free-models-per-day", metadata: { headers: { "X-RateLimit-Reset": String(bodyReset) } } } } } : { json: { choices: [{ message: { content: '{"title":"T"}' } }] } })]]);
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    await h.title("x");
+    const at = (ms: number) => {
+      const real = Date.now;
+      Date.now = () => ms;
+      try {
+        return h.status().llm[0]!.endsWith(":free");
+      } finally {
+        Date.now = real;
+      }
+    };
+    expect(at(bodyReset - 1000)).toBe(false);
+    expect(at(bodyReset + 1000)).toBe(true);
+
+    const noTime = fakeFetch([[/openrouter/, (body) => (String(body.model ?? body.models?.[0]).endsWith(":free") ? { status: 429, json: { error: "openrouter_free_tier_daily" } } : { json: { choices: [{ message: { content: '{"title":"T"}' } }] } })]]);
+    const g = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), noTime.fetch);
+    await g.title("x");
+    const midnight = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 86_400_000;
+    const real = Date.now;
+    Date.now = () => midnight + 1000;
+    try {
+      expect(g.status().llm[0]!.endsWith(":free")).toBe(true);
+    } finally {
+      Date.now = real;
+    }
+    expect(g.status().llm[0]!.endsWith(":free")).toBe(false);
+
+    // Free off and only free named by hand: say why instead of "no helper model".
+    const only = new Helpers(() => ({ enabled: true, llm: `openrouter:${FREE_SUPER}` }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), noTime.fetch);
+    await expect(only.title("x")).rejects.toThrow(/429/);
+    await expect(only.title("x")).rejects.toThrow(/free daily cap is spent until/);
   });
 
   it("reports the routes it would use", () => {

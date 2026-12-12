@@ -11,10 +11,12 @@ import { resolveCommand, spawnPiped } from "./proc.js";
  * Fast LLM ("llm" setting, "auto" by default), first one set up wins:
  *   0. With OPENROUTER_API_KEY, the free OpenRouter models that passed that task in the benchmark
  *      (FREE_MODELS; settings.helpers.free false skips them).
- *   1. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
+ *   1. OpenRouter's cheap paid models (OPENROUTER_API_KEY): PAID_MODELS per task (docs/helper-models-benchmark-paid.md),
+ *      always with Hy4 Flash and Qwen 3.7 Flash in them (about $0.03 per 1,000 calls).
+ *   2. Locally, on the user's own plan: `claude -p --model haiku`, then `codex exec -m gpt-6-luna`
  *      (the session's own vendor first). With settings.helpers.preferPlan false these go last.
- *   2. OpenRouter (OPENROUTER_API_KEY): DeepSeek V4.1 Flash, then GLM 5.3 Flash, then Hy4 Flash (OpenRouter's own fallback list).
- *   3. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
+ *   3. The rest of OPENROUTER_FAST (DeepSeek V4.1 Flash, GLM 5.3 Flash).
+ *   4. Gemini API (GEMINI_API_KEY / GOOGLE_API_KEY): gemini-flash-lite-latest.
  * Or one named: "openrouter:<id>" (or a bare "vendor/model" id), "gemini:<model>", "claude:<model>", "codex:<model>".
  *
  * Classifier ("classifier" setting, "auto" by default): Gemini Decisions (gemini-decision-1), then
@@ -23,7 +25,7 @@ import { resolveCommand, spawnPiped } from "./proc.js";
  */
 
 type Env = Record<string, string | undefined>;
-export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; headers?: { get(name: string): string | null } }>;
 /** Runs a local command with the prompt on stdin and returns stdout. */
 export type Run = (command: string, args: string[], input: string, env: Env, timeoutMs?: number) => Promise<string>;
 
@@ -52,6 +54,39 @@ export const FREE_MODELS: Partial<Record<HelperAutomationId, string[]>> = {
 };
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
+export const HY4_FLASH = "tencent/hy4-flash";
+export const QWEN_FLASH = "qwen/qwen3.7-flash";
+const LING = "inclusionai/ling-3.0-flash";
+const QWEN4 = "qwen/qwen4-35b-a3b";
+const INKLING = "thinkingmachines/inkling-2-mini";
+const QWEN_38 = "qwen/qwen3.8-flash";
+const [DEEPSEEK, GLM] = OPENROUTER_FAST as [string, string];
+/**
+ * Cheap paid OpenRouter models per task, best first (docs/helper-models-benchmark-paid.md,
+ * 2026-12-11), tried after the free ones and before the plan. Hy4 Flash and Qwen 3.7 Flash
+ * are added to any list that lacks them; "titleCodex" is session titles in Codex's style.
+ * Dictation has none: it keeps the OPENROUTER_FAST chain (docs/dictation-cleanup-benchmark.md).
+ */
+export const PAID_MODELS: Record<string, string[]> = {
+  title: [HY4_FLASH, QWEN_FLASH, DEEPSEEK],
+  titleCodex: [HY4_FLASH, QWEN_FLASH, QWEN_38],
+  topic: [HY4_FLASH, LING, QWEN_FLASH],
+  retitle: [QWEN4, HY4_FLASH, QWEN_FLASH],
+  suggestion: [LING, QWEN_FLASH, GLM],
+  status: [LING, QWEN_FLASH, HY4_FLASH],
+  toolLabels: [HY4_FLASH, LING, GLM],
+  progress: [QWEN_FLASH, HY4_FLASH, LING],
+  commit: [HY4_FLASH, INKLING, DEEPSEEK],
+  prTexts: [HY4_FLASH, QWEN_FLASH, QWEN4],
+  branch: [LING, QWEN_FLASH, HY4_FLASH],
+  recap: [HY4_FLASH, GLM, DEEPSEEK],
+};
+/** The paid models that go ahead of the plan for a task, and the rest of OPENROUTER_FAST that goes after it. */
+export function paidModels(task?: string): { head: string[]; tail: string[] } {
+  if (task === "dictation") return { head: [], tail: OPENROUTER_FAST };
+  const head = [...new Set([...(PAID_MODELS[task ?? ""] ?? []), HY4_FLASH, QWEN_FLASH])];
+  return { head, tail: OPENROUTER_FAST.filter((m) => !head.includes(m)) };
+}
 export const GEMINI_FAST = "gemini-flash-lite-latest";
 export const CLAUDE_FAST = "haiku";
 export const CODEX_FAST = "gpt-6-luna";
@@ -75,12 +110,49 @@ const ROUTE_DOWN_MS = 10 * 60_000;
 
 const geminiKey = (env: Env) => env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
 
+/** OpenRouter's free-model daily cap ran out; it is shared by every `:free` model until `until` (epoch ms). */
+class FreeCapReached extends Error {
+  constructor(readonly until: number, detail: string) {
+    super(`429 ${detail}`);
+  }
+}
+
+/** The next 00:00 UTC, when the free daily cap resets if the response gives no time. */
+function nextUtcMidnight(now: number): number {
+  return Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
+}
+
+/** An `X-RateLimit-Reset` value (epoch milliseconds, or seconds) as epoch ms, if it is a time in the future. */
+function resetTime(raw: unknown, now: number): number | undefined {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const ms = n < 1e11 ? n * 1000 : n;
+  return ms > now ? ms : undefined;
+}
+
+function freeCap(res: { status: number; headers?: { get(name: string): string | null } }, text: string): FreeCapReached | undefined {
+  if (res.status !== 429 || !/openrouter_free_tier_daily|free-models-per-day/.test(text)) return undefined;
+  const now = Date.now();
+  let inBody: unknown;
+  try {
+    const h = JSON.parse(text)?.error?.metadata?.headers ?? {};
+    inBody = h["X-RateLimit-Reset"] ?? h["x-ratelimit-reset"];
+  } catch {
+    // Not JSON: the header or midnight decides.
+  }
+  const until = resetTime(res.headers?.get("X-RateLimit-Reset"), now) ?? resetTime(inBody, now) ?? nextUtcMidnight(now);
+  return new FreeCapReached(until, text.slice(0, 300));
+}
+
 async function postJson(fetcher: Fetch, url: string, headers: Record<string, string>, body: unknown): Promise<any> {
   const res = await fetcher(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
   const text = await res.text();
-  if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`);
+  if (!res.ok) throw freeCap(res, text) ?? new Error(`${res.status} ${text.slice(0, 300)}`);
   return JSON.parse(text);
 }
+
+/** A route made only of free OpenRouter models. */
+const isFree = (r: Route) => r.via === "openrouter" && r.model.split(",").every((m) => m.trim().endsWith(":free"));
 
 const defaultFetch: Fetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT) });
 
@@ -121,24 +193,32 @@ function parseRoute(spec: string): Route | null {
  * the small models on the user's own plans (Claude Code, Codex) come next, `prefer`'s vendor ahead
  * of the other; paid API keys (OpenRouter, Gemini) follow.
  */
-export function llmRoutes(setting: string | undefined, env: Env, plan?: { prefer?: string }, free?: string[]): Route[] {
+export function llmRoutes(setting: string | undefined, env: Env, plan?: { prefer?: string }, free?: string[], task?: string): Route[] {
   const want = (setting ?? "auto").trim() || "auto";
   if (want !== "auto") {
     const r = parseRoute(want);
     return r ? [r] : [];
   }
   const head: Route[] = free?.length && env.OPENROUTER_API_KEY ? [{ via: "openrouter", model: free.join(",") }] : [];
-  return [...head, ...planAndKeyed(env, plan)];
+  return [...head, ...planAndKeyed(env, plan, task)];
 }
 
-function planAndKeyed(env: Env, plan?: { prefer?: string }): Route[] {
-  const keyed: Route[] = [];
-  if (env.OPENROUTER_API_KEY) keyed.push({ via: "openrouter", model: OPENROUTER_FAST.join(",") });
+/** OpenRouter takes a short fallback list per request, so a long one goes out as several routes. */
+function openrouterRoutes(models: string[]): Route[] {
+  const out: Route[] = [];
+  for (let i = 0; i < models.length; i += 3) out.push({ via: "openrouter", model: models.slice(i, i + 3).join(",") });
+  return out;
+}
+
+function planAndKeyed(env: Env, plan?: { prefer?: string }, task?: string): Route[] {
+  const { head, tail } = paidModels(task);
+  const cheap = env.OPENROUTER_API_KEY ? openrouterRoutes(head) : [];
+  const keyed: Route[] = env.OPENROUTER_API_KEY ? openrouterRoutes(tail) : [];
   if (geminiKey(env)) keyed.push({ via: "gemini", model: GEMINI_FAST });
   const local = localRoutes(env);
-  if (!plan) return [...keyed, ...local];
+  if (!plan) return [...cheap, ...keyed, ...local];
   if (plan.prefer === "codex") local.reverse();
-  return [...local, ...keyed];
+  return [...cheap, ...local, ...keyed];
 }
 
 /** The local small models, on the user's own plan: Claude Code's Haiku, then Codex's Luna. */
@@ -169,6 +249,8 @@ export interface Classification {
 export class Helpers {
   /** Routes that failed lately, until when they go last. */
   private readonly down = new Map<string, number>();
+  /** Until when OpenRouter's shared free daily cap is spent (epoch ms): no `:free` route is tried before then. */
+  private freeUntil = 0;
 
   constructor(
     private readonly settings: () => HelperSettings | undefined,
@@ -197,8 +279,9 @@ export class Helpers {
   private routes(env: Env, prefer?: string, id?: HelperAutomationId): Route[] {
     const s = this.settings() ?? {};
     const own = id ? s.models?.[id]?.trim() : undefined;
-    if (own && own !== "auto") return llmRoutes(own, env);
-    const routes = llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id));
+    if (own && own !== "auto") return this.uncapped(llmRoutes(own, env));
+    const task = id === "title" && s.titleStyle === "codex" ? "titleCodex" : id;
+    const routes = this.uncapped(llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id), task));
     if (id !== "dictation") return routes;
     // Dictation cleanup (docs/dictation-cleanup-benchmark.md): the free model, then the paid fast
     // ones. The plan CLIs only when nothing else is set up (or picked by hand): Claude Haiku
@@ -206,6 +289,16 @@ export class Helpers {
     const local = (r: Route) => r.via === "claude" || r.via === "codex";
     const cloud = routes.filter((r) => !local(r));
     return cloud.length ? cloud : routes;
+  }
+
+  /** Whether the free daily cap is spent right now. */
+  private freeCapped(): boolean {
+    return this.freeUntil > Date.now();
+  }
+
+  /** `routes` without the free ones while OpenRouter's shared free cap is spent. */
+  private uncapped(routes: Route[]): Route[] {
+    return this.freeCapped() ? routes.filter((r) => !isFree(r)) : routes;
   }
 
   /** The free models that passed task `id`, unless the settings turn free models off. */
@@ -240,6 +333,7 @@ export class Helpers {
   async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string }> {
     const env = this.env();
     const routes = this.routes(env, prefer, id);
+    if (!routes.length && this.freeCapped()) throw new Error(`OpenRouter's free daily cap is spent until ${new Date(this.freeUntil).toISOString()}, and no paid helper model is set up`);
     if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
@@ -248,6 +342,7 @@ export class Helpers {
     const now = Date.now();
     const order = [...routes.filter((r) => !((this.down.get(label(r)) ?? 0) > now)), ...routes.filter((r) => (this.down.get(label(r)) ?? 0) > now)];
     for (const r of order) {
+      if (isFree(r) && this.freeCapped()) continue;
       try {
         // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
         const call = this.complete(r, prompt, maxTokens, env);
@@ -256,6 +351,12 @@ export class Helpers {
         if (text) return { text, engine: label(r) };
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
+        if (e instanceof FreeCapReached) {
+          // One cap for every free model: none is tried again until it resets, whichever route hit it.
+          this.freeUntil = Math.max(this.freeUntil, e.until);
+          last = e;
+          continue;
+        }
         // A route that was only slow for one long dictation stays in line for the other automations.
         if (routes.length > 1 && !(e instanceof SlowRoute)) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
         last = e;
@@ -302,7 +403,10 @@ export class Helpers {
         };
         // Reasoning off first: an "analyze..." task can spend every token thinking. Models that can't
         // turn it off (GLM 5.3 Flash) refuse that, so the retry keeps it minimal and out of the reply.
-        const first = await ask({ effort: "none", exclude: true }, 400).catch(() => "");
+        const first = await ask({ effort: "none", exclude: true }, 400).catch((e) => {
+          if (e instanceof FreeCapReached) throw e;
+          return "";
+        });
         return first.trim() ? first : ask({ effort: "minimal", exclude: true }, 2000);
       }
       case "gemini": {
