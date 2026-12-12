@@ -1585,7 +1585,8 @@ export class SessionManager extends EventEmitter {
       id,
       agentId: profile.id,
       title: params.title || (params.prompt && promptTitle(params.prompt)) || "New session",
-      titleBy: params.title ? "given" : undefined,
+      // An attached cloud session's "Cloud session" placeholder is not a name: its own title replaces it.
+      titleBy: params.title && !imported ? "given" : undefined,
       cwd: wt?.cwd ?? params.cwd,
       worktree: wt ? { branch: wt.branch, repo: wt.repo, root: wt.root } : undefined,
       cloud: params.cloud ? { repo, env: params.cloud.env?.trim() || undefined, url: imported ? `https://claude.ai/code/${imported}` : undefined, handled: imported ? IMPORTED : undefined } : undefined,

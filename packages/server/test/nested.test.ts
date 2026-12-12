@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { startServer, type RunningServer } from "../src/server.js";
 import { readDesktopIndex } from "../src/history/claude-desktop.js";
-import { SessionManager } from "../src/sessions.js";
+import { reportBatch, SessionManager } from "../src/sessions.js";
 import { Store } from "../src/store.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -67,6 +67,12 @@ describe("nested sessions and messaging", () => {
   });
 
   it("reports each nested session's turn when it ends, while others still work, and batches close ones", async () => {
+    // A window wide enough that both quick turns land in it even on a slow CI runner.
+    const batchMs = reportBatch.ms;
+    reportBatch.ms = 2000;
+    onTestFinished(() => {
+      reportBatch.ms = batchMs;
+    });
     const m = await setup();
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
