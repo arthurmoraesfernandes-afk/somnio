@@ -80,6 +80,7 @@ export function closeLogin(): void {
 }
 
 rpc.on((event, data: any) => {
+  if (event === "github.changed") set({ github: data });
   // The sign-in finished: the terminal stays open a moment so its last lines can be read.
   if (event === "terminal.exit" && state.login?.terminal === data.id) {
     const id = data.id;

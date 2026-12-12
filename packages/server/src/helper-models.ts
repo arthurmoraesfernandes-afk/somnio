@@ -51,7 +51,16 @@ export const FREE_MODELS: Partial<Record<HelperAutomationId, string[]>> = {
   // docs/dictation-cleanup-benchmark.md (2026-12-11): Ultra kept every sentence and the language
   // and formatted lists; Super dropped sentences.
   dictation: [FREE_ULTRA],
+  // docs/final-message-benchmark.md (2026-12-11): the only free model that kept every fact in both runs.
+  final: [FREE_SUPER],
 };
+
+/**
+ * The models that passed the Final Message fidelity benchmark (docs/final-message-benchmark.md;
+ * rerun with scripts/helper-bench/final.cjs). Final Messages run only on these, whatever "auto"
+ * would otherwise pick, unless the person names a model for that automation themselves.
+ */
+export const FINAL_PASSED: string[] = ["openrouter:nvidia/nemotron-3.5-super-vl:free", "openrouter:tencent/hy4-flash"];
 
 export const OPENROUTER_FAST = ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "tencent/hy4-flash"];
 export const HY4_FLASH = "tencent/hy4-flash";
@@ -106,6 +115,11 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 /** How long a route that failed goes to the back of the line. */
 const ROUTE_DOWN_MS = 10 * 60_000;
+/**
+ * How long a free route is waited on before the next route gets the call. Free models answer in
+ * about a second; one that is down or queued upstream can hold the connection open far longer.
+ */
+const FREE_ROUTE_MS = 15_000;
 
 const geminiKey = (env: Env) => env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
 
@@ -144,11 +158,32 @@ function freeCap(res: { status: number; headers?: { get(name: string): string | 
   return new FreeCapReached(until, text.slice(0, 300));
 }
 
+/** An HTTP error from a helper API, or one OpenRouter put in a 200 response's body. */
+class HttpError extends Error {
+  constructor(readonly status: number, detail: string) {
+    super(`${status} ${detail}`);
+  }
+}
+
 async function postJson(fetcher: Fetch, url: string, headers: Record<string, string>, body: unknown): Promise<any> {
   const res = await fetcher(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
   const text = await res.text();
-  if (!res.ok) throw freeCap(res, text) ?? new Error(`${res.status} ${text.slice(0, 300)}`);
+  if (!res.ok) throw freeCap(res, text) ?? new HttpError(res.status, text.slice(0, 300));
   return JSON.parse(text);
+}
+
+/**
+ * The error OpenRouter reports inside a 200 response. Once a request is dispatched the 200 is sent,
+ * so a provider that is rate limited, overloaded or unavailable (after OpenRouter's own fallbacks)
+ * comes back as `{"error": {...}}` or a choice with finish_reason "error", not as an HTTP status.
+ */
+function bodyError(res: any): Error | undefined {
+  const choice = res?.choices?.[0];
+  const err = res?.error ?? choice?.error ?? (choice?.finish_reason === "error" && !choice?.message?.content ? { message: "finish_reason error" } : undefined);
+  if (!err) return undefined;
+  const status = Number(err.code) || 502;
+  const detail = JSON.stringify(err).slice(0, 300);
+  return freeCap({ status }, detail) ?? new HttpError(status, detail);
 }
 
 /** A route made only of free OpenRouter models. */
@@ -178,7 +213,7 @@ const defaultRun: Run = (command, args, input, env, timeoutMs = TIMEOUT * 2) =>
   });
 
 /** One way to reach a fast LLM: "openrouter:<id>", "gemini:<model>", "claude:<model>" or "codex:<model>". */
-type Route = { via: "openrouter" | "gemini" | "claude" | "codex"; model: string };
+export type Route = { via: "openrouter" | "gemini" | "claude" | "codex"; model: string };
 
 function parseRoute(spec: string): Route | null {
   const m = /^(openrouter|gemini|claude|codex):(.+)$/.exec(spec.trim());
@@ -237,6 +272,21 @@ export function classifierRoute(setting: string | undefined, env: Env, llm: Rout
   return llm.length ? "llm" : null;
 }
 
+/** Routes cut down to the models that passed the Final Message fidelity benchmark. */
+export function passedOnly(routes: Route[], passed: string[] = FINAL_PASSED): Route[] {
+  const ok = new Set(passed);
+  const out: Route[] = [];
+  for (const r of routes) {
+    if (r.via !== "openrouter") {
+      if (ok.has(`${r.via}:${r.model}`)) out.push(r);
+      continue;
+    }
+    const models = r.model.split(",").map((m) => m.trim()).filter((m) => ok.has(`openrouter:${m}`));
+    if (models.length && !out.some((o) => o.via === "openrouter" && o.model === models.join(","))) out.push({ via: "openrouter", model: models.join(",") });
+  }
+  return out;
+}
+
 const label = (r: Route) => `${r.via}:${r.via === "openrouter" ? r.model.split(",")[0] : r.model}`;
 
 export interface Classification {
@@ -282,6 +332,7 @@ export class Helpers {
     if (own && own !== "auto") return this.uncapped(llmRoutes(own, env));
     const task = id === "title" && s.titleStyle === "codex" ? "titleCodex" : id;
     const routes = this.uncapped(llmRoutes(s.llm, env, s.preferPlan === false ? undefined : { prefer }, this.free(id), task));
+    if (id === "final") return passedOnly(routes);
     if (id !== "dictation") return routes;
     // Dictation cleanup (docs/dictation-cleanup-benchmark.md): the free model, then the paid fast
     // ones. The plan CLIs only when nothing else is set up (or picked by hand): Claude Haiku
@@ -301,6 +352,11 @@ export class Helpers {
     return this.freeCapped() ? routes.filter((r) => !isFree(r)) : routes;
   }
 
+  /** Whether a helper model may write Final Messages now: helpers and the automation on, and a passing model set up. */
+  canFinal(prefer?: string): boolean {
+    return this.automation("final") && this.routes(this.env(), prefer, "final").length > 0;
+  }
+
   /** The free models that passed task `id`, unless the settings turn free models off. */
   private free(id?: HelperAutomationId): string[] | undefined {
     return id && this.settings()?.free !== false ? FREE_MODELS[id] : undefined;
@@ -318,6 +374,7 @@ export class Helpers {
       enabled: s.enabled === true,
       llm: llm.map(label),
       classifier: cls === "gemini" ? `gemini:${GEMINI_DECISION}` : cls === "jev" ? `jev:${JEV}` : cls === "llm" && tags[0] ? label(tags[0]) : null,
+      ...(this.failures.size ? { failed: Object.fromEntries(this.failures) } : {}),
     };
   }
 
@@ -330,11 +387,11 @@ export class Helpers {
   }
 
   /** One short completion from the first fast LLM that answers. `task` says what to do with `input`. */
-  async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string }> {
+  async ask(task: string, input: string, maxTokens = 200, prefer?: string, id?: HelperAutomationId): Promise<{ text: string; engine: string; costUsd?: number }> {
     const env = this.env();
     const routes = this.routes(env, prefer, id);
-    if (!routes.length && this.freeCapped()) throw new Error(`OpenRouter's free daily cap is spent until ${new Date(this.freeUntil).toISOString()}, and no paid helper model is set up`);
-    if (!routes.length) throw new Error("No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
+    if (!routes.length && this.freeCapped()) throw this.failed(id, `OpenRouter's free daily cap is spent until ${new Date(this.freeUntil).toISOString()}, and no paid helper model is set up`);
+    if (!routes.length) throw this.failed(id, id === "final" ? "No helper model that passed the Final Message fidelity benchmark is set up" : "No helper model: add OPENROUTER_API_KEY or GEMINI_API_KEY to the environment, or install claude or codex");
     // The task goes in the user turn with the input fenced: some fast models ignore system prompts.
     const prompt = `${task}\n\n<input>\n${input.slice(0, 20_000)}\n</input>`;
     let last: unknown;
@@ -348,10 +405,14 @@ export class Helpers {
       }
       try {
         // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
+        // So is any free route with another behind it: a free model that is down can hang for a long time.
         const call = this.complete(r, prompt, maxTokens, env);
-        const text = clean(await (id === "dictation" && order.length > 1 && r !== order[order.length - 1] ? within(call, DICTATION_ROUTE_MS + 20 * input.length) : call));
+        const notLast = order.length > 1 && r !== order[order.length - 1];
+        const budget = !notLast ? undefined : id === "dictation" ? DICTATION_ROUTE_MS + 20 * input.length : isFree(r) ? FREE_ROUTE_MS : undefined;
+        const got = await (budget ? within(call, budget) : call);
+        const text = clean(got.text);
         this.down.delete(label(r));
-        if (text) return { text, engine: label(r) };
+        if (text) return this.ok(id, { text, engine: id === "final" && got.model ? `${r.via}:${got.model}` : label(r), ...(got.costUsd ? { costUsd: got.costUsd } : {}) });
         last = new Error(`${label(r)} returned nothing`);
       } catch (e) {
         if (e instanceof FreeCapReached) {
@@ -361,11 +422,28 @@ export class Helpers {
           continue;
         }
         // A route that was only slow for one long dictation stays in line for the other automations.
-        if (routes.length > 1 && !(e instanceof SlowRoute)) this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
+        if (routes.length > 1 && !(e instanceof SlowRoute && id === "dictation")) {
+          if (!((this.down.get(label(r)) ?? 0) > Date.now())) console.warn(`[somnio] helper route ${label(r)} failed${id ? ` (${id})` : ""}, trying the next: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400));
+          this.down.set(label(r), Date.now() + ROUTE_DOWN_MS);
+        }
         last = e;
       }
     }
-    throw last instanceof Error ? last : new Error(String(last));
+    throw this.failed(id, last ?? "No helper model answered");
+  }
+
+  /** A task's last failure, kept until it next succeeds (shown in the settings). */
+  private readonly failures = new Map<HelperAutomationId, string>();
+
+  private ok<T>(id: HelperAutomationId | undefined, v: T): T {
+    if (id) this.failures.delete(id);
+    return v;
+  }
+
+  private failed(id: HelperAutomationId | undefined, e: unknown): Error {
+    const err = e instanceof Error ? e : new Error(String(e));
+    if (id) this.failures.set(id, err.message.slice(0, 300));
+    return err;
   }
 
   /**
@@ -380,7 +458,7 @@ export class Helpers {
     let last: unknown;
     for (const r of routes) {
       try {
-        const text = clean(await this.complete(r, prompt, 4000, env, timeoutMs));
+        const text = clean((await this.complete(r, prompt, 4000, env, timeoutMs)).text);
         if (text) return text;
         last = new Error("No answer");
       } catch (e) {
@@ -390,40 +468,52 @@ export class Helpers {
     throw last instanceof Error ? last : new Error(String(last));
   }
 
-  private async complete(r: Route, prompt: string, maxTokens: number, env: Env, timeoutMs?: number): Promise<string> {
+  /** One completion on one route: the text, the model that wrote it (OpenRouter picks down a list) and what it cost. */
+  private async complete(r: Route, prompt: string, maxTokens: number, env: Env, timeoutMs?: number): Promise<{ text: string; model?: string; costUsd?: number }> {
     switch (r.via) {
       case "openrouter": {
         const models = r.model.split(",").map((m) => m.trim()).filter(Boolean);
+        let cost = 0;
         const ask = async (reasoning: Record<string, unknown>, headroom: number) => {
           const res = await postJson(this.fetcher, "https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${env.OPENROUTER_API_KEY ?? ""}`, "X-Title": "Somnio" }, {
             ...(models.length > 1 ? { models } : { model: models[0] }),
             max_tokens: maxTokens + headroom,
             temperature: 0.2,
             reasoning,
+            usage: { include: true },
             messages: [{ role: "user", content: prompt }],
           });
-          return String(res.choices?.[0]?.message?.content ?? "");
+          const failed = bodyError(res);
+          if (failed) throw failed;
+          cost += Number(res?.usage?.cost) || 0;
+          return { text: String(res.choices?.[0]?.message?.content ?? ""), model: typeof res?.model === "string" ? res.model : undefined };
         };
         // Reasoning off first: an "analyze..." task can spend every token thinking. Models that can't
-        // turn it off (GLM 5.3 Flash) refuse that, so the retry keeps it minimal and out of the reply.
+        // turn it off (GLM 5.3 Flash) refuse that with a 400, so the retry keeps it minimal and out of
+        // the reply. Any other failure (rate limit, provider down, no credit, timeout) is the route's:
+        // the next route gets the call at once instead of a second request here.
         const first = await ask({ effort: "none", exclude: true }, 400).catch((e) => {
-          if (e instanceof FreeCapReached) throw e;
-          return "";
+          if (e instanceof HttpError && e.status === 400) return { text: "", model: undefined };
+          throw e;
         });
-        return first.trim() ? first : ask({ effort: "minimal", exclude: true }, 2000);
+        const got = first.text.trim() ? first : await ask({ effort: "minimal", exclude: true }, 2000);
+        return { ...got, costUsd: cost };
       }
       case "gemini": {
         const res = await postJson(this.fetcher, `https://generativelanguage.googleapis.com/v1beta/models/${r.model}:generateContent`, { "x-goog-api-key": geminiKey(env) ?? "" }, {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens + 400 },
         });
-        return String(res.candidates?.[0]?.content?.parts?.map((p: any) => (p.thought ? "" : p.text ?? "")).join("") ?? "");
+        const u = res.usageMetadata ?? {};
+        // Flash-Lite's list price, as memory.ts counts it.
+        const costUsd = ((Number(u.promptTokenCount) || 0) * 0.1 + (Number(u.candidatesTokenCount) || 0) * 0.4) / 1e6;
+        return { text: String(res.candidates?.[0]?.content?.parts?.map((p: any) => (p.thought ? "" : p.text ?? "")).join("") ?? ""), costUsd };
       }
       case "claude":
         // The user's own Claude Code on their plan: no tools, no MCP servers, nothing saved to history.
-        return this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env, timeoutMs);
+        return { text: await this.run("claude", ["-p", "--model", r.model, "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--output-format", "text"], prompt, env, timeoutMs) };
       case "codex":
-        return this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env, timeoutMs);
+        return { text: await this.run("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", r.model, "-"], prompt, env, timeoutMs) };
     }
   }
 
@@ -443,19 +533,19 @@ export class Helpers {
             ? await postJson(this.fetcher, "https://generativelanguage.googleapis.com/v1beta/decisions", { "x-goog-api-key": geminiKey(env) ?? "" }, { model: GEMINI_DECISION, input: text, questions: { q: { type: "choice", instructions: question, criteria: options } } })
             : await postJson(this.fetcher, "https://api.typesafe.ai/v1/systemone", { Authorization: `Bearer ${env.TYPESAFE_API_KEY ?? ""}` }, { model: JEV, state: text, questions: { q: { type: "choice", instructions: question, criteria: Object.fromEntries(ids.map((k) => [k, options[k] || null])) } } });
         const a = res.answers?.q;
-        if (a && ids.includes(a.choice)) return { choice: a.choice, probabilities: a.probabilities, engine: route === "gemini" ? `gemini:${GEMINI_DECISION}` : `jev:${res.model ?? JEV}` };
+        if (a && ids.includes(a.choice)) return this.ok(id, { choice: a.choice, probabilities: a.probabilities, engine: route === "gemini" ? `gemini:${GEMINI_DECISION}` : `jev:${res.model ?? JEV}` });
         throw new Error(`Unexpected answer: ${JSON.stringify(a).slice(0, 200)}`);
       } catch (e) {
         // A named classifier reports its own failure; "auto" falls back to the fast LLM.
-        if ((s.classifier ?? "auto") !== "auto" || !llm.length) throw e;
+        if ((s.classifier ?? "auto") !== "auto" || !llm.length) throw this.failed(id, e);
       }
     }
-    if (!llm.length) throw new Error("No classifier: add GEMINI_API_KEY, TYPESAFE_API_KEY or OPENROUTER_API_KEY to the environment");
+    if (!llm.length) throw this.failed(id, "No classifier: add GEMINI_API_KEY, TYPESAFE_API_KEY or OPENROUTER_API_KEY to the environment");
     const menu = ids.map((k) => (options[k] ? `${k}: ${options[k]}` : k)).join("\n");
     const { text: reply, engine } = await this.ask(`${question}\nAnswer with exactly one of these ids and nothing else:\n${menu}`, text, 20, undefined, id);
     const lower = reply.toLowerCase();
     const choice = ids.find((k) => lower === k.toLowerCase()) ?? ids.find((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(lower));
-    if (!choice) throw new Error(`${engine} answered "${reply.slice(0, 60)}"`);
+    if (!choice) throw this.failed(id, `${engine} answered "${reply.slice(0, 60)}"`);
     return { choice, engine };
   }
 
