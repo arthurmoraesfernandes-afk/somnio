@@ -5,6 +5,7 @@ One desktop app for every coding agent CLI (Claude, Codex, Gemini, OpenCode, Gro
 ## Layout
 - `packages/protocol` — shared types and the RPC method/event contract. Change it first when adding a feature.
 - `packages/server` — Node server: WebSocket JSON-RPC, session manager, drivers (`src/drivers/claude.ts` via the Agent SDK, `codex.ts` via `codex app-server`, `acp.ts` for everything else) and history readers (`src/history/*`).
+- `packages/server/src/github-*.ts` — Somnio's one GitHub sign-in for every agent: git gateway, gh token, `github_*` MCP tools, rules and audit log (`docs/github.md`).
 - `apps/web` — React + Vite UI.
 - `apps/desktop` — Electron shell that runs the server in-process with a random token.
 

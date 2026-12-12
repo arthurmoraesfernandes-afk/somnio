@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FREE_MODELS, FREE_SUPER, HY4_FLASH, Helpers, OPENROUTER_FAST, PAID_MODELS, classifierRoute, llmRoutes, paidModels, type Fetch, type Run } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
@@ -125,7 +125,113 @@ describe("helper models", () => {
     const net = fakeFetch([[/openrouter/, (body) => (body.model === FREE_SUPER ? { status: 429, json: { error: "rate-limited" } } : { json: { choices: [{ message: { content: '{"title":"Paid title"}' } }] } })]]);
     const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
     expect(await h.title("x")).toBe("Paid title");
-    expect(net.calls.map((c) => c.body.model ?? "fallback")).toEqual([FREE_SUPER, FREE_SUPER, "fallback"]);
+    // One free request: a rate limit is the route's failure, not a reason to ask it again with reasoning on.
+    expect(net.calls.map((c) => c.body.model ?? "fallback")).toEqual([FREE_SUPER, "fallback"]);
+  });
+
+  describe("free models down or limited: every task falls through per call", () => {
+    const env = { ...noPath, OPENROUTER_API_KEY: "o" };
+    const isFreeCall = (body: any) => String(body.model ?? body.models?.[0]).endsWith(":free");
+    const paid = (body: any) => ({ json: { choices: [{ message: { content: /Answer with exactly one/.test(body.messages[0].content) ? "bugfix" : "Ran the tests" } }] } });
+    // What OpenRouter sends when a free model can't serve: as an HTTP status before dispatch, or in a
+    // 200 body once the request was dispatched (docs: api_reference/errors-and-debugging, mid-stream errors).
+    const kinds: [string, { status?: number; json: unknown }][] = [
+      ["429 upstream rate limit", { status: 429, json: { error: { code: 429, message: "Provider returned error", metadata: { raw: "nvidia/nemotron-3.5-super-vl:free is temporarily rate-limited upstream", provider_name: "Nvidia", error_type: "rate_limit_exceeded" } } } }],
+      ["429 free per-minute limit", { status: 429, json: { error: { code: 429, message: "Rate limit exceeded: free-models-per-min." } } }],
+      ["503 provider overloaded", { status: 503, json: { error: { code: 503, message: "Provider overloaded", metadata: { error_type: "provider_overloaded" } } } }],
+      ["502 provider unavailable", { status: 502, json: { error: { code: 502, message: "Provider returned error", metadata: { error_type: "provider_unavailable" } } } }],
+      ["404 no endpoints", { status: 404, json: { error: { code: 404, message: "No endpoints found for nvidia/nemotron-3.5-super-vl:free." } } }],
+      ["404 not free any more", { status: 404, json: { error: { code: 404, message: "This model is unavailable for free. The paid version is available now" } } }],
+      ["402 no credit", { status: 402, json: { error: { code: 402, message: "Insufficient credits" } } }],
+      ["200 with an error body", { json: { id: "gen-1", error: { code: 429, message: "Rate limit exceeded", metadata: { error_type: "rate_limit_exceeded" } } } }],
+      ["200 with a failed choice", { json: { id: "gen-1", choices: [{ finish_reason: "error", message: { role: "assistant", content: null }, error: { code: 502, message: "Provider disconnected" } }] } }],
+    ];
+    for (const [kind, failure] of kinds)
+      it(`${kind}: the paid route answers the same call, the free route waits its turn, nothing stays disabled`, async () => {
+        const net = fakeFetch([[/openrouter/, (body) => (isFreeCall(body) ? failure : paid(body))]]);
+        const h = new Helpers(() => ({ enabled: true }), () => env, net.fetch);
+        expect(await h.toolSummary(["- npm test"])).toBe("Ran the tests");
+        expect(net.calls.map((c) => c.body.model ?? c.body.models[0])).toEqual([FREE_SUPER, HY4_FLASH]);
+        // The next task goes straight to the paid route; free is not treated as the daily cap.
+        net.calls.length = 0;
+        expect(await h.title("x")).toBe("Ran the tests");
+        expect((await h.classify("Kind?", "fix it", { bugfix: "", feature: "" }, "topic")).choice).toBe("bugfix");
+        expect(net.calls.some((c) => isFreeCall(c.body))).toBe(false);
+        expect(h.status().llm[0]).toBe(`openrouter:${FREE_SUPER}`);
+        expect(h.status().failed).toBeUndefined();
+        // Back off ends: the free route is first again.
+        const real = Date.now;
+        Date.now = () => real() + 11 * 60_000;
+        try {
+          net.calls.length = 0;
+          await h.toolSummary(["- npm test"]);
+          expect(net.calls[0]!.body.model ?? net.calls[0]!.body.models[0]).toBe(FREE_SUPER);
+        } finally {
+          Date.now = real;
+        }
+      });
+
+    it("every automation reaches the paid route when the free one fails", async () => {
+      const net = fakeFetch([[/openrouter/, (body) => (isFreeCall(body) ? { status: 503, json: { error: { code: 503, message: "down" } } } : { json: { choices: [{ message: { content: /Answer with exactly one/.test(body.messages[0].content) ? "bugfix" : '{"title":"T","body":"B","branch":"fix-it","state":"done","detail":"d","isNewTopic":true}' } }] } })]]);
+      const ids = Object.keys(FREE_MODELS) as (keyof typeof FREE_MODELS)[];
+      for (const id of ids) {
+        const h = new Helpers(() => ({ enabled: true, automations: { dictation: true } }), () => env, net.fetch);
+        net.calls.length = 0;
+        const r = id === "topic" ? (await h.classify("Kind?", "x", { bugfix: "", feature: "" }, id)).engine : (await h.ask("Do it", "x", 50, undefined, id)).engine;
+        expect(r, id).not.toMatch(/:free$/);
+        expect(isFreeCall(net.calls[0]!.body), id).toBe(true);
+      }
+    });
+
+    it("a free model that hangs hands the call to the next route", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const fetch: Fetch = async (_url, init) => {
+          const body = JSON.parse(init.body);
+          if (isFreeCall(body)) return new Promise(() => undefined);
+          return { ok: true, status: 200, text: async () => JSON.stringify(paid(body).json) };
+        };
+        const h = new Helpers(() => ({ enabled: true }), () => env, fetch);
+        const p = h.toolSummary(["- npm test"]);
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(await p).toBe("Ran the tests");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("free and paid both failing fall through to the plan", async () => {
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-plan-"));
+      for (const f of ["claude", "claude.cmd"]) fs.writeFileSync(path.join(bin, f), "", { mode: 0o755 });
+      const net = fakeFetch([[/openrouter/, (body) => (isFreeCall(body) ? { status: 429, json: { error: { code: 429, message: "rate-limited upstream" } } } : { status: 402, json: { error: { code: 402, message: "Insufficient credits" } } })]]);
+      const run: Run = async (command) => (command === "claude" ? "Ran the tests" : "");
+      const h = new Helpers(() => ({ enabled: true }), () => ({ ...env, PATH: bin, PATHEXT: ".CMD;.EXE" }), net.fetch, run);
+      expect(await h.toolSummary(["- npm test"], "claude")).toBe("Ran the tests");
+    });
+
+    it("still retries with minimal reasoning when a model refuses to turn reasoning off", async () => {
+      const net = fakeFetch([[/openrouter/, (body) => (body.reasoning.effort === "none" ? { status: 400, json: { error: { code: 400, message: "Reasoning is mandatory for this endpoint and cannot be disabled." } } } : paid(body))]]);
+      const h = new Helpers(() => ({ enabled: true, llm: "z-ai/glm-5.3-flash" }), () => env, net.fetch);
+      expect(await h.toolSummary(["- npm test"])).toBe("Ran the tests");
+      expect(net.calls.map((c) => c.body.reasoning.effort)).toEqual(["none", "minimal"]);
+    });
+
+    it("shows which automation failed on every route until it next works", async () => {
+      let down = true;
+      const net = fakeFetch([[/openrouter/, (body) => (down ? { status: 503, json: { error: { code: 503, message: "all down" } } } : paid(body))]]);
+      const h = new Helpers(() => ({ enabled: true }), () => env, net.fetch);
+      await expect(h.toolSummary(["- npm test"])).rejects.toThrow(/503/);
+      expect(h.status().failed?.toolLabels).toMatch(/503/);
+      down = false;
+      const real = Date.now;
+      Date.now = () => real() + 11 * 60_000;
+      try {
+        expect(await h.toolSummary(["- npm test"])).toBe("Ran the tests");
+      } finally {
+        Date.now = real;
+      }
+      expect(h.status().failed).toBeUndefined();
+    });
   });
 
   it("puts Hy4 Flash and DeepSeek V4.1 Flash ahead of the plan, then the rest of the paid routes", () => {

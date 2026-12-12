@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeAccount, claudeCloudApi, eventRecords, eventsTurnEnded } from "../src/cloud-events.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
+import { McpServer } from "../src/mcp.js";
 import { Store } from "../src/store.js";
 import { TerminalManager } from "../src/terminals.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
@@ -242,5 +243,67 @@ describe("cloud sessions read from their events", () => {
     expect(again.session_id).toBe(out.session_id);
     await waitFor(async () => (await m.open(out.session_id)).summary.live);
     expect(m.list().filter((x) => x.nativeId === "session_01WEBabcdEFGH")).toHaveLength(1);
+  }, 30_000);
+
+  it("nests cloud sessions that a Somnio cloud session started elsewhere under it, once, as cloud sessions", async () => {
+    const { m, edit, store, conf } = await setup();
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "lead", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    expect((await m.open(lead.id)).summary.nativeId).toBe("session_01TESTabcdEFGH");
+    edit((st) => {
+      st.sessionsList = [
+        { id: "session_01CHILDabcdEF", title: "Prompt research", parent_session_id: "session_01TESTabcdEFGH", session_status: "SESSION_STATUS_RUNNING", created_at: "2026-12-12T04:28:18Z" },
+        { id: "session_01OTHERabcdEF", title: "Not ours", parent_session_id: "session_01SOMEONEELSE", session_status: "SESSION_STATUS_RUNNING" },
+        { id: "session_01LONEabcdEFG", title: "Top level" },
+        { id: "session_01GONEabcdEFG", title: "Archived child", parent_session_id: "session_01TESTabcdEFGH", session_status: "SESSION_STATUS_ARCHIVED" },
+      ];
+    });
+    expect(await m.discoverCloudChildren(true)).toBe(1);
+    const child = m.list().find((x) => x.nativeId === "session_01CHILDabcdEF")!;
+    expect(child).toMatchObject({ nestedUnder: lead.id, origin: "cloud", title: "Prompt research", cloud: { url: "https://claude.ai/code/session_01CHILDabcdEF" } });
+    expect(m.list().some((x) => ["session_01OTHERabcdEF", "session_01LONEabcdEFG", "session_01GONEabcdEFG"].includes(x.nativeId ?? ""))).toBe(false);
+    // Bounded: within the interval nothing is listed again, and a forced pass attaches nothing twice.
+    const lists = () => api!.requests.filter((r) => r.list).length;
+    const n = lists();
+    expect(await m.discoverCloudChildren()).toBe(0);
+    expect(lists()).toBe(n);
+    expect(await m.discoverCloudChildren(true)).toBe(0);
+    expect(m.list().filter((x) => x.nativeId === "session_01CHILDabcdEF")).toHaveLength(1);
+    // Deleted by the person: it stays deleted, also after a restart.
+    await m.delete(child.id);
+    await m.shutdown();
+    const again = await setup({ store: new Store(store.dataDir), conf });
+    expect(await again.m.discoverCloudChildren(true)).toBe(0);
+    expect(again.m.list().some((x) => x.nativeId === "session_01CHILDabcdEF")).toBe(false);
+  }, 30_000);
+
+  it("runs the requests of a turn that started and ended elsewhere between two reads", async () => {
+    const { m, edit, conf } = await setup();
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "hello", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).some((t) => t.startsWith("reply:hello")));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    // A turn the cloud ran on its own (its page, a background task) that asks Somnio for something.
+    edit((st) => st.prompts.push("ASK_SOMNIO from the app"));
+    // Run here: the call shows its result, and the answer goes to the cloud.
+    const call = await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "tool" && i.status === "done"), 15_000);
+    expect(call).toMatchObject({ name: "mcp__somnio__list_agents" });
+    const sent = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    await waitFor(() => sent().some((p) => p.startsWith("<somnio-result>\n[1] list_agents\n")), 15_000);
+  }, 30_000);
+
+  it("starts cloud sessions from an attached session on the repository its cloud record names", async () => {
+    const { m, edit } = await setup();
+    m.mcp = new McpServer(m.mcpHost, "1");
+    edit((st) => {
+      st.prompts.push("lead from the web");
+      st.repo = "octo/lead";
+    });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "https://claude.ai/code/session_01AB3vVzftPSLaR4rps1sMmr" });
+    expect(lead.cloud?.repo).toBeUndefined();
+    await waitFor(async () => (await m.open(lead.id)).summary.cloud?.sourceRepo === "octo/lead");
+    const out = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { agent: "claude", prompt: "a thread", cloud: true }));
+    expect(out.error).toBeUndefined();
+    expect((await m.open(out.session_id)).summary.cloud?.repo).toBe("octo/lead");
   }, 30_000);
 });
