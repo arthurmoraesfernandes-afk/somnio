@@ -216,6 +216,12 @@ describe("helper models", () => {
     }
     expect(g.status().llm[0]!.endsWith(":free")).toBe(false);
 
+    // A 429 that is not the daily cap (per-minute) leaves the free models in line.
+    const minute = fakeFetch([[/openrouter/, (body) => (String(body.model ?? body.models?.[0]).endsWith(":free") ? { status: 429, json: { error: "free-models-per-min" } } : { json: { choices: [{ message: { content: '{"title":"T"}' } }] } })]]);
+    const m = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), minute.fetch);
+    await m.title("x");
+    expect(m.status().llm[0]).toBe(`openrouter:${FREE_SUPER}`);
+
     // Free off and only free named by hand: say why instead of "no helper model".
     const only = new Helpers(() => ({ enabled: true, llm: `openrouter:${FREE_SUPER}` }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), noTime.fetch);
     await expect(only.title("x")).rejects.toThrow(/429/);

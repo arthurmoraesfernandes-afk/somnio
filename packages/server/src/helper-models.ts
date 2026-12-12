@@ -127,7 +127,8 @@ function resetTime(raw: unknown, now: number): number | undefined {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return undefined;
   const ms = n < 1e11 ? n * 1000 : n;
-  return ms > now ? ms : undefined;
+  // A reset more than a day out is not believable: free caps are daily.
+  return ms > now && ms <= now + 2 * 86_400_000 ? ms : undefined;
 }
 
 function freeCap(res: { status: number; headers?: { get(name: string): string | null } }, text: string): FreeCapReached | undefined {
@@ -342,7 +343,10 @@ export class Helpers {
     const now = Date.now();
     const order = [...routes.filter((r) => !((this.down.get(label(r)) ?? 0) > now)), ...routes.filter((r) => (this.down.get(label(r)) ?? 0) > now)];
     for (const r of order) {
-      if (isFree(r) && this.freeCapped()) continue;
+      if (isFree(r) && this.freeCapped()) {
+        last ??= new Error(`OpenRouter's free daily cap is spent until ${new Date(this.freeUntil).toISOString()}`);
+        continue;
+      }
       try {
         // Dictation is waited on: a slow free model hands over to the next route instead of stalling.
         const call = this.complete(r, prompt, maxTokens, env);
