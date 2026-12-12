@@ -170,12 +170,11 @@ export function validBranch(branch: string): boolean {
  * What a cloud session started on an existing branch is told with its first prompt (stripped from
  * what Somnio shows, like the inbox note).
  */
-export function branchNote(branch: string): string {
-  return [
-    "<somnio-note>",
-    `This session works on the existing branch ${branch} (checked out at start). Commits for this work go to ${branch} (you may push them with git push origin HEAD:${branch}); do not create or push any other branch for it, and do not open another pull request for it.`,
-    "</somnio-note>",
-  ].join("\n");
+export function branchNote(branch: string, readOnly = false): string {
+  const body = readOnly
+    ? `This session reads the existing branch ${branch} (checked out at start). It is read only: make no commits, and push no branch, ${branch} included.`
+    : `This session works on the existing branch ${branch} (checked out at start). Commits for this work go to ${branch} (you may push them with git push origin HEAD:${branch}); do not create or push any other branch for it, and do not open another pull request for it.`;
+  return ["<somnio-note>", body, "</somnio-note>"].join("\n");
 }
 
 /**

@@ -245,7 +245,7 @@ describe("cloud sessions read from their events", () => {
   }, 30_000);
 
   it("nests cloud sessions that a Somnio cloud session started elsewhere under it, once, as cloud sessions", async () => {
-    const { m, edit } = await setup();
+    const { m, edit, store, conf } = await setup();
     const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "lead", cloud: { repo: "octo/repo" } });
     await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
     expect((await m.open(lead.id)).summary.nativeId).toBe("session_01TESTabcdEFGH");
@@ -268,5 +268,11 @@ describe("cloud sessions read from their events", () => {
     expect(lists()).toBe(n);
     expect(await m.discoverCloudChildren(true)).toBe(0);
     expect(m.list().filter((x) => x.nativeId === "session_01CHILDabcdEF")).toHaveLength(1);
+    // Deleted by the person: it stays deleted, also after a restart.
+    await m.delete(child.id);
+    await m.shutdown();
+    const again = await setup({ store: new Store(store.dataDir), conf });
+    expect(await again.m.discoverCloudChildren(true)).toBe(0);
+    expect(again.m.list().some((x) => x.nativeId === "session_01CHILDabcdEF")).toBe(false);
   }, 30_000);
 });

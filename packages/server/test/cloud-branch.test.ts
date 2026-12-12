@@ -101,6 +101,10 @@ describe("cloud sessions on an existing branch", () => {
     const work = await m.create({ agentId: "codex", cwd: process.cwd(), cloud: { repo: "octo/repo", branch: "pr-head" } });
     const seat = await m.startSeat({ parentId: work.id, agentId: "codex", prompt: "review", title: "Review", role: "reviewer" });
     expect(seat.cloud).toMatchObject({ repo: "octo/repo", startBranch: "pr-head" });
+    // A seat reads the branch: told to push nothing, not that it may push.
+    const said = await waitFor(async () => lastAssistant((await m.open(seat.id)).items)?.text);
+    expect(said).toContain("read only");
+    expect(said).not.toContain("HEAD:pr-head");
     const other = await m.create({ agentId: "codex", cwd: process.cwd(), cloud: { repo: "octo/repo" } });
     (m as any).patch((m as any).get(other.id), { cloud: { repo: "octo/repo", branch: "gone" } }, false);
     const seat2 = await m.startSeat({ parentId: other.id, agentId: "codex", prompt: "review", title: "Review", role: "reviewer" });
@@ -127,6 +131,9 @@ describe("agents switching a session's model", () => {
     // A pick alone sends no message.
     const n = state().prompts.length;
     expect(await m.mcpHost.call(from, "send_message", { session_id: child.id, model: "" })).toBe(`Set model default on ${child.id}; the next turn runs on it.`);
+    // A message that can't be delivered switches nothing.
+    await expect(m.mcpHost.call(child.id, "send_message", { session_id: child.id, message: "x", model: "haiku" })).rejects.toThrow(/itself|own model/);
+    expect((await m.open(child.id)).summary.model).toBeUndefined();
     expect(state().commands!.at(-1)).toBe("/model default");
     expect(state().prompts.length).toBe(n);
     await expect(m.mcpHost.call(from, "send_message", { session_id: child.id })).rejects.toThrow(/required/);

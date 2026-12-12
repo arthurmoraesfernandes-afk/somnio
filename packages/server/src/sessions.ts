@@ -2034,7 +2034,8 @@ export class SessionManager extends EventEmitter {
   private withBranchNote(s: Session, text: string): string {
     const b = s.summary.cloud?.startBranch;
     if (s.summary.nativeId || !b) return text;
-    return `${text}\n\n${branchNote(b)}`;
+    // A reviewer or judge reads the branch: it commits and pushes nothing.
+    return `${text}\n\n${branchNote(b, !!s.summary.role)}`;
   }
 
   /**
@@ -3037,8 +3038,9 @@ export class SessionManager extends EventEmitter {
         );
       }
       case "list_sessions": {
-        // Cloud sessions started from Somnio's cloud sessions elsewhere show up nested (cached, bounded).
-        await this.discoverCloudChildren().catch(() => undefined);
+        // Cloud sessions started from Somnio's cloud sessions elsewhere show up nested (cached, bounded):
+        // looked for in the background, so this answer never waits on the cloud.
+        void this.discoverCloudChildren().catch(() => undefined);
         const scope = str("scope") ?? "all";
         const limit = Math.min(Math.max(num("limit") ?? 30, 1), 200);
         const caller = this.sessions.get(callerId);
@@ -3096,6 +3098,10 @@ export class SessionManager extends EventEmitter {
           const sid = to === "parent" ? this.get(callerId).summary.nestedUnder : to === "self" ? undefined : to;
           if (!sid) throw new Error(to === "parent" ? "This session is not nested under another session" : "A session cannot set its own model this way");
           const target = await this.load(sid);
+          // A message that can't be delivered fails before anything is switched.
+          if (message && target.summary.kind === "subagent") throw new Error("Subagent sessions don't take messages; message the session that owns it instead");
+          if (message && (target.inbox?.length ?? 0) >= INBOX_LIMIT) throw new Error(`${target.summary.id} already has ${INBOX_LIMIT} messages waiting`);
+          if (target.summary.id === callerId) throw new Error("A session cannot set its own model this way");
           for (const [k, v] of picks) {
             await (k === "model" ? this.setModel(target.summary.id, v) : k === "effort" ? this.setEffort(target.summary.id, v) : this.setMode(target.summary.id, v));
             done.push(`${k} ${v || "default"}`);
@@ -3103,7 +3109,9 @@ export class SessionManager extends EventEmitter {
         }
         const set = done.length ? `Set ${done.join(", ")}${message ? "" : ` on ${to}`}; the next turn runs on it.` : "";
         if (!message) return set;
-        const r = await this.message(callerId, to, message);
+        const r = await this.message(callerId, to, message).catch((e) => {
+          throw done.length ? new Error(`${errorText(e)} (${done.join(", ")} was set; the message was not delivered)`) : e;
+        });
         return `${set ? `${set} ` : ""}${r.delivered === "sent" ? `Delivered to ${r.to}.` : `Queued for ${r.to}; it is delivered when its current turn ends.`}`;
       }
       case "stop_session": {
@@ -3492,23 +3500,33 @@ export class SessionManager extends EventEmitter {
       if (x.summary.cloud && this.followsCloud(x.summary)) parents.set(x.summary.nativeId, x);
     }
     if (!parents.size || this.stopped) return 0;
-    const claude = this.store.agents().find((a) => a.enabled && cloudKind(a) === "claude");
-    const account = claude && claudeAccount(this.store.profile.env(claude));
-    if (!claude || !account) return 0;
-    const list = await listCloudSessions(account);
+    const agents = this.store.agents();
+    // A session the person deleted from Somnio stays deleted (its tombstone), whichever agent had it.
+    const deleted = (id: string) => agents.some((a) => this.store.isHidden(`n:${a.id}:${id}`));
+    // Every Claude Code profile's account (each signs in on its own), each listed once.
+    const accounts = new Map<string, { agent: AgentProfile; account: NonNullable<ReturnType<typeof claudeAccount>> }>();
+    for (const a of agents) {
+      if (!a.enabled || cloudKind(a) !== "claude") continue;
+      const account = claudeAccount(this.store.profile.env(a));
+      if (account && !accounts.has(account.token)) accounts.set(account.token, { agent: a, account });
+    }
     let added = 0;
-    for (const c of list ?? []) {
-      const parent = c.parent ? parents.get(c.parent) : undefined;
-      if (!parent || c.archived || known.has(c.id) || this.cloudChildrenSeen.has(c.id) || this.stopped) continue;
-      this.cloudChildrenSeen.add(c.id);
-      try {
-        await this.create(
-          { agentId: claude.id, cwd: parent.summary.cwd, title: c.title, nestedUnder: parent.summary.id, cloud: { session: c.id } },
-          { origin: "cloud" },
-        );
-        added++;
-      } catch (e) {
-        console.warn(`[somnio] could not attach cloud session ${c.id}: ${errorText(e)}`);
+    for (const { agent, account } of accounts.values()) {
+      const list = await listCloudSessions(account);
+      for (const c of list ?? []) {
+        const parent = c.parent ? parents.get(c.parent) : undefined;
+        if (!parent || c.archived || known.has(c.id) || this.cloudChildrenSeen.has(c.id) || deleted(c.id) || this.stopped) continue;
+        this.cloudChildrenSeen.add(c.id);
+        // The parent's own Claude Code profile when it has one (same account), else the one that listed it.
+        const owner = this.store.agent(parent.summary.agentId);
+        const agentId = owner?.enabled && cloudKind(owner) === "claude" ? owner.id : agent.id;
+        try {
+          const made = await this.create({ agentId, cwd: parent.summary.cwd, title: c.title, nestedUnder: parent.summary.id, cloud: { session: c.id } }, { origin: "cloud" });
+          known.set(c.id, this.sessions.get(made.id)!);
+          added++;
+        } catch (e) {
+          console.warn(`[somnio] could not attach cloud session ${c.id}: ${errorText(e)}`);
+        }
       }
     }
     return added;
