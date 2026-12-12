@@ -74,7 +74,15 @@ describe("cloud sessions", () => {
 
   it("reads the conversation id off a cloud screen's resume hint", () => {
     expect(screenConversationId(screenText("Resume with: \u001b[1magy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\u001b[0m\r\n"))).toBe("4fae3a70-409d-42a4-86ea-9de206a49ff4");
-    expect(screenConversationId("agy -r abc agy --resume 055a398f-db14 then --conversation=second-1234")).toBe("second-1234");
+    expect(screenConversationId("agy --remote-agent --conversation=first-1234\nagy --remote-agent --conversation second-1234")).toBe("second-1234");
+  });
+
+  it("takes no conversation id from agent output or an echoed prompt", () => {
+    const hint = "Resume with: agy --remote-agent --conversation=4fae3a70-409d";
+    expect(screenConversationId(`${hint}\n> run claude --resume 055a398f-db14 and codex --conversation=other-12345`)).toBe("4fae3a70-409d");
+    expect(screenConversationId("agy -r abc agy --resume 055a398f-db14 then --conversation=second-1234")).toBeUndefined();
+    expect(screenConversationId("myagy --remote-agent --conversation=other-12345")).toBeUndefined();
+    expect(screenConversationId("agy --remote-agent --project web --resume other-12345")).toBeUndefined();
     expect(screenConversationId("--conversation=")).toBeUndefined();
     expect(screenConversationId("nothing here")).toBeUndefined();
   });

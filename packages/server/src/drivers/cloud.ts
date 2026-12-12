@@ -77,12 +77,13 @@ export function cloudArgs(template: string[], prompt: string, env: string | unde
 }
 
 /**
- * The conversation id a CLI's cloud screen shows, from its resume hint (Antigravity prints
- * `agy --remote-agent --conversation=<id>`; the last one shown wins).
+ * The conversation id a CLI's cloud screen shows, from its own resume hint: Antigravity prints
+ * `agy --remote-agent --conversation=<id>` (the last one shown wins). Only that whole command counts,
+ * so a `--resume` or `--conversation` in the agent's output or an echoed prompt names nothing.
  */
 export function screenConversationId(text: string): string | undefined {
   let id: string | undefined;
-  for (const m of text.matchAll(/--(?:conversation|resume)[= ]([A-Za-z0-9][A-Za-z0-9_-]{7,})/g)) id = m[1];
+  for (const m of text.matchAll(/(?<![\w.-])agy(?:\.exe)?[ \t]+--remote-agent[ \t]+--conversation[= ]([A-Za-z0-9][A-Za-z0-9_-]{7,})/g)) id = m[1];
   return id;
 }
 
