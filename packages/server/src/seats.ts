@@ -152,13 +152,23 @@ function startWatch(sessions: SessionManager, seatId: string, ms: number): { fai
 /** Give a seat its next round (a delta re-review, a second pass) and wait for that turn to end. */
 export async function follow(sessions: SessionManager, seatId: string, prompt: string, opts: { from?: MessageSender; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<SeatAnswer> {
   if (opts.signal?.aborted) throw new SeatError("Stopped", seatId);
+  // A local seat's next turn waits for a slot too, like a new seat.
+  let release: () => void;
+  try {
+    release = await sessions.seatTurnSlot(seatId, opts.signal);
+  } catch (e) {
+    throw new SeatError((e as Error).message, seatId);
+  }
   const wait = sessions.waitTurn(seatId, opts.timeoutMs);
   // A send that fails leaves the waiter: settle it so nothing dangles.
   wait.catch(() => {});
   try {
+    if (opts.signal?.aborted) throw new Error("Stopped");
     await sessions.sendFrom(seatId, prompt, opts.from ?? { sessionId: seatId, agentId: "", title: "Somnio", kind: "event" });
   } catch (e) {
     throw new SeatError((e as Error).message, seatId);
+  } finally {
+    release();
   }
   return settle(sessions, seatId, wait, opts.signal);
 }
