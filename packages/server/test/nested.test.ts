@@ -164,19 +164,35 @@ describe("nested sessions and messaging", () => {
     expect(lastAssistant((await m.open(c.id)).items)!.text.split(",")).toEqual(expect.arrayContaining(["send_message", "read_session", "list_sessions", "detach_session"]));
   });
 
-  it("archives, restores and deletes sessions through the tools", async () => {
+  it("archives, restores and deletes only sessions in the caller's own tree", async () => {
     const m = await setup();
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
-    const b = await m.create({ agentId: "beta", cwd: process.cwd() });
-    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(b.id)).summary.status === "idle");
+    const other = await m.create({ agentId: "beta", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(other.id)).summary.status === "idle");
+    const b = await m.startNested(a.id, { agent: "beta", prompt: "child" });
+    const c = await m.startNested(b.id, { agent: "alpha", prompt: "grandchild" });
     expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id })).toMatch(/Archived/);
     expect((await m.open(b.id)).summary.archived).toBe(true);
     expect(await m.mcpHost.call(a.id, "archive_session", { session_id: b.id, archived: false })).toMatch(/Restored/);
     expect((await m.open(b.id)).summary.archived).toBeFalsy();
+
+    // The person's other sessions, and the caller's own parent, are out of reach.
+    await expect(m.mcpHost.call(a.id, "archive_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(a.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(b.id, "delete_session", { session_id: "parent" })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(c.id, "archive_session", { session_id: a.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(b.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    expect((await m.open(other.id)).summary.archived).toBeFalsy();
+    expect((await m.open(a.id)).summary.id).toBe(a.id);
+
+    // A session nested deeper under the caller is in its tree.
+    expect(await m.mcpHost.call(a.id, "delete_session", { session_id: c.id })).toMatch(/Deleted/);
+    await expect(m.open(c.id)).rejects.toThrow();
     expect(await m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).toMatch(/Deleted/);
     await expect(m.open(b.id)).rejects.toThrow();
     await expect(m.mcpHost.call(a.id, "delete_session", { session_id: b.id })).rejects.toThrow(/Unknown session/);
     await expect(m.mcpHost.call(a.id, "delete_session", {})).rejects.toThrow(/required/);
+    expect(await m.mcpHost.call(other.id, "archive_session", { session_id: "self" })).toMatch(/Archived/);
   });
 
   it("refuses MCP calls without a live session token", async () => {
