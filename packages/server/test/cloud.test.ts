@@ -169,6 +169,43 @@ describe("cloud sessions", () => {
     expect((await items(s.id)).find((i) => i.type === "tool")).toMatchObject({ status: "error" });
   });
 
+  it("settles an imported cloud session's requests a later turn came after", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["ASK_SOMNIO started on the web", "typed on the web"] }));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const link = "https://claude.ai/code/session_01WEBabcdEFGH";
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: link, cloud: { repo: "octo/repo", session: link } });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "assistant" && i.text === "reply:typed on the web"));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await items(s.id)).filter((i) => i.type === "tool")).toMatchObject([{ id: "cl-1-q0", status: "error", output: "Not run: no result came back for this request." }]);
+    expect(JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts).toHaveLength(2);
+  });
+
+  it("settles a cloud request that was running when Somnio stopped", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const store = tempStore();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    let m = (mgr = new SessionManager(store));
+    m.terminals = terms = new TerminalManager(() => undefined);
+    const mcp = new McpServer(m.mcpHost, "1");
+    m.mcp = mcp;
+    // The request never finishes before Somnio quits.
+    const handle = mcp.handle.bind(mcp);
+    mcp.handle = (caller, msg) => ((msg as { method?: string }).method === "tools/call" ? new Promise(() => undefined) : handle(caller, msg));
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO which agents are there?", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "tool" && i.status === "running"));
+    await m.shutdown();
+    m = mgr = new SessionManager(store);
+    const call = (await m.open(s.id)).items.find((i) => i.type === "tool");
+    expect(call).toMatchObject({ id: "cl-1-q0", status: "error", output: "Not run: no result came back for this request." });
+  });
+
   it("runs a cloud session's Somnio requests on this computer and sends the results back once", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
@@ -381,6 +418,26 @@ describe("cloud sessions", () => {
     // A round answered after a later one started (its result lost) didn't run either.
     const lost: TranscriptItem[] = [...old.slice(0, 2), { type: "user", id: "u_2", text: "more", at: 0 }, { type: "assistant", id: "cl-3", text: ask, at: 0 }, { ...old[2]!, id: "u_r2" }];
     expect(tools(relayRecorded(lost, 3))).toEqual([["error", "Not run: no result came back for this request."], ["done", "[]"]]);
+    // A round a later turn came after (typed on the web, or another round): only the newest turn's
+    // requests run, so it didn't unless Somnio has it (ran it, or runs it now); a result that comes later still counts.
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    const typed = [user("u1", "go"), reply("a1", ask), user("u2", "typed on the web"), reply("a2", "ok")];
+    const live = async (recs: object[], local: TranscriptItem[] = mine) => tools((await claudeCloudItems(recs, local)).items);
+    expect(await live(typed)).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(await live([user("u1", "go"), reply("a1", ask), user("u2", "more"), reply("a3", ask)])).toEqual([["error", "Not run: no result came back for this request."], ["pending", undefined]]);
+    const running = { type: "tool", id: "cl-1-q0", name: "mcp__somnio__list_agents", title: "somnio · list_agents", kind: "other", input: {}, status: "running", at: 0 } as const;
+    expect(await live(typed, [...mine, running])).toEqual([["running", undefined]]);
+    expect(await live([...typed, user("u3", cloudResult([{ tool: "list_agents", ok: true, text: "[]" }]))], [...mine, running])).toEqual([["done", "[]"]]);
+    // Saved items in today's shape: a call whose reply Somnio handled with no result (it quit midway),
+    // one running when it stopped, or one a later turn came after, are settled on load; one not handled yet waits.
+    const saved: TranscriptItem[] = [...mine, { type: "assistant", id: "cl-1", text: "On it.", at: 0 }, { ...running, status: "pending" }];
+    expect(relayRecorded(saved, -1)).toBe(saved);
+    expect(tools(relayRecorded(saved, 1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(saved[2]).toMatchObject({ status: "pending" });
+    expect(tools(relayRecorded([...saved.slice(0, 2), running], -1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    expect(tools(relayRecorded([...saved, { type: "user", id: "u_2", text: "more", at: 0 }], -1))).toEqual([["error", "Not run: no result came back for this request."]]);
+    const answered: TranscriptItem[] = [...saved.slice(0, 2), { ...running, status: "done", output: "[]" }];
+    expect(relayRecorded(answered, 1)).toBe(answered);
   });
 
   it("reads Somnio requests out of a reply", () => {

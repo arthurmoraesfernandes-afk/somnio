@@ -292,10 +292,15 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // Result messages sent (relayed: the transcript has no message for them) that the copy shows, by
   // how many times each text shows: two results with the same text are two messages.
   const shown = new Map<string, number>();
+  // Calls of a round a later turn came after: Somnio runs only the newest turn's requests, so unless it
+  // has them already (ran them, or runs them now) they never run.
+  const passed = new Set<string>();
   const requests = () => {
     const calls = relayCalls(out, replies);
     replies = [];
-    if (calls.length) asked = calls;
+    if (!calls.length) return;
+    for (const call of asked) passed.add(call.id);
+    asked = calls;
   };
   for (const it of parsed) {
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
@@ -315,6 +320,8 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
         if (!norm(result.rest)) continue;
         it.text = result.rest;
       }
+      // (The round's result can still come after this turn, when Somnio ran it: it stays asked.)
+      for (const call of asked) passed.add(call.id);
       const t = norm(it.text);
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
       // then any that follow it in the same turn.
@@ -345,11 +352,13 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     out.push((it.type === "user" ? { ...it, id, text: withoutCloudNote(it.text) } : { ...it, id }) as TranscriptItem);
   }
   requests();
-  // What Somnio answered here stands until the cloud copy shows the result message itself.
+  // What Somnio answered (or is running) here stands until the cloud copy shows the result message
+  // itself; a passed round's call it never took up didn't run.
   for (const it of out) {
     if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
     const mine = known.get(it.id);
-    if (mine?.type === "tool" && (mine.status === "done" || mine.status === "error")) Object.assign(it, { status: mine.status, output: mine.output });
+    if (mine?.type === "tool" && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
+    else if (passed.has(it.id)) notRun(it, RELAY_NOT_RUN);
   }
   let missing = 0;
   for (const r of relayed) {
@@ -412,45 +421,52 @@ function relayResult(text: string): { message: string; rest: string } | undefine
 }
 
 /**
- * A transcript recorded before the relay showed as tool calls: replies with raw request blocks and
- * the result messages Somnio recorded as messages from the session itself. Gives the same items the
- * cloud conversation reads as now; the same array when there is nothing to change. Calls of a round
- * no result was recorded for, once Somnio has handled their reply (`handled`), are errors: they never ran.
+ * A saved cloud transcript as it loads: one recorded before the relay showed as tool calls (replies
+ * with raw request blocks, the result messages Somnio recorded as messages from the session itself)
+ * gives the same items the cloud conversation reads as now. Then every relay call no result came
+ * back for is settled once it can't run any more: Somnio has handled its reply (`handled`: it ran its
+ * round, or chose not to), a later turn came after it (only the newest turn's requests run), or it was
+ * running when Somnio stopped. The same array when there is nothing to change.
  */
 export function relayRecorded(items: TranscriptItem[], handled = Infinity): TranscriptItem[] {
   const result = (it: TranscriptItem) => it.type === "user" && !!it.from && it.text.startsWith("<somnio-result>");
-  if (!items.some(result)) return items;
-  const out: TranscriptItem[] = [];
-  let replies: number[] = [];
-  let asked: ToolItem[] = [];
-  const leftover = () => {
-    for (const call of asked) if (Number(RELAY_ID.exec(call.id)?.[1] ?? Infinity) <= handled) notRun(call, RELAY_NOT_RUN);
-  };
-  const requests = () => {
-    const calls = relayCalls(out, replies);
-    replies = [];
-    if (!calls.length) return;
-    leftover();
-    asked = calls;
-  };
-  for (const it of items) {
-    if (it.type === "user") {
-      requests();
-      if (result(it)) {
-        const results = cloudResults(it.text, asked.map(relayTool)) ?? [];
-        for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
-        asked = [];
-        continue;
+  let out = items;
+  if (items.some(result)) {
+    out = [];
+    let replies: number[] = [];
+    let asked: ToolItem[] = [];
+    const requests = () => {
+      const calls = relayCalls(out, replies);
+      replies = [];
+      if (calls.length) asked = calls;
+    };
+    for (const it of items) {
+      if (it.type === "user") {
+        requests();
+        if (result(it)) {
+          const results = cloudResults(it.text, asked.map(relayTool)) ?? [];
+          for (const [x, call] of asked.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
+          asked = [];
+          continue;
+        }
       }
+      if (it.type === "assistant" && /^cl-\d+$/.test(it.id) && !it.parentToolId) replies.push(out.length);
+      out.push(it);
     }
-    if (it.type === "assistant" && /^cl-\d+$/.test(it.id) && !it.parentToolId) replies.push(out.length);
-    out.push(it);
+    requests();
   }
-  requests();
-  leftover();
-  return out;
+  let later = false;
+  let settled: TranscriptItem[] | undefined;
+  for (let i = out.length - 1; i >= 0; i--) {
+    const it = out[i]!;
+    if (it.type === "user") later = true;
+    if (it.type !== "tool" || !RELAY_ID.test(it.id) || (it.status !== "pending" && it.status !== "running")) continue;
+    if (it.status === "pending" && !later && Number(RELAY_ID.exec(it.id)![1]) > handled) continue;
+    settled ??= out === items ? [...items] : out;
+    settled[i] = notRun({ ...it }, RELAY_NOT_RUN);
+  }
+  return settled ?? out;
 }
-
 
 /** Requests Somnio runs for one round of replies. */
 export const RELAY_MAX = 8;
