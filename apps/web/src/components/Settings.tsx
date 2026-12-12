@@ -553,7 +553,6 @@ function HomeFields({ settings, save }: { settings: AppSettings; save: (p: Parti
 
 const LLM_OPTIONS: ChoiceOption[] = [
   "tencent/hy4-flash",
-  "qwen/qwen3.7-flash",
   "inclusionai/ling-3.0-flash",
   "qwen/qwen4-35b-a3b",
   "deepseek/deepseek-v4.1-flash",
