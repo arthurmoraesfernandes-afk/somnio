@@ -33,14 +33,15 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { parsePeerMessage, stripHarness, type ArtifactKind, type MessageSender, type TranscriptItem } from "@somnio/protocol";
+import { parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type MessageSender, type TranscriptItem } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
 import { diffRows, diffStat, displayTitle, formatUsd, inputDiffs, relativeTo } from "../tools";
-import { callLabel, groupLabel, groupSummary, inputView, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
+import { callLabel, groupLabel, groupSummary, inputView, isSomnioTool, mcpTitle, parseJson, spawnOf, thinkingLabel, toolBaseName, toolPhrase, type Label } from "../toolView";
 import { AgentMark } from "./ui";
+import { SessionRef } from "./SessionRef";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
@@ -119,11 +120,16 @@ function prepareMath(text: string): string {
 const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 
 const MD_COMPONENTS = {
-  a: ({ href, children }: React.ComponentProps<"a">) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }: React.ComponentProps<"a">) => {
+    // somnio://session/<id>: another Somnio session, opened in the app.
+    const session = parseSessionHref(href);
+    if (session) return <SessionRef id={session}>{children}</SessionRef>;
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
   pre: MdPre,
   code: InlineCode,
   img: MdImage,
@@ -132,6 +138,7 @@ const MD_COMPONENTS = {
 /** Local image paths (absolute, ~, file://, or relative with an image extension) and inline image data survive; other URLs get react-markdown's usual filter. */
 function urlTransform(url: string, key: string, node: { tagName?: string }): string {
   // An <img> runs no script, so inline image data is safe to show.
+  if (node.tagName === "a" && parseSessionHref(url)) return url;
   if (node.tagName === "img" && (isLocalImage(url) || /^(data:image\/|blob:)/i.test(url))) return url;
   return defaultUrlTransform(url);
 }
@@ -488,6 +495,7 @@ function RawTool({ item }: { item: Extract<TranscriptItem, { type: "tool" }> }) 
 function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { type: "tool" }>; diffs: { path: string; oldText?: string; newText: string }[]; cwd?: string }) {
   const coding = useCodingView();
   const { command, rest } = inputView(item, diffs.length > 0);
+  const somnio = isSomnioTool(item);
   const json = useMemo(() => (item.output && item.output.length <= 200_000 ? parseJson(item.output) : undefined), [item.output]);
   // A finished edit's one-line confirmation ("The file ... has been updated") says what the diff already shows.
   const quiet = diffs.length > 0 && item.status === "done" && json === undefined && !!item.output && item.output.length < 400 && !item.output.trim().includes("\n") && /\b(success(fully)?|updated|created|written|applied|modified)\b/i.test(item.output) && !/\b(warn|error|fail)/i.test(item.output);
@@ -497,8 +505,8 @@ function ReadableTool({ item, diffs, cwd }: { item: Extract<TranscriptItem, { ty
         <Diff key={i} path={relativeTo(d.path, cwd)} oldText={d.oldText} newText={d.newText} />
       ))}
       {command !== undefined && <pre className="tool-cmd">{command}</pre>}
-      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" />}
-      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
+      {rest !== undefined && rest !== null && rest !== "" && <Readable value={rest} className="tool-args" somnio={somnio} />}
+      {item.output && !quiet && (json !== undefined ? <Readable value={json} className="tool-result" somnio={somnio} /> : <pre className="tool-out">{clipOutput(item.output)}</pre>)}
     </>
   );
 }
@@ -1154,7 +1162,7 @@ function PeerMessage({ item, sessionId }: { item: UserItem; sessionId: string })
         </button>
         <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
       </div>
-      {open && <div className="bubble">{peer.text}</div>}
+      {open && <div className="bubble"><Markdown text={peer.text} /></div>}
     </div>
   );
 }
