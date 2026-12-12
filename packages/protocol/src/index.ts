@@ -9,6 +9,7 @@
 
 export * from "./vendor-settings";
 export * from "./helper-automations";
+export * from "./session-link";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -1977,6 +1978,8 @@ export interface RpcMethods {
   /** Rescan history now; the list hears about changes through events. */
   "sessions.refreshHistory": { params: void; result: { changed: number; removed: number } };
   "sessions.create": { params: CreateSessionParams; result: SessionSummary };
+  /** Current summaries for session ids (live, closed or history); null for one that no longer exists. For links in replies. */
+  "sessions.summaries": { params: { ids: string[] }; result: (SessionSummary | null)[] };
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };

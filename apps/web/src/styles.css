@@ -3530,6 +3530,15 @@ select {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.msg.peer .bubble .md {
+  white-space: normal;
+}
+.msg.peer .bubble .md > :first-child {
+  margin-top: 0;
+}
+.msg.peer .bubble .md > :last-child {
+  margin-bottom: 0;
+}
 .msg.peer.event .bubble {
   font-size: 13px;
   color: var(--muted);
@@ -8162,4 +8171,18 @@ select.choice:focus {
 .msg-actions .text-action:hover {
   background: var(--hover);
   color: var(--text);
+}
+.session-ref {
+  color: var(--accent);
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.session-ref:hover {
+  border-bottom-color: var(--accent);
+}
+.session-ref.gone {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: line-through;
+  border-bottom: 0;
 }
