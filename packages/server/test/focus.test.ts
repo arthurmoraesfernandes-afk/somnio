@@ -164,7 +164,7 @@ describe("Final Messages in sessions", () => {
     expect(back.summary.view).toBe("focus");
   });
 
-  it("asks the agent for its own Final Message when no helper model may write one, and records it from the final_message tool", async () => {
+  it("asks the agent for its own Final Message only when the person picked Focus and no helper model may write one, and records it from the final_message tool", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-focus-"));
     const store = new Store(dataDir);
     store.saveSettings({ scanHistory: false, systemPrompt: "native" });
@@ -175,13 +175,28 @@ describe("Final Messages in sessions", () => {
     const m = server.manager;
     const parent = await m.create({ agentId: "alpha", cwd: process.cwd() });
     await waitFor(async () => (await m.open(parent.id)).summary.status === "idle");
-    // A nested session: Focus by default. Helpers are off, so the agent is asked (the fake echoes what it got).
+    const lastReply = async (id: string, has: string) =>
+      (await waitFor(async () => {
+        const o = await m.open(id);
+        return o.summary.status === "idle" && [...o.items].reverse().find((i) => i.type === "assistant" && i.text.includes(has));
+      })) as { text: string };
+    // A nested session is in Focus by default. Nobody picked that, so the agent isn't asked for a tool
+    // call its CLI might put a permission prompt on (the fake echoes what it got): the turn ends
+    // idle, with no prompt pending and no Final Message; Focus shows its last message.
     const child = await m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: parent.id, prompt: "hello" });
-    const echo = await waitFor(async () => {
-      const o = await m.open(child.id);
-      return o.summary.status === "idle" && o.items.find((i) => i.type === "assistant");
-    });
-    expect((echo as any).text).toContain(AGENT_FINAL_ASK);
+    expect((await lastReply(child.id, "hello")).text).not.toContain("final_message");
+    await m.send(child.id, steps(["Let me look.", "All good."]));
+    expect((await lastReply(child.id, "All good.")).text).toBe("All good.");
+    const quiet = await m.open(child.id);
+    expect(quiet.summary.view).toBeUndefined();
+    expect(quiet.summary.status).toBe("idle");
+    expect(quiet.items.some((i) => i.type === "final" || i.type === "permission")).toBe(false);
+
+    // The person picks Focus: helpers are off, so now the agent is asked.
+    m.update(child.id, { view: "focus" });
+    await m.send(child.id, "hello again");
+    await waitFor(async () => (await m.open(child.id)).items.some((i) => i.type === "assistant" && i.text.includes(AGENT_FINAL_ASK)));
+    await waitFor(async () => (await m.open(child.id)).summary.status === "idle");
     await m.send(child.id, `mcp final_message {"text":"All done: the fix is in src/app.ts."}`);
     const f = await waitFor(async () => (await m.open(child.id)).items.find((i) => i.type === "final"));
     const o = await m.open(child.id);

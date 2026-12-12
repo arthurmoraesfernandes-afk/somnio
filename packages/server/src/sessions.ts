@@ -1076,17 +1076,29 @@ export class SessionManager extends EventEmitter {
       .finally(() => this.finalizing.delete(key));
   }
 
-  /** Somnio's final_message tool: the agent's own Final Message for the turn it is in. */
-  private agentFinal(s: Session, text: string): void {
-    const turn = turnsOf(s.items).at(-1);
+  /**
+   * Somnio's final_message tool: the agent's own Final Message for the turn it is in. `turnId` names
+   * that turn when the caller knows it (a cloud reply's requests run after its turn ended, and
+   * another prompt may have opened a new one meanwhile); otherwise it is the turn open now.
+   */
+  private agentFinal(s: Session, text: string, turnId?: string): void {
+    const turns = turnsOf(s.items);
+    const turn = turnId ? turns.find((t) => t.id === turnId) : turns.at(-1);
     if (!turn?.id) throw new Error("No turn is open");
     const messages = turnMessages(turn);
     this.upsertItem(s, { type: "final", id: finalId(turn.id), turn: turn.id, text: text.trim(), sources: messages.map((m) => m.id), by: "agent", at: Date.now() });
   }
 
-  /** Whether this session's agent is asked to write its own Final Messages: shown in Focus, and no helper model may. */
+  /**
+   * Whether this session's agent is asked to write its own Final Messages: shown in Focus, and no
+   * helper model may. A local agent's final_message call goes through its CLI's own permissions,
+   * which may ask the person, so it is asked only when the person picked Focus: a session that is
+   * in Focus by default (nested, subagent) shows the turn's last message instead. A cloud session's
+   * request is run here by Somnio and asks nobody.
+   */
   private agentWritesFinal(s: Session): boolean {
-    return !!this.mcp && focusOn(s.summary) && !this.helpers?.canFinal(this.planOf(s.summary.agentId));
+    if (!this.mcp || !focusOn(s.summary) || this.helpers?.canFinal(this.planOf(s.summary.agentId))) return false;
+    return !!s.summary.cloud || s.summary.view === "focus";
   }
 
   /** A later prompt in a session whose title a helper wrote: rename it when the topic changed. */
@@ -1911,7 +1923,7 @@ export class SessionManager extends EventEmitter {
         console.warn(`[somnio] memory injection failed: ${errorText(e)}`);
       }
     }
-    // Shown in Focus with no helper model that may consolidate: the agent writes its own Final Message.
+    // Focus the person picked, with no helper model that may consolidate: the agent writes its own Final Message.
     if (this.agentWritesFinal(s)) parts.push(`<system-reminder>\n${AGENT_FINAL_ASK}\n</system-reminder>`);
     const profile = this.store.agent(s.summary.agentId);
     const h = profile?.harness;
@@ -2069,6 +2081,8 @@ export class SessionManager extends EventEmitter {
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
     const turn = lastTurn(s.items);
+    // The turn these replies belong to (see focus.ts: any user item opens one).
+    const turnId = turnsOf(s.items).at(-1)?.id;
     const replies = turn.filter((it): it is Extract<TranscriptItem, { type: "assistant" }> => it.type === "assistant" && cloudIndex(it.id) > done);
     if (!replies.length) return;
     const newest = Math.max(...replies.map((it) => cloudIndex(it.id)));
@@ -2085,11 +2099,23 @@ export class SessionManager extends EventEmitter {
     // A reply that only quotes the syntax gets no answer; and requests answered without a person in
     // between are capped, so two replies can't keep each other going.
     if (!requests.some((r) => r.tool)) return;
-    // A Final Message is recorded and needs no answer: a reply that only sends one ends the exchange.
-    if (requests.every((r) => r.tool === "final_message")) {
-      for (const r of requests) await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments).catch((e) => console.warn(`[somnio] ${errorText(e)}`));
-      return;
+    // Final Messages are recorded first, for the turn these replies ended: the other requests take
+    // time, and a prompt sent meanwhile opens a new turn that they don't belong to.
+    const finals = new Map<number, string>();
+    for (const [i, r] of requests.entries()) {
+      if (r.tool !== "final_message") continue;
+      try {
+        const text = typeof r.arguments?.text === "string" ? r.arguments.text.trim() : "";
+        if (!text) throw new Error("text is required");
+        this.agentFinal(s, text, turnId);
+        finals.set(i, "\nRecorded as this turn's Final Message.");
+      } catch (e) {
+        console.warn(`[somnio] ${errorText(e)}`);
+        finals.set(i, ` (failed)\n${errorText(e)}`);
+      }
     }
+    // A Final Message needs no answer: a reply that only sends one ends the exchange.
+    if (requests.every((r) => r.tool === "final_message")) return;
     const rounds = (this.cloudRounds.get(s.summary.id) ?? 0) + 1;
     this.cloudRounds.set(s.summary.id, rounds);
     if (rounds > CLOUD_ROUNDS + 1) return;
@@ -2098,6 +2124,11 @@ export class SessionManager extends EventEmitter {
     else
       for (const [i, r] of requests.entries()) {
         const head = `[${i + 1}] ${r.tool || "?"}`;
+        const final = finals.get(i);
+        if (final !== undefined) {
+          results.push(`${head}${final}`);
+          continue;
+        }
         try {
           const res = await callTool((caller, msg) => mcp.handle(caller, msg), s.summary.id, r.tool, r.arguments);
           results.push(`${head}${res.ok ? "" : " (failed)"}\n${res.text}`);

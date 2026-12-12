@@ -6,7 +6,8 @@ import type { Helpers } from "./helper-models.js";
  * The Focus view's Final Messages: everything an agent said during one turn, as one message, made
  * when the turn ends. A helper model that passed Somnio's fidelity benchmark writes it
  * (docs/final-message-benchmark.md); otherwise the session's own agent does, through Somnio's
- * final_message tool. The original messages stay in the transcript; other views show them.
+ * final_message tool, when the person picked Focus (or it runs in the cloud); otherwise Focus shows
+ * the turn's last message. The original messages stay in the transcript; other views show them.
  */
 
 type Assistant = Extract<TranscriptItem, { type: "assistant" }>;

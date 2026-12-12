@@ -192,8 +192,7 @@ describe("nested sessions and messaging", () => {
     const a = await m.create({ agentId: "alpha", cwd: process.cwd() });
     const c = await m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: a.id, prompt: "from the user" });
     expect(c.nestedUnder).toBe(a.id);
-    // Shown in Focus with helper models off, it is also asked for its own Final Message (focus.test.ts).
-    await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text.startsWith("You said: from the user\n\n<somnio-harness>"));
+    await waitFor(async () => lastAssistant((await m.open(c.id)).items)?.text === "You said: from the user");
     await expect(m.create({ agentId: "beta", cwd: process.cwd(), nestedUnder: "s_missing" })).rejects.toThrow(/Unknown session/);
     await m.delete(a.id);
     expect((await m.open(c.id)).summary.nestedUnder).toBeUndefined();

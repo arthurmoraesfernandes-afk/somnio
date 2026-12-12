@@ -39,7 +39,7 @@ What failed them, in the judge's words: DeepSeek, Haiku and Gemini (run 2) turne
 
 - Under "auto" with an OpenRouter key: Nemotron 3.5 Super VL (free, while "Free models first" is on), then Hy4 Flash. Nothing else, whatever "auto" picks for other automations: plan models (Haiku, Luna) and Gemini are not used for Final Messages. Naming a model for "Final messages" in Settings uses that model (the person's own choice).
 - Every Final Message still goes through the automatic checks; one that fails is dropped.
-- With no passing model (no OpenRouter key, helpers off, or the automation off), the session's own agent writes it: sessions shown in Focus are asked, with each prompt, to end the turn with Somnio's `final_message` tool (cloud sessions: a `<somnio-request>` for it, which Somnio records without answering).
+- With no passing model (no OpenRouter key, helpers off, or the automation off), the session's own agent writes it, when the person picked Focus for that session: it is asked, with each prompt, to end the turn with Somnio's `final_message` tool. Sessions in Focus by default (nested sessions, subagents) are not asked, since the call goes through the CLI's own permissions and could leave the turn waiting on a prompt nobody requested; Focus shows the turn's last message. Cloud sessions in Focus are always asked (a `<somnio-request>` for it, which Somnio runs itself and records without answering, on the turn the reply ended).
 - With neither, Focus shows the turn's last message with the turn's calls folded under it.
 - The model and cost of each helper-written Final Message are stored on it (`model`, `costUsd`); the UI never names the helper model.
 
