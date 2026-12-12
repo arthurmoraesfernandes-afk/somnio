@@ -628,6 +628,8 @@ export const cloudPolling = { scale: 1 };
 
 /** How long a cloud session may take to start up (and show a send) before Somnio counts misses against it. */
 const CLOUD_STARTUP_MS = 10 * 60_000;
+/** How long a relay turn may stay silent: the hook's hour (its timeout) plus the cloud's start-up. */
+const RELAY_WAIT_MS = 60 * 60_000 + CLOUD_STARTUP_MS;
 
 /** The longest one turn is followed (a turn that never seems to end stops being polled). */
 const FOLLOW_MS = 12 * 3600_000;
@@ -855,7 +857,17 @@ class CloudSession implements DriverSession {
       }
       if (this.kind === "relay") {
         const wire = relayPrompt(relayRequest(this.ctx.profile, { model: this.model, mode: this.mode, effort: this.effort, resume: this.cloud.agentSession }), t);
-        return this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire);
+        // Sessions from before the count started: every earlier message but this one counts as delivered.
+        const before = this.cloud.relaySent ?? Math.max(0, (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length - 1);
+        this.sending++;
+        try {
+          await (this.nativeId ? this.claudeMessage(wire) : this.claudeCreate(wire));
+          // Only a message the cloud took waits for a turn back: a failed send doesn't.
+          this.setCloud({ relaySent: before + 1 });
+        } finally {
+          this.sending--;
+        }
+        return;
       }
       return this.terminalSend(t);
     };
@@ -1485,9 +1497,11 @@ class CloudSession implements DriverSession {
       return true;
     }
     if (results.length >= this.sentCount()) return true;
+    // Nothing changes in the cloud while the hook runs: a turn may take the hook's whole hour, plus the
+    // container's start-up and setup script, before its result is given up on.
     this.sameCopies = results.length === this.relaySeen ? this.sameCopies + 1 : 0;
     this.relaySeen = results.length;
-    return this.sameCopies >= 6 && waited / cloudPolling.scale >= CLOUD_STARTUP_MS;
+    return this.sameCopies >= 6 && waited / cloudPolling.scale >= RELAY_WAIT_MS;
   }
 
   private relaySeen = -1;
@@ -1495,9 +1509,15 @@ class CloudSession implements DriverSession {
   /** Relay sessions: the index of the first message sent with the latest model and mode picks. */
   private picked = { model: 0, mode: 0 };
 
-  /** Messages sent so far (each relay message has one turn back). */
+  /** Relay messages being sent now. */
+  private sending = 0;
+
+  /**
+   * Messages the cloud session took so far, and any being sent (each relay message has one turn back;
+   * a failed send has none). A pick made while a message is on its way goes with the next one.
+   */
   private sentCount(): number {
-    return (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length;
+    return this.cloud.relaySent === undefined ? (this.ctx.transcript?.() ?? []).filter((it) => it.type === "user").length : this.cloud.relaySent + this.sending;
   }
 
   /** Run the CLI to completion with text on stdin. */

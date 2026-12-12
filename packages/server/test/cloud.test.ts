@@ -1178,8 +1178,12 @@ describe("cloud sessions", () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-")), "cloud-relay.mjs");
     fs.writeFileSync(script, RELAY_SCRIPT);
+    // The container's home: the setup script allowed the relay to run the fake agent (node with its script).
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-home-"));
+    fs.mkdirSync(path.join(home, ".somnio"));
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([{ command: "node", args: [path.join(fixtures, "fake-acp.mjs")], env: {} }]));
     const store = tempStore();
-    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, ...GIT_LOCAL } });
+    store.saveAgent({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_RELAY_SCRIPT: script, HOME: home, USERPROFILE: home, ...GIT_LOCAL } });
     store.saveAgent({ id: "gemini", name: "Gemini CLI", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: { ...GIT_LOCAL }, enabled: true });
     mgr = new SessionManager(store);
     terms = new TerminalManager(() => undefined);

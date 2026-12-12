@@ -158,9 +158,12 @@ function saveModels(): void {
 /**
  * A CLI's own model list, kept for six hours (an empty answer for ten minutes), so a picker
  * that asks every agent at once starts each CLI at most once. A failure counts as an empty answer.
+ * force: ask the CLI now (a refresh), joining a request already running.
  */
-export function cachedModels(rawKey: string, load: () => Promise<ChoiceOption[]>, now = Date.now): Promise<ChoiceOption[]> {
+export function cachedModels(rawKey: string, load: () => Promise<ChoiceOption[]>, now = Date.now, force = false): Promise<ChoiceOption[]> {
   const key = modelKey(rawKey);
+  // A refresh asks the CLI again; an empty answer keeps the list it had.
+  if (force) return fetchModels(key, load, now, true);
   const hit = modelCache.get(key);
   if (hit && now() - hit.at < (hit.models.length ? MODEL_TTL : 10 * 60_000)) {
     // A list kept from an earlier launch is shown at once and asked again later, one CLI at a time.
