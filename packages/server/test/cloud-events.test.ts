@@ -292,6 +292,22 @@ describe("cloud sessions read from their events", () => {
     await waitFor(() => sent().some((p) => p.startsWith("<somnio-result>\n[1] list_agents\n")), 15_000);
   }, 30_000);
 
+  it("runs and answers the requests of two turns that started elsewhere between two reads, one answer per round, in order", async () => {
+    const { m, edit, conf } = await setup();
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "hello", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).some((t) => t.startsWith("reply:hello")));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await waitFor(async () => (await m.open(s.id)).summary.cloud?.handled !== undefined);
+    edit((st) => st.prompts.push("ASK_SOMNIO first from the app", "ASK_SOMNIO second from the app"));
+    const sent = () => (JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[]).filter((p) => p.startsWith("<somnio-result>"));
+    await waitFor(() => sent().length === 2, 20_000);
+    await waitFor(async () => (await m.open(s.id)).items.filter((i) => i.type === "tool" && i.status === "done").length === 2, 15_000);
+    const calls = (await m.open(s.id)).items.filter((i) => i.type === "tool");
+    expect(calls.map((c) => (c as { status: string }).status)).toEqual(["done", "done"]);
+    expect(sent().every((p) => /^<somnio-result>\n\[1\] list_agents\n/.test(p) && !p.includes("[2]"))).toBe(true);
+  }, 40_000);
+
   it("starts cloud sessions from an attached session on the repository its cloud record names", async () => {
     const { m, edit } = await setup();
     m.mcp = new McpServer(m.mcpHost, "1");

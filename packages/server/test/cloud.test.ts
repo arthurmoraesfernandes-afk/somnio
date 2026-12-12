@@ -677,12 +677,25 @@ describe("cloud sessions", () => {
       ["error", "Not run: no result came back for this request."],
       ["done", "agents"],
     ]);
+    // Both rounds ran: answers go out round by round, so the first result is the older round's.
+    const one = cloudResult([{ tool: "list_agents", ok: true, text: "ONE" }]);
+    const two = cloudResult([{ tool: "list_agents", ok: true, text: "TWO" }]);
+    const both = [...mine, { ...running, status: "done", output: "ONE" }, { ...running, id: "cl-3-q0", status: "done", output: "TWO" }] as TranscriptItem[];
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", one), user("u4", two)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
+    // A round a later turn passed stays to run while Somnio hasn't handled its reply (it runs every
+    // reply since the last one handled), and is settled once it has.
+    const passedRecs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions"))];
+    const states = async (handled?: number) => (await claudeCloudItems(passedRecs, mine, { handled })).items.filter((i) => i.type === "tool").map((i) => (i as { status: string }).status);
+    expect(await states(0)).toEqual(["pending", "pending"]);
+    expect(await states(1)).toEqual(["error", "pending"]);
+    expect(await states()).toEqual(["error", "pending"]);
+    expect((await claudeCloudItems(passedRecs, mine, { handled: 0 })).rounds).toEqual([["cl-1-q0"], ["cl-3-q0"]]);
     // A result after Somnio's note on an earlier answer it lost still lands on its round; the note alone answers none.
     const note = "Not answered: Somnio stopped before the results of your earlier requests went out.";
     const withNote = `<somnio-result>\n${note}\n\n[1] list_agents\nagents\n</somnio-result>`;
-    const one = [user("u1", "go"), reply("a1", ask("list_agents"))];
-    expect(tools((await claudeCloudItems([...one, user("u2", withNote)], [...mine, running])).items)).toEqual([["list_agents", "done", "agents"]]);
-    expect(tools((await claudeCloudItems([...one, user("u2", `<somnio-result>\n${note}\n</somnio-result>`)], [...mine, running])).items)).toEqual([["list_agents", "running", undefined]]);
+    const first = [user("u1", "go"), reply("a1", ask("list_agents"))];
+    expect(tools((await claudeCloudItems([...first, user("u2", withNote)], [...mine, running])).items)).toEqual([["list_agents", "done", "agents"]]);
+    expect(tools((await claudeCloudItems([...first, user("u2", `<somnio-result>\n${note}\n</somnio-result>`)], [...mine, running])).items)).toEqual([["list_agents", "running", undefined]]);
     // A saved transcript (results recorded as messages) loads the same way.
     const from = { sessionId: "s_1", agentId: "claude", title: "Somnio" };
     const saved: TranscriptItem[] = [
@@ -770,10 +783,10 @@ describe("cloud sessions", () => {
     expect(short.items).toHaveLength(1);
     // Wrapped sends (a nested session's framing, a peer's message) count as Somnio's own.
     const wrapped = await claudeCloudItems([{ type: "user", uuid: "w", message: { role: "user", content: "<somnio-message from=x>do it</somnio-message>" } }], [{ type: "user", id: "u_3", text: "do it", at: 0 }]);
-    expect(wrapped).toEqual({ items: [], unseen: 0 });
+    expect(wrapped).toEqual({ items: [], unseen: 0, rounds: [] });
     // A send the cloud never got doesn't hide the ones after it.
     const skipped = await claudeCloudItems([{ type: "user", uuid: "s", message: { role: "user", content: "second" } }], [{ type: "user", id: "u_4", text: "first", at: 0 }, { type: "user", id: "u_5", text: "second", at: 0 }]);
-    expect(skipped).toEqual({ items: [], unseen: 0 });
+    expect(skipped).toEqual({ items: [], unseen: 0, rounds: [] });
   });
 
   it("matches a send of images alone by its images, not by any message of images", async () => {

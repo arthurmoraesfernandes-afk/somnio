@@ -1489,6 +1489,7 @@ export class SessionManager extends EventEmitter {
         cloud: s.summary.cloud,
         title: () => s.summary.title,
         transcript: () => s.items,
+        handled: () => s.summary.cloud?.handled,
         relay: s.summary.cloud && cloudKind(profile) === "relay" ? this.relayTransport() : undefined,
         terminal: async (run: { command: string; args: string[]; env?: Record<string, string> }, hooks: { onData?(d: string): void; onExit?(code: number): void }) => {
           const terms = mgr.terminals;
@@ -2339,12 +2340,44 @@ export class SessionManager extends EventEmitter {
     const mcp = this.mcp;
     if (!mcp || !this.current(s) || s.summary.status !== "idle") return;
     const done = s.summary.cloud?.handled ?? -1;
-    // The newest round: the replies of the last turn not handled yet, and every request block of them,
-    // in order, as the tool calls the cloud driver made of them (cl-N-qK; one it won't run is settled).
-    const turn = lastTurn(s.items).filter((it) => (it.type === "assistant" || it.type === "tool") && cloudIndex(it.id) > done);
+    // Replies since the last one handled, wherever a later message put them (a session never handled
+    // looks at its last turn only: its older replies were never Somnio's to answer), as rounds: each
+    // user turn starts one, as in the cloud driver. The oldest goes first and gets its own answer, so
+    // each answer matches its round. A round's requests are the tool calls the cloud driver made of its
+    // request blocks (cl-N-qK), every one, in order (one past the cap is settled as not run).
+    // The driver says which round each call belongs to: an answer has no message here, so a reply to
+    // one can follow an older round's in the same turn.
+    const roundOf = new Map<string, number>();
+    for (const [i, ids] of (s.driver?.relayRounds?.() ?? []).entries()) for (const id of ids) roundOf.set(id, i);
+    const waiting: { turnId?: string; round?: number; items: TranscriptItem[] }[] = [];
+    let open: (typeof waiting)[number] | undefined;
+    let prompt: string | undefined;
+    for (const it of done >= 0 ? s.items : lastTurn(s.items)) {
+      if (it.type === "user") {
+        prompt = it.id;
+        open = undefined;
+      } else if ((it.type === "assistant" || it.type === "tool") && cloudIndex(it.id) > done) {
+        const round = it.type === "tool" ? roundOf.get(it.id) : undefined;
+        if (open && round !== undefined && open.round !== undefined && round !== open.round) {
+          // The reply these calls came from opens the new round with them.
+          const at = cloudIndex(it.id);
+          const reply = open.items.filter((x) => cloudIndex(x.id) === at);
+          open.items = open.items.filter((x) => cloudIndex(x.id) !== at);
+          waiting.push((open = { turnId: prompt, items: reply }));
+        }
+        if (!open) waiting.push((open = { turnId: prompt, items: [] }));
+        if (round !== undefined) open.round = round;
+        open.items.push(it);
+      }
+    }
+    // (A round its reply moved out of is left empty.)
+    waiting.splice(0, waiting.length, ...waiting.filter((r) => r.items.length));
+    // An imported conversation's past requests are settled all at once.
+    const turn = done === IMPORTED ? waiting.flatMap((r) => r.items) : (waiting[0]?.items ?? []);
+    const more = done !== IMPORTED && waiting.length > 1;
     const calls = turn.filter((it): it is Extract<TranscriptItem, { type: "tool" }> => it.type === "tool" && RELAY_ID.test(it.id));
     // The turn these replies belong to (see focus.ts: any user item opens one).
-    const turnId = turnsOf(s.items).at(-1)?.id;
+    const turnId = waiting[0]?.turnId ?? turnsOf(s.items).at(-1)?.id;
     const answering = s.summary.cloud?.answering;
     // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
     const lost = answering !== undefined && !s.cloudHeld?.length && !s.cloudSending && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
@@ -2390,7 +2423,8 @@ export class SessionManager extends EventEmitter {
       }
       record(call, { status: answers.get(i)!.ok ? "done" : "error", output: answers.get(i)!.text });
     }
-    if (!asks && !lost) return;
+    // Nothing to send: the next round, if any, goes now.
+    if (!asks && !lost) return more ? this.runCloudRound(s) : undefined;
     // Rounds answered in a row are capped, so two replies (or two sessions messaging each other) can't
     // keep each other going: only a person's message starts the count afresh.
     let rounds = this.cloudRounds.get(s.summary.id) ?? 0;
@@ -2445,7 +2479,7 @@ export class SessionManager extends EventEmitter {
     // can't start another round themselves.
     if (capped && rounds > CLOUD_ROUNDS + 1) {
       (s.cloudHeld ??= []).push(...results);
-      return;
+      return more ? this.runCloudRound(s) : undefined;
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.

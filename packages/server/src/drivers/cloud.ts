@@ -312,7 +312,7 @@ function awaitingResults(conv: any[]): boolean {
  * typed elsewhere can't stand in for one of Somnio's. lost: first messages' images (imagesKey) that
  * couldn't follow them, so not waited for.
  */
-export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[], opts: { notes?: ReadonlyMap<string, string>; lost?: ReadonlySet<string>; relayed?: readonly string[] } = {}): Promise<{ items: TranscriptItem[]; unseen: number }> {
+export async function claudeCloudItems(records: any[], local: readonly TranscriptItem[], opts: { notes?: ReadonlyMap<string, string>; lost?: ReadonlySet<string>; relayed?: readonly string[]; handled?: number } = {}): Promise<{ items: TranscriptItem[]; unseen: number; rounds: string[][] }> {
   const parsed = await parseClaudeTranscript(cloudRecords(records), undefined, true);
   const settled = new Set(local.filter((it) => it.type === "tool" && (it.status === "done" || it.status === "error")).map((it) => it.id));
   // What the cloud should show of each send: its words (text), and which images it had (key); a send
@@ -350,12 +350,15 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // Calls of a round a later turn came after: Somnio runs only the newest turn's requests, so unless it
   // has them already (ran them, or runs them now) they never run.
   const passed = new Set<string>();
+  // Every round's calls, in order: Somnio answers them round by round, so each answer matches its round.
+  const rounds: string[][] = [];
   const requests = () => {
     const calls = relayCalls(out, replies);
     replies = [];
     if (!calls.length) return;
     for (const round of open) for (const call of round) passed.add(call.id);
     open.push(calls);
+    rounds.push(calls.map((call) => call.id));
   };
   for (const it of parsed) {
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
@@ -427,12 +430,14 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   }
   requests();
   // What Somnio answered (or is running) here stands until the cloud copy shows the result message
-  // itself; a passed round's call it never took up didn't run.
+  // itself. A passed round's call it never took up didn't run once Somnio has handled its reply (it
+  // runs every reply since the last one handled), or when it handles none of this session's replies.
+  const handled = opts.handled ?? -1;
   for (const it of out) {
     if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
     const mine = known.get(it.id);
     if (mine?.type === "tool" && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
-    else if (passed.has(it.id)) notRun(it, RELAY_NOT_RUN);
+    else if (passed.has(it.id) && (handled < 0 || Number(RELAY_ID.exec(it.id)![1]) <= handled)) notRun(it, RELAY_NOT_RUN);
   }
   let missing = 0;
   for (const r of opts.relayed ?? []) {
@@ -441,7 +446,7 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (left > 0) shown.set(key, left - 1);
     else missing++;
   }
-  return { items: out, unseen: sent.length - k + follow.length + missing };
+  return { items: out, unseen: sent.length - k + follow.length + missing, rounds };
 }
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
@@ -503,8 +508,9 @@ function relayResult(text: string): { message: string; rest: string } | undefine
  * with raw request blocks, the result messages Somnio recorded as messages from the session itself)
  * gives the same items the cloud conversation reads as now. Then every relay call no result came
  * back for is settled once it can't run any more: Somnio has handled its reply (`handled`: it ran its
- * round, or chose not to), a later turn came after it (only the newest turn's requests run), or it was
- * running when Somnio stopped. The same array when there is nothing to change.
+ * round, or chose not to), it was running when Somnio stopped, or a later turn came after it in a
+ * session Somnio handles no replies of (`handled` < 0: only the last turn's would run). One Somnio
+ * hasn't handled yet runs, wherever a later turn put it. The same array when there is nothing to change.
  */
 export function relayRecorded(items: TranscriptItem[], handled = Infinity): TranscriptItem[] {
   const result = (it: TranscriptItem) => it.type === "user" && !!it.from && it.text.startsWith("<somnio-result>");
@@ -537,7 +543,7 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
     const it = out[i]!;
     if (it.type === "user") later = true;
     if (it.type !== "tool" || !RELAY_ID.test(it.id) || (it.status !== "pending" && it.status !== "running")) continue;
-    if (it.status === "pending" && !later && Number(RELAY_ID.exec(it.id)![1]) > handled) continue;
+    if (it.status === "pending" && !(later && handled < 0) && Number(RELAY_ID.exec(it.id)![1]) > handled) continue;
     settled ??= out === items ? [...items] : out;
     settled[i] = notRun({ ...it }, RELAY_NOT_RUN);
   }
@@ -547,8 +553,8 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
 /**
  * Gives a result message to the open round it answers and returns the rounds still open. The result's
  * sections name the round's calls ("[1] list_agents"), so it goes to a round whose calls it lists
- * exactly, preferring the newest one Somnio is running or ran (`mine`: a call it settled as not run
- * doesn't count), else the newest of them (Somnio runs only the newest turn's requests); with none, the newest round (a result whose headers can't be read).
+ * exactly, preferring the oldest one Somnio is running or ran (`mine`: a call it settled as not run
+ * doesn't count; it answers rounds in order), else the newest of them; with none, the newest round (a result whose headers can't be read).
  * Other rounds stay open: their result can still come.
  */
 function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
@@ -561,7 +567,8 @@ function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem)
   };
   // A message without sections (only a note of Somnio's) answers no round.
   if (!fits.length && !/(^|\n\n)\[1\] /.test(cloudBody(message))) return open;
-  const round = [...fits].reverse().find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
+  // Answers go out round by round, in order: the oldest round Somnio ran is the one answered first.
+  const round = fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
   const results = cloudResults(message, round.map(relayTool)) ?? [];
   for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
   return open.filter((r) => r !== round);
@@ -812,6 +819,13 @@ class CloudSession implements DriverSession {
 
   /** Result messages sent to a Claude cloud session this run (see inbox.ts): sends the transcript has no message for. */
   private relayed: string[] = [];
+
+  /** The relay rounds of the last read (each round's call ids, in order). */
+  private rounds: string[][] = [];
+
+  relayRounds(): string[][] {
+    return this.rounds;
+  }
 
   /**
    * Codex takes images with -i and Claude as image blocks (or through the repository); every cloud
@@ -1313,7 +1327,8 @@ class CloudSession implements DriverSession {
         finished = this.relaySync(records, waited);
         return;
       }
-      const { items, unseen } = await claudeCloudItems(records, this.ctx.transcript?.() ?? [], { notes: this.notes, lost: this.lostImages, relayed: this.relayed });
+      const { items, unseen, rounds } = await claudeCloudItems(records, this.ctx.transcript?.() ?? [], { notes: this.notes, lost: this.lostImages, relayed: this.relayed, handled: this.ctx.handled?.() });
+      this.rounds = rounds;
       const key = JSON.stringify(items);
       this.sameCopies = key === this.lastCopy ? this.sameCopies + 1 : 0;
       this.lastCopy = key;
