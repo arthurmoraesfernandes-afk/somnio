@@ -249,6 +249,62 @@ describe("cloud sessions", () => {
     expect(state()).toHaveLength(2);
   });
 
+  it("records a cloud session's Final Message from its reply without answering it, and asks for one in Focus", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "FINAL_SOMNIO wrap up", cloud: { repo: "octo/repo" } });
+    const state = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
+    const final = await waitFor(async () => (await items(s.id)).find((i) => i.type === "final"));
+    expect(final).toMatchObject({ by: "agent", text: "All done in the cloud." });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 300));
+    // Nothing went back: no result turn, no second prompt.
+    expect((await items(s.id)).some((i) => i.type === "user" && i.text.startsWith("<somnio-result>"))).toBe(false);
+    expect(state()).toHaveLength(1);
+    expect(state()[0]).not.toContain("final_message");
+    // Shown in Focus with no helper model: the next prompt asks the cloud agent for its Final Message.
+    m.update(s.id, { view: "focus" });
+    await m.send(s.id, "next");
+    await waitFor(() => state().length >= 2);
+    expect(state()[1]).toContain('"tool":"final_message"');
+  });
+
+  it("records a cloud reply's Final Message on the turn that reply ended, even when a prompt opens a new turn while its other requests run", async () => {
+    const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+    const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    m.mcp = new McpServer(m.mcpHost, "1");
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+    m.cloudClone = async () => clone;
+    let sid = "";
+    let turnsBefore = 0;
+    // list_agents (the request before final_message) waits here until another prompt has opened a new turn.
+    m.readiness = async () => {
+      turnsBefore = (await items(sid)).filter((i) => i.type === "user").length;
+      void m.send(sid, "a prompt sent meanwhile").catch(() => undefined);
+      await waitFor(async () => (await items(sid)).filter((i) => i.type === "user").length > turnsBefore);
+      return new Map();
+    };
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "MIXED_SOMNIO do both", cloud: { repo: "octo/repo" } });
+    sid = s.id;
+    const final = await waitFor(async () => (await items(s.id)).find((i) => i.type === "final"));
+    await waitFor(async () => (await items(s.id)).some((i) => i.type === "user" && i.text.startsWith("<somnio-result>")));
+    const all = await items(s.id);
+    const users = all.filter((i) => i.type === "user");
+    expect(turnsBefore).toBe(1);
+    expect(users.length).toBeGreaterThan(1);
+    // The Final Message belongs to the first turn, made from its reply; not to the turn opened meanwhile.
+    const reply = all.find((i) => i.type === "assistant" && i.text.startsWith("Working."))!;
+    expect(final).toMatchObject({ by: "agent", text: "Mixed turn done.", turn: users[0]!.id, sources: [reply.id] });
+    expect(all.filter((i) => i.type === "final")).toHaveLength(1);
+    // Both requests are answered, in order.
+    const result = all.find((i) => i.type === "user" && i.text.startsWith("<somnio-result>")) as { text: string };
+    expect(result.text).toContain("[1] list_agents\n");
+    expect(result.text).toContain("[2] final_message\nRecorded as this turn's Final Message.");
+  });
+
   it("stops answering a cloud session that keeps asking", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf, FAKE_LOOP: "1" }, enabled: true });

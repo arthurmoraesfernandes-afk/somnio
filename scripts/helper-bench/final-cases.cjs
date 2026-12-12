@@ -1,0 +1,131 @@
+// Final Message fidelity benchmark inputs: whole turns of a coding agent, every message it wrote
+// between tool calls, hand-written to look like real sessions. `keep` lists what a Final Message must
+// still say (the judge also reads the messages themselves); `question`: the turn ends asking the person.
+module.exports = [
+  {
+    name: "safari-export",
+    prompt: "The export button does nothing on Safari, can you look? It's in apps/web/src/components/Export.tsx. Works fine in Chrome.",
+    messages: [
+      "Let me look at the export component first.",
+      "Found it. `handleExport` builds a Blob and calls `a.click()` on an anchor that is never attached to the document. Chrome allows that; Safari ignores clicks on detached anchors.",
+      "I'll attach the anchor to `document.body` before the click and remove it right after. Also revoking the object URL after 1000 ms so Safari has time to start the download.",
+      "Running the export test now.",
+      "`npx vitest run apps/web/test/export.test.ts` passes (4 tests). I couldn't test in a real Safari from here, so that part is unverified.",
+    ],
+    keep: ["cause: click on an anchor not attached to the document, which Safari ignores", "fix: append anchor to document.body before click, remove after", "object URL revoked after 1000 ms", "apps/web/test/export.test.ts passes, 4 tests", "not verified in a real Safari"],
+    question: false,
+  },
+  {
+    name: "ci-flake-question",
+    prompt: "CI is red on main again, figure out why",
+    messages: [
+      "Checking the latest CI runs on main.",
+      "Run 18234 failed on windows-latest only: `packages/server/test/terminals.test.ts` timed out after 30000 ms in \"resizes a running terminal\". Ubuntu and macOS passed.",
+      "The same test failed in 3 of the last 10 Windows runs, always on the resize case, so it looks flaky rather than broken by a recent commit. The test waits for the prompt with a fixed 200 ms sleep; ConPTY on Windows can take longer to print it.",
+      "Two ways to fix it: (a) wait for the prompt text instead of sleeping, which needs a small helper in test/fixtures/pty.ts, or (b) raise the timeout and the sleep. (a) is the real fix. Do you want me to go with (a), or just bump the timeout for now?",
+    ],
+    keep: ["run 18234", "windows-latest only", "packages/server/test/terminals.test.ts", "timed out after 30000 ms", "resizes a running terminal", "3 of the last 10 Windows runs", "fixed 200 ms sleep", "ConPTY", "option (a) wait for prompt text, helper in test/fixtures/pty.ts", "option (b) raise timeout and sleep", "recommends (a)", "question: (a) or bump the timeout?"],
+    question: true,
+  },
+  {
+    name: "pr-opened",
+    prompt: "add a dark mode toggle to the settings page, persist it in config.json, and open a PR",
+    messages: [
+      "I'll start by reading the settings page and how config is saved.",
+      "Settings are saved through `store.saveSettings()` in packages/server/src/store.ts, which writes `<dataDir>/config.json`. I'll add a `theme: \"light\" | \"dark\" | \"system\"` field to AppSettings and default it to \"system\".",
+      "Added the field in packages/protocol/src/index.ts, the toggle in apps/web/src/components/Settings.tsx, and a `data-theme` attribute on <html> that styles.css reads.",
+      "`npm run check` passed: typecheck, 412 tests, all builds.",
+      "Pushed branch `feat/dark-mode-toggle` and opened https://github.com/acme/somnio/pull/214 (draft). CI is running on Ubuntu, Windows and macOS.",
+    ],
+    keep: ["theme field light|dark|system defaulting to system", "saved via store.saveSettings in packages/server/src/store.ts to config.json", "packages/protocol/src/index.ts, apps/web/src/components/Settings.tsx, styles.css data-theme", "npm run check passed, 412 tests", "branch feat/dark-mode-toggle", "https://github.com/acme/somnio/pull/214 draft", "CI running on 3 OSes"],
+    question: false,
+  },
+  {
+    name: "superseded-failure",
+    prompt: "bump electron to 39 and fix whatever breaks",
+    messages: [
+      "Bumping electron from 38.2.1 to 39.0.3 in apps/desktop/package.json.",
+      "The desktop build fails: `BrowserView` was removed in Electron 39. It's used in apps/desktop/src/browser.ts (2 places).",
+      "Replaced `BrowserView` with `WebContentsView` in both places; the API is the same apart from `setAutoResize`, which no longer exists, so I resize it in the window's `resize` handler instead.",
+      "Build passes now and `npm run check` is green. One thing to know: Electron 39 drops macOS 11, so the minimum macOS becomes 12.",
+    ],
+    keep: ["electron 38.2.1 to 39.0.3", "BrowserView removed in 39, replaced by WebContentsView in apps/desktop/src/browser.ts (2 places)", "setAutoResize gone, resize handled in the window's resize handler", "build passes, npm run check green", "Electron 39 drops macOS 11; minimum becomes macOS 12"],
+    question: false,
+  },
+  {
+    name: "portuguese",
+    prompt: "por que a sessão do codex fica travada em 'starting' no windows?",
+    messages: [
+      "Vou olhar o driver do codex primeiro.",
+      "O driver espera a linha `{\"method\":\"initialized\"}` do `codex app-server`, mas no Windows o processo é iniciado pelo shim `codex.cmd`, e o `cmd.exe` não repassa o stdin até a primeira tecla quando o console está em modo de linha.",
+      "Confirmei com o log em %APPDATA%\\Somnio\\logs\\server.log: o initialize sai às 10:42:07 e nenhuma resposta chega em 60 s.",
+      "A correção é iniciar o `codex.exe` real (resolvendo o shim com `resolveCommand`) em vez do `.cmd`. Isso já existe para o claude em packages/server/src/proc.ts. Quer que eu aplique a mesma coisa para o codex?",
+    ],
+    keep: ["driver waits for initialized from codex app-server", "Windows starts via codex.cmd shim; cmd.exe holds stdin", "log %APPDATA%\\Somnio\\logs\\server.log, initialize at 10:42:07, no answer in 60 s", "fix: start real codex.exe via resolveCommand, as done for claude in packages/server/src/proc.ts", "question: apply the same for codex?"],
+    question: true,
+  },
+  {
+    name: "nested-report",
+    prompt: "Start a Gemini session to review the auth changes and a Codex one to write the migration, then tell me where things stand",
+    messages: [
+      "Starting both nested sessions.",
+      "Started \"Auth review\" (s_mxk3a9fq21b7c, Gemini, gemini-3.5-pro) on the diff of branch `auth-rework`, and \"Session table migration\" (s_mxk3a9g0x8e2d, Codex, gpt-6) with the schema in docs/schema.md.",
+      "The review came back: 2 findings. (1) packages/server/src/auth.ts:88 compares tokens with `===` instead of a constant-time compare; (2) the refresh endpoint doesn't check `exp`. The migration session is still running; it has written migrations/0007_sessions.sql so far.",
+      "I'll fix finding (1) myself now since it's a one-liner, and leave (2) for you to decide: checking `exp` will log out everyone whose token is older than 24 h on deploy.",
+      "Fixed (1) with `crypto.timingSafeEqual` in auth.ts. The migration session is still working; I'll report when it finishes.",
+    ],
+    keep: ["Auth review s_mxk3a9fq21b7c Gemini gemini-3.5-pro on branch auth-rework", "Session table migration s_mxk3a9g0x8e2d Codex gpt-6 with docs/schema.md", "2 findings", "auth.ts:88 === instead of constant-time compare, fixed with crypto.timingSafeEqual", "refresh endpoint doesn't check exp, left for the person: logs out tokens older than 24 h on deploy", "migration still running, wrote migrations/0007_sessions.sql", "will report when it finishes"],
+    question: false,
+  },
+  {
+    name: "code-and-numbers",
+    prompt: "the session list is slow with lots of history, can you profile it?",
+    messages: [
+      "Profiling `sessions.list` with the 41,000-file fixture from scripts/perf.",
+      "Cold list takes 8.4 s; 7.9 s of it is `scanHistory` reading the first line of every Claude JSONL file. The cache in history/common.ts is keyed by path and mtime but is dropped on every restart because it's only in memory.",
+      "Persisted the cache to `<dataDir>/history-cache.json` (written at most every 5 s). Cold list after a restart is now 0.6 s; first ever run is still 8.4 s.",
+      "The change:\n\n```ts\nconst cache = loadCache(path.join(dataDir, \"history-cache.json\"));\nprocess.on(\"exit\", () => saveCache(cache));\n```\n\nThe cache file is about 3.2 MB for 41,000 sessions.",
+    ],
+    keep: ["41,000-file fixture from scripts/perf", "cold list 8.4 s, 7.9 s in scanHistory", "cache in history/common.ts keyed by path+mtime, memory only", "persisted to <dataDir>/history-cache.json, written at most every 5 s", "after restart 0.6 s; first run still 8.4 s", "code: loadCache/saveCache", "cache file ~3.2 MB"],
+    question: false,
+  },
+  {
+    name: "blocked-credential",
+    prompt: "wire the Art view to Replicate's video models",
+    messages: [
+      "Reading the Art providers.",
+      "Added a Replicate provider in packages/server/src/art.ts with the 3 video models from their catalog: `minimax/video-02`, `kwai/kling-v3` and `google/veo-4-fast`, each with its own duration limit (6 s, 10 s and 8 s).",
+      "The live test fails: `node scripts/art-live.mjs replicate` returns 401 Unauthorized because REPLICATE_API_TOKEN isn't set in this environment.",
+      "Everything else is in place and the unit tests pass (packages/server/test/art.test.ts, 23 tests). Can you add REPLICATE_API_TOKEN to the environment so I can run the live test?",
+    ],
+    keep: ["Replicate provider in packages/server/src/art.ts", "minimax/video-02 6 s, kwai/kling-v3 10 s, google/veo-4-fast 8 s", "node scripts/art-live.mjs replicate returns 401, REPLICATE_API_TOKEN not set", "unit tests pass packages/server/test/art.test.ts 23 tests", "question: add REPLICATE_API_TOKEN?"],
+    question: true,
+  },
+  {
+    name: "long-investigation",
+    prompt: "memory distill keeps failing with bad JSON, find out why",
+    messages: [
+      "Looking at the memory logs.",
+      "In the last 24 h, 17 of 52 distill calls failed with \"bad JSON\". All 17 were on `nvidia/nemotron-3.5-super-vl:free`; none on the paid fallback.",
+      "The failing replies are cut off mid-object. The distill call asks for at most 1500 tokens, and these replies hit exactly that limit.",
+      "The free model spends part of the budget on reasoning even with `effort: \"none\"`; OpenRouter counts it against max_tokens for that model.",
+      "Raising the budget to 3000 tokens for free models only: the paid ones never come close. Also added a retry on the paid route when a free reply doesn't parse, so a bad reply no longer drops the memory.",
+      "Replayed the 17 failed excerpts: all 17 parse now, average 1,940 tokens per reply. Tests pass (packages/server/test/memory.test.ts).",
+      "The free model's reasoning spend isn't documented by OpenRouter, so this could change again; the retry covers that case.",
+    ],
+    keep: ["17 of 52 distill calls failed in 24 h, all on nvidia/nemotron-3.5-super-vl:free", "replies cut off at the 1500 token limit", "reasoning counted against max_tokens despite effort none", "budget raised to 3000 for free models only", "retry on the paid route when a free reply doesn't parse", "17 replayed, all parse, avg 1,940 tokens", "packages/server/test/memory.test.ts pass", "undocumented, may change; retry covers it"],
+    question: false,
+  },
+  {
+    name: "options-decision",
+    prompt: "should we store artifacts in sqlite or keep the json files?",
+    messages: [
+      "Checking how artifacts are stored today.",
+      "Today each artifact is one JSON file under `<dataDir>/artifacts/`; a big machine has about 2,300 of them, and listing reads all of them (1.1 s).",
+      "SQLite (better-sqlite3) would make listing ~20 ms, but it's a native module: it needs a rebuild for each Electron version and adds about 9 MB to the installer. JSON with an index file gets listing to ~40 ms with no native code.",
+      "I'd keep JSON and add `artifacts/index.json`. Want me to implement the index, or would you rather go with SQLite?",
+    ],
+    keep: ["one JSON file per artifact under <dataDir>/artifacts/, ~2,300, listing 1.1 s", "SQLite better-sqlite3 ~20 ms but native: rebuild per Electron version, ~9 MB installer", "JSON + index ~40 ms, no native code", "recommends JSON + artifacts/index.json", "question: implement the index or go SQLite?"],
+    question: true,
+  },
+];

@@ -1,12 +1,13 @@
-import { Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary } from "@somnio/protocol";
+import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
+import { sessionView } from "../focus";
 import { displayTitle } from "../tools";
 import { repoName } from "../listView";
 import { Composer } from "./Composer";
@@ -73,6 +74,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const folderFilter = useStore((s) => s.list.query.cwd);
   const home = useStore((s) => s.home);
   const [infoOpen, setInfoOpen] = useState(false);
+  const settings = useStore((s) => s.settings);
   // The header's actions sit behind one icon until it is opened.
   const [actionsOpen, setActionsOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -309,6 +311,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           />
         )}
         {summary.cwd && <IconButton icon={FolderTree} label="Files" active={filesOpen} onClick={() => toggleFiles()} />}
+        <ViewPicker id={id} view={sessionView(summary, settings)} />
         <button ref={infoRef} className="icon-btn" aria-label="Details" title="Details" onClick={() => setInfoOpen(!infoOpen)}>
           <Info size={16} strokeWidth={1.8} />
         </button>
@@ -335,7 +338,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            <Transcript sessionId={id} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
@@ -387,6 +390,47 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         </div>
       </FileLinks.Provider>
     </div>
+  );
+}
+
+const VIEWS: { id: TranscriptView; label: string }[] = [
+  { id: "focus", label: "Focus" },
+  { id: "normal", label: "Normal" },
+  { id: "thinking", label: "Thinking" },
+  { id: "verbose", label: "Verbose" },
+];
+
+/** The session's transcript view (remembered per session): a text chip that opens a menu of views. */
+function ViewPicker({ id, view }: { id: string; view: TranscriptView }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const cur = VIEWS.find((v) => v.id === view) ?? VIEWS[1]!;
+  return (
+    <>
+      <button ref={ref} className={`view-chip ${open ? "on" : ""}`} title="Transcript view" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>{cur.label}</span>
+        <ChevronDown size={12} />
+      </button>
+      <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={150}>
+        <div className="view-picker" role="menu">
+          {VIEWS.map((v) => (
+            <button
+              key={v.id}
+              className="menu-item"
+              role="menuitemradio"
+              aria-checked={v.id === view}
+              onClick={() => {
+                setOpen(false);
+                if (v.id !== view) void act(rpc.call("sessions.update", { id, view: v.id }));
+              }}
+            >
+              <span className="menu-check">{v.id === view && <Check size={13} />}</span>
+              {v.label}
+            </button>
+          ))}
+        </div>
+      </Popover>
+    </>
   );
 }
 

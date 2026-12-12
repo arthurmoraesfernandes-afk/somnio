@@ -158,6 +158,24 @@ describe("Team mode", () => {
     expect(fs.existsSync(dir)).toBe(false);
     expect((await m.open(t2.id)).summary.team).toBeUndefined();
   });
+
+  it("lets a lead archive and delete its own threads, not another Team's", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    const other = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
+    const t = await m.startTeamThread(lead.id, { prompt: "x", agentId: "beta" });
+    const u = await m.startTeamThread(other.id, { prompt: "y", agentId: "beta" });
+    // A thread can't remove its lead, another Team's lead or another Team's thread.
+    await expect(m.mcpHost.call(t.id, "delete_session", { session_id: "parent" })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(t.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(lead.id, "archive_session", { session_id: u.id })).rejects.toThrow(/only the person/);
+    await expect(m.mcpHost.call(lead.id, "delete_session", { session_id: other.id })).rejects.toThrow(/only the person/);
+    expect(fs.existsSync(m.teams!.dirs(other.id).memory)).toBe(true);
+    expect(await m.mcpHost.call(lead.id, "archive_session", { session_id: t.id })).toMatch(/Archived/);
+    expect(await m.mcpHost.call(lead.id, "delete_session", { session_id: t.id })).toMatch(/Deleted/);
+    await expect(m.open(t.id)).rejects.toThrow();
+    expect((await m.open(lead.id)).summary.team).toBe(lead.id);
+  });
 });
 
 describe("TeamStore", () => {
