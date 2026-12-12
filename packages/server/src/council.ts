@@ -15,9 +15,11 @@ import { randomUUID } from "node:crypto";
 
 import type {
   AgentProfile,
+  ChoiceOption,
   CouncilEntry,
   CouncilLineup,
   CouncilMode,
+  CouncilModel,
   CouncilPass,
   CouncilRound,
   CouncilRun,
@@ -43,19 +45,14 @@ const SEAT_TIMEOUT = 45 * 60_000;
 // Ranking and lineup
 // ---------------------------------------------------------------------------
 
-export interface RankedModel {
-  /** Agent profile id that runs it. */
-  agentId: string;
-  /** The id that CLI takes; empty leaves the CLI's own default. */
-  model?: string;
-  label: string;
-  /** Artificial Analysis Intelligence Index. */
-  score: number;
-}
+/** A model the council can seat (see `CouncilModel`). */
+export type RankedModel = CouncilModel;
 
 /**
  * Artificial Analysis Intelligence Index (artificialanalysis.ai/leaderboards/models), checked
  * 2026-12-06, for the models each built-in CLI can run on the user's own plan or key. Best first.
+ * Only a fallback: the council ranks each agent's live model list, and uses these rows for an agent
+ * whose model discovery failed, and these scores for a model the live leaderboard doesn't rank.
  */
 export const COUNCIL_RANKING: readonly RankedModel[] = [
   { agentId: "claude", model: "claude-fable-5-2", label: "Claude Fable 5.2", score: 65 },
@@ -70,11 +67,71 @@ export const COUNCIL_RANKING: readonly RankedModel[] = [
   { agentId: "grok", model: "grok-4.7", label: "Grok 4.7", score: 35 },
 ];
 
+/** A model id's line and version: "gpt-6.3-astra" -> line "gpt-astra", version [6, 3]. */
+function lineOf(id: string): { line: string; version: number[] } {
+  const tokens = id.toLowerCase().replace(/\[[^\]]*\]/g, "").split("/").pop()!.split(/[^a-z0-9]+/).filter(Boolean);
+  // Dates and build stamps aren't versions.
+  const parts = tokens.filter((t) => !/^\d{6,}$/.test(t));
+  return { line: parts.filter((t) => !/^\d+$/.test(t)).join("-"), version: parts.filter((t) => /^\d+$/.test(t)).map(Number) };
+}
+
+const newer = (a: number[], b: number[]): boolean => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+};
+
+/**
+ * The models the council picks from, best first: each available agent's live model list (the
+ * picker's), scored by `score` (the live leaderboard), then the built-in scores. A model nobody ranks
+ * yet that is a newer release of a ranked one (GPT-6.3 Astra after GPT-6.2 Astra) scores just above
+ * it. An agent whose discovery failed (no models) falls back to its built-in rows.
+ */
+export function councilRanking(lists: { agent: AgentProfile; models: ChoiceOption[] | undefined }[], score: (id: string, label: string) => number | undefined = () => undefined): RankedModel[] {
+  const known = new Map<string, number>();
+  for (const r of COUNCIL_RANKING) if (r.model && r.score !== undefined) known.set(r.model, r.score);
+  const out: RankedModel[] = [];
+  for (const { agent, models } of lists) {
+    const live = (models ?? []).filter((m) => m.id && m.id !== "default");
+    if (!live.length) {
+      out.push(...COUNCIL_RANKING.filter((r) => r.agentId === agent.id).map((r) => ({ ...r, fallback: true })));
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const m of live) {
+      // A seat takes the concrete model an alias stands for, so the seat says what ran.
+      const id = m.resolved || m.id;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const s = score(id, m.label) ?? known.get(id);
+      const label = COUNCIL_RANKING.find((r) => r.model === id)?.label ?? (m.label && m.label !== id ? m.label : id);
+      out.push({ agentId: agent.id, model: id, label, ...(s !== undefined ? { score: s } : {}) });
+    }
+  }
+  // Unranked releases: just above the best ranked older release of the same line.
+  const ranked = out.filter((r) => r.score !== undefined && r.model);
+  for (const r of out) {
+    if (r.score !== undefined || !r.model) continue;
+    const me = lineOf(r.model);
+    if (!me.line || !me.version.length) continue;
+    const base = ranked.filter((k) => {
+      const o = lineOf(k.model!);
+      return o.line === me.line && newer(me.version, o.version);
+    });
+    if (base.length) r.score = Math.max(...base.map((k) => k.score!)) + 0.5;
+  }
+  // Best first; unscored rows keep their CLI's order, after the scored ones.
+  return out.map((r, i) => ({ r, i })).sort((a, b) => (b.r.score ?? -1) - (a.r.score ?? -1) || a.i - b.i).map(({ r }) => r);
+}
+
 /** The vendor family behind an agent profile: two profiles of one CLI count once. */
 export const seatVendor = (agent: AgentProfile): string => family(agent);
 
-export function seatLabel(seat: CouncilSeat, agents: AgentProfile[]): string {
-  const ranked = COUNCIL_RANKING.find((r) => r.agentId === seat.agentId && (r.model ?? "") === (seat.model ?? ""));
+export function seatLabel(seat: CouncilSeat, agents: AgentProfile[], ranking: readonly RankedModel[] = COUNCIL_RANKING): string {
+  const ranked = ranking.find((r) => r.agentId === seat.agentId && (r.model ?? "") === (seat.model ?? ""));
   if (ranked) return ranked.label;
   const name = agents.find((a) => a.id === seat.agentId)?.name ?? seat.agentId;
   return seat.model ? `${name} · ${seat.model}` : name;
@@ -85,18 +142,21 @@ export function seatLabel(seat: CouncilSeat, agents: AgentProfile[]): string {
  * three vendors). Otherwise the strongest ranked model of each available vendor, best first: three
  * vendors or more make a council of three, two make two judges, one makes one judge.
  */
-export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSettings | undefined, available: AgentProfile[], all: AgentProfile[] = available): CouncilLineup {
+export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSettings | undefined, available: AgentProfile[], all: AgentProfile[] = available, ranking: readonly RankedModel[] = COUNCIL_RANKING): CouncilLineup {
   const byId = new Map(all.map((a) => [a.id, a]));
   const avail = new Set(available.map((a) => a.id));
   // Chosen members whose agent is off, not installed or signed out sit out; with none left, the ranking picks.
   const chosen = (use?.members?.length ? use.members : settings?.members ?? []).filter((s) => s.agentId && byId.has(s.agentId) && avail.has(s.agentId));
   let members: (CouncilSeat & { label: string; score?: number })[];
   if (chosen.length) {
-    members = chosen.map((s) => ({ ...s, label: seatLabel(s, all), score: COUNCIL_RANKING.find((r) => r.agentId === s.agentId && r.model === s.model)?.score }));
+    members = chosen.map((s) => ({ ...s, label: seatLabel(s, all, ranking), score: ranking.find((r) => r.agentId === s.agentId && r.model === s.model)?.score }));
   } else {
     const seen = new Set<string>();
     members = [];
-    for (const r of COUNCIL_RANKING) {
+    for (const r of ranking) {
+      // Only ranked models seat a vendor here: an agent nobody ranks sits on its own default below,
+      // not on whichever model its CLI happens to list first.
+      if (r.score === undefined) continue;
       const agent = byId.get(r.agentId);
       if (!agent || !avail.has(r.agentId)) continue;
       const v = seatVendor(agent);
@@ -112,15 +172,15 @@ export function lineup(settings: CouncilSettings | undefined, use: CouncilUseSet
       const v = seatVendor(agent);
       if (seen.has(v)) continue;
       seen.add(v);
-      members.push({ agentId: agent.id, model: agent.defaultModel, label: seatLabel({ agentId: agent.id, model: agent.defaultModel }, all) });
+      members.push({ agentId: agent.id, model: agent.defaultModel, label: seatLabel({ agentId: agent.id, model: agent.defaultModel }, all, ranking) });
     }
   }
   const vendors = [...new Set(members.map((m) => seatVendor(byId.get(m.agentId)!)))];
   const mode: CouncilMode = vendors.length >= 3 ? "council" : "judges";
   if (mode === "judges" && !chosen.length) members = members.slice(0, vendors.length);
   const chairSeat = use?.chair ?? settings?.chair;
-  const chair = mode === "council" ? (chairSeat && byId.has(chairSeat.agentId) && avail.has(chairSeat.agentId) ? { ...chairSeat, label: seatLabel(chairSeat, all) } : members[0] && { ...members[0] }) : undefined;
-  return { mode, members, chair: chair ? { agentId: chair.agentId, model: chair.model, effort: chair.effort, mode: chair.mode, label: chair.label } : undefined, vendors: [...new Set(available.map(seatVendor))] };
+  const chair = mode === "council" ? (chairSeat && byId.has(chairSeat.agentId) && avail.has(chairSeat.agentId) ? { ...chairSeat, label: seatLabel(chairSeat, all, ranking) } : members[0] && { ...members[0] }) : undefined;
+  return { mode, members, chair: chair ? { agentId: chair.agentId, model: chair.model, effort: chair.effort, mode: chair.mode, label: chair.label } : undefined, vendors: [...new Set(available.map(seatVendor))], models: [...ranking] };
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +303,10 @@ export interface CouncilHost {
   /** Agents that can run here (installed, enabled, not known signed out). */
   available(): Promise<AgentProfile[]>;
   settings(): CouncilSettings | undefined;
+  /** The models the council picks from (see `CouncilModels`); the built-in ranking when absent. */
+  models?(refresh?: boolean, waitMs?: number): Promise<RankedModel[]>;
+  /** The list at hand, if one was built (never asks a CLI). */
+  cachedModels?(): readonly RankedModel[] | undefined;
   summary(id: string): SessionSummary | undefined;
   items(id: string): Promise<TranscriptItem[]>;
   /** Send the outcome to a session as a message from the seat that wrote it. */
@@ -254,6 +318,97 @@ export interface CouncilHost {
   emit(event: "council.run", run: CouncilRun): void;
   emitRemoved(id: string): void;
 }
+
+/**
+ * The council's model list, built from each available agent's live model list and cached: kept for
+ * `ttl`, then shown as it is while it is built again in the background. `invalidate` (an agent
+ * changed) and `get(true)` (a refresh, which asks each CLI again) rebuild it. `onChange` hears every
+ * list that differs from the last one. A build that takes longer than `wait` (or the caller's
+ * `waitMs`) answers with the last list, or the built-in ranking, and lands later.
+ */
+export class CouncilModels {
+  private list?: RankedModel[];
+  private at = 0;
+  private building?: Promise<RankedModel[]>;
+  private gen = 0;
+
+  constructor(
+    private readonly src: {
+      available(): Promise<AgentProfile[]>;
+      /** An agent's live model list (the picker's); force asks the CLI again. */
+      modelsOf(agent: AgentProfile, force: boolean): Promise<ChoiceOption[]>;
+      /** The live leaderboard score for a model, if it is ranked. */
+      score?(id: string, label: string): Promise<number | undefined> | number | undefined;
+      onChange?(list: RankedModel[]): void;
+    },
+    private readonly ttl = 30 * 60_000,
+    private readonly wait = 25_000,
+    private readonly now = Date.now,
+  ) {}
+
+  /** The current list; refresh: ask every CLI again. */
+  async get(refresh = false, waitMs = this.wait): Promise<RankedModel[]> {
+    if (!refresh && this.list && this.now() - this.at < this.ttl) return this.list;
+    const build = this.build(refresh);
+    if (this.list && !refresh) return this.list;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((r) => {
+      timer = setTimeout(() => r(undefined), waitMs);
+    });
+    try {
+      return (await Promise.race([build.catch(() => undefined), late])) ?? this.list ?? [...COUNCIL_RANKING];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The last list built, if any. */
+  peek(): RankedModel[] | undefined {
+    return this.list;
+  }
+
+  /** The list is out of date (an agent was added, changed or removed): the next `get` builds it again, answering with the old one meanwhile. */
+  invalidate(): void {
+    this.at = 0;
+    this.gen++;
+    this.building = undefined;
+  }
+
+  private build(force: boolean): Promise<RankedModel[]> {
+    if (this.building && !force) return this.building;
+    const gen = ++this.gen;
+    const p = (async () => {
+      const agents = await this.src.available();
+      const lists = await Promise.all(agents.map(async (agent) => ({ agent, models: await this.src.modelsOf(agent, force).catch(() => undefined) })));
+      const scores = new Map<string, number>();
+      if (this.src.score)
+        for (const { models } of lists)
+          for (const m of models ?? []) {
+            const id = m.resolved || m.id;
+            if (!id || scores.has(id)) continue;
+            const s = await this.src.score(id, m.label);
+            if (s !== undefined) scores.set(id, s);
+          }
+      const list = councilRanking(lists, (id) => scores.get(id));
+      if (gen === this.gen) {
+        const changed = JSON.stringify(list) !== JSON.stringify(this.list);
+        this.list = list;
+        this.at = this.now();
+        if (changed) this.src.onChange?.(list);
+      }
+      return list;
+    })().finally(() => {
+      if (this.building === p) this.building = undefined;
+    });
+    this.building = p;
+    // A failed build keeps the last list.
+    p.catch(() => undefined);
+    return p;
+  }
+}
+
+/** How long `council.lineup` waits for a model list that is still being built. */
+const LINEUP_WAIT = 2000;
 
 const MAX_RUNS = 200;
 const DEFAULTS: Required<Pick<CouncilSettings, "passes" | "anonymize" | "tensionAfter">> = { passes: 3, anonymize: true, tensionAfter: 3 };
@@ -304,9 +459,16 @@ export class Council {
     return [...this.runs.values()].filter((r) => !sessionId || r.sessionId === sessionId).sort((a, b) => b.createdAt - a.createdAt);
   }
 
+  /** The models the council picks from; the built-in ranking without a live source. */
+  async models(refresh = false, waitMs?: number): Promise<RankedModel[]> {
+    return (await this.host.models?.(refresh, waitMs)) ?? [...COUNCIL_RANKING];
+  }
+
   async lineup(use?: CouncilUse): Promise<CouncilLineup> {
     const settings = this.host.settings();
-    return lineup(settings, use ? settings?.uses?.[use] : undefined, await this.host.available(), this.host.agents());
+    // Showing who would sit never waits long: a list still being built lands through the council.models event.
+    const [available, ranking] = await Promise.all([this.host.available(), this.models(false, LINEUP_WAIT)]);
+    return lineup(settings, use ? settings?.uses?.[use] : undefined, available, this.host.agents(), ranking);
   }
 
   stop(id: string): void {
@@ -353,7 +515,10 @@ export class Council {
     if (!cwd) throw new Error("A council needs a working folder");
     const subject = p.subject?.trim() || (p.sessionId ? await this.subjectFrom(p.use, p.sessionId) : "");
     if (!subject) throw new Error("Nothing to judge: give the council a subject");
-    const lu = lineup(settings, { ...us, members: p.members?.length ? p.members : us.members, chair: p.chair ?? us.chair }, await this.host.available(), this.host.agents());
+    // Chosen members need the list only for their labels: the one at hand, without asking any CLI.
+    const chosen = !!(p.members?.length || us.members?.length || settings?.members?.length);
+    const [available, ranking] = await Promise.all([this.host.available(), chosen ? (this.host.cachedModels?.() ?? COUNCIL_RANKING) : this.models()]);
+    const lu = lineup(settings, { ...us, members: p.members?.length ? p.members : us.members, chair: p.chair ?? us.chair }, available, this.host.agents(), ranking);
     if (!lu.members.length) throw new Error("No agent is available to sit on the council");
     const passes = clampPasses(p.passes ?? us.passes ?? settings?.passes ?? DEFAULTS.passes);
     const now = Date.now();
@@ -375,7 +540,7 @@ export class Council {
     this.changed(run);
     const ac = new AbortController();
     this.aborts.set(run.id, ac);
-    void this.execute(run, { subject, members: lu.members, chair: lu.chair, passes, anonymize: settings?.anonymize ?? DEFAULTS.anonymize, us, signal: ac.signal, planRequest: extra?.planRequest })
+    void this.execute(run, { subject, members: lu.members, chair: lu.chair, passes, anonymize: settings?.anonymize ?? DEFAULTS.anonymize, us, signal: ac.signal, planRequest: extra?.planRequest, ranking })
       .catch((e) => {
         run.status = ac.signal.aborted ? "stopped" : "error";
         if (!ac.signal.aborted) run.error = e instanceof Error ? e.message : String(e);
@@ -389,7 +554,7 @@ export class Council {
 
   private async execute(
     run: CouncilRun,
-    o: { subject: string; members: CouncilSeat[]; chair?: CouncilSeat; passes: number; anonymize: boolean; us: ReturnType<typeof useSettings>; signal: AbortSignal; planRequest?: string },
+    o: { subject: string; members: CouncilSeat[]; chair?: CouncilSeat; passes: number; anonymize: boolean; us: ReturnType<typeof useSettings>; signal: AbortSignal; planRequest?: string; ranking?: readonly RankedModel[] },
   ): Promise<void> {
     const agents = this.host.agents();
     // Hill climbing loops on a session; without one it is a single scoring.
@@ -407,7 +572,7 @@ export class Council {
       run.rounds.push(round);
       const subject = r === 1 ? o.subject : await this.subjectFrom(run.use, run.sessionId!).catch(() => o.subject);
       // Pass 1: independent answers, in parallel.
-      const p1: CouncilPass = { kind: "opinions", entries: o.members.map((seat, i) => ({ seat, label: seatLabel(seat, agents), status: "running" })) };
+      const p1: CouncilPass = { kind: "opinions", entries: o.members.map((seat, i) => ({ seat, label: seatLabel(seat, agents, o.ranking), status: "running" })) };
       round.passes.push(p1);
       this.changed(run);
       const prompt = firstPrompt({ use: run.use, brief, mode: run.mode, size: o.members.length, subject, cwd: run.cwd, round: r, previous, work: this.work(run.sessionId) });
@@ -454,7 +619,7 @@ export class Council {
         const sitsOut = chairOut || [...dropped.keys()].some((i) => o.members[i]!.agentId === o.chair!.agentId);
         const chair = sitsOut ? o.members[last.entries.findIndex((e) => e.status === "done")]! : o.chair;
         const memberAt = o.members.findIndex((m, i) => m.agentId === chair.agentId && (m.model ?? "") === (chair.model ?? "") && (m.mode ?? "") === (chair.mode ?? "") && (m.effort ?? "") === (chair.effort ?? "") && seatIds[i]);
-        const entry: CouncilEntry = { seat: chair, label: seatLabel(chair, agents), status: "running", sessionId: memberAt >= 0 ? seatIds[memberAt] : chairSeat };
+        const entry: CouncilEntry = { seat: chair, label: seatLabel(chair, agents, o.ranking), status: "running", sessionId: memberAt >= 0 ? seatIds[memberAt] : chairSeat };
         const p3: CouncilPass = { kind: "synthesis", entries: [entry] };
         round.passes.push(p3);
         this.changed(run);

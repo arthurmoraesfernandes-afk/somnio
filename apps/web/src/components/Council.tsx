@@ -89,17 +89,25 @@ export function useCouncilOn(): boolean {
   return useStore((s) => !!s.settings?.council?.enabled);
 }
 
+/** Bumps when the server's council model list changes (a CLI listed new models, a refresh). */
+export function useCouncilModelsVersion(): number {
+  const [v, setV] = useState(0);
+  useEffect(() => rpc.on((event) => event === "council.models" && setV((n) => n + 1)), []);
+  return v;
+}
+
 function useLineup(use?: CouncilUse): CouncilLineup | null {
   const [lu, setLu] = useState<CouncilLineup | null>(null);
   const settings = useStore((s) => s.settings?.council);
   const agents = useStore((s) => s.agents);
+  const models = useCouncilModelsVersion();
   useEffect(() => {
     let live = true;
     void rpc.call("council.lineup", { use }).then((l) => live && setLu(l), () => undefined);
     return () => {
       live = false;
     };
-  }, [use, settings, agents]);
+  }, [use, settings, agents, models]);
   return lu;
 }
 
