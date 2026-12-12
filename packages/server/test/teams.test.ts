@@ -398,3 +398,43 @@ describe("Team thread pull requests", () => {
     expect(cache.peek(all)).toEqual(got);
   });
 });
+
+describe("Team memory index", () => {
+  it("lists new files in MEMORY.md, drops a deleted file's own line, and names files the index misses", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-team-index-"));
+    const store = new TeamStore(root);
+    const id = "s_idx";
+    store.create(id, "Docs");
+    const dir = store.dirs(id).memory;
+    const index = () => fs.readFileSync(path.join(dir, "MEMORY.md"), "utf8");
+    store.write(id, "memory", "decisions.md", "Use vitest.");
+    expect(index()).toBe("# Docs\n- decisions.md\n");
+    // Rewriting or appending to a listed file leaves the index alone; a file it already names gets no second line.
+    store.write(id, "memory", "decisions.md", "More.", true);
+    fs.writeFileSync(path.join(dir, "MEMORY.md"), "# Docs\n- decisions.md: what we chose\n- [rules.md](rules.md) — standing rules\nSee rules.md first.\n");
+    store.write(id, "memory", "rules.md", "Be kind.");
+    expect(index()).toBe("# Docs\n- decisions.md: what we chose\n- [rules.md](rules.md) — standing rules\nSee rules.md first.\n");
+    // Files written by hand (other file tools) that the index misses are named after it.
+    fs.writeFileSync(path.join(dir, "ui-ux.md"), "x");
+    fs.writeFileSync(path.join(dir, "MEMORYold.md"), "x");
+    expect(store.unindexed(id)).toEqual(["MEMORYold.md", "ui-ux.md"]);
+    expect(store.index(id)).toContain("Also in Team memory, not listed in MEMORY.md: MEMORYold.md, ui-ux.md");
+    // Deleting drops only the file's own list lines; prose naming it stays, and no other file changes.
+    store.remove(id, "memory", "rules.md");
+    store.remove(id, "memory", "decisions.md");
+    expect(index()).toBe("# Docs\nSee rules.md first.\n");
+    expect(fs.readFileSync(path.join(dir, "MEMORYold.md"), "utf8")).toBe("x");
+  });
+
+  it("shows the files the index misses in team_memory_read and team_info", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    fs.writeFileSync(path.join(m.teams!.dirs(lead.id).memory, "vendor-access.md"), "keys");
+    await m.mcpHost.call(lead.id, "team_memory_write", { path: "review-and-release.md", content: "review first" });
+    const read = await m.mcpHost.call(lead.id, "team_memory_read", {});
+    expect(read).toContain("- review-and-release.md");
+    expect(read).toContain("Also in Team memory, not listed in MEMORY.md: vendor-access.md");
+    expect(await m.mcpHost.call(lead.id, "team_memory_read", { path: "vendor-access.md" })).toBe("keys");
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).memory.notInIndex).toEqual(["vendor-access.md"]);
+  });
+});
