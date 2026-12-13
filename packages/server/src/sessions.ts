@@ -3386,7 +3386,7 @@ export class SessionManager extends EventEmitter {
           (parent.notes ??= []).unshift(...back);
           if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
           // Nothing left to try: held until the next report or user message.
-          if (!back.length) {
+          if (!parent.notes.length) {
             parent.holdNotes = parent.noteRev === rev;
             return;
           }
