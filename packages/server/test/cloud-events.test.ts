@@ -116,6 +116,57 @@ describe("cloud sessions read from their events", () => {
     expect(copies()).toBe(0);
   }, 30_000);
 
+  it("asks the cloud session for thinking summaries, so they show live and after a restart", async () => {
+    const first = await setup();
+    const s = await first.m.create({ agentId: "claude", cwd: process.cwd(), prompt: "think hard", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:think hard"), 15_000);
+    await waitFor(async () => (await first.m.open(s.id)).summary.status === "idle");
+    expect(await texts(s.id, "thinking")).toEqual(["thought:think hard"]);
+    // The SDK control request that sets the display alone (the budget stays the session's own), to this session, signed in.
+    const nativeId = (await first.m.open(s.id)).summary.nativeId;
+    expect(api!.controls).toHaveLength(1);
+    expect(api!.controls[0]!.url).toBe(`/v1/sessions/${nativeId}/events`);
+    expect(api!.controls[0]!.headers).toMatchObject({ authorization: "Bearer test-token" });
+    expect(api!.controls[0]!.body.events[0]).toMatchObject({ type: "control_request", session_id: nativeId, request: { subtype: "set_max_thinking_tokens", thinking_display: "summarized" } });
+    expect(api!.controls[0]!.body.events[0].request).not.toHaveProperty("max_thinking_tokens");
+    expect(typeof api!.controls[0]!.body.events[0].request_id).toBe("string");
+    // Again before each later message: a session that slept may have dropped it.
+    await first.m.send(s.id, "and more");
+    await waitFor(async () => (await texts(s.id, "assistant")).includes("reply:and more"));
+    expect(api!.controls).toHaveLength(2);
+    expect(await texts(s.id, "thinking")).toEqual(["thought:think hard", "thought:and more"]);
+    await waitFor(async () => (await first.m.open(s.id)).summary.status === "idle");
+    await first.m.shutdown();
+    // Reopened after a restart: the thinking is read back from the events.
+    const again = await setup({ store: new Store(first.store.dataDir), conf: first.conf });
+    again.m.resumeCloud(0);
+    await waitFor(async () => (await again.m.open(s.id)).summary.live, 15_000);
+    await waitFor(async () => (await texts(s.id, "thinking")).length === 2, 15_000);
+    expect(await texts(s.id, "thinking")).toEqual(["thought:think hard", "thought:and more"]);
+  }, 40_000);
+
+  it("keeps the thinking display the agent's args pick, sends none with thinking off, and sends the message when the control is refused", async () => {
+    const { m, store, conf, edit } = await setup();
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake, "--thinking-display", "omitted"], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const a = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "quiet", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(a.id, "assistant")).includes("reply:quiet"), 15_000);
+    expect(api!.controls.map((c) => c.body.events[0].request.thinking_display)).toEqual(["omitted"]);
+    expect(await texts(a.id, "thinking")).toEqual([]);
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // Thinking off: nothing to display, nothing sent.
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake, "--thinking", "disabled"], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    const b = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "no thinking", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(b.id, "assistant")).includes("reply:no thinking"), 15_000);
+    expect(api!.controls).toHaveLength(1);
+    await waitFor(async () => (await m.open(b.id)).summary.status === "idle");
+    // Refused: the message still goes.
+    store.saveAgent({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
+    edit((st) => (st.controlStatus = 403));
+    const c = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "refused", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await texts(c.id, "assistant")).includes("reply:refused"), 15_000);
+    expect(api!.controls).toHaveLength(2);
+  }, 40_000);
+
   it("follows a turn until its result, however long it runs, and turns started elsewhere", async () => {
     const { m, edit } = await setup();
     const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "HOLD on", cloud: { repo: "octo/repo" } });

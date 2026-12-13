@@ -11,7 +11,8 @@ import { byteSize } from "../media.js";
 import { cloudImagesNote, IMAGES_FOLLOW_NOTE, IMAGES_REF, imageFiles, type ImagesRemote, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages, verifiedRemote } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudMessage } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudControl, postCloudMessage } from "../cloud-events.js";
+import { claudeExtraArgs } from "./claude.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
@@ -851,7 +852,10 @@ class CloudSession implements DriverSession {
       if (this.kind === "codex") return this.codexTurn(t, images);
       if (this.kind === "claude") {
         // A model or effort picked since the last message goes first, so this message runs on it.
-        if (this.nativeId) await this.applyClaudeSettings();
+        if (this.nativeId) {
+          await this.applyThinkingDisplay();
+          await this.applyClaudeSettings();
+        }
         if (images.length) return this.claudeWithImages(t, images);
         return this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t);
       }
@@ -1099,7 +1103,31 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
+    await this.applyThinkingDisplay();
     this.follow();
+  }
+
+  /**
+   * Thinking summaries for a Claude cloud session, as a local one gets them (claudeExtraArgs: summarized
+   * unless the agent's args pick a display or turn thinking off). The session's Claude Code runs with
+   * its own default display, which keeps every thinking block empty in its events, so Somnio has no
+   * thinking to show live or on reload. `--cloud` takes no display flag; the display goes to the session
+   * as the SDK control request that sets it (`set_max_thinking_tokens` with `thinking_display` alone,
+   * which leaves the thinking budget as it is), before each message, since a session that slept and
+   * resumed may have dropped it. Only the display changes: whether and how much the model thinks stays
+   * the session's own. Best effort: without the events endpoint, or when it refuses, the message still goes.
+   */
+  private async applyThinkingDisplay(): Promise<void> {
+    if (this.kind !== "claude" || !this.nativeId || this.closed) return;
+    const display = claudeExtraArgs(this.ctx.profile.args)["thinking-display"];
+    const account = this.account();
+    if (!display || !account) return;
+    try {
+      await postCloudControl(account, this.nativeId, { subtype: "set_max_thinking_tokens", thinking_display: display });
+    } catch (e) {
+      // The error holds the status and error type only, never the answer's text.
+      this.ctx.log(`cloud thinking display: ${(e as Error).message}`);
+    }
   }
 
   private async claudeMessage(text: string): Promise<void> {
