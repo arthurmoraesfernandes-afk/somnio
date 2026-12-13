@@ -80,14 +80,17 @@ async function cloudApi(conf: string) {
 }
 
 /**
- * What a cloud screen shows, as one line of words: escape sequences out and no whitespace at all. On
- * Windows the output comes through ConPTY, which repaints the screen in frames: a frame wraps its paint
- * in cursor hide/show sequences, may position the cursor, and breaks a long line where it wraps, so a
- * line printed at once can arrive cut by sequences and line breaks at any point (which is where depends
- * on timing).
+ * Whether a cloud screen shows `text`, with escape sequences out. On Windows the output comes through
+ * ConPTY, which repaints the screen in frames: a frame wraps its paint in cursor hide/show sequences,
+ * may position the cursor, and breaks a long line where it wraps, so a line printed at once can arrive
+ * cut by sequences and a line break at any point (where depends on timing). A break inside a word is
+ * read as nothing, one where a space was dropped as that space; spaces themselves still count, so
+ * "nextstep" never passes for "next step".
  */
-const screenWords = (data: string) => screenText(data).replace(/\s+/g, "");
-const onScreen = (tid: string, text: string) => screenWords(terms!.attach(tid).buffer).includes(text.replace(/\s+/g, ""));
+const onScreen = (tid: string, text: string) => {
+  const s = screenText(terms!.attach(tid).buffer);
+  return [s.replace(/\r?\n|\r/g, "").replace(/[ \t]+/g, " "), s.replace(/\s+/g, " ")].some((v) => v.includes(text));
+};
 
 /**
  * A session folder cloned from octo/repo on GitHub: a bare repository on disk stands in for it. Git

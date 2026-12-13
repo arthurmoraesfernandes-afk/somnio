@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentProfile, TranscriptItem } from "@somnio/protocol";
 
 import { BUILTIN_KINDS, recommend } from "../src/reviewers.js";
-import { CLOUD_BRIEF_LIMIT, fullBrief, readChange, remoteToChange } from "../src/reviews.js";
+import { CLOUD_BRIEF_LIMIT, fullBrief, readChange, Reviews, remoteToChange } from "../src/reviews.js";
 import { personAsk } from "../src/sessions.js";
 import { countFindings, defaultSeat, parseVerdict, worstVerdict } from "../src/seats.js";
 import { startServer, type RunningServer } from "../src/server.js";
@@ -430,6 +430,45 @@ describe("the review tool runs reviewers as subagents", () => {
     const passed = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary.review : undefined), 20000);
     expect(passed.failures).toBeUndefined();
   }, 60000);
+
+  it("decides ready on the record as it is when the round would start, never on one from before git answered", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    fs.writeFileSync(verdictFile, "PASS");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    // While the review request reads the change, another round passes this very change.
+    const proto = Reviews.prototype as any;
+    const { request, changeOf } = proto;
+    let depth = 0;
+    let passedMeanwhile = false;
+    proto.request = async function (this: unknown, ...x: unknown[]) {
+      depth++;
+      try {
+        return await request.apply(this, x);
+      } finally {
+        depth--;
+      }
+    };
+    proto.changeOf = async function (this: unknown, ...x: unknown[]) {
+      const ch = await changeOf.apply(this, x);
+      if (depth && ch && !passedMeanwhile) {
+        passedMeanwhile = true;
+        m.setReview(a.id, { ...(await m.open(a.id)).summary.review, state: "passed", reviewed: ch.fingerprint });
+      }
+      return ch;
+    };
+    try {
+      expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/already passed review/);
+    } finally {
+      Object.assign(proto, { request, changeOf });
+    }
+    expect(passedMeanwhile).toBe(true);
+    expect((await m.open(a.id)).summary.review?.state).toBe("passed");
+    expect((await m.open(a.id)).summary.review?.runs ?? []).toEqual([]);
+  }, 30000);
 
   it("keeps the session's reviewer settings that ready does not name", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });

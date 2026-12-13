@@ -37,7 +37,7 @@ export function git(cwd: string, args: string[], opts: { okCodes?: number[]; tim
     }
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    let size = 0;
+    const sizes = new Map<Buffer[], number>();
     let failure: string | undefined;
     let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let done = false;
@@ -46,7 +46,7 @@ export function git(cwd: string, args: string[], opts: { okCodes?: number[]; tim
     const finish = () => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       clearTimeout(grace);
       child.stdout?.destroy();
       child.stderr?.destroy();
@@ -69,17 +69,24 @@ export function git(cwd: string, args: string[], opts: { okCodes?: number[]; tim
       }
       finish();
     };
+    // Each stream has its own limit, as with execFile.
     const take = (into: Buffer[]) => (d: Buffer) => {
-      size += d.length;
+      const size = (sizes.get(into) ?? 0) + d.length;
+      sizes.set(into, size);
       if (size > max) return stop("git output exceeded maxBuffer");
       into.push(d);
     };
     child.stdout!.on("data", take(out));
     child.stderr!.on("data", take(err));
-    const timer = setTimeout(() => stop(`git ${args[0] ?? ""} timed out`), opts.timeout ?? 60_000);
+    // As with execFile, a timeout of 0 (or less) means none.
+    const limit = opts.timeout ?? 60_000;
+    let timer: NodeJS.Timeout | undefined = limit > 0 ? setTimeout(() => stop(`git ${args[0] ?? ""} timed out`), limit) : undefined;
     child.on("error", (e) => stop(e.message));
     child.on("exit", (code, signal) => {
       exit = { code, signal };
+      // Git ran within its time: only the grace for its output is left.
+      if (timer) clearTimeout(timer);
+      timer = undefined;
       // What git wrote is in the pipes by now; a pipe held open by another program never ends.
       grace = setTimeout(finish, gitPipeGrace.ms);
     });
