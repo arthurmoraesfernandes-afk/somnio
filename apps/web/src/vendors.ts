@@ -1,4 +1,4 @@
-import type { AgentProfile, ChoiceOption } from "@somnio/protocol";
+import { AGENT_VENDOR, modelVendor, type AgentProfile, type ChoiceOption } from "@somnio/protocol";
 
 const files = import.meta.glob("./assets/logos/*.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
 const url = (name: string): string | undefined => files[`./assets/logos/${name}.svg`];
@@ -58,97 +58,7 @@ export const labRank = (lab: string): number => {
   return i < 0 ? ORDER.length : i;
 };
 
-/** OpenRouter-style "maker/model" prefixes. */
-export const PREFIX: Record<string, string> = {
-  anthropic: "anthropic",
-  openai: "openai",
-  google: "google",
-  "x-ai": "xai",
-  xai: "xai",
-  moonshotai: "moonshot",
-  moonshot: "moonshot",
-  qwen: "alibaba",
-  alibaba: "alibaba",
-  deepseek: "deepseek",
-  mistralai: "mistral",
-  mistral: "mistral",
-  "meta-llama": "meta",
-  meta: "meta",
-  "z-ai": "zhipu",
-  zai: "zhipu",
-  thudm: "zhipu",
-  minimax: "minimax",
-  cohere: "cohere",
-  nvidia: "nvidia",
-  microsoft: "microsoft",
-  amazon: "amazon",
-  perplexity: "perplexity",
-  ai21: "ai21",
-  nousresearch: "nous",
-  liquid: "liquid",
-  baidu: "baidu",
-  bytedance: "bytedance",
-  "bytedance-seed": "bytedance",
-  inflection: "inflection",
-  openrouter: "openrouter",
-  github: "github",
-  cursor: "cursor",
-};
-
-const NAME_RULES: [RegExp, string][] = [
-  [/claude|opus|sonnet|haiku|fable/, "anthropic"],
-  [/gpt|codex|\bo[1-9](-|$)|chatgpt|davinci/, "openai"],
-  [/gemini|gemma|palm/, "google"],
-  [/grok/, "xai"],
-  [/kimi|moonshot/, "moonshot"],
-  [/qwen|qwq/, "alibaba"],
-  [/deepseek/, "deepseek"],
-  [/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral/, "mistral"],
-  [/llama/, "meta"],
-  [/glm|zhipu/, "zhipu"],
-  [/minimax|abab/, "minimax"],
-  [/command-|cohere/, "cohere"],
-  [/nemotron|nvidia/, "nvidia"],
-  [/\bphi-|wizardlm/, "microsoft"],
-  [/nova-|titan/, "amazon"],
-  [/sonar|perplexity/, "perplexity"],
-  [/jamba/, "ai21"],
-  [/hermes/, "nous"],
-  [/\blfm/, "liquid"],
-  [/ernie/, "baidu"],
-  [/doubao|seed-/, "bytedance"],
-];
-
-/** Who makes a model, from its id (and label). Router prefixes such as "openrouter/" are looked through. */
-export function modelVendor(id: string, label = ""): string {
-  const parts = id.toLowerCase().split("/").filter(Boolean);
-  // "openrouter/anthropic/claude-x": the maker is the segment before the model name.
-  for (let i = parts.length - 2; i >= 0; i--) {
-    const v = PREFIX[parts[i]!];
-    if (v && v !== "openrouter") return v;
-  }
-  const text = `${parts[parts.length - 1] ?? ""} ${label.toLowerCase()}`;
-  for (const [re, v] of NAME_RULES) if (re.test(text)) return v;
-  if (parts.includes("openrouter")) return "openrouter";
-  return "other";
-}
-
-/** What a vendor CLI's own models default to when the id says nothing (Claude Code's "default", say). */
-export const AGENT_VENDOR: Record<string, string> = {
-  claude: "anthropic",
-  codex: "openai",
-  gemini: "google",
-  antigravity: "google",
-  grok: "xai",
-  kimi: "moonshot",
-  qwen: "alibaba",
-  openrouter: "openrouter",
-  copilot: "github",
-  cursor: "cursor",
-  kiro: "kiro",
-  goose: "goose",
-  opencode: "opencode",
-};
+export { AGENT_VENDOR, PREFIX, modelVendor } from "@somnio/protocol";
 
 export function vendorOf(m: ChoiceOption, agentId?: string): string {
   const v = modelVendor(m.id, m.label);

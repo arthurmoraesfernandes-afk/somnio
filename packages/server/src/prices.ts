@@ -124,6 +124,8 @@ interface Entry {
   id: string;
   pricing: Record<string, unknown>;
   outputs: string[];
+  /** The catalog record as OpenRouter sent it (the models hub reads the other fields). */
+  raw: Record<string, unknown>;
 }
 
 /**
@@ -137,6 +139,9 @@ export class PriceIndex {
   private failedAt = 0;
   private loading: Promise<void> | null = null;
   private imageCache = new Map<string, { at: number; price?: string }>();
+  /** Why the last load failed, until one succeeds. */
+  error?: string;
+  private force = false;
 
   constructor(private fetchImpl: Fetch = (...a) => fetch(...a)) {}
 
@@ -145,13 +150,15 @@ export class PriceIndex {
    * unreachable catalog never holds a picker; a failure isn't retried for five minutes.
    */
   async ready(waitMs = 1500): Promise<void> {
-    if (Date.now() - this.at < TTL && this.byId.size) return;
+    if (!this.force && Date.now() - this.at < TTL && this.byId.size) return;
     if (Date.now() - this.failedAt < 5 * 60_000) return;
+    this.force = false;
     this.loading ??= (async () => {
       try {
         const res = await this.fetchImpl(`${OPENROUTER}/models?output_modalities=all`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT), redirect: "error" });
         if (!res.ok) {
           this.failedAt = Date.now();
+          this.error = `HTTP ${res.status}`;
           return;
         }
         const body = (await res.json()) as { data?: unknown[] };
@@ -161,7 +168,7 @@ export class PriceIndex {
           const id = (m as any)?.id;
           const pricing = (m as any)?.pricing;
           if (typeof id !== "string" || !pricing || typeof pricing !== "object") continue;
-          const e: Entry = { id, pricing, outputs: (m as any)?.architecture?.output_modalities ?? [] };
+          const e: Entry = { id, pricing, outputs: (m as any)?.architecture?.output_modalities ?? [], raw: m as Record<string, unknown> };
           byId.set(id.toLowerCase(), e);
           const k = priceKey(id);
           // The same short name from two makers is ambiguous; ":free" and ":batch" twins don't count.
@@ -172,15 +179,28 @@ export class PriceIndex {
           this.byId = byId;
           this.byKey = byKey;
           this.at = Date.now();
+          this.error = undefined;
         }
-      } catch {
+      } catch (e) {
         // Offline or blocked: pickers show no prices.
         this.failedAt = Date.now();
+        this.error = e instanceof Error ? e.message : String(e);
       }
     })().finally(() => (this.loading = null));
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.loading, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
     clearTimeout(timer);
+  }
+
+  /** Every catalog record and when it was fetched (empty until a load succeeds). */
+  all(): { at: number; models: Record<string, unknown>[] } {
+    return { at: this.at, models: [...this.byId.values()].map((e) => e.raw) };
+  }
+
+  /** Force the next ready() to load again; the current catalog and its date stay until a load succeeds. */
+  invalidate(): void {
+    this.force = true;
+    this.failedAt = 0;
   }
 
   /** The catalog entry for a model id from any CLI or provider ("openrouter/x-ai/grok-4", "claude-opus-5-5", "google/..."). */

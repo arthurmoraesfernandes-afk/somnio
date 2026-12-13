@@ -8,6 +8,6 @@ export default defineConfig({
     setupFiles: ["packages/server/test/isolation.ts"],
     // Tests run sessions in this checkout: automatic reviews would start seats whenever it has edits.
     // Nested sessions' reports are gathered for a moment before they wake their parent: not seconds here.
-    env: { SOMNIO_REVIEWS: "off", SOMNIO_REPORT_BATCH_MS: "40", SOMNIO_RANKINGS: "off" },
+    env: { SOMNIO_REVIEWS: "off", SOMNIO_REPORT_BATCH_MS: "40", SOMNIO_RANKINGS: "off", SOMNIO_MODEL_CATALOGS: "off" },
   },
 });

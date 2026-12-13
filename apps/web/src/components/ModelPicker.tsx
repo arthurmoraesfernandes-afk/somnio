@@ -5,7 +5,7 @@ import type { AgentProfile, ModelPickerSettings, ModelSort } from "@somnio/proto
 
 import { arrange, cleanLabel, labsOf, providersOf, railHides, refKey, shortCost, withGroups } from "../modelList";
 import { rpc } from "../rpc";
-import { getState, useStore } from "../store";
+import { getState, openModel, useStore } from "../store";
 import { VENDORS, vendorOf, type ModelRow } from "../vendors";
 import { AgentMark, VendorLogo } from "./ui";
 
@@ -260,6 +260,19 @@ export function ModelPicker({
                 {r.model.id && r.model.id !== label && <span className="picker-id">{r.model.id}</span>}
                 {metric && <span className="picker-price">{metric}</span>}
                 {prices && r.model.price && <span className="picker-price">{r.model.price}</span>}
+                {r.model.id && (
+                  <span
+                    className="picker-info"
+                    role="link"
+                    aria-label={`About ${label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openModel(r.model.id, r.agentId);
+                    }}
+                  >
+                    info
+                  </span>
+                )}
                 {showAgent && <AgentMark agent={agentOf(r.agentId)} id={r.agentId} size={14} />}
               </button>
             );

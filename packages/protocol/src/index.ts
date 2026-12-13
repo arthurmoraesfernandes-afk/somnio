@@ -10,6 +10,8 @@
 export * from "./vendor-settings";
 export * from "./helper-automations";
 export * from "./session-link";
+export * from "./model-info";
+import type { ModelHub, ModelHubScope, ModelInfo } from "./model-info";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -2502,6 +2504,11 @@ export interface RpcMethods {
    */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };
+  /** Models hub: every model Somnio's agents list ("available") or every model the catalogs know ("all"), merged with OpenRouter's public catalog and the curated dataset. */
+  "models.hub": { params: { scope?: ModelHubScope; refresh?: boolean }; result: ModelHub };
+  /** One model's page: the hub entry plus its Hugging Face card for open-weights models (fetched on demand, cached). */
+  /** key: a hub key, or the id `agent` lists the model under (a picker row). */
+  "models.details": { params: { key: string; agent?: string; scope?: ModelHubScope }; result: ModelInfo | null };
   "library.get": { params: void; result: Library };
   /** Add or replace (by name; rename passes the old name as `previous`). */
   "library.saveMcp": { params: { server: LibraryMcp; previous?: string }; result: Library };

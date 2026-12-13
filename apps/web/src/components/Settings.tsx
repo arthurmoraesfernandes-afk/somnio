@@ -70,6 +70,7 @@ import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
 import { ModelSettingsPanel } from "./ModelSettings";
+import { ModelsHub } from "./ModelHub";
 import { VendorSettingsPanel } from "./VendorSettings";
 import { AgentFiles } from "./AgentFiles";
 import { HarnessPrompts } from "./HarnessPrompts";
@@ -129,6 +130,11 @@ export function Settings() {
     setQuery("");
     if (id !== sel) setJump(null);
   };
+  const modelPage = useStore((s) => (s.view.kind === "settings" ? s.view.model : undefined));
+  // Opened again on another tab (a model's page from a picker) while Settings is already showing.
+  useEffect(() => {
+    if (tab) setSel(tab);
+  }, [tab, modelPage]);
   const searching = query.trim().length > 0;
 
   return (
@@ -197,7 +203,7 @@ export function Settings() {
         {sel === "swarm" && settings && <SwarmSettingsPanel settings={settings} />}
         {sel === "council" && settings && <CouncilSettingsPanel settings={settings} />}
         {sel === "memory" && settings && <MemoryPanel settings={settings} />}
-        {sel === "models" && settings && <ModelSettingsPanel settings={settings} />}
+        {sel === "models" && settings && <ModelsHub settings={settings} />}
         {sel === "+" && <AddAgent onAdded={(id) => setSel(id)} existing={agents.map((a) => a.id)} />}
         {agents.find((a) => a.id === sel) && <AgentEditor key={sel} agent={agents.find((a) => a.id === sel)!} onDeleted={() => setSel("general")} jump={jump} />}
         </>}

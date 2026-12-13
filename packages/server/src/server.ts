@@ -35,6 +35,7 @@ import { Helpers } from "./helper-models.js";
 import * as automations from "./helper-automations.js";
 import { blended, onPlan, PriceIndex } from "./prices.js";
 import { RankIndex } from "./rankings.js";
+import { ModelHubService } from "./model-hub.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
@@ -179,7 +180,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const prices = new PriceIndex();
   // SOMNIO_RANKINGS=off keeps the public leaderboard unread (tests stay off the network).
   const ranks = new RankIndex(process.env.SOMNIO_RANKINGS === "off" ? () => Promise.reject(new Error("Rankings are off")) : undefined);
-  async function agentModels(id: string, folder: unknown, force = false) {
+  /** bare: the CLI's own list only (no prices or rankings); offline also leaves the vendor catalog unread. */
+  async function agentModels(id: string, folder: unknown, force = false, opts: { bare?: boolean; offline?: boolean } = {}) {
     const agent = store.agent(id);
     if (!agent) throw new Error("Unknown agent");
     const driver = manager.driverOverrides[agent.id] ?? manager.driverOverrides[agent.driver];
@@ -189,9 +191,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const source = catalogSource(agent, env);
     const [live, catalog] = await Promise.all([
       d?.listModels ? cachedModels(JSON.stringify([agent, env, cwd]), () => d.listModels!(agent, env, cwd, manager.probeHider(agent.id)), undefined, force) : [],
-      source ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
+      source && !opts.offline ? fetchCatalog(source.url, source.prefix, undefined, source.headers).catch(() => []) : [],
     ]);
     let models = mergeModels(live, catalog, (agent.extraModels ?? []).map((m) => ({ id: m, label: m })));
+    if (opts.bare) return models;
     const settings = store.settings();
     const sort = settings.models?.sort;
     // Ranking and cost come from public catalogs, fetched only while the picker sorts by them.
@@ -341,6 +344,30 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return list;
   };
   swarm.available = available;
+  /** Models hub: every enabled agent's list merged with OpenRouter's public catalog and the curated dataset. */
+  // SOMNIO_MODEL_CATALOGS=off keeps OpenRouter, Hugging Face and the vendors' catalogs unread (tests stay off the network).
+  const catalogsOff = process.env.SOMNIO_MODEL_CATALOGS === "off";
+  const modelHub = new ModelHubService({
+    openrouter: prices,
+    offline: catalogsOff,
+    agents: (refresh) =>
+      Promise.all(
+        store
+          .agents()
+          .filter((a) => a.enabled)
+          .map(async (a) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const models = await Promise.race([agentModels(a.id, undefined, refresh, { bare: true, offline: catalogsOff }), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), 25_000)))]);
+              return { agent: a.id, name: a.name, models };
+            } catch (e) {
+              return { agent: a.id, name: a.name, models: [], error: (e as Error).message };
+            } finally {
+              clearTimeout(timer);
+            }
+          }),
+      ),
+  });
   /** The council's models: each available agent's live list (the picker's), ranked by the live leaderboard. */
   const councilModels = new CouncilModels({
     available,
@@ -535,6 +562,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return cachedDefaults(key, () => d.defaults!(agent, env, cwd, models));
     },
     "agents.registry": () => fetchRegistry(),
+    "models.hub": (p) => modelHub.hub(p?.scope === "all" ? "all" : "available", !!p?.refresh),
+    "models.details": ({ key, agent, scope }) => modelHub.details(key, scope === "available" ? "available" : "all", typeof agent === "string" ? agent : undefined),
     "vendorSettings.get": ({ id }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
