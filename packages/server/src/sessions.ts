@@ -57,6 +57,8 @@ import {
   type UserResponse,
   type TeamConfig,
   TeamPatch,
+  type TeamAgentModel,
+  teamSessionPick,
   type TeamSummary,
   peerAttr,
 } from "@somnio/protocol";
@@ -3578,7 +3580,6 @@ export class SessionManager extends EventEmitter {
         same = false;
       }
     }
-    const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
     // Without a repository named or set for the Team, a new cloud session works on its cloud caller's
     // (a cloud lead's threads on the lead's repository). An attached session keeps none of its own.
@@ -3586,7 +3587,9 @@ export class SessionManager extends EventEmitter {
     const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || own || undefined, env: team?.cloudEnv, ...(params.branch?.trim() ? { branch: params.branch.trim() } : {}) } : undefined;
     if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
-    return { agentId: profile.id, cwd, model: pick(params.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort, d.effort), cloud };
+    // Given, else the Team's model for this agent, else the thread defaults (which belong to the default agent).
+    const { model, effort, mode } = teamSessionPick(team, profile.id, params, same);
+    return { agentId: profile.id, cwd, model, mode, effort, cloud };
   }
 
   // -------------------------------------------------------------------------
@@ -3599,6 +3602,16 @@ export class SessionManager extends EventEmitter {
     const team = s.summary.team;
     if (!team || !this.teams) throw new Error("Not a Team session");
     return team;
+  }
+
+  /** The model and effort a Team runs this agent with (see TeamConfig.models), for a Team member's sessions. */
+  private teamModel(x: SessionSummary | undefined, agentId: string): TeamAgentModel | undefined {
+    if (!x?.team || !this.teams) return undefined;
+    try {
+      return this.teams.get(x.team).models?.[agentId];
+    } catch {
+      return undefined;
+    }
   }
 
   /** The env a session starts with before the profile's: its Team's variables, then its own. */
@@ -3621,7 +3634,7 @@ export class SessionManager extends EventEmitter {
     try {
       const profile = this.store.agent(x.agentId);
       const family = profile ? harnessFamily(profile) : "other";
-      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts() });
+      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts(), agentName: (id) => this.store.agent(id)?.name ?? id });
     } catch (e) {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;
@@ -3815,7 +3828,7 @@ export class SessionManager extends EventEmitter {
         const v = teams.view(team);
         return JSON.stringify(
           {
-            team: { name: v.config.name || this.sessions.get(team)?.summary.title || "Team", lead: team, lead_link: this.linkOf(team), you: callerId, you_link: this.linkOf(callerId), instructions: v.config.instructions, context: v.config.context, threadDefaults: v.config.threads, env: Object.keys(v.config.env), repos: v.config.repos, cloudEnv: v.config.cloudEnv },
+            team: { name: v.config.name || this.sessions.get(team)?.summary.title || "Team", lead: team, lead_link: this.linkOf(team), you: callerId, you_link: this.linkOf(callerId), instructions: v.config.instructions, context: v.config.context, threadDefaults: v.config.threads, models: v.config.models, env: Object.keys(v.config.env), repos: v.config.repos, cloudEnv: v.config.cloudEnv },
             memory: { dir: v.dirs.memory, files: v.memory.map((f) => f.path), notInIndex: teams.unindexed(team) },
             outputs: { dir: v.dirs.outputs, files: v.outputs.map((f) => f.path) },
             threads: await this.teamThreadsInfo(team),
@@ -3864,6 +3877,40 @@ export class SessionManager extends EventEmitter {
         if (threads.agentId && str("agent") !== undefined) threads.agentId = this.findAgent(threads.agentId).id;
         if (a.cloud !== undefined) threads.cloud = a.cloud === true || a.cloud === "true" || undefined;
         if (Object.keys(threads).some((k) => threads[k as keyof typeof threads] !== cur[k as keyof typeof cur])) patch.threads = threads;
+        if (a.models !== undefined) {
+          let raw: unknown = a.models;
+          if (typeof raw === "string") {
+            try {
+              raw = JSON.parse(raw);
+            } catch {
+              throw new Error("models must be an object of agent id to {model, effort}");
+            }
+          }
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("models must be an object of agent id to {model, effort}");
+          const models: Record<string, TeamAgentModel> = { ...teams.get(team).models };
+          for (const [k, m] of Object.entries(raw as Record<string, unknown>)) {
+            if (m === null) {
+              // A deleted agent's entry can still be cleared by its id.
+              let id = k;
+              try {
+                id = this.findAgent(k).id;
+              } catch {
+                /* kept as given */
+              }
+              delete models[id];
+              continue;
+            }
+            const id = this.findAgent(k).id;
+            if (typeof m !== "object" || Array.isArray(m)) throw new Error(`models.${k} must be {model, effort} or null`);
+            const next: TeamAgentModel = { ...models[id] };
+            for (const f of ["model", "effort"] as const) {
+              const v = (m as Record<string, unknown>)[f];
+              if (typeof v === "string") next[f] = v.trim() || undefined;
+            }
+            models[id] = next;
+          }
+          patch.models = models;
+        }
         if (str("instructions") !== undefined) patch.instructions = str("instructions");
         if (str("name")?.trim()) patch.name = str("name")!.trim();
         if (!Object.keys(patch).length) throw new Error("Nothing to change");
@@ -4116,7 +4163,9 @@ export class SessionManager extends EventEmitter {
     const parent = p.parentId ? this.get(p.parentId) : undefined;
     const agent = this.findAgent(p.agentId);
     const route = this.seatRoute(agent.id, parent?.summary, p.role);
-    const base = { agentId: agent.id, prompt: p.prompt, model: p.model, mode: p.mode, effort: p.effort, title: p.title, nestedUnder: parent?.summary.id };
+    // A seat under a Team member starts with the Team's model for its agent when none is named.
+    const teamModel = this.teamModel(parent?.summary, agent.id);
+    const base = { agentId: agent.id, prompt: p.prompt, model: p.model || teamModel?.model, mode: p.mode, effort: p.effort || teamModel?.effort, title: p.title, nestedUnder: parent?.summary.id };
     const internal = { role: p.role, council: p.council, swarm: p.swarm };
     if (route.where === "none") throw Object.assign(new Error(route.why), { bare: true });
     // Cloud work is reviewed in the cloud: the seat is a cloud session on the same repository, reading the pushed branch.

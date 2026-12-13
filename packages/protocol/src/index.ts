@@ -1807,6 +1807,29 @@ export interface TeamThreadDefaults {
   cloud?: boolean;
 }
 
+/** The model (and effort) a Team runs one agent with when a session of that agent names none. */
+export interface TeamAgentModel {
+  model?: string;
+  effort?: string;
+}
+
+/**
+ * The model, effort and mode a Team session of `agentId` starts with: what is given, else the Team's
+ * model for that agent (TeamConfig.models), else the thread defaults when they belong to that agent
+ * (no default agent, or this one; `same` overrides that check where agent ids resolve by alias).
+ * Shared by the server (start_session, Team pane threads) and the New thread composer, which shows it.
+ */
+export function teamSessionPick(config: Pick<TeamConfig, "threads" | "models"> | undefined, agentId: string | undefined, given: { model?: string; effort?: string; mode?: string } = {}, same?: boolean): { model?: string; effort?: string; mode?: string } {
+  const d = config?.threads ?? {};
+  const own = agentId ? config?.models?.[agentId] : undefined;
+  const def = !!config && (same ?? (!d.agentId || d.agentId === agentId));
+  return {
+    model: given.model || own?.model || (def ? d.model : undefined),
+    effort: given.effort || own?.effort || (def ? d.effort : undefined),
+    mode: given.mode || (def ? d.mode : undefined),
+  };
+}
+
 /**
  * A Team's standing context, shared by its lead and every thread (Somnio's take on a Claude
  * project): instructions, added context, thread defaults, environment. Memory and output files
@@ -1821,6 +1844,12 @@ export interface TeamConfig {
   /** Folders and files the person added for the Team to read. */
   context: string[];
   threads: TeamThreadDefaults;
+  /**
+   * Per agent (by agent id): the model and effort its sessions in this Team start with when none is
+   * named (threads, reviewers, council seats). An agent left out runs with its CLI's own default;
+   * absent when none is set.
+   */
+  models?: Record<string, TeamAgentModel>;
   /** Environment variables every session of the Team gets (a session's own win). */
   env: Record<string, string>;
   /** GitHub repositories (owner/name) cloud threads work on, first one by default. */
@@ -1875,7 +1904,7 @@ export const TEAM_PROMPT_IDS: readonly TeamPromptId[] = ["lead", "thread", "shar
  * {{if:local}} and {{if:passiveMemory}} are empty unless true. A line with an empty variable is
  * dropped, and so is a [[...]] part (which may span lines) holding one.
  */
-export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink"] as const;
+export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink", "models"] as const;
 
 export interface TeamPromptView {
   id: TeamPromptId;
