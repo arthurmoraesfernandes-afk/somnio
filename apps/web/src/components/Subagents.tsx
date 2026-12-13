@@ -39,14 +39,14 @@ export function workedMs(a: Pick<SubagentInfo, "status" | "startedAt" | "lastAt"
   return (isWorking(a.status) ? Math.max(now, a.lastAt) : a.lastAt) - a.startedAt;
 }
 
-/** Hosts -> their nested sessions (side chats aside), built once per sessions map and shared by every caller. */
+/** Hosts -> their nested sessions and reviewers (side chats and other seats aside), built once per sessions map and shared by every caller. */
 const nestedIndex = new WeakMap<object, Map<string, string[]>>();
 function nestedOf(sessions: Record<string, SessionSummary>, id: string): string[] {
   let idx = nestedIndex.get(sessions);
   if (!idx) {
     idx = new Map();
     for (const v of Object.values(sessions)) {
-      if (!v.nestedUnder || v.side || v.parentId || v.role) continue;
+      if (!v.nestedUnder || v.side || v.parentId || (v.role && v.role !== "reviewer")) continue;
       const l = idx.get(v.nestedUnder);
       if (l) l.push(v.id);
       else idx.set(v.nestedUnder, [v.id]);

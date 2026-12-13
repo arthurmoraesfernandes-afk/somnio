@@ -8,7 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
-import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
+import { cloudKind, sameFolder, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, CouncilModels, councilTools, sessionSeats } from "./council.js";
@@ -29,6 +29,7 @@ import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { MAX_ARTIFACT_STORAGE } from "./artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
+import { checkoutRootSync } from "./project-context.js";
 import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
 import * as automations from "./helper-automations.js";
@@ -269,11 +270,26 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   github.sessionOf = (id) => manager.summaryOf(id);
   github.base = () => (mcp.url ? mcp.url.replace(/\/mcp$/, "") : undefined);
   manager.github = github;
-  setGhToken(() => github.auth.token());
+  setGhToken(() => github.auth.token(), (repo) => github.policy(repo).access !== "none");
   mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
-  manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))));
+  // Two folders of one checkout (/repo and /repo/src) answer with the same pull request.
+  // Roots are read from the file system, so they are kept for a while (lookups compare every pair).
+  const roots = new Map<string, { root: string | undefined; at: number }>();
+  const rootOf = (dir: string) => {
+    const hit = roots.get(dir);
+    if (hit && Date.now() - hit.at < 30_000) return hit.root;
+    if (roots.size > 2000) roots.clear();
+    const root = checkoutRootSync(dir);
+    roots.set(dir, { root, at: Date.now() });
+    return root;
+  };
+  const sameCheckout = (a: string, b: string) => {
+    const ra = rootOf(a);
+    return ra ? ra === rootOf(b) : sameFolder(a, b);
+  };
+  manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))), Date.now, sameCheckout);
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     prices: () => (store.settings().prices?.media ? prices : undefined),
@@ -634,11 +650,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
-    "sessions.send": ({ id, text, images, clientId, backend }) => {
+    "sessions.send": ({ id, text, images, clientId, backend, delivery }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
-      return manager.send(id, text, images, clientId);
+      return manager.send(id, text, images, clientId, delivery);
     },
+    "sessions.queue.edit": ({ id, itemId, text }) => manager.queueEdit(id, itemId, text),
+    "sessions.queue.remove": ({ id, itemId }) => manager.queueRemove(id, itemId),
+    "sessions.queue.send": ({ id, itemId }) => manager.queueSend(id, itemId),
     "sessions.interrupt": ({ id }) => manager.interrupt(id),
     "sessions.setModel": ({ id, model }) => manager.setModel(id, model),
     "sessions.setMode": ({ id, mode }) => manager.setMode(id, mode),
@@ -648,6 +667,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.respond": ({ id, requestId, response }) => manager.respond(id, requestId, response),
     "sessions.signInInput": ({ id, attemptId, text }) => manager.signInInput(id, attemptId, text),
     "sessions.update": ({ id, ...patch }) => manager.update(id, patch),
+    "sessions.read": ({ id }) => manager.markRead(id),
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
@@ -675,6 +695,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
     "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
     "swarm.stop": ({ id }) => swarm.stop(id),
+    "team.list": (p) => manager.teamList(p ?? {}),
     "team.get": ({ id }) => teams.view(manager.teamOf(id)),
     "team.update": ({ id, patch }) => teams.update(manager.teamOf(id), patch ?? {}),
     "team.threads": ({ id }) => manager.teamThreads(id),
