@@ -461,7 +461,8 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         )}
         <span className="sb-mark">
           <AgentMark agent={agent} id={s.agentId} size={16} />
-          <StatusDot status={s.status} />
+          {/* Awaiting: the row's attention dot says it. */}
+          {!(attention && s.status === "awaiting") && <StatusDot status={s.status} />}
         </span>
         {renaming ? (
           <input
@@ -487,7 +488,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         {node.thread ? (
           <ThreadWord s={s} state={node.thread.state} pr={node.thread.pr} />
         ) : attention ? (
-          <span className="sb-dot attention" aria-label={attention} />
+          <span className="sb-dot attention" role="img" aria-label={attention} />
         ) : (
           s.status === "idle" &&
           s.turnState?.state === "failed" && (
@@ -496,7 +497,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             </span>
           )
         )}
-        {s.unread && !attention && <span className="sb-dot unread" aria-label="Unread" />}
+        {s.unread && !attention && <span className="sb-dot unread" role="img" aria-label="Unread" />}
         <span className="sb-meta">
           {s.origin !== "somnio" ? <OriginIcon origin={s.origin} detail={s.originDetail} size={12} /> : s.cloud && <OriginIcon origin="cloud" size={12} />}
           <span className="sb-time">{relTime(s.updatedAt)}</span>

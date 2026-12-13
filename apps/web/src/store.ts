@@ -388,7 +388,7 @@ function applyDelta(sessionId: string, itemId: string, kind: string, text: strin
 rpc.on((event, data: any) => {
   switch (event) {
     case "session.summary": {
-      const s = data as SessionSummary;
+      let s = data as SessionSummary;
       if (state.gone[s.id]) {
         const { [s.id]: _g, ...gone } = state.gone;
         set({ gone });
@@ -409,13 +409,15 @@ rpc.on((event, data: any) => {
       }
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
       const shown = (state.view.kind === "session" && state.view.id === s.id) || state.split === s.id;
+      // A reply that lands while the session is on screen is read at once: never shown as unread.
+      const unread = shown && s.unread;
+      if (unread) s = { ...s, unread: undefined };
       set({
         sessions: { ...state.sessions, [s.id]: s },
         list,
         children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
       });
-      // A reply that lands while the session is on screen is read at once.
-      if (shown && s.unread) markRead(s.id);
+      if (unread) markRead(s.id, true);
       break;
     }
     case "session.removed":
@@ -616,18 +618,12 @@ rpc.onStatus((connected) => {
   }
 });
 
-const reading = new Set<string>();
-
 /** The person is viewing the session: its unread reply is read (kept by the server, so it survives reloads). */
-function markRead(id: string): void {
+function markRead(id: string, force = false): void {
   // A session not known yet (opened from the address on load) is asked anyway: the server ignores a read one.
   const known = state.sessions[id];
-  if ((known && !known.unread) || reading.has(id)) return;
-  reading.add(id);
-  void rpc
-    .call("sessions.read", { id })
-    .catch(() => undefined)
-    .finally(() => reading.delete(id));
+  if (!force && known && !known.unread) return;
+  void rpc.call("sessions.read", { id }).catch(() => undefined);
 }
 
 export async function openSession(id: string, force = false): Promise<void> {
