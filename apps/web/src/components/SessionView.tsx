@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
@@ -291,7 +291,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         )}
         <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
         {summary.cwd && <OpenIn path={summary.cwd} />}
-        {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         </div>
         )}
         {isSub && subagents}
@@ -339,7 +338,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            <Transcript sessionId={id} view={sessionView(summary, settings)} focusSince={summary.focusSince} preFocusView={summary.preFocusView} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}

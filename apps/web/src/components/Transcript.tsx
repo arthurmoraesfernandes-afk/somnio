@@ -36,7 +36,8 @@ import remarkMath from "remark-math";
 
 import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
-import { focusRows, type FocusTurn } from "../focus";
+import { ago, useNow } from "../ago";
+import { focusRows, focusStart, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
@@ -799,9 +800,10 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
         <div className="msg user">
           {item.images?.map((img, i) => (mediaKind(img.mediaType) === "image" && img.data && img.via !== "file" ? <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} /> : <SentAttachment key={i} att={img} />))}
           <UserBubble text={text} />
-          {(text || !!item.images?.length) && (
+          {(text || !!item.images?.length || item.at !== undefined) && (
             <div className="msg-actions">
-              <IconButtonSmall
+              {item.at !== undefined && <TurnTime at={item.at} />}
+              {(text || !!item.images?.length) && <IconButtonSmall
                 icon={Pencil}
                 label="Edit"
                 onClick={() => {
@@ -809,7 +811,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
                   setDraft(sessionId, { text, images: resendable(item.images) });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
-              />
+              />}
               {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, resendable(item.images)).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
               {text && <CopyButton text={text} />}
             </div>
@@ -871,6 +873,16 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       );
   }
 });
+
+/** When a turn began, relative to now and kept current; the exact time on hover. */
+function TurnTime({ at }: { at: number }) {
+  const now = useNow();
+  return (
+    <span className="msg-when" title={new Date(at).toLocaleString()}>
+      {ago(at, now)}
+    </span>
+  );
+}
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined; turn?: undefined } | { group?: undefined; it: TranscriptItem; i: number; turn?: undefined } | { group?: undefined; it?: undefined; i?: undefined; turn: FocusTurn; key: string };
@@ -1054,6 +1066,8 @@ export function Transcript({
   lead = 0,
   onOlder,
   view,
+  focusSince,
+  preFocusView,
 }: {
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
@@ -1070,6 +1084,10 @@ export function Transcript({
   onOlder?: (auto: boolean) => void;
   /** The session's view; unset follows the app setting. */
   view?: TranscriptView;
+  /** When Focus was turned on: earlier turns keep their full view. */
+  focusSince?: number;
+  /** The view turns from before Focus are shown in (unset: the app setting). */
+  preFocusView?: TranscriptView;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1127,7 +1145,11 @@ export function Transcript({
   // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   const focus = view === "focus";
-  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy]);
+  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1, focusSince), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy, focusSince]);
+  // Turns from before Focus was turned on keep the view they were read in.
+  const from = useMemo(() => (focus ? focusStart(items, focusSince) : 0), [focus, items, focusSince]);
+  const indexOf = useMemo(() => (from > 0 ? new Map(items.slice(0, from).map((it, i) => [it.id, i])) : null), [items, from]);
+  const preFocus = (u: Unit) => !!indexOf && (u.it ? u.i < from : !!u.group && indexOf.has(u.group[0]!.id));
   const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div
@@ -1147,11 +1169,25 @@ export function Transcript({
         <WidgetPrompt.Provider value={onWidgetPrompt}>
         <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
-          if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           if (u.turn) return <FocusTurnView key={u.key} turn={u.turn} cwd={cwd} sessionId={sessionId} />;
-          const { it, i } = u;
-          const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          let key: string;
+          let row: ReactNode;
+          if (u.group) {
+            key = u.group[0]!.id;
+            row = <ToolGroup key={key} items={u.group} cwd={cwd} sessionId={sessionId} />;
+          } else {
+            const { it, i } = u;
+            const streaming = active && i > startIndex;
+            key = it.id;
+            row = <Item key={key} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          }
+          return preFocus(u) ? (
+            <ViewMode.Provider key={key} value={preFocusView}>
+              {row}
+            </ViewMode.Provider>
+          ) : (
+            row
+          );
         })}
         </LiveTools.Provider>
         </WidgetPrompt.Provider>

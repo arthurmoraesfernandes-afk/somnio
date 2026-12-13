@@ -55,7 +55,9 @@ import {
   type TranscriptItem,
   type TranscriptView,
   type UserResponse,
+  type TeamConfig,
   TeamPatch,
+  type TeamSummary,
   peerAttr,
 } from "@somnio/protocol";
 
@@ -97,12 +99,12 @@ import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
-import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
+import { folderTrust, gitRootSync, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
-import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
@@ -1172,10 +1174,10 @@ export class SessionManager extends EventEmitter {
    * consolidates its messages into the Final Message, or remakes one the turn outgrew. Without one,
    * the agent writes it (final_message), or Focus shows the turn's last message.
    */
-  private maybeFinal(s: Session, turns = 1): void {
+  private maybeFinal(s: Session): void {
     if (s.ephemeral || !focusOn(s.summary)) return;
-    const all = turnsOf(s.items);
-    for (const turn of all.slice(-turns)) this.finalFor(s, turn);
+    const turns = turnsOf(s.items);
+    if (turns.length && firstFocusTurn(s.summary, turns) < turns.length) this.finalFor(s, turns[turns.length - 1]!);
   }
 
   private finalFor(s: Session, turn: Turn): void {
@@ -2909,10 +2911,17 @@ export class SessionManager extends EventEmitter {
     }
     if ("pinned" in patch) allowed.pinned = patch.pinned;
     if ("archived" in patch) allowed.archived = patch.archived;
-    if ("view" in patch) allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+    if ("view" in patch) {
+      allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+      // Focus applies from when it is turned on: earlier turns keep their full view.
+      const was = focusOn(s.summary);
+      const now = focusOn({ ...s.summary, view: allowed.view });
+      if (now && !was) {
+        allowed.focusSince = Date.now();
+        allowed.preFocusView = s.summary.view;
+      } else if (!now) allowed.focusSince = allowed.preFocusView = undefined;
+    }
     this.patch(s, allowed, false);
-    // Switched to Focus between turns: the last few turns get their Final Messages now.
-    if (allowed.view === "focus" && s.summary.status === "idle") this.maybeFinal(s, 3);
     return s.summary;
   }
 
@@ -3658,15 +3667,61 @@ export class SessionManager extends EventEmitter {
     this.autoName(x, first!.text!);
   }
 
+  /** The threads of every Team other than `team` (several Teams can share a repository and its checkouts). */
+  private otherTeamsThreads(team: string): SessionSummary[] {
+    return [...this.sessions.values()].filter((x) => !x.removed && !x.ephemeral && !!x.summary.team && x.summary.team !== team && x.summary.id !== x.summary.team && x.summary.kind !== "subagent").map((x) => x.summary);
+  }
+
   /** The pull requests of a Team's open threads, by thread id. */
   async teamPrs(id: string): Promise<Record<string, GitPullRequest>> {
-    return (await this.threadPrs?.get(this.teamThreads(id))) ?? {};
+    return (await this.threadPrs?.get(this.teamThreads(id), this.otherTeamsThreads(this.teamOf(id)))) ?? {};
+  }
+
+  /**
+   * The Teams, newest first; with cwd or repo, the ones of that repository (see "team.list"). A
+   * Team is its lead: every live lead is listed, each with its own threads counted.
+   */
+  teamList(p: { cwd?: string; repo?: string } = {}): TeamSummary[] {
+    const roots = new Map<string, string | undefined>();
+    const rootOf = (cwd: string) => {
+      if (!cwd) return undefined;
+      if (!roots.has(cwd)) roots.set(cwd, gitRootSync(cwd));
+      return roots.get(cwd);
+    };
+    const want = p.cwd?.trim() ? (rootOf(p.cwd.trim()) ?? path.resolve(p.cwd.trim())) : undefined;
+    const repo = p.repo?.trim().toLowerCase();
+    const counts = new Map<string, number>();
+    for (const x of this.sessions.values()) {
+      const t = x.summary.team;
+      if (t && t !== x.summary.id && !x.removed && !x.ephemeral && !x.summary.archived && x.summary.kind !== "subagent") counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    const out: TeamSummary[] = [];
+    for (const x of this.sessions.values()) {
+      const s = x.summary;
+      if (x.removed || x.ephemeral || s.team !== s.id) continue;
+      let config: TeamConfig | undefined;
+      try {
+        config = this.teams?.get(s.id);
+      } catch {
+        /* unreadable files: listed by its lead alone */
+      }
+      const cloudRepo = s.cloud?.repo;
+      const repos = [...new Set([cloudRepo, ...(config?.repos ?? [])].filter((r): r is string => !!r))];
+      const root = s.cloud ? undefined : rootOf(s.cwd);
+      if (want || repo) {
+        const byFolder = !!want && !!s.cwd && !s.cloud && sameFolder(root ?? path.resolve(s.cwd), want);
+        const byRepo = !!repo && repos.some((r) => r.toLowerCase() === repo);
+        if (!byFolder && !byRepo) continue;
+      }
+      out.push({ id: s.id, name: config?.name ?? "", leadTitle: s.title, agentId: s.agentId, cwd: s.cwd, ...(cloudRepo ? { cloudRepo } : {}), ...(root ? { root } : {}), repos, status: s.status, ...(s.archived ? { archived: true } : {}), threads: counts.get(s.id) ?? 0, updatedAt: s.updatedAt });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   /** The threads as the lead reads them: each with where it stands and its pull request. */
   private async teamThreadsInfo(team: string) {
     const threads = this.teamThreads(team);
-    const prs = (await this.threadPrs?.get(threads)) ?? {};
+    const prs = (await this.threadPrs?.get(threads, this.otherTeamsThreads(team))) ?? {};
     return threads.map((t) => {
       const pr = prs[t.id];
       return { ...briefSummary(t, this.agentName(t.agentId)), state: teamThreadState(t, pr), ...(pr ? { pr: { number: pr.number, url: pr.url, state: pr.state, draft: pr.draft, review: pr.review, checks: pr.summary } } : {}) };

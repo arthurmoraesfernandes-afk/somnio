@@ -27,6 +27,16 @@ export interface FocusTurn {
   folded: TranscriptItem[];
 }
 
+/**
+ * The index where Focus starts (items.length when it starts later): rows before it are from before
+ * Focus was turned on. Once a turn is in Focus, every later one is (a prompt without a time, say).
+ */
+export function focusStart(items: TranscriptItem[], since?: number): number {
+  if (since === undefined) return 0;
+  const i = items.findIndex((it) => it.type === "user" && it.at !== undefined && it.at >= since);
+  return i < 0 ? items.length : i;
+}
+
 /** A row of the Focus view: an item shown as is (with its index), or a finished turn. */
 export type FocusRow = { it: TranscriptItem; i: number; turn?: undefined } | { turn: FocusTurn; key: string; it?: undefined; i?: undefined };
 
@@ -53,12 +63,14 @@ function staysInView(it: TranscriptItem, lastPlan: number, i: number): boolean {
 /**
  * The rows of a transcript in Focus. `liveFrom` is the index of the prompt that opened the running
  * turn (-1 when no turn runs): that turn and anything after it show as they come, minus messages.
+ * `since` is when the person turned Focus on: turns opened before it keep every row, as they were.
  */
-export function focusRows(items: TranscriptItem[], liveFrom: number): FocusRow[] {
+export function focusRows(items: TranscriptItem[], liveFrom: number, since?: number): FocusRow[] {
   const finals = new Map<string, Final>();
   for (const it of items) if (it.type === "final") finals.set(it.turn, it);
   const lastPlan = items.reduce((acc, it, i) => (it.type === "plan" ? i : acc), -1);
   const out: FocusRow[] = [];
+  const from = focusStart(items, since);
   let i = 0;
   while (i < items.length) {
     const head = items[i]!;
@@ -69,6 +81,11 @@ export function focusRows(items: TranscriptItem[], liveFrom: number): FocusRow[]
     }
     let end = i;
     while (end < items.length && items[end]!.type !== "user") end++;
+    if (start < from) {
+      for (let k = i; k < end; k++) out.push({ it: items[k]!, i: k });
+      i = end;
+      continue;
+    }
     const live = liveFrom >= 0 && (start >= liveFrom || end > liveFrom);
     if (live) {
       for (let k = i; k < end; k++) {
