@@ -3347,7 +3347,10 @@ export class SessionManager extends EventEmitter {
     // Messages go first; the reports wait in `notes` (never dropped with the inbox) for the next idle turn.
     if (parent.inbox?.some((m) => !m.tries) || (parent.draft && !parent.draft.returned)) return;
     if (parent.driver.signingIn?.() || parent.driver.refuseSend?.()) return;
-    const notes = parent.notes.splice(0);
+    // A line standing in for reports given up on goes on its own, so newer reports can't use up its tries.
+    const lines = parent.notes.filter((n) => n.summary);
+    const notes = lines.length ? lines : parent.notes.splice(0);
+    if (lines.length) parent.notes = parent.notes.filter((n) => !n.summary);
     const rev = parent.noteRev;
     const linked = [...this.sessions.values()].filter((x) => x.summary.nestedUnder === parent.summary.id && !x.removed);
     const working = linked.filter((x) => x.summary.wakeParent && ["starting", "running", "awaiting"].includes(x.summary.status)).length;
