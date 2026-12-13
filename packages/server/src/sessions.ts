@@ -133,7 +133,21 @@ interface Pending {
   itemId: string;
   kind: "permission" | "question";
   optionIds?: string[];
+  /** What it asks, as text: SessionSummary.attention while it waits. */
+  text: string;
+  /** Asked at, so the newest waiting request is the one shown. */
+  at: number;
   resolve: (r: UserResponse) => void;
+}
+
+/** A permission prompt or question as one line of text for SessionSummary.attention. */
+export function attentionText(req: { kind: "permission"; request: PermissionRequest } | { kind: "question"; request: QuestionRequest }): string {
+  const parts =
+    req.kind === "permission"
+      ? [req.request.title, req.request.detail, req.request.reason]
+      : [req.request.title, ...req.request.questions.map((q) => q.question)];
+  const t = parts.map((x) => x?.trim()).filter((x, i, a) => x && a.indexOf(x) === i).join("\n");
+  return t.length > 500 ? `${t.slice(0, 500)}…` : t || (req.kind === "permission" ? "Permission" : "Question");
 }
 
 interface Session {
@@ -406,6 +420,8 @@ export class SessionManager extends EventEmitter {
         summary.live = false;
         summary.status = "closed";
       }
+      // Requests die with the server that showed them.
+      delete summary.attention;
       const raw = s.items ?? [];
       // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
       const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
@@ -984,6 +1000,14 @@ export class SessionManager extends EventEmitter {
     const before = s.summary;
     s.summary = { ...before, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) };
     if (s.summary.status === "running" && this.hasPendingFor(s.summary.id)) s.summary.status = "awaiting";
+    // What waits on the person, while something does; the newest request is the one named.
+    const attention = s.summary.status === "awaiting" ? this.pendingText(s.summary.id) : undefined;
+    if (attention !== s.summary.attention) {
+      if (attention) s.summary.attention = attention;
+      else delete s.summary.attention;
+    }
+    // A turn ended with a reply: unread until the person views the session (sessions.read).
+    if (s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting") && s.summary.kind !== "subagent") s.summary.unread = true;
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";
@@ -1015,6 +1039,19 @@ export class SessionManager extends EventEmitter {
         if (s.notes?.length) queueMicrotask(() => this.wake(s));
       }
     }
+  }
+
+  /** The newest request shown in, or asked by, a session, as text. */
+  private pendingText(sessionId: string): string | undefined {
+    let best: Pending | undefined;
+    for (const p of this.pending.values()) if ((p.sessionId === sessionId || p.ownerId === sessionId) && (!best || p.at >= best.at)) best = p;
+    return best?.text;
+  }
+
+  /** The person viewed the session: its last reply is read. */
+  markRead(id: string): void {
+    const s = this.sessions.get(id);
+    if (s?.summary.unread) this.patch(s, { unread: undefined }, false);
   }
 
   private hasPendingFor(sessionId: string): boolean {
@@ -1656,6 +1693,8 @@ export class SessionManager extends EventEmitter {
         itemId,
         kind: req.kind,
         optionIds: req.kind === "permission" ? req.request.options.map((o) => o.id) : undefined,
+        text: attentionText(req),
+        at: Date.now(),
         resolve,
       });
       this.upsertItem(target, item);
@@ -2635,6 +2674,8 @@ export class SessionManager extends EventEmitter {
     for (const sid of new Set([p.sessionId, p.ownerId])) {
       const x = this.sessions.get(sid);
       if (x && !this.hasPendingFor(sid) && x.summary.status === "awaiting") this.patch(x, { status: "running" });
+      // Another request still waits: the summary names it now.
+      else if (x && x.summary.status === "awaiting") this.patch(x, {}, false);
     }
   }
 

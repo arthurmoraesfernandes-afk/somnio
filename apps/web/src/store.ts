@@ -79,8 +79,6 @@ export interface State {
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
-  /** Sessions whose turn ended while another view was showing: marked in the sidebar until opened. */
-  unseen: Record<string, true>;
 }
 
 /** Below this width the sidebar starts hidden, so the session keeps the room; the saved preference returns on a wider window. */
@@ -107,7 +105,6 @@ let state: State = {
   toast: null,
   pendingDelete: {},
   home: "",
-  unseen: {},
   backend: null,
 };
 
@@ -411,16 +408,14 @@ rpc.on((event, data: any) => {
         break;
       }
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
-      const prev = state.sessions[s.id];
       const shown = (state.view.kind === "session" && state.view.id === s.id) || state.split === s.id;
-      const busy = (st?: string) => st === "running" || st === "starting";
-      const finished = busy(prev?.status) && !busy(s.status) && s.kind !== "subagent" && !shown;
       set({
-        unseen: finished && !state.unseen[s.id] ? { ...state.unseen, [s.id]: true } : state.unseen,
         sessions: { ...state.sessions, [s.id]: s },
         list,
         children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
       });
+      // A reply that lands while the session is on screen is read at once.
+      if (shown && s.unread) markRead(s.id);
       break;
     }
     case "session.removed":
@@ -621,15 +616,24 @@ rpc.onStatus((connected) => {
   }
 });
 
-function seen(id: string): Record<string, true> {
-  if (!state.unseen[id]) return state.unseen;
-  const { [id]: _, ...rest } = state.unseen;
-  return rest;
+const reading = new Set<string>();
+
+/** The person is viewing the session: its unread reply is read (kept by the server, so it survives reloads). */
+function markRead(id: string): void {
+  // A session not known yet (opened from the address on load) is asked anyway: the server ignores a read one.
+  const known = state.sessions[id];
+  if ((known && !known.unread) || reading.has(id)) return;
+  reading.add(id);
+  void rpc
+    .call("sessions.read", { id })
+    .catch(() => undefined)
+    .finally(() => reading.delete(id));
 }
 
 export async function openSession(id: string, force = false): Promise<void> {
   // The session moves out of the split pane when it becomes the main view.
-  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split, unseen: seen(id) });
+  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split });
+  markRead(id);
   // A reload (reconnect, refresh) must not hide a sidebar the user opened on a narrow window.
   if (!force) leaveNarrowSidebar();
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
@@ -661,7 +665,8 @@ export async function resolveLink(id: string): Promise<void> {
 export function openSplit(id: string | null): void {
   const v = state.view;
   if (id && v.kind === "session" && v.id === id) return;
-  set({ split: id, unseen: id ? seen(id) : state.unseen });
+  set({ split: id });
+  if (id) markRead(id);
   if (id) void loadSession(id);
 }
 
