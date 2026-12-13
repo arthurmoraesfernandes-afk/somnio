@@ -324,7 +324,8 @@ function syncSettingsFile(): string {
 function cloudRecords(records: any[]): any[] {
   const out: any[] = [];
   // Queued sends taken as user turns below, by text: should the cloud also record one as a user turn
-  // once it takes it up, that record is the same message, not another.
+  // once it takes it up, within the same turn, that record is the same message, not another. A turn
+  // that ended forgets them: the same words sent after it are a send of their own.
   const queued = new Map<string, number>();
   for (const r of records) {
     if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
@@ -337,6 +338,7 @@ function cloudRecords(records: any[]): any[] {
       queued.set(text, queued.get(text)! - 1);
       continue;
     }
+    if (r?.type === "assistant" && r.message?.stop_reason && r.message.stop_reason !== "tool_use") queued.clear();
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
     // A message that reached the cloud mid-turn is recorded as a queued command, not a user turn: one of
     // the person's sends counts as a user turn where it arrived (results are matched to their rounds
