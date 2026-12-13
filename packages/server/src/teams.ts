@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamAgentModel, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
+import { SESSION_LINK_FORM, TEAM_PROMPT_IDS, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamAgentModel, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 import { fillTeamPrompt, TEAM_PROMPT_DEFAULTS, type TeamPromptVars } from "./team-prompts.js";
@@ -27,6 +27,17 @@ const str = (v: unknown, max = 400): string | undefined => (typeof v === "string
 function strList(v: unknown, max = 50): string[] {
   if (!Array.isArray(v)) return [];
   return [...new Set(v.map((x) => str(x, 1000)).filter((x): x is string => !!x))].slice(0, max);
+}
+
+/** A Team's own prompts: known ids with text, each at most MAX_INSTRUCTIONS long. */
+function promptMap(v: unknown): Partial<Record<TeamPromptId, string>> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Partial<Record<TeamPromptId, string>> = {};
+  for (const id of TEAM_PROMPT_IDS) {
+    const t = (v as Record<string, unknown>)[id];
+    if (typeof t === "string" && t.trim()) out[id] = t.replace(/\r\n/g, "\n").slice(0, MAX_INSTRUCTIONS);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function envMap(v: unknown): Record<string, string> {
@@ -70,6 +81,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
   const t = (r.threads && typeof r.threads === "object" ? r.threads : {}) as Record<string, unknown>;
   const threads: TeamConfig["threads"] = { agentId: str(t.agentId, 120), model: str(t.model), effort: str(t.effort, 60), mode: str(t.mode, 60), cloud: t.cloud === true || undefined };
   for (const k of Object.keys(threads) as (keyof typeof threads)[]) if (threads[k] === undefined) delete threads[k];
+  const prompts = promptMap(r.prompts);
   return {
     id,
     // Empty: the Team goes by its lead's title (which helper titles keep short).
@@ -81,6 +93,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
     env: envMap(r.env),
     repos: strList(r.repos).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)),
     cloudEnv: str(r.cloudEnv, 200),
+    ...(prompts ? { prompts } : {}),
     createdAt: typeof r.createdAt === "number" ? r.createdAt : now,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : now,
   };
@@ -246,7 +259,10 @@ export class TeamStore {
 
   update(id: string, patch: TeamPatch): TeamConfig {
     const cur = this.get(id);
-    const next = cleanConfig({ ...cur, ...patch, threads: patch.threads ? patch.threads : cur.threads, id, createdAt: cur.createdAt, updatedAt: Date.now() }, id);
+    // Prompts merge one by one, so edits of different prompts (two windows, the lead) never undo each other.
+    const prompts: Record<string, string | null | undefined> = { ...cur.prompts };
+    for (const [k, v] of Object.entries(patch.prompts ?? {})) prompts[k] = v;
+    const next = cleanConfig({ ...cur, ...patch, prompts, threads: patch.threads ? patch.threads : cur.threads, id, createdAt: cur.createdAt, updatedAt: Date.now() }, id);
     this.save(next);
     return next;
   }
@@ -402,7 +418,7 @@ export interface BriefContext {
   tool: (name: string) => string;
   /** An agent's display name, for the per-agent models line (its id when absent). */
   agentName?: (agentId: string) => string;
-  /** The Team prompt templates in effect (TeamPromptStore.texts); the defaults when absent. */
+  /** The Team prompt templates Harness keeps (TeamPromptStore.texts); the defaults when absent. The Team's own (config.prompts) win. */
   prompts?: Record<TeamPromptId, string>;
 }
 
@@ -418,7 +434,8 @@ export interface BriefContext {
  */
 export function teamBrief(b: BriefContext): string {
   const { config, session: s } = b;
-  const t = b.prompts ?? TEAM_PROMPT_DEFAULTS;
+  // The Team's own prompts win over the ones Harness keeps for every Team.
+  const t = { ...(b.prompts ?? TEAM_PROMPT_DEFAULTS), ...config.prompts };
   const cloud = !!s.cloud;
   const d = config.threads;
   const vars: TeamPromptVars = {
@@ -526,6 +543,8 @@ export class ThreadPrs {
   constructor(
     private lookup: PrLookup,
     private now: () => number = Date.now,
+    /** Whether two folders are in one checkout (the server compares checkout roots). */
+    private sameCheckout?: (a: string, b: string) => boolean,
   ) {}
 
   private key(t: TeamPrTarget): string {
@@ -550,9 +569,9 @@ export class ThreadPrs {
   }
 
   /** What is already known, without looking anything up. */
-  peek(threads: SessionSummary[]): Record<string, GitPullRequest> {
+  peek(threads: SessionSummary[], others: SessionSummary[] = []): Record<string, GitPullRequest> {
     const out: Record<string, GitPullRequest> = {};
-    for (const [id, t] of Object.entries(teamPrTargets(threads))) {
+    for (const [id, t] of Object.entries(teamPrTargets(threads, others, this.sameCheckout))) {
       const pr = this.cache.get(this.key(t))?.pr;
       // A checkout answers for whatever branch it is on: only the thread's own pull request counts.
       if (pr && teamPrOwned(t, pr)) out[id] = pr;
@@ -561,8 +580,8 @@ export class ThreadPrs {
   }
 
   /** The threads' pull requests, looking up the ones not known or gone stale. */
-  async get(threads: SessionSummary[]): Promise<Record<string, GitPullRequest>> {
-    const targets = teamPrTargets(threads);
+  async get(threads: SessionSummary[], others: SessionSummary[] = []): Promise<Record<string, GitPullRequest>> {
+    const targets = teamPrTargets(threads, others, this.sameCheckout);
     const newest = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
     const due = new Map<string, TeamPrTarget>();
     for (const s of newest) {
@@ -578,6 +597,6 @@ export class ThreadPrs {
       }),
     );
     if (this.cache.size > 2000) this.cache.clear();
-    return this.peek(threads);
+    return this.peek(threads, others);
   }
 }

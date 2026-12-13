@@ -621,6 +621,8 @@ export interface ReviewRun {
   seatId?: string;
   agentId: string;
   model?: string;
+  /** Reasoning effort the seat was asked for, when named. */
+  effort?: string;
   state: "running" | "done" | "error";
   verdict?: Verdict;
   /** Counts by severity, from the reviewer's findings. */
@@ -644,6 +646,10 @@ export interface SessionReview {
   base?: string;
   /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
   reviewed?: string;
+  /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
+  tried?: string;
+  /** Rounds in a row that could not run: after two, ready retries only with another reviewer. */
+  failures?: number;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */
@@ -804,6 +810,8 @@ export interface SubagentInfo {
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
+  /** A seat Somnio started for the session: its reviewer (the ready tool). */
+  role?: SeatRole;
   /** Runs on the vendor's cloud. */
   cloud?: boolean;
   status: SessionStatus;
@@ -1725,7 +1733,37 @@ export interface TeamConfig {
   repos: string[];
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
+  /**
+   * This Team's own Team prompts (see TeamPromptId), in place of the ones Harness keeps for every
+   * Team. Absent ones follow Harness, so several Teams in one repository can each brief differently.
+   */
+  prompts?: Partial<Record<TeamPromptId, string>>;
   createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * One Team as a list shows it (team.list): several Teams can work in the same repository at once,
+ * each with its own lead, threads, memory, prompts and settings.
+ */
+export interface TeamSummary {
+  /** The Team's id (its lead session's id). */
+  id: string;
+  /** Its own name, or "" to go by the lead's title. */
+  name: string;
+  leadTitle: string;
+  agentId: string;
+  /** Where the lead works: a folder, or a GitHub repository for a cloud lead. */
+  cwd: string;
+  cloudRepo?: string;
+  /** The lead's git checkout root, when it works in one (what Teams of "the same repository" share locally). */
+  root?: string;
+  /** GitHub repositories (owner/name) the Team is for: the lead's cloud repository, then the Team's own. */
+  repos: string[];
+  status: SessionStatus;
+  archived?: boolean;
+  /** Its threads that are not marked resolved. */
+  threads: number;
   updatedAt: number;
 }
 
@@ -1826,10 +1864,14 @@ export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; bra
  * up only when no other open thread works in its folder (a shared checkout's pull request belongs
  * to no single thread), and then owns only a pull request opened after it started: the checkout's
  * branch may carry one from before the thread existed. Threads marked resolved are left out.
+ * `others`: open threads of other Teams. Several Teams can work in one repository, so a checkout
+ * another Team's thread also works in is shared too. `sameCheckout` tells whether two folders are in
+ * one checkout (the server compares their checkout roots; by default, the same folder).
  */
-export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrTarget> {
+export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[] = [], sameCheckout: (a: string, b: string) => boolean = sameFolder): Record<string, TeamPrTarget> {
   const out: Record<string, TeamPrTarget> = {};
   const open = threads.filter((t) => !t.archived);
+  const all = [...open, ...others.filter((o) => !o.archived && !open.some((t) => t.id === o.id))];
   for (const t of open) {
     if (t.cloud) {
       if (t.cloud.repo && t.cloud.branch) out[t.id] = { repo: t.cloud.repo, branch: t.cloud.branch };
@@ -1837,7 +1879,7 @@ export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrT
       continue;
     } else if (t.worktree) {
       out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
-    } else if (!open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+    } else if (!all.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameCheckout(o.cwd, t.cwd))) {
       out[t.id] = { cwd: t.cwd, since: t.createdAt };
     }
   }
@@ -1851,7 +1893,8 @@ export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
   return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
-export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
+/** prompts: only the prompts named change (merged into the Team's own); null or "" goes back to Harness's. */
+export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt" | "prompts">> & { prompts?: Partial<Record<TeamPromptId, string | null>> };
 
 export interface GithubRepo {
   /** owner/name */
@@ -2442,6 +2485,11 @@ export interface RpcMethods {
   "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
   "swarm.start": { params: SwarmStartParams; result: SwarmRun };
   "swarm.stop": { params: { id: string }; result: SwarmRun };
+  /**
+   * The Teams, newest first. With cwd: those whose lead works in the same git repository (or folder);
+   * with repo (owner/name): those for that GitHub repository. Both given: either matches.
+   */
+  "team.list": { params: { cwd?: string; repo?: string } | void; result: TeamSummary[] };
   /** Team mode. id: any session of the Team. */
   "team.get": { params: { id: string }; result: TeamView };
   "team.update": { params: { id: string; patch: TeamPatch }; result: TeamConfig };

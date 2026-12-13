@@ -286,52 +286,86 @@ export interface RemoteFile {
 
 const BRANCH = /^[A-Za-z0-9._/-]+$/;
 
-/**
- * Read cloud work's change through gh's own sign-in. A pull request (named, or the open one from the
- * branch) is read as GitHub shows it, against its own base; a branch without one is compared with the
- * default branch.
- */
-export async function githubChange(repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>): Promise<RemoteChange> {
-  if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
-  const branch = ref.branch;
-  if (branch !== undefined && (!BRANCH.test(branch) || branch.includes(".."))) throw new Error(`Not a branch name: ${branch}`);
-  if (ref.pr !== undefined && !(Number.isInteger(ref.pr) && ref.pr > 0)) throw new Error(`Not a pull request number: ${ref.pr}`);
-  if (!branch && !ref.pr) throw new Error("No branch or pull request to read");
+/** A `gh api` reader: the parsed JSON, or an error carrying GitHub's status (404 and the like). */
+export type GhApi = (path: string) => Promise<unknown>;
+
+/** `gh api` with `env`. */
+export function ghApi(env: Record<string, string>): GhApi {
   const gh = resolveCommand("gh", env);
-  if (!gh) throw new Error("GitHub CLI (gh) is not installed");
-  const api = async (p: string) => {
-    const r = await run(gh, ["api", p], { env, timeout: 30000 });
-    if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/).pop() || `gh api ${p} failed`);
+  return async (p: string) => {
+    if (!gh) throw new Error("GitHub CLI (gh) is not installed");
+    const r = await run(gh, ["api", p], { env: { ...env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }, timeout: 30000 });
+    if (r.code !== 0) {
+      const msg = r.stderr.trim().split(/\r?\n/).pop() || `gh api ${p} failed`;
+      throw Object.assign(new Error(msg), { status: Number(/\(HTTP (\d{3})\)/.exec(r.stderr)?.[1]) || undefined });
+    }
     return JSON.parse(r.stdout) as unknown;
   };
+}
+
+const notFound = (e: unknown) => (e as { status?: number }).status === 404 || /\bNot Found\b|\(HTTP 404\)/.test((e as Error).message ?? "");
+
+/**
+ * A cloud session's pushed work from GitHub: its pull request when it has one (named, or open from
+ * its branch), else its branch against the default branch. A branch GitHub doesn't have (never
+ * pushed, or a stale name) falls back to the pull request the session reported; a 404 says whether
+ * the repository or the branch could not be read.
+ */
+export async function githubChange(repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>, api: GhApi = ghApi(env)): Promise<RemoteChange> {
+  if (!validRepo(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  let branch = ref.branch;
+  if (branch !== undefined && (!BRANCH.test(branch) || branch.includes(".."))) throw new Error(`Not a branch name: ${branch}`);
+  if (ref.pr !== undefined && !(Number.isInteger(ref.pr) && ref.pr > 0)) throw new Error(`Not a pull request number: ${ref.pr}`);
+  // A detached checkout reports HEAD: no branch at all.
+  if (branch === "HEAD") branch = undefined;
+  if (!branch && !ref.pr) throw new Error("No branch or pull request to read");
   type File = { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number };
   const entries = (list: File[]): RemoteFile[] =>
     list
       .filter((f) => f.filename)
       .map((f) => ({ path: f.filename!, orig: f.previous_filename || undefined, status: f.status, add: typeof f.additions === "number" ? f.additions : undefined, del: typeof f.deletions === "number" ? f.deletions : undefined, patch: f.patch }));
+  type Pull = { number?: number; head?: { ref?: string; sha?: string }; base?: { ref?: string } };
   const asDiff = (list: File[]) =>
     list
       .filter((f) => f.filename)
       .map((f) => `diff --git a/${f.previous_filename ?? f.filename} b/${f.filename}\n${f.status ? `# ${f.status}\n` : ""}${f.patch ?? "(no patch from GitHub: binary or too large; read the file)"}`)
       .join("\n");
-  let pr = ref.pr;
-  if (!pr && branch) {
-    const [owner] = repo.split("/");
-    const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
-    pr = pulls[0]?.number;
-  }
-  let p: { head?: { ref?: string; sha?: string }; base?: { ref?: string } } | undefined;
-  if (pr) {
-    p = (await api(`repos/${repo}/pulls/${pr}`)) as typeof p;
-    // A pull request from another branch than the one the session works on is not its work.
-    if (branch && p?.head?.ref && p.head.ref !== branch) {
-      const [owner] = repo.split("/");
-      const pulls = (await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`).catch(() => [])) as { number?: number }[];
-      pr = pulls[0]?.number;
-      p = pr ? ((await api(`repos/${repo}/pulls/${pr}`)) as typeof p) : undefined;
+  const enc = (b: string) => b.split("/").map(encodeURIComponent).join("/");
+  // A 404 on a private repository also means "this sign-in can't see it": say which.
+  const unreadable = async (e: unknown): Promise<Error> => {
+    if (!notFound(e)) return e as Error;
+    const repoOk = await api(`repos/${repo}`).then(() => true, () => false);
+    if (repoOk && !branch && ref.pr) return new Error(`Pull request #${ref.pr} is not on ${repo}`);
+    return repoOk ? (e as Error) : new Error(`GitHub can't show ${repo} to the account gh uses here (not found, or no access): sign in to GitHub in Somnio's settings or with gh auth login`);
+  };
+  const [owner] = repo.split("/");
+  const openFrom = async (b: string) => ((await api(`repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${b}`)}`).catch(() => [])) as Pull[])[0];
+  const pullOf = async (n: number): Promise<Pull | undefined> => {
+    try {
+      return (await api(`repos/${repo}/pulls/${n}`)) as Pull;
+    } catch (e) {
+      if (!notFound(e)) throw e;
+      if (!branch) throw await unreadable(e);
+      // A stale pull request number: the branch decides.
+      return undefined;
     }
+  };
+  const branchExists = async (b: string) => api(`repos/${repo}/branches/${enc(b)}`).then(() => true, (e) => (notFound(e) ? false : true));
+
+  let p: Pull | undefined;
+  if (ref.pr) p = await pullOf(ref.pr);
+  if (p && branch && p.head?.ref && p.head.ref !== branch) {
+    // A pull request from another branch than the one the session works on is not its work, unless
+    // that branch is not on GitHub at all (a local or stale name): then the reported pull request is.
+    const open = await openFrom(branch);
+    if (open?.number) p = await pullOf(open.number);
+    else if (await branchExists(branch)) p = undefined;
+  } else if (!p && branch) {
+    const open = await openFrom(branch);
+    if (open?.number) p = await pullOf(open.number);
   }
-  if (pr && p) {
+  if (p?.number) {
+    const pr = p.number;
     const list: File[] = [];
     // GitHub lists at most 3000 files, 100 a page.
     for (let page = 1; page <= 30; page++) {
@@ -342,12 +376,22 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
     return { repo, branch: p.head?.ref || branch || `pull/${pr}`, base: p.base?.ref || "main", head: p.head?.sha, pr, files: list.map((f) => f.filename).filter((f): f is string => !!f), diff: asDiff(list), entries: entries(list) };
   }
   if (!branch) throw new Error(`Pull request #${ref.pr} is not open on ${repo}`);
-  const info = (await api(`repos/${repo}`)) as { default_branch?: string };
+  let info: { default_branch?: string };
+  try {
+    info = (await api(`repos/${repo}`)) as typeof info;
+  } catch (e) {
+    throw await unreadable(e);
+  }
   const base = info.default_branch || "main";
-  const enc = (b: string) => b.split("/").map(encodeURIComponent).join("/");
-  const cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch!)}`)) as { commits?: { sha?: string }[]; files?: File[] };
+  let cmp: { commits?: { sha?: string }[]; files?: File[] };
+  try {
+    cmp = (await api(`repos/${repo}/compare/${enc(base)}...${enc(branch)}`)) as typeof cmp;
+  } catch (e) {
+    if (notFound(e)) throw new Error(`Branch ${branch} is not on GitHub (${repo}): not pushed yet, or pushed under another name`);
+    throw e;
+  }
   const files = (cmp.files ?? []).map((f) => f.filename).filter((f): f is string => !!f);
-  return { repo, branch: branch!, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []), entries: entries(cmp.files ?? []) };
+  return { repo, branch, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []), entries: entries(cmp.files ?? []) };
 }
 
 /**
