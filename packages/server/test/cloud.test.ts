@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { TranscriptItem } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
+import { claudeCloudApi, CloudEventsError, eventRecords, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
 import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
@@ -282,6 +282,11 @@ describe("cloud sessions", () => {
       // Not recorded as arriving at all: only the first answer goes, the rest shows.
       const lost = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), reply("a2", "Reviewed.")], mine);
       expect(texts(lost.items)).toEqual([["assistant", "Reviewed."]]);
+      // The events endpoint carries the queued command too.
+      const events = eventRecords([{ type: "user", uuid: "u1", message: { role: "user", content: MESSAGE_FOLLOWS_NOTE } }, { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "Waiting" }], stop_reason: "end_turn" } }, { type: "attachment", uuid: "q1", attachment: { type: "queued_command", prompt: LONG } }, { type: "assistant", uuid: "a2", message: { role: "assistant", content: [{ type: "text", text: "Reviewed." }], stop_reason: "end_turn" } }]);
+      const viaEvents = await claudeCloudItems(events, mine);
+      expect(texts(viaEvents.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(viaEvents.unseen).toBe(0);
     });
 
     it("Claude Code: creates the session with a short note and sends the message through stdin", async () => {
@@ -324,6 +329,17 @@ describe("cloud sessions", () => {
       const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
       await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web"])}`));
       await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, "").includes(`got${LONG.length}charsending${LONG.slice(-12).trim()}`), 15_000);
+    });
+
+    it("a CLI's own cloud screen: closing the session while the long message waits opens no screen for the next", async () => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      void m.send(s.id, "second").catch(() => undefined);
+      await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      await m.close(s.id);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(terms!.list().filter((t) => terms!.attach(t.id).buffer.includes('"second"'))).toEqual([]);
+      expect(terms!.list()).toEqual([]);
     });
 
     it("a CLI's own cloud screen: a message sent right after the long one is typed in after it", async () => {

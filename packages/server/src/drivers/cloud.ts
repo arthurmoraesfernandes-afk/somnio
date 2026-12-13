@@ -1844,6 +1844,8 @@ class CloudSession implements DriverSession {
   }
 
   private async terminalDeliver(text: string): Promise<void> {
+    // A message still waiting behind another when the session closed opens no screen.
+    if (this.closed) throw new Error("The session was closed");
     if (this.term) {
       // The CLI's own screen takes the message as if typed.
       this.term.write(text.replace(/\r?\n/g, " ") + "\r");
@@ -1877,6 +1879,11 @@ class CloudSession implements DriverSession {
         if (!this.closed) this.ctx.patchSummary({ status: "idle" });
       },
     );
+    // Closed while the screen was starting: the screen goes too.
+    if (this.closed) {
+      opened?.close();
+      throw new Error("The session was closed");
+    }
     if (long) {
       // Typed only into the screen it opened for: one that closed or was replaced meanwhile gets nothing.
       const term = opened;
