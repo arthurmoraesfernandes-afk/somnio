@@ -68,7 +68,7 @@ describe("system prompt agent", () => {
     const p = buildAgentPrompt({ request: "shorter", sections, teamPrompts: team, teamFocus: "thread" });
     expect(p).toContain("Lead {{name}}; link {{sessionLink}}.");
     expect(p).toContain('"newDefault":"New thread default"');
-    expect(p).toContain("{{memoryIndex}}, {{sessionLink}} are filled in");
+    expect(p).toContain("{{sessionLink}}, {{stateFile}}, {{state}} are filled in");
     expect(p).toContain('the "thread" prompt open');
     expect(p).toContain('"team": [<objects>]');
     // Without Team prompts the prompt stays as it was.

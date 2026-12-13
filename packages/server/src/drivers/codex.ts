@@ -6,6 +6,7 @@ import { JsonRpcPeer } from "../jsonrpc.js";
 import { killTree, spawnAgent } from "../proc.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Sink } from "./types.js";
+import { CODEX_COMPACTED, liveCompaction } from "../compaction.js";
 
 const VERSION = "0.1.40";
 
@@ -201,7 +202,7 @@ export class CodexMapper {
         };
       }
       case "contextCompaction":
-        return { type: "notice", id: item.id, level: "info", text: "Context compacted", at };
+        return liveCompaction(undefined, { id: item.id, text: CODEX_COMPACTED, at });
       case "imageView":
         return { type: "tool", id: item.id, name: "view_image", title: `View ${item.path}`, kind: "read", status: "done", at };
       case "enteredReviewMode":
@@ -257,6 +258,8 @@ export class CodexMapper {
           }
         }
         if ((t.type === "assistant" || t.type === "thinking") && method === "item/started" && !t.text) return;
+        // A compaction is running until its item completes (an interrupted turn leaves it so).
+        if (t.type === "notice" && t.compaction && method === "item/started") t.compacting = true;
         const prev = sink.getItem(t.id);
         if (t.type === "tool" && !t.output && prev?.type === "tool") t.output = prev.output;
         if ((t.type === "assistant" || t.type === "thinking") && !t.text && prev && (prev.type === "assistant" || prev.type === "thinking")) return;

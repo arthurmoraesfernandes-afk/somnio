@@ -111,6 +111,7 @@ import type { PassiveMemory } from "./memory.js";
 import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
+import { COMPACTION_FRESH_MS, plainTeamSummary, teamCompactionSummary, teamLateText, teamResumeText, type TeamCompactionFacts } from "./team-compaction.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -202,6 +203,12 @@ interface Session {
   titling?: Promise<unknown>;
   /** The driver generation that last got its Team's brief. */
   teamGen?: number;
+  /** A compaction (its notice id) whose Team summary and brief go with the next prompt (in memory only). */
+  teamCompaction?: string;
+  /** A compaction the agent resumed from the plain summary while the helper's was being written (in memory only). */
+  teamPlain?: string;
+  /** A compaction whose helper summary came in after that: it goes with the next prompt (in memory only). */
+  teamLate?: string;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -382,6 +389,8 @@ const RECAP_AFTER_MS = 120_000;
 const VIEWS: TranscriptView[] = ["normal", "thinking", "verbose", "focus"];
 /** A running subagent's progress label is refreshed at most this often. */
 const PROGRESS_EVERY_MS = 20_000;
+/** A Team member's compaction is summarized this long after its marker, so the vendor's own summary (which may follow it) is in. */
+const TEAM_SUMMARY_DELAY_MS = 2_000;
 /** How long a new worktree waits for a generated branch name before using the prompt's slug. */
 const BRANCH_WAIT_MS = 8_000;
 /** How long start_session waits for a nested session's startup, so a start that fails says so in its result. */
@@ -1126,8 +1135,11 @@ export class SessionManager extends EventEmitter {
       // call without the label it was given: the label stays, so it is never asked for twice.
       const cur = s.items[i]!;
       if (item.type === "tool" && cur.type === "tool" && cur.summary && !item.summary) item = { ...item, summary: cur.summary };
+      // So does a compaction's Team summary.
+      if (item.type === "notice" && cur.type === "notice" && cur.teamSummary && !item.teamSummary) item = { ...item, teamSummary: cur.teamSummary };
       s.items[i] = item;
     }
+    if (item.type === "notice" && item.compaction) this.teamCompacted(s, item);
     this.emitEvent("session.item", { sessionId: s.summary.id, item });
     if (item.type === "user" && (!s.summary.title || s.summary.title === "New session")) {
       this.patch(s, { title: promptTitle(item.text) || s.summary.title });
@@ -2372,6 +2384,9 @@ export class SessionManager extends EventEmitter {
     const sysGen = s.harnessGen;
     const memGen = s.memoryGen;
     const teamGen = s.teamGen;
+    const compacted = s.teamCompaction;
+    const teamPlain = s.teamPlain;
+    const teamLate = s.teamLate;
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
@@ -2404,6 +2419,9 @@ export class SessionManager extends EventEmitter {
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       if (s.teamGen === gen && teamGen !== gen) s.teamGen = teamGen;
+      if (compacted && !s.teamCompaction) s.teamCompaction = compacted;
+      if (compacted) s.teamPlain = teamPlain;
+      if (teamLate && !s.teamLate) s.teamLate = teamLate;
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
     };
@@ -3747,15 +3765,117 @@ export class SessionManager extends EventEmitter {
     return Object.keys(env).length ? { ...env, ...own } : own;
   }
 
+  /** Compactions of Team members already taken up ("<session>:<notice>"), so a transcript read again doesn't redo one. */
+  private teamCompactions = new Set<string>();
+
+  /**
+   * A Team member (lead or thread, any vendor, local or cloud) compacted: its next prompt carries the
+   * Team's brief again with where the Team stands, and the compaction marker gets a Team-focused
+   * summary, by a helper model when one is on, else from what Somnio knows (threads, pull requests).
+   */
+  private teamCompacted(s: Session, item: Extract<TranscriptItem, { type: "notice" }>): void {
+    const x = s.summary;
+    // A compaction still running may yet fail or be cancelled: it counts once it completes.
+    if (!x.team || !this.teams || s.ephemeral || x.kind === "subagent" || x.side || item.teamSummary || item.compacting) return;
+    if (item.at && Date.now() - item.at > COMPACTION_FRESH_MS) return;
+    const key = `${x.id}:${item.id}`;
+    if (this.teamCompactions.has(key)) return;
+    if (this.teamCompactions.size > 5000) this.teamCompactions.clear();
+    this.teamCompactions.add(key);
+    s.teamCompaction = item.id;
+    s.teamGen = undefined;
+    setTimeout(() => {
+      this.writeTeamSummary(s, item.id).catch((e) => console.warn(`[somnio] team compaction summary failed: ${errorText(e)}`));
+    }, TEAM_SUMMARY_DELAY_MS).unref?.();
+  }
+
+  /** What a Team compaction summary is written from; undefined when the session left its Team. */
+  private teamFacts(s: Session, noticeId: string, prs: Record<string, GitPullRequest>): TeamCompactionFacts | undefined {
+    const x = s.summary;
+    const teams = this.teams;
+    if (!x.team || !teams) return undefined;
+    const config = teams.get(x.team);
+    const leadRec = this.sessions.get(x.team);
+    const first = leadRec?.items.find((it) => it.type === "user");
+    const at = s.index.get(noticeId);
+    const notice = at === undefined ? undefined : s.items[at];
+    const threads = this.teamThreads(x.team);
+    return {
+      name: config.name || leadRec?.summary.title || "Team",
+      session: x,
+      lead: x.id === x.team,
+      goal: first?.type === "user" ? stripWrappers(first.text) : undefined,
+      instructions: config.instructions,
+      memoryIndex: teams.index(x.team, 2000),
+      state: teams.state(x.team),
+      threads: threads.map((t) => ({ summary: t, pr: prs[t.id] })),
+      vendorSummary: notice?.type === "notice" ? notice.detail : undefined,
+      items: at === undefined ? s.items : s.items.slice(0, at),
+    };
+  }
+
+  private async writeTeamSummary(s: Session, noticeId: string): Promise<void> {
+    if (!this.current(s) || !s.summary.team) return;
+    const prs = (await this.threadPrs?.get(this.teamThreads(s.summary.team)).catch(() => undefined)) ?? {};
+    const facts = this.teamFacts(s, noticeId, prs);
+    if (!facts) return;
+    let text = "";
+    let helper = false;
+    const h = this.helpers;
+    if (h?.automation("teamCompaction")) {
+      try {
+        text = await teamCompactionSummary(h, facts, this.planOf(s.summary.agentId));
+        helper = !!text;
+      } catch (e) {
+        console.warn(`[somnio] helper team compaction summary failed: ${errorText(e)}`);
+      }
+    }
+    text ||= plainTeamSummary(facts);
+    if (!text || !this.current(s)) return;
+    const at = s.index.get(noticeId);
+    const cur = at === undefined ? undefined : s.items[at];
+    if (cur?.type !== "notice" || !cur.compaction || cur.teamSummary) return;
+    this.upsertItem(s, { ...cur, teamSummary: text });
+    // The agent already resumed from the plain summary: the helper's goes with its next prompt.
+    if (helper && s.teamPlain === noticeId) {
+      s.teamPlain = undefined;
+      s.teamLate = noticeId;
+    }
+  }
+
   /** The Team brief for the first prompt of this member's agent process (once per process). */
   private teamWire(s: Session): string | undefined {
     const x = s.summary;
-    if (!x.team || !this.teams || s.teamGen === s.gen) return undefined;
+    if (!x.team || !this.teams) return undefined;
+    // A helper summary that came in after the agent resumed from the plain one.
+    const lateId = s.teamLate;
+    s.teamLate = undefined;
+    const lateNotice = lateId === undefined ? undefined : s.items[s.index.get(lateId) ?? -1];
+    const late = lateNotice?.type === "notice" && lateNotice.teamSummary ? teamLateText(lateNotice.teamSummary) : undefined;
+    if (s.teamGen === s.gen) return late;
     s.teamGen = s.gen;
+    // After a compaction the brief goes again, with where the Team stands (the state file in it, for the lead).
+    const pending = s.teamCompaction;
+    s.teamCompaction = undefined;
+    // A compaction the vendor cancelled after its marker no longer marks one.
+    const marker = pending === undefined ? undefined : s.items[s.index.get(pending) ?? -1];
+    const resume = marker?.type === "notice" && marker.compaction ? pending : undefined;
     try {
       const profile = this.store.agent(x.agentId);
       const family = profile ? harnessFamily(profile) : "other";
-      return teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts() });
+      const lead = x.id === x.team;
+      const state = lead ? this.teams.state(x.team) : "";
+      const brief = teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts(), state: resume ? "" : state });
+      if (!resume) return late ? `${brief}\n\n${late}` : brief;
+      const notice = marker?.type === "notice" ? marker : undefined;
+      let summary = notice?.teamSummary;
+      // Not written yet: the plain one now, the helper's with a later prompt once it is in.
+      s.teamPlain = summary ? undefined : resume;
+      if (!summary) {
+        const facts = this.teamFacts(s, resume, this.threadPrs?.peek(this.teamThreads(x.team)) ?? {});
+        summary = facts ? plainTeamSummary(facts) : undefined;
+      }
+      return `${brief}\n\n${teamResumeText(summary, state, lead)}`;
     } catch (e) {
       console.warn(`[somnio] team brief failed: ${errorText(e)}`);
       return undefined;

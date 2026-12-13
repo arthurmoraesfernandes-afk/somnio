@@ -633,11 +633,11 @@ export const RELAY_NOT_RUN = "Not run: no result came back for this request.";
 export const RELAY_IMPORTED = "Not run: this conversation was imported; its requests were for whoever ran it then.";
 
 /** The result message inside a user turn's text, and what else the turn holds (a send merged with it, without Somnio's own framing). */
-function relayResult(text: string): { message: string; rest: string } | undefined {
+export function relayResult(text: string): { message: string; rest: string } | undefined {
   const m = /<somnio-result>\n[\s\S]*\n<\/somnio-result>/.exec(text);
   if (!m) return undefined;
   const rest = text.slice(0, m.index) + text.slice(m.index + m[0].length);
-  return { message: m[0], rest: withoutCloudNote(rest).replace(/\s*<somnio-team>[\s\S]*?<\/somnio-team>\s*/g, "\n").trim() };
+  return { message: m[0], rest: withoutCloudNote(rest).replace(/\s*<(somnio-team(?:-compaction)?)>[\s\S]*?<\/\1>\s*/g, "\n").trim() };
 }
 
 /**

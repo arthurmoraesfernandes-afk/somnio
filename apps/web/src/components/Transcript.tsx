@@ -25,6 +25,8 @@ import {
   Code2,
   Eye,
   ImageOff,
+  FoldVertical,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -571,6 +573,34 @@ function Diff({ path, oldText, newText }: { path: string; oldText?: string; newT
   );
 }
 
+/**
+ * A compaction marker that opens, like a tool call, on the continuity summary the CLI handed its
+ * model; a Team member's also on Somnio's Team-focused summary, first.
+ */
+function Compaction({ item }: { item: Extract<TranscriptItem, { type: "notice" }> }) {
+  const [open, toggleOpen, ref] = useFold("verbose");
+  return (
+    <div ref={ref} className={`tool done compaction ${open ? "open" : ""}`}>
+      <button className="tool-head" onClick={toggleOpen} aria-expanded={open}>
+        <FoldVertical size={13} className="compaction-icon" />
+        <RowLabel label={{ verb: item.text }} />
+        <ChevronRight size={13} className={`tool-caret ${open ? "open" : ""}`} />
+      </button>
+      {open && (
+        <div className="tool-body compaction-body">
+          {item.teamSummary && (
+            <div className="compaction-team">
+              <UsersRound size={13} className="compaction-icon" />
+              <Markdown text={item.teamSummary} />
+            </div>
+          )}
+          {item.detail && <Markdown text={item.detail} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Thinking({ text, live }: { text: string; live: boolean }) {
   const [open, toggleOpen, ref] = useFold("thinking");
   return (
@@ -841,6 +871,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
     case "signin":
       return <SignIn item={item} sessionId={sessionId} />;
     case "notice": {
+      if (item.compaction && (item.detail || item.teamSummary)) return <Compaction item={item} />;
       const Icon = item.level === "error" ? OctagonAlert : item.level === "warning" ? TriangleAlert : Info;
       return (
         <div className={`notice ${item.level}`}>

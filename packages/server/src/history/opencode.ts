@@ -4,6 +4,7 @@ import path from "node:path";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, listDir, parseJson, type HistoryEntry, type HistoryReader } from "./common.js";
 import { columns, withDb, type Db } from "./sqlite.js";
 
@@ -156,6 +157,15 @@ export function parseOpencode(messages: { id: string; data: string; time_created
     const data = parseJson(m.data) ?? {};
     const at = Number(data.time?.created ?? m.time_created) || undefined;
     const ps = byMessage.get(m.id) ?? [];
+    if (data.role === "user" && ps.some((p) => p.type === "compaction")) {
+      addCompaction(items, { id: m.id, text: CODEX_COMPACTED, at });
+      continue;
+    }
+    if (data.role === "assistant" && (data.summary === true || data.mode === "compaction")) {
+      const summary = ps.filter((p) => p.type === "text" && p.text).map((p) => p.text).join("\n");
+      addCompaction(items, { id: m.id, text: CODEX_COMPACTED, at, summary });
+      continue;
+    }
     if (data.role === "user") {
       const text = ps
         .filter((p) => p.type === "text" && !p.synthetic && p.text)

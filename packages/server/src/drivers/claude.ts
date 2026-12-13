@@ -6,6 +6,7 @@ import type { AgentDefaults, AgentHarness, ChoiceOption, ContextUsage, ImageAtta
 
 import { probeVersion, resolveCommand } from "../proc.js";
 import { spawnOnThread } from "../thread-spawn.js";
+import { COMPACTED, isClaudeCompactSummary, liveCompaction, type CompactionPart } from "../compaction.js";
 import { claudeDefaults, claudeSettingsLayers, type Layer } from "./claudeDefaults.js";
 import { describeTool, isCopyPlaceholder, toolOutputText } from "../toolinfo.js";
 import { narrationIndexes } from "./narration.js";
@@ -119,7 +120,7 @@ export class ClaudeMapper {
       const commands = Array.isArray(msg.slash_commands) ? msg.slash_commands.map((name: string) => ({ name })) : [];
       if (commands.length) this.ctx.setOptions({ commands });
     } else if (msg.subtype === "compact_boundary") {
-      this.ctx.upsert({ type: "notice", id: msg.uuid ?? `compact-${Date.now()}`, level: "info", text: "Conversation compacted", at: Date.now() });
+      this.compaction({ id: msg.uuid ?? `compact-${Date.now()}`, text: COMPACTED, at: Date.now() });
     } else if (msg.subtype === "api_retry" || msg.subtype === "api_error") {
       this.ctx.upsert({ type: "notice", id: msg.uuid ?? `retry-${Date.now()}`, level: "warning", text: msg.message ?? `API retry (${msg.attempt ?? "?"})`, at: Date.now() });
     } else if (msg.subtype === "status" && msg.permissionMode) {
@@ -195,6 +196,7 @@ export class ClaudeMapper {
 
   private onAssistant(msg: any): void {
     const parent: string | null = msg.parent_tool_use_id ?? null;
+    if (!parent) this.compactId = undefined;
     const sink = this.sinkFor(parent);
     const m = msg.message ?? {};
     const content: any[] = Array.isArray(m.content) ? m.content : [];
@@ -288,8 +290,22 @@ export class ClaudeMapper {
     }
   }
 
+  /** The compaction notice upserted last, while nothing has been said since. */
+  private compactId: string | undefined;
+
+  /** A compaction's marker or continuity summary, merged into one notice. */
+  private compaction(part: CompactionPart): void {
+    const notice = liveCompaction(this.compactId ? this.ctx.getItem(this.compactId) : undefined, part);
+    this.compactId = notice.id;
+    this.ctx.upsert(notice);
+  }
+
   private onUser(msg: any): void {
     const content = msg.message?.content;
+    if (!msg.parent_tool_use_id) {
+      const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((b: any) => b?.type === "text" && typeof b.text === "string").map((b: any) => b.text).join("\n") : "";
+      if (text && isClaudeCompactSummary(msg, text)) return this.compaction({ id: msg.uuid ?? `compact-${Date.now()}`, text: COMPACTED, at: Date.now(), summary: text });
+    }
     if (!Array.isArray(content)) return;
     for (const block of content) {
       if (block?.type !== "tool_result") continue;

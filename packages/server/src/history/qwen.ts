@@ -4,6 +4,7 @@ import path from "node:path";
 import type { SessionOrigin, ToolStatus, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, listDir, parseJson, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /**
@@ -192,6 +193,10 @@ export function qwenItems(all: any[], subagent = false): TranscriptItem[] {
     if (r.type === "user") {
       const text = userText(r, subagent);
       if (text) items.push({ type: "user", id: String(r.uuid), text, at });
+    } else if (r.type === "system" && r.subtype === "chat_compression") {
+      const first = isObj(r.systemPayload) && Array.isArray(r.systemPayload.compressedHistory) ? r.systemPayload.compressedHistory[0] : undefined;
+      const summary = isObj(first) && first.role === "user" && Array.isArray(first.parts) ? first.parts.filter(isText).map((p: any) => p.text).join("\n") : undefined;
+      addCompaction(items, { id: String(r.uuid), text: CODEX_COMPACTED, at, summary });
     } else if (r.type === "system") {
       const text = launchText(r);
       if (text) items.push({ type: "user", id: String(r.uuid), text, at });
