@@ -25,12 +25,16 @@ describe("session list indicators", () => {
     const waiting = (await m.open(s.id)).summary;
     expect(waiting.status).toBe("awaiting");
     expect(waiting.attention).toContain("Write hello.txt");
+    expect(waiting.attentionKind).toBe("permission");
+    expect(waiting.attentionId).toBe(perm.request.requestId);
     expect(waiting.unread).toBeFalsy();
 
     m.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "allow" });
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     const done = (await m.open(s.id)).summary;
     expect(done.attention).toBeUndefined();
+    expect(done.attentionKind).toBeUndefined();
+    expect(done.attentionId).toBeUndefined();
     expect(done.unread).toBe(true);
 
     // Kept with the session: a new server still shows it unread.
@@ -44,6 +48,24 @@ describe("session list indicators", () => {
     // Reading an unknown or already-read session is harmless.
     again.markRead(s.id);
     again.markRead("s_unknown");
+  });
+
+  it("says a turn failed though the session is back to idle, until the next turn", async () => {
+    const store = tempStore();
+    agent(store);
+    const m = (mgr = new SessionManager(store));
+    const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "fail turn" });
+    const failed = await waitFor(async () => {
+      const x = (await m.open(s.id)).summary;
+      return x.turnFailed ? x : undefined;
+    });
+    expect(failed.status).toBe("idle");
+    expect(failed.turnFailed).toContain("rate limited");
+    await m.send(s.id, "hello");
+    await waitFor(async () => {
+      const x = (await m.open(s.id)).summary;
+      return x.status === "idle" && !x.turnFailed && (await m.open(s.id)).items.some((i) => i.type === "assistant" && i.text.includes("hello"));
+    });
   });
 
   it("writes a permission prompt or question as text", () => {
