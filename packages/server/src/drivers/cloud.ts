@@ -142,9 +142,53 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
   const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const link = `https://github\\.com/${esc}/pull/(\\d+)`;
   let pr: number | undefined;
+  let prAt = -1;
+  const notePr = (n: number, at: number) => {
+    if (n > 0 && at >= prAt) [pr, prAt] = [n, at];
+  };
   // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
   // "Created"/"opened" (not "open the existing PR"), gh pr create's output, or a field naming the PR made.
-  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) notePr(Number(m[1]), m.index!);
+  // A pull request opened through the REST API (cloud sessions can't run gh pr create): a gh api POST to
+  // repos/<repo>/pulls, then the number or link it printed.
+  for (const m of text.matchAll(/\bgh api\b[^\n]{0,800}/g)) {
+    const cmd = m[0];
+    const target = new RegExp(`(?:^|[\\s'"/])repos/${esc}/pulls(?![/\\w?])`).exec(cmd);
+    if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b|\s--input\s)/i.test(cmd)) continue;
+    // A listing or an edit is not an opening, whatever its fields.
+    if (/\s(?:-X|--method)\s+(?:GET|PATCH|PUT|DELETE)\b/i.test(cmd)) continue;
+    // Its output: in a vendor's records, the next tool_result (records list metadata after the message,
+    // so it may sit a while after the command); in plain output, what follows the command. Read only that
+    // command's own result: the next command or tool call ends it.
+    let from = m.index! + target.index + target[0].length;
+    // The tool call's own id (just before its input), so a parallel call's result is not taken for this one.
+    const id = [...text.slice(Math.max(0, m.index! - 600), m.index!).matchAll(/\\?"id\\?"\s*:\s*\\?"([\w-]{6,})\\?"/g)].at(-1)?.[1];
+    const rest = text.slice(from, from + 20_000);
+    const own = id ? rest.search(new RegExp(`\\\\?"tool_use_id\\\\?"\\s*:\\s*\\\\?"${id}`)) : -1;
+    const result = own >= 0 ? own : rest.search(/\btool_result\b/);
+    let records = false;
+    if (result >= 0) {
+      from += result;
+      records = true;
+    }
+    let after = text.slice(from, from + 2500);
+    // The result ends at the next command or tool call, and in records at the next assistant turn.
+    const end = after.search(records ? /\bgh api\b|\\?"type\\?"\s*:\s*\\?"(?:tool_use|assistant)\\?"/ : /\bgh api\b|\\?"type\\?"\s*:\s*\\?"tool_use\\?"/);
+    if (end >= 0) after = after.slice(0, end);
+    // A refused creation (the pull request exists already, no access, any HTTP error) opened nothing.
+    if (/Validation Failed|HTTP [45]\d\d|\\?"status\\?"\s*:\s*\\?"?[45]\d\d|\\?"is_error\\?"\s*:\s*true|Resource not accessible/.test(after)) continue;
+    const got = new RegExp(`${link}|\\\\?"number\\\\?"\\s*:\\s*(\\d+)`).exec(after);
+    if (got) notePr(Number(got[1] ?? got[2]), m.index!);
+  }
+  // Somnio's own github_pr_create tool, whose result names the pull request it opened.
+  // Only its result section in Somnio's relay results ("[N] github_pr_create", not "(failed)"), up to the next result.
+  for (const m of text.matchAll(/\[\d+\] github_pr_create(?! \(failed\))/g)) {
+    let section = text.slice(m.index! + m[0].length, m.index! + m[0].length + 3000);
+    const end = section.search(/(?:\\n|\n)\[\d+\] |<\/somnio-result>/);
+    if (end >= 0) section = section.slice(0, end);
+    const got = new RegExp(`\\\\?"url\\\\?"\\s*:\\s*\\\\?"${link}`).exec(section);
+    if (got) notePr(Number(got[1]), m.index!);
+  }
   let branch: string | undefined;
   const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
   const pats = [
@@ -1379,7 +1423,8 @@ class CloudSession implements DriverSession {
       const records = read.records;
       void this.nameImported(records);
       // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
-      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      // A detached checkout reports HEAD, which names no branch.
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch && r.gitBranch !== "HEAD")?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       this.notePush(JSON.stringify(cloudRecords(records)));
       if (this.kind === "claude") this.noteUsage(records);

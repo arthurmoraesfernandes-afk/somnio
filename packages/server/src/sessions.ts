@@ -2985,7 +2985,7 @@ export class SessionManager extends EventEmitter {
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
-  /** Catalog -> each session's subagents and nested sessions (side chats and seats aside), built once per catalog. */
+  /** Catalog -> each session's subagents and nested sessions (its reviewers included; side chats and other seats aside), built once per catalog. */
   private childIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
   private childrenOf(id: string): SessionSummary[] {
     const all = this.catalog();
@@ -2993,7 +2993,7 @@ export class SessionManager extends EventEmitter {
     if (!idx) {
       idx = new Map();
       for (const c of all) {
-        const up = c.parentId ?? (c.nestedUnder && !c.side && !c.role ? c.nestedUnder : undefined);
+        const up = c.parentId ?? (c.nestedUnder && !c.side && (!c.role || c.role === "reviewer") ? c.nestedUnder : undefined);
         if (!up) continue;
         const l = idx.get(up);
         if (l) l.push(c);
@@ -3074,6 +3074,7 @@ export class SessionManager extends EventEmitter {
       agentId: c.agentId,
       title: c.title,
       kind: c.kind === "subagent" ? "subagent" : "nested",
+      ...(c.role ? { role: c.role } : {}),
       ...(c.cloud ? { cloud: true } : {}),
       status: c.status,
       model: c.model,
@@ -4010,7 +4011,13 @@ export class SessionManager extends EventEmitter {
   taskText(id: string, max = 4000): string {
     const s = this.sessions.get(id);
     if (!s) return "";
-    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => it.text.trim()).filter(Boolean);
+    // The person's own asks: not messages from other sessions, nor what a CLI injects as a user turn (reminders, subagent hand-backs, tool results, Somnio's relay results).
+    // A nested session's brief and follow-ups come from the session it is nested under (a Team's lead): they are its task too.
+    const host = s.summary.nestedUnder;
+    const asks = s.items
+      .filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && (!it.from || (!!host && it.from.sessionId === host && it.from.kind !== "event")))
+      .map((it) => personAsk(it.text))
+      .filter((t): t is string => !!t);
     const first = asks[0] ?? "";
     const rest = asks.slice(1).slice(-3);
     return clip([first, ...rest].join("\n\n---\n\n"), max);
@@ -4431,4 +4438,17 @@ const RELAY_STOPPED = "Not run: the user stopped this session. Wait for their ne
 function cloudIndex(id: string): number {
   const m = /^cl-(\d+)(?:-q\d+)?$/.exec(id);
   return m ? Number(m[1]) : -1;
+}
+
+/**
+ * A user turn as the person's ask, or null when a CLI or Somnio injected it: leading reminders go
+ * (the prompt after them stays), and hand-backs, notifications, command output and relay results
+ * are not asks.
+ */
+export function personAsk(text: string): string | null {
+  const t = text.replace(/^(\s*<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>)+\s*/, "").trim();
+  if (!t) return null;
+  if (/^<(system-reminder|task-notification|local-command-stdout|local-command-stderr|command-message|tool-use-id|somnio-result|somnio-message|somnio-review|tools-used-before-summary)\b/.test(t)) return null;
+  if (/^\[(SYSTEM NOTIFICATION|Subagent hand-back)\b/.test(t) || /(^|\n)\s*\[Subagent hand-back\]/.test(t.slice(0, 400))) return null;
+  return t;
 }
