@@ -447,6 +447,59 @@ export interface SessionCloud {
   effort?: string;
   /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
   imageRefs?: string[];
+  /**
+   * Tokens the cloud session used over its life, as its own events report them (Claude: each API
+   * message's usage; Codex: each turn's running total). Input leaves out cache reads; thinking is part of output.
+   */
+  usage?: CloudTokens;
+}
+
+/** A cloud session's lifetime token counts (see SessionCloud.usage). */
+export interface CloudTokens {
+  model?: string;
+  input: number;
+  output: number;
+  thinking: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** One file a cloud session's work changes, with GitHub's patch when it has one. */
+export interface CloudFile extends GitFile {
+  patch?: string;
+}
+
+/**
+ * What a cloud session's work changes. from "github": its pushed branch (or pull request) against its
+ * base, read from GitHub. from "events": nothing pushed yet, so the files its own edits name, without patches.
+ */
+export interface CloudChanges {
+  from: "github" | "events";
+  repo?: string;
+  branch?: string;
+  base?: string;
+  head?: string;
+  pr?: number;
+  files: CloudFile[];
+}
+
+/**
+ * How a message sent while a turn runs is delivered. queue: after the turn ends, as a turn of its own.
+ * steer: into the running turn now, the CLI's own way where it has one (Claude Agent SDK priority
+ * "now", Codex turn/steer), otherwise by stopping the turn and sending it as the next one.
+ */
+export type Delivery = "queue" | "steer";
+
+/** A message of the person's waiting in a session's queue (see SessionSummary.queued). */
+export interface QueuedMessage {
+  /** Becomes the transcript item's id once it is sent. */
+  id: string;
+  text: string;
+  /** How many attachments go with it (kept on the server, not shown here). */
+  images?: number;
+  /** Steering through Stop (a CLI without its own steering): it goes as soon as the turn has stopped. */
+  steer?: boolean;
+  at: number;
 }
 
 export interface SessionSummary {
@@ -478,6 +531,12 @@ export interface SessionSummary {
   status: SessionStatus;
   model?: string;
   mode?: string;
+  /**
+   * Whether `mode` was picked (by the person, a Team default or the agent that started it) rather than
+   * read from the CLI: only a picked mode is passed when the session starts again. Unset on sessions
+   * saved before this was recorded, whose mode is passed as before.
+   */
+  modeSet?: boolean;
   effort?: string;
   /** True when a live process is attached and can take input. */
   live: boolean;
@@ -515,12 +574,23 @@ export interface SessionSummary {
   titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
   recap?: { text: string; at: number };
+  /**
+   * The person's messages waiting for the current turn to end, oldest first: delivered one turn each,
+   * editable and removable until then. After Stop they wait (held) until the person sends again.
+   */
+  queued?: QueuedMessage[];
+  /** Set by Stop: the queue is not delivered until the person sends something or sends one of them now. */
+  queueHeld?: boolean;
   /** Helper automations: what the user would likely type next. Cleared when they send. */
   suggestion?: string;
   /** Helper automations: how the last turn ended, read by a classifier. */
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /** While awaiting: the permission prompt or question waiting on the person, as text (the newest when several wait). */
+  attention?: string;
+  /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
+  unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
   view?: TranscriptView;
   /** When the person turned Focus on (ms): turns whose prompt came earlier keep their full view. Unset: every turn. */
@@ -585,6 +655,8 @@ export interface ReviewRun {
   seatId?: string;
   agentId: string;
   model?: string;
+  /** Reasoning effort the seat was asked for, when named. */
+  effort?: string;
   state: "running" | "done" | "error";
   verdict?: Verdict;
   /** Counts by severity, from the reviewer's findings. */
@@ -608,6 +680,10 @@ export interface SessionReview {
   base?: string;
   /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
   reviewed?: string;
+  /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
+  tried?: string;
+  /** Rounds in a row that could not run: after two, ready retries only with another reviewer. */
+  failures?: number;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */
@@ -768,6 +844,8 @@ export interface SubagentInfo {
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
+  /** A seat Somnio started for the session: its reviewer (the ready tool). */
+  role?: SeatRole;
   /** Runs on the vendor's cloud. */
   cloud?: boolean;
   status: SessionStatus;
@@ -1678,7 +1756,37 @@ export interface TeamConfig {
   repos: string[];
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
+  /**
+   * This Team's own Team prompts (see TeamPromptId), in place of the ones Harness keeps for every
+   * Team. Absent ones follow Harness, so several Teams in one repository can each brief differently.
+   */
+  prompts?: Partial<Record<TeamPromptId, string>>;
   createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * One Team as a list shows it (team.list): several Teams can work in the same repository at once,
+ * each with its own lead, threads, memory, prompts and settings.
+ */
+export interface TeamSummary {
+  /** The Team's id (its lead session's id). */
+  id: string;
+  /** Its own name, or "" to go by the lead's title. */
+  name: string;
+  leadTitle: string;
+  agentId: string;
+  /** Where the lead works: a folder, or a GitHub repository for a cloud lead. */
+  cwd: string;
+  cloudRepo?: string;
+  /** The lead's git checkout root, when it works in one (what Teams of "the same repository" share locally). */
+  root?: string;
+  /** GitHub repositories (owner/name) the Team is for: the lead's cloud repository, then the Team's own. */
+  repos: string[];
+  status: SessionStatus;
+  archived?: boolean;
+  /** Its threads that are not marked resolved. */
+  threads: number;
   updatedAt: number;
 }
 
@@ -1779,10 +1887,14 @@ export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; bra
  * up only when no other open thread works in its folder (a shared checkout's pull request belongs
  * to no single thread), and then owns only a pull request opened after it started: the checkout's
  * branch may carry one from before the thread existed. Threads marked resolved are left out.
+ * `others`: open threads of other Teams. Several Teams can work in one repository, so a checkout
+ * another Team's thread also works in is shared too. `sameCheckout` tells whether two folders are in
+ * one checkout (the server compares their checkout roots; by default, the same folder).
  */
-export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrTarget> {
+export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[] = [], sameCheckout: (a: string, b: string) => boolean = sameFolder): Record<string, TeamPrTarget> {
   const out: Record<string, TeamPrTarget> = {};
   const open = threads.filter((t) => !t.archived);
+  const all = [...open, ...others.filter((o) => !o.archived && !open.some((t) => t.id === o.id))];
   for (const t of open) {
     if (t.cloud) {
       if (t.cloud.repo && t.cloud.branch) out[t.id] = { repo: t.cloud.repo, branch: t.cloud.branch };
@@ -1790,7 +1902,7 @@ export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrT
       continue;
     } else if (t.worktree) {
       out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
-    } else if (!open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+    } else if (!all.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameCheckout(o.cwd, t.cwd))) {
       out[t.id] = { cwd: t.cwd, since: t.createdAt };
     }
   }
@@ -1804,7 +1916,8 @@ export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
   return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
-export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
+/** prompts: only the prompts named change (merged into the Team's own); null or "" goes back to Harness's. */
+export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt" | "prompts">> & { prompts?: Partial<Record<TeamPromptId, string | null>> };
 
 export interface GithubRepo {
   /** owner/name */
@@ -2202,8 +2315,17 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
-  /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
-  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
+  /**
+   * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
+   * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
+   */
+  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string; delivery?: Delivery }; result: void };
+  /** Change the text of a message still waiting in the queue. */
+  "sessions.queue.edit": { params: { id: string; itemId: string; text: string }; result: void };
+  /** Take a waiting message out of the queue; it is not sent. */
+  "sessions.queue.remove": { params: { id: string; itemId: string }; result: void };
+  /** Send a waiting message now: steering a running turn, or right away when idle. */
+  "sessions.queue.send": { params: { id: string; itemId: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };
   "sessions.setModel": { params: { id: string; model: string }; result: void };
   "sessions.setMode": { params: { id: string; mode: string }; result: void };
@@ -2214,6 +2336,8 @@ export interface RpcMethods {
   /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
   "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
   "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }; result: SessionSummary };
+  /** The person viewed the session: its reply is read (clears SessionSummary.unread). */
+  "sessions.read": { params: { id: string }; result: void };
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
@@ -2230,6 +2354,8 @@ export interface RpcMethods {
   "sessions.handback": { params: { id: string; turn: string; text: string }; result: { text: string; engine: string } | null };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
+  /** A cloud session's changes (its pushed branch on GitHub, else the files its edits name); null for a session that isn't a cloud one. */
+  "sessions.cloudChanges": { params: { id: string }; result: CloudChanges | null };
   /**
    * Every subagent, teammate and nested session under the session (side chats and seats aside), each
    * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
@@ -2400,6 +2526,11 @@ export interface RpcMethods {
   "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
   "swarm.start": { params: SwarmStartParams; result: SwarmRun };
   "swarm.stop": { params: { id: string }; result: SwarmRun };
+  /**
+   * The Teams, newest first. With cwd: those whose lead works in the same git repository (or folder);
+   * with repo (owner/name): those for that GitHub repository. Both given: either matches.
+   */
+  "team.list": { params: { cwd?: string; repo?: string } | void; result: TeamSummary[] };
   /** Team mode. id: any session of the Team. */
   "team.get": { params: { id: string }; result: TeamView };
   "team.update": { params: { id: string; patch: TeamPatch }; result: TeamConfig };

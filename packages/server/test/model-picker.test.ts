@@ -176,9 +176,9 @@ describe("model picker in nested sessions", () => {
     await waitFor(async () => lastAssistant((await m.open(child.id)).items));
     await idle(m, child.id);
     expect(lastAssistant((await m.open(child.id)).items)!.text).toContain('"-m","gpt-x"');
-    expect((await m.open(child.id)).options.fixed).toEqual(["model", "effort"]);
+    expect((await m.open(child.id)).options.fixed).toEqual(["model", "mode", "effort"]);
     await expect(m.setModel(child.id, "gpt-y")).rejects.toThrow(/keeps the model/);
-    await expect(m.setEffort(child.id, "high")).rejects.toThrow(/keeps the effort/);
+    await expect(m.setEffort(child.id, "high")).rejects.toThrow(/sets the effort/);
     expect((await m.open(child.id)).summary.model).toBe("gpt-x");
     // Also while it's closed.
     await m.close(child.id);
@@ -190,7 +190,7 @@ describe("model picker in nested sessions", () => {
     const m = setup([{ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fakeCloud], env: {}, enabled: true }]);
     const s = await m.create({ agentId: "codex", cwd: process.cwd(), model: "gpt-x", cloud: {} });
     await waitFor(async () => (await m.open(s.id)).summary.live);
-    expect((await m.open(s.id)).options.fixed).toEqual([]);
+    expect((await m.open(s.id)).options.fixed).toEqual(["mode", "effort"]);
     await m.setModel(s.id, "gpt-y");
     await m.send(s.id, "hello");
     await waitFor(async () => lastAssistant((await m.open(s.id)).items));
