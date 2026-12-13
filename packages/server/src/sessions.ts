@@ -2196,14 +2196,17 @@ export class SessionManager extends EventEmitter {
     const settled = [...heldFor, ...(extra.cloudAnswer !== undefined ? [extra.cloudAnswer] : [])];
     let answers = extra.cloudAnswer !== undefined || !!held;
     if (answers) s.cloudSending = (s.cloudSending ?? 0) + 1;
-    const sent = (ok: boolean) => {
+    const sent = (ok: boolean, e?: unknown) => {
       if (!answers) return;
       answers = false;
       s.cloudSending = (s.cloudSending ?? 1) - 1;
       if (!ok) {
-        // Not delivered: held answers wait for the next message again.
+        // Not delivered: held answers wait for the next message again, as their short note (whatever
+        // refused them, their size say, doesn't ride along with every later message).
         if (held) {
-          s.cloudHeld = [...held, ...(s.cloudHeld ?? [])];
+          const text = `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>`;
+          const note = this.answerNote(s, { id: "", text, wire: text, from: this.sender(s), cloudResults: held, tries: 1, error: clip(errorText(e) || "the send failed", 300) });
+          s.cloudHeld = [...answerSections(note), ...(s.cloudHeld ?? [])];
           s.cloudHeldOwed = [...heldFor, ...(s.cloudHeldOwed ?? [])];
         }
         return;
@@ -2211,7 +2214,7 @@ export class SessionManager extends EventEmitter {
       this.answered(s, settled);
     };
     const rollback = (e?: unknown) => {
-      sent(false);
+      sent(false, e);
       // Not delivered: the next prompt carries the inline system prompt (and memory notes) again.
       if (s.harnessGen === gen && sysGen !== gen) s.harnessGen = sysGen;
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
@@ -3315,7 +3318,6 @@ export class SessionManager extends EventEmitter {
     (parent.notes ??= []).push({ sessionId: child.summary.id, text });
     if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
     parent.holdNotes = false;
-    parent.noteTries = 0;
     parent.noteRev = (parent.noteRev ?? 0) + 1;
     // Reports that land close together go as one turn; nothing waits for the other nested sessions.
     if (!parent.noteTimer) {
@@ -3412,22 +3414,27 @@ export class SessionManager extends EventEmitter {
 
   /** Hand the next waiting message to an idle session. True when `inbox` went out now. */
   private drain(s: Session): boolean {
-    const next = s.inbox?.[0];
-    if (!next || !this.current(s) || !s.driver || !s.summary.live || s.summary.status !== "idle" || s.startGen !== undefined) return false;
+    if (!s.inbox?.length || !this.current(s) || !s.driver || !s.summary.live || s.summary.status !== "idle" || s.startGen !== undefined) return false;
     // A first prompt still waiting for its dispatch goes first.
     if (s.draft && !s.draft.returned) return false;
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
-    // An answer being tried again goes after the reports already waiting.
-    if (next.tries && s.notes?.length && !s.holdNotes && !s.noteTimer) {
-      const waiting = s.notes.length;
-      this.wake(s);
-      if ((s.notes?.length ?? 0) < waiting) return true;
+    // Answers being tried again go last: after every other waiting message, and after the reports
+    // already waiting.
+    let at = s.inbox.findIndex((m) => !m.tries);
+    if (at < 0) {
+      if (s.notes?.length && !s.holdNotes && !s.noteTimer) {
+        const waiting = s.notes.length;
+        this.wake(s);
+        if ((s.notes?.length ?? 0) < waiting) return true;
+      }
+      at = 0;
     }
-    s.inbox!.shift();
+    const next = s.inbox[at]!;
+    s.inbox.splice(at, 1);
     try {
       this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, unseen: next.unseen, cloudAnswer: next.cloudAnswer, ...(next.cloudAnswer !== undefined ? { onReject: (e?: unknown) => this.retryAnswer(s, next, e) } : {}) });
     } catch {
-      s.inbox!.unshift(next);
+      s.inbox.splice(at, 0, next);
       return false;
     }
     return true;

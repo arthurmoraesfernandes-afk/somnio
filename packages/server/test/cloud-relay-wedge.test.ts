@@ -143,6 +143,26 @@ describe("cloud request results that can't go out", () => {
     expect(live.cloudHeldOwed).toEqual([live.summary.cloud.answering]);
   }, 30_000);
 
+  it("puts held answers back as their short note when the message carrying them is refused", async () => {
+    const m = cloudManager({ FAKE_SEND_MAX: "3000" });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle" && (await m.open(lead.id)).items.some((i) => i.type === "assistant"));
+    const live = (m as any).sessions.get(lead.id);
+    // As answers held back over a Stop: one large result.
+    live.cloudHeld = [`[1] tools/list\n${"x".repeat(5_000)}`];
+    live.cloudHeldOwed = [1];
+    await m.send(lead.id, "carry on").catch(() => undefined);
+    await waitFor(() => live.cloudHeld?.[0]?.startsWith("Not confirmed:"), 20_000);
+    expect(live.cloudHeld).toHaveLength(1);
+    expect(live.cloudHeld[0]).toContain("([1] tools/list)");
+    expect(live.cloudHeld[0]).toContain("request too large");
+    expect(live.cloudHeldOwed).toEqual([1]);
+    // The next message carries the short note and goes.
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    await m.send(lead.id, "again");
+    await waitFor(() => m.sentToCloud().some((p) => p.startsWith("<somnio-result>\nNot confirmed:") && p.includes("again")), 20_000);
+  }, 40_000);
+
   it("lists working sessions first and leaves closed ones out unless asked", async () => {
     const m = cloudManager();
     const a = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:a", cloud: { repo: "octo/repo" } });
