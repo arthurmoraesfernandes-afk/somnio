@@ -409,13 +409,22 @@ describe("the review tool runs reviewers as subagents", () => {
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
     await editTurn(m, a.id, { "a.txt": "two\n" });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    const settled = async (passes: number) => {
+      // The review passed, its verdict reached the author, and the turn it woke has ended.
+      await waitFor(async () => {
+        const o = await m.open(a.id);
+        const ups = o.items.map((i, n) => (i.type === "user" && i.text.includes("verdict PASS") ? n : -1)).filter((n) => n >= 0);
+        return o.summary.review?.state === "passed" && ups.length >= passes && o.summary.status === "idle" && o.items.slice(ups.at(-1)! + 1).some((i) => i.type === "assistant");
+      }, 30000);
+    };
     await m.mcpHost.call(a.id, "ready", { agent: "beta", effort: "high" });
     expect((await m.open(a.id)).summary.review?.seat).toEqual({ agentId: "beta", effort: "high" });
+    await settled(1);
     // Only a model: same agent, its effort kept.
-    await m.mcpHost.call(a.id, "ready", { model: "fake-large" });
+    expect(await m.mcpHost.call(a.id, "ready", { model: "fake-large" })).toMatch(/A review started/);
     expect((await m.open(a.id)).summary.review?.seat).toEqual({ agentId: "beta", effort: "high", model: "fake-large" });
-    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "passed", 20000);
-  }, 40000);
+    await settled(2);
+  }, 90000);
 
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
