@@ -11,12 +11,14 @@ import { byteSize } from "../media.js";
 import { cloudImagesNote, IMAGES_FOLLOW_NOTE, IMAGES_REF, imageFiles, type ImagesRemote, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages, verifiedRemote } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudMessage } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudControl, postCloudMessage } from "../cloud-events.js";
+import { claudeExtraArgs } from "./claude.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
 import { cloudReply, cloudResults, head, withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
+import { claudeCloudUsage, codexCloudUsage, sameTokens } from "../cloud-usage.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
 /**
@@ -716,6 +718,12 @@ class CloudSession implements DriverSession {
     }
     this.ctx.patchSummary({ cloud: { ...this.cloud }, status: "idle" });
     this.publishFixed();
+    // Codex's cloud runs a thread on its own effort and permissions: a pick for them can't apply.
+    if (this.kind === "codex" && (this.effort || this.mode)) {
+      this.ctx.log(`Codex cloud sets effort and permissions itself; left out: ${[this.effort && `effort ${this.effort}`, this.mode && `mode ${this.mode}`].filter(Boolean).join(", ")}`);
+      this.effort = this.mode = undefined;
+      this.ctx.patchSummary({ effort: undefined, mode: undefined });
+    }
     // A session attached by its link (or started before Somnio recorded what it gave it) runs what it
     // runs: only later picks are sent to it.
     if (this.kind === "claude" && this.nativeId && this.cloud.model === undefined) this.setCloud({ model: this.model ?? "", effort: this.effort ?? "" });
@@ -737,13 +745,15 @@ class CloudSession implements DriverSession {
   }
 
   /**
-   * The pickers this session can't apply any more: a Claude cloud session keeps its permission mode
-   * once created, a Codex cloud thread its model and effort (`exec resume --cloud` refuses them), and
-   * a terminal cloud screen takes its own (typed there).
+   * The pickers this session can't apply (any more): a Claude cloud session keeps its permission mode
+   * once created; a Codex cloud thread never takes an effort or permission mode (`exec --cloud` refuses
+   * a model_reasoning_effort override and local permission options: the cloud manages them) and keeps
+   * its model once created (`exec resume --cloud` refuses -m); a terminal cloud screen takes its own
+   * (typed there).
    */
   private fixedNow(): ("model" | "mode" | "effort")[] {
     if (this.kind === "terminal") return ["model", "mode", "effort"];
-    if (this.kind === "codex" && this.nativeId) return ["model", "effort"];
+    if (this.kind === "codex") return this.nativeId ? ["model", "mode", "effort"] : ["mode", "effort"];
     if (this.kind === "claude" && this.nativeId) return ["mode"];
     return [];
   }
@@ -756,6 +766,7 @@ class CloudSession implements DriverSession {
   private refuseFixed(key: "model" | "mode" | "effort"): void {
     if (!this.fixedNow().includes(key)) return;
     const what = key === "mode" ? "permission mode" : key;
+    if (this.kind === "codex" && key !== "model") throw Object.assign(new Error(`Codex cloud sets the ${what} of its threads itself`), { bare: true });
     throw Object.assign(new Error(this.kind === "terminal" ? `Set the ${what} in the cloud session's terminal` : `This cloud session keeps the ${what} it started with`), { bare: true });
   }
 
@@ -851,7 +862,10 @@ class CloudSession implements DriverSession {
       if (this.kind === "codex") return this.codexTurn(t, images);
       if (this.kind === "claude") {
         // A model or effort picked since the last message goes first, so this message runs on it.
-        if (this.nativeId) await this.applyClaudeSettings();
+        if (this.nativeId) {
+          await this.applyThinkingDisplay();
+          await this.applyClaudeSettings();
+        }
         if (images.length) return this.claudeWithImages(t, images);
         return this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t);
       }
@@ -1099,8 +1113,41 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
+    // Not waited for: the first turn is followed at once.
+    void this.applyThinkingDisplay();
     this.follow();
   }
+
+  /**
+   * Thinking summaries for a Claude cloud session, as a local one gets them (claudeExtraArgs: summarized
+   * unless the agent's args pick a display or turn thinking off). The session's Claude Code runs with
+   * its own default display, which keeps every thinking block empty in its events, so Somnio has no
+   * thinking to show live or on reload. `--cloud` takes no display flag; the display goes to the session
+   * as the SDK control request that sets it (`set_max_thinking_tokens` with `thinking_display` alone,
+   * which leaves the thinking budget as it is), before each message, since a session that slept and
+   * resumed may have dropped it. A new session's first message is queued by `--cloud` itself, before
+   * Somnio knows the session, so the start of the first turn keeps the cloud's own display; the display
+   * applies from the next model request on. Only the display changes: whether and how much the model
+   * thinks stays the session's own. Best effort: without the events endpoint, or when it refuses (then
+   * left alone for a while) or doesn't answer, the message still goes.
+   */
+  private async applyThinkingDisplay(): Promise<void> {
+    if (this.kind !== "claude" || !this.nativeId || this.closed || Date.now() < this.displayOffUntil) return;
+    const display = claudeExtraArgs(this.ctx.profile.args)["thinking-display"];
+    const account = this.account();
+    if (!display || !account) return;
+    try {
+      await postCloudControl(account, this.nativeId, { subtype: "set_max_thinking_tokens", thinking_display: display });
+    } catch (e) {
+      const status = e instanceof CloudEventsError ? e.status : 0;
+      if (status >= 400 && status < 500) this.displayOffUntil = Date.now() + 10 * 60_000;
+      // The error holds the status and error type only, never the answer's text.
+      this.ctx.log(`cloud thinking display: ${(e as Error).message}`);
+    }
+  }
+
+  /** Until when the thinking display isn't sent again after the cloud refused it (ms). */
+  private displayOffUntil = 0;
 
   private async claudeMessage(text: string): Promise<void> {
     await this.claudeQueue(text);
@@ -1335,6 +1382,7 @@ class CloudSession implements DriverSession {
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       this.notePush(JSON.stringify(cloudRecords(records)));
+      if (this.kind === "claude") this.noteUsage(records);
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
@@ -1367,6 +1415,18 @@ class CloudSession implements DriverSession {
     }
     return finished;
   }
+
+  /** The window and lifetime tokens the cloud conversation's own usage fields report: the context meter shows them. */
+  private noteUsage(records: any[]): void {
+    const { context, usage } = claudeCloudUsage(records);
+    if (usage && !sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
+    if (context && (context.used !== this.reported?.used || context.max !== this.reported?.max)) {
+      this.reported = context;
+      this.ctx.patchSummary({ context });
+    }
+  }
+
+  private reported: { used: number; max?: number } | undefined;
 
   private named = false;
   private nameTries = 0;
@@ -1586,17 +1646,19 @@ class CloudSession implements DriverSession {
     for (const f of files?.files ?? []) args.push("-i", f);
     args.push("--json");
     // A cloud thread keeps the environment and model it started with: `exec resume --cloud` refuses
-    // --env, -m and a reasoning effort, so they go only with the first turn.
+    // --env and -m, so they go only with the first turn. Its effort is the cloud's: `--cloud` refuses
+    // a model_reasoning_effort override on any turn, so none is passed.
     if (!this.nativeId) {
       if (this.cloud.env) args.push("--env", this.cloud.env);
       if (this.model) args.push("-m", this.model);
-      if (this.effort) args.push("-c", `model_reasoning_effort="${this.effort}"`);
     }
     if (this.nativeId) args.push(this.nativeId);
     args.push("-");
     let ended = false;
     let failure: string | undefined;
-    // Codex numbers items per process, so each run gets its own prefix.
+    // Codex numbers items per process, so each run gets its own prefix. Its replies are numbered across
+    // runs instead ("cl-N", as Claude's cloud replies are), so the <somnio-request> blocks in them run
+    // as Somnio's tools do for Claude's (sessions.ts runCloudRequests) and get their answers.
     const prefix = `cx${Date.now().toString(36)}${run}`;
     const out = await this.run(args, text, (line) => {
       let ev: Record<string, any>;
@@ -1619,13 +1681,21 @@ class CloudSession implements DriverSession {
         case "item.started":
         case "item.updated":
         case "item.completed": {
+          if (ev.item?.type === "agent_message") {
+            // A reply is shown once complete, with its request blocks as Somnio tool calls.
+            if (ev.type === "item.completed") for (const it of this.codexReply(codexExecItem(ev.item, `cl-${this.nextReply()}`, true)!)) this.ctx.upsert(it);
+            break;
+          }
           const item = ev.item && codexExecItem(ev.item, `${prefix}-${ev.item.id}`, ev.type === "item.completed");
           if (item) this.ctx.upsert(item);
           break;
         }
-        case "turn.completed":
+        case "turn.completed": {
           ended = true;
+          const usage = codexCloudUsage(this.cloud.usage, ev.usage, this.model);
+          if (!sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
           break;
+        }
         case "turn.failed":
           ended = true;
           failure = String(ev.error?.message ?? "The cloud turn failed");
@@ -1639,6 +1709,26 @@ class CloudSession implements DriverSession {
     if (this.closed) return;
     if (failure) throw new Error(failure);
     if (!ended && out.code !== 0) throw new Error(out.stderr.trim().split(/\r?\n/).filter((l) => !/^\s*(WARNING|Reading additional input)/.test(l)).slice(-4).join("\n") || `codex exited with code ${out.code}`);
+  }
+
+  /** The number of the next Codex cloud reply: one past the highest in the transcript, then counted up. */
+  private replyNo: number | undefined;
+  private nextReply(): number {
+    if (this.replyNo === undefined) {
+      this.replyNo = 0;
+      for (const it of this.ctx.transcript?.() ?? []) {
+        const m = /^cl-(\d+)(?:-q\d+)?$/.exec(it.id);
+        if (m) this.replyNo = Math.max(this.replyNo, Number(m[1]) + 1);
+      }
+    }
+    return this.replyNo++;
+  }
+
+  /** A Codex cloud reply as transcript items: its words, then a Somnio tool call per request block in it. */
+  private codexReply(reply: TranscriptItem): TranscriptItem[] {
+    const out = [reply];
+    relayCalls(out, [0]);
+    return out;
   }
 
   private async terminalSend(text: string): Promise<void> {

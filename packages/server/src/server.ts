@@ -661,6 +661,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await prices.ready(1200);
       return { ...usage, tokens: tokenLines({ ...totals, model: totals.model ?? usage.model }, (m) => prices.rates(m)) };
     },
+    "sessions.cloudChanges": ({ id }) => reviews.cloudChanges(id),
     "sessions.subagents": ({ id }) => manager.subagents(id),
     "reviews.kinds": () => reviews.kinds(),
     "reviews.recommend": ({ id }) => reviews.recommendFor(id),
