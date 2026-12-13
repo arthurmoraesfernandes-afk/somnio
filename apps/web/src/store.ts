@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" } | { kind: "art" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string; /** Start a Team (top-level) in this folder, or on this GitHub repository in the cloud. */ team?: { cwd?: string; repo?: string } } | { kind: "session"; id: string } | { kind: "settings"; tab?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" } | { kind: "art" };
 
 export interface Transcript {
   items: TranscriptItem[];

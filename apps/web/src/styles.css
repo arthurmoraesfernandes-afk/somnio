@@ -3620,6 +3620,13 @@ select {
 .msg-actions:focus-within {
   opacity: 1;
 }
+.msg-when {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .msg-actions .icon-btn {
   width: 26px;
   height: 26px;
@@ -7801,6 +7808,24 @@ select.choice:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.team-switch {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 4px;
+  min-width: 0;
+  max-width: 70%;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.team-switch:hover,
+.team-switch:focus-visible {
+  border-color: var(--line);
 }
 .team-tabs {
   display: flex;
