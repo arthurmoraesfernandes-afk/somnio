@@ -423,6 +423,24 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (text || key) sent.push({ text, key });
   }
   const known = new Map(local.map((it) => [it.id, it]));
+  // Relay call ids are positions ("cl-4-q0"), and a read can place items differently from an earlier
+  // one (a restart, another source of the conversation): Somnio's own record of a call is found by the
+  // call's relayKey, so a new request at an old one's position (even an identical one) never passes
+  // for answered. (A record from before relay keys counts at the call's position when it is the same
+  // request in the same words.)
+  const byKey = new Map<string, ToolItem>();
+  for (const it of local) if (it.type === "tool" && it.relayKey && (it.status !== "pending" || !byKey.has(it.relayKey))) byKey.set(it.relayKey, it);
+  const record = (call: ToolItem, reply?: string): ToolItem | undefined => {
+    const keyed = call.relayKey ? byKey.get(call.relayKey) : undefined;
+    if (keyed) return keyed;
+    const mine = known.get(call.id);
+    if (mine?.type !== "tool" || mine.relayKey || mine.name !== call.name || JSON.stringify(mine.input ?? null) !== JSON.stringify(call.input ?? null)) return undefined;
+    if (reply === undefined) return mine;
+    const at = known.get(call.id.replace(/-q\d+$/, ""));
+    return (at?.type === "assistant" ? at.text : "") === reply ? mine : undefined;
+  };
+  // How many identical calls came before, by what they ask (see relayKey).
+  const seen = new Map<string, number>();
   // The images a message without words has: its own, or those of the ref Somnio's note in it names.
   const keyOf = (it: Extract<TranscriptItem, { type: "user" }>): string | undefined => {
     if (it.images?.length) return imagesKey(it.images);
@@ -453,6 +471,16 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const calls = relayCalls(out, replies);
     replies = [];
     if (!calls.length) return;
+    for (const call of calls) {
+      const replyId = call.id.replace(/-q\d+$/, "");
+      let r = out.length - 1;
+      while (r >= 0 && out[r]!.id !== replyId) r--;
+      const reply = out[r];
+      const what = relayWhat(call, reply?.type === "assistant" ? reply.text : "");
+      const n = seen.get(what) ?? 0;
+      seen.set(what, n + 1);
+      call.relayKey = `${what}#${n}`;
+    }
     for (const round of open) for (const call of round) passed.add(call.id);
     open.push(calls);
     rounds.push(calls.map((call) => call.id));
@@ -476,7 +504,7 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       // The result message, alone or merged with a send that was waiting behind it.
       const result = relayResult(it.text);
       if (result) {
-        open = answerRound(open, result.message, (call) => known.get(call.id));
+        open = answerRound(open, result.message, (call) => record(call));
         const key = norm(result.message);
         shown.set(key, (shown.get(key) ?? 0) + 1);
         if (!norm(result.rest)) continue;
@@ -540,10 +568,12 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // itself. A passed round's call it never took up didn't run once Somnio has handled its reply (it
   // runs every reply since the last one handled), or when it handles none of this session's replies.
   const handled = opts.handled ?? -1;
+  const replyText = new Map<string, string>();
+  for (const it of out) if (it.type === "assistant" && /^cl-\d+$/.test(it.id)) replyText.set(it.id, it.text);
   for (const it of out) {
     if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
-    const mine = known.get(it.id);
-    if (mine?.type === "tool" && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
+    const mine = record(it, replyText.get(it.id.replace(/-q\d+$/, "")) ?? "");
+    if (mine && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
     else if (passed.has(it.id) && (handled < 0 || Number(RELAY_ID.exec(it.id)![1]) <= handled)) notRun(it, RELAY_NOT_RUN);
   }
   let missing = 0;
@@ -710,6 +740,11 @@ export const RELAY_MAX = 50;
 
 /** A relay call's item id: its reply's id and the block's position in it ("cl-4-q0"). */
 export const RELAY_ID = /^cl-(\d+)-q\d+$/;
+
+/** What a relay call asks, in the words of the reply it came in: its relayKey without the count. */
+export function relayWhat(call: Pick<ToolItem, "name" | "input">, reply: string): string {
+  return createHash("sha256").update(`${call.name}\n${JSON.stringify(call.input ?? null)}\n${reply}`).digest("hex").slice(0, 16);
+}
 
 /** The Somnio tool a relay call asked for ("" for a block that couldn't be read). */
 export function relayTool(item: Pick<ToolItem, "name">): string {
