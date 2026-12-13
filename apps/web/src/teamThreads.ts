@@ -14,7 +14,7 @@ export interface ThreadRow {
 /** The line under a thread's title. */
 export function threadLatest(s: SessionSummary): string {
   if (s.status === "error") return s.error || s.turnState?.detail || "";
-  if (s.status === "running" || s.status === "starting") return s.progress || "";
+  if (s.status === "running" || s.status === "starting") return s.batches?.phrases.at(-1) || "";
   const t = s.turnState;
   if (t?.state === "blocked") return t.needs || t.detail;
   return t?.detail || s.recap?.text || "";

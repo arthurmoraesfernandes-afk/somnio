@@ -1,7 +1,7 @@
 import { Archive, Blocks, Cloud, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { branchRoot, listedUnder, originAllowed, sessionMatches, teamThreadState, type GitPullRequest, type SessionOrigin, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
+import { batchSummary, branchRoot, listedUnder, originAllowed, sessionMatches, teamThreadState, type GitPullRequest, type SessionOrigin, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
 
 import { desktop, useUpdateReady } from "../desktop";
 import { rpc } from "../rpc";
@@ -477,7 +477,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             }}
           />
         ) : (
-          <span className={`sb-title ${active ? "busy" : ""}`}>{displayTitle(node.thread ? threadName(s) : s.title, s.cwd, home) || "…"}</span>
+          <span className={`sb-title ${active ? "busy" : ""}`} title={batchSummary(s.batches) || undefined}>{displayTitle(node.thread ? threadName(s) : s.title, s.cwd, home) || "…"}</span>
         )}
         {children.length > 0 && !expanded && <span className="sb-count">{children.length}</span>}
         {s.pinned && <Pin size={11} className="sb-pin" />}

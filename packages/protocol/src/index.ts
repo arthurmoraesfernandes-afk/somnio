@@ -483,6 +483,18 @@ export interface CloudChanges {
   files: CloudFile[];
 }
 
+/** Tool calls per batch a helper model sums up in one phrase (subagents and nested sessions). */
+export const TOOL_BATCH = 15;
+
+/** A subsession's tool-call batch phrases, oldest first, and how many of its tool calls they cover. */
+export interface ToolBatches {
+  phrases: string[];
+  calls: number;
+}
+
+/** A subsession's summary: its batch phrases joined with commas. */
+export const batchSummary = (b: ToolBatches | undefined): string => (b?.phrases ?? []).join(", ");
+
 export interface SessionSummary {
   /** Somnio id (stable across restarts). */
   id: string;
@@ -559,8 +571,11 @@ export interface SessionSummary {
   suggestion?: string;
   /** Helper automations: how the last turn ended, read by a classifier. */
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
-  /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
-  progress?: string;
+  /**
+   * Helper automations, subagents and nested sessions: one short phrase per batch of TOOL_BATCH tool
+   * calls (a turn's last, shorter batch included), in order, and how many calls they cover.
+   */
+  batches?: ToolBatches;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
   view?: TranscriptView;
   /**
@@ -820,8 +835,8 @@ export interface SubagentInfo {
   tools: number;
   /** Its own plan, when it keeps one. */
   plan?: PlanEntry[];
-  /** A helper's 3-5 word label of what it is doing. */
-  progress?: string;
+  /** What it did: its tool-call batch phrases joined with commas. */
+  summary?: string;
 }
 
 /** One row of a context breakdown. kind: content in the window, free room, or the compaction reserve. */

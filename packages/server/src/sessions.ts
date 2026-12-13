@@ -50,6 +50,8 @@ import {
   type SeatRole,
   type SubagentInfo,
   type SlashCommand,
+  type ToolBatches,
+  batchSummary,
   type TranscriptItem,
   type TranscriptView,
   type UserResponse,
@@ -98,7 +100,7 @@ import { harnessLaunch } from "./prompts.js";
 import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
-import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
+import { batchPhrase, branchName, conversationText, lastTurn, nextBatch, recap, retitle as newTopicTitle, suggestion, topTools, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
@@ -331,8 +333,12 @@ const SUBAGENT_DEPTH = 8;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
 const RECAP_AFTER_MS = 120_000;
 const VIEWS: TranscriptView[] = ["normal", "thinking", "verbose", "focus"];
-/** A running subagent's progress label is refreshed at most this often. */
-const PROGRESS_EVERY_MS = 20_000;
+/** A subsession's tool-call batches summed up at most: past this many phrases, later calls get none. */
+const MAX_BATCHES = 40;
+/** Batch phrases waiting or running at once, across sessions. */
+const BATCHES_WAITING = 8;
+/** After a batch phrase failed, that session's next batch waits this long. */
+const BATCH_RETRY_MS = 60_000;
 /** How long a new worktree waits for a generated branch name before using the prompt's slug. */
 const BRANCH_WAIT_MS = 8_000;
 /** How long start_session waits for a nested session's startup, so a start that fails says so in its result. */
@@ -989,7 +995,8 @@ export class SessionManager extends EventEmitter {
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";
-    if (!working(s.summary.status)) this.progressAt.delete(s.summary.id);
+    // A subsession's turn ended: its last, shorter batch of tool calls is summed up too.
+    if (working(before.status) && !working(s.summary.status)) this.maybeBatches(s);
     // A nested session stopped working some other way (error, closed): its parent may be waiting on it.
     // One that never got started is told at once, not after the parent's other sessions finish.
     if (s.summary.nestedUnder && s.summary.wakeParent && working(before.status) && !working(s.summary.status) && s.summary.status !== "idle")
@@ -1054,7 +1061,7 @@ export class SessionManager extends EventEmitter {
       else this.persist(s);
       this.maybeRetitle(s, item.text);
     } else this.persist(s);
-    if (item.type === "tool" && i === undefined) this.maybeProgress(s);
+    if (item.type === "tool" && item.status !== "running" && item.status !== "pending") this.maybeBatches(s);
   }
 
   // -------------------------------------------------------------------------
@@ -1183,22 +1190,76 @@ export class SessionManager extends EventEmitter {
     );
   }
 
-  /** A running subagent or nested session: refresh its 3-5 word progress label, at most every PROGRESS_EVERY_MS. */
-  private maybeProgress(s: Session): void {
+  /** Subagents and nested sessions (not seats or side chats): their tool calls are summed up in batches. */
+  private static subsession(sum: SessionSummary): boolean {
+    return (sum.kind === "subagent" || !!sum.nestedUnder) && !sum.role && !sum.side;
+  }
+
+  /** A subsession's batch phrases: on its record when Somnio keeps one, else (history) in a bounded cache. */
+  private batchesOf(id: string): ToolBatches | undefined {
+    return this.sessions.get(id)?.summary.batches ?? this.historyBatches.get(id);
+  }
+
+  /** A record's next batch, when one is due (TOOL_BATCH finished calls, or the rest once its turn ended). */
+  private maybeBatches(s: Session): void {
+    if (s.ephemeral || !this.current(s)) return;
+    const st = s.summary.status;
+    this.sumBatches(s.summary, s.items, !(st === "running" || st === "starting" || st === "awaiting"));
+  }
+
+  /**
+   * Subagent summaries: every TOOL_BATCH tool calls a subagent or nested session makes, one helper
+   * call sums them up in a short phrase; when a turn ends, the calls left over are summed up too.
+   * The phrases, in order, joined with commas, are the session's summary. One batch at a time per
+   * session, BATCHES_WAITING across sessions, MAX_BATCHES per session.
+   */
+  private sumBatches(sum: SessionSummary, items: TranscriptItem[], ended: boolean): void {
     const h = this.helpers;
-    if (!h?.enabled() || s.ephemeral || s.summary.role || s.summary.side || !(s.summary.kind === "subagent" || s.summary.nestedUnder)) return;
-    if (!h.automation("progress") || (s.summary.status !== "running" && s.summary.status !== "starting")) return;
-    const now = Date.now();
-    if ((this.progressAt.get(s.summary.id) ?? 0) > now - PROGRESS_EVERY_MS) return;
-    this.progressAt.set(s.summary.id, now);
-    const first = s.items.find((it) => it.type === "user");
+    const id = sum.id;
+    if (!h?.automation("progress") || !SessionManager.subsession(sum) || this.batching.has(id) || this.batchesWaiting >= BATCHES_WAITING) return;
+    if ((this.batchFailed.get(id) ?? 0) > Date.now() - BATCH_RETRY_MS) return;
+    const cur = this.batchesOf(id) ?? { phrases: [], calls: 0 };
+    if (cur.phrases.length >= MAX_BATCHES) return;
+    const take = nextBatch(topTools(items), cur.calls, ended);
+    if (!take) return;
+    const first = items.find((it) => it.type === "user");
     const task = first?.type === "user" ? first.text : "";
-    progress(h, s.items, task, s.summary.progress, this.planOf(s.summary.agentId)).then(
-      (label) => {
-        if (label && this.current(s)) this.patch(s, { progress: label });
-      },
-      (e) => console.warn(`[somnio] helper progress failed: ${errorText(e)}`)
-    );
+    this.batching.add(id);
+    this.batchesWaiting++;
+    let done = false;
+    this.batchQueue = this.batchQueue
+      .then(() => batchPhrase(h, take, task, cur.phrases, this.planOf(sum.agentId)))
+      .then(
+        (phrase) => {
+          const now = this.batchesOf(id) ?? { phrases: [], calls: 0 };
+          // Someone else moved it on meanwhile (a reset, another copy of the record): leave theirs.
+          if (now.calls !== cur.calls) return;
+          const next: ToolBatches = { phrases: phrase ? [...now.phrases, phrase] : now.phrases, calls: now.calls + take.length };
+          const rec = this.sessions.get(id);
+          if (rec) {
+            if (!this.current(rec)) return;
+            this.patch(rec, { batches: next }, false);
+          } else {
+            if (this.historyBatches.size > 2000) this.historyBatches.clear();
+            this.historyBatches.set(id, next);
+          }
+          this.batchFailed.delete(id);
+          done = true;
+        },
+        (e) => {
+          this.batchFailed.set(id, Date.now());
+          console.warn(`[somnio] helper subagent summary failed: ${errorText(e)}`);
+        }
+      )
+      .finally(() => {
+        this.batchesWaiting--;
+        this.batching.delete(id);
+        if (!done) return;
+        // The next batch may be due already (a long turn caught up at its end, or history).
+        const rec = this.sessions.get(id);
+        if (rec?.loaded) this.maybeBatches(rec);
+        else this.sumBatches(rec?.summary ?? sum, items, ended);
+      });
   }
 
   /** A worktree branch name from the first prompt, when that automation is on; null after BRANCH_WAIT_MS or on failure. */
@@ -1236,6 +1297,8 @@ export class SessionManager extends EventEmitter {
     const h = this.helpers;
     const settings = this.store.settings();
     if (!h || !h.automation("toolLabels") || settings.toolSummaries === false || s.ephemeral) return;
+    // A subagent's or nested session's calls are summed up in batches instead (see sumBatches).
+    if (h.automation("progress") && SessionManager.subsession(s.summary)) return;
     // Claude Code labels its own calls locally (its driver asks the CLI); a cloud run's transcript has
     // no such labels, so its calls (and its subagents') get the helper's like every other vendor's.
     if (this.store.agent(s.summary.agentId)?.driver === "claude" && !this.inCloud(s)) return;
@@ -2980,8 +3043,14 @@ export class SessionManager extends EventEmitter {
 
   /** Per child: the stats last computed, keyed by what they were computed from. */
   private subagentMemo = new Map<string, { key: string; info: SubagentInfo }>();
-  /** When each running subagent's progress label was last asked for. */
-  private progressAt = new Map<string, number>();
+  /** Subsessions with a batch phrase being written. */
+  private batching = new Set<string>();
+  private batchQueue: Promise<void> = Promise.resolve();
+  private batchesWaiting = 0;
+  /** When a subsession's last batch phrase failed. */
+  private batchFailed = new Map<string, number>();
+  /** Batch phrases of subsessions read from history, with no record of Somnio's (bounded). */
+  private historyBatches = new Map<string, ToolBatches>();
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
@@ -3066,7 +3135,7 @@ export class SessionManager extends EventEmitter {
   private async subagentInfo(c: SessionSummary): Promise<SubagentInfo> {
     const rec = this.sessions.get(c.id);
     // A record in memory grows without its summary changing: its item count is part of the key.
-    const key = `${c.updatedAt}:${c.status}:${rec?.items.length ?? c.itemCount ?? ""}:${c.model ?? ""}:${c.context?.used ?? ""}:${(rec?.summary ?? c).progress ?? ""}`;
+    const key = `${c.updatedAt}:${c.status}:${rec?.items.length ?? c.itemCount ?? ""}:${c.model ?? ""}:${c.context?.used ?? ""}:${this.batchesOf(c.id)?.calls ?? ""}`;
     const memo = this.subagentMemo.get(c.id);
     if (memo && memo.key === key) return memo.info;
     const base: SubagentInfo = {
@@ -3080,7 +3149,7 @@ export class SessionManager extends EventEmitter {
       startedAt: c.createdAt,
       lastAt: c.updatedAt,
       tools: 0,
-      progress: (rec?.summary ?? c).progress,
+      ...(this.batchesOf(c.id)?.phrases.length ? { summary: batchSummary(this.batchesOf(c.id)) } : {}),
     };
     let info = base;
     try {
@@ -3089,6 +3158,8 @@ export class SessionManager extends EventEmitter {
       const h = this.history.get(c.id);
       const items = rec && (rec.loaded || !h) ? rec.items : h ? await this.readHistory(h) : [];
       info = { ...base, ...subagentStats(items, rec?.summary ?? c) };
+      // Calls not summed up yet (history, or a record from before): catch up, in the background.
+      this.sumBatches(rec?.summary ?? c, items, !isWorking((rec?.summary ?? c).status));
     } catch {
       // Unreadable transcript: the summary alone.
     }

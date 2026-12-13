@@ -351,7 +351,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
                   Open
                 </button>
               </div>
-              {s.progress && isWorking(s.status) && <p className="sa-progress">{s.progress}</p>}
+              {s.summary && <p className={`sa-progress sa-latest ${open ? "" : "clamp"}`}>{s.summary}</p>}
               {s.latest && <p className={`sa-latest ${open ? "" : "clamp"}`}>{s.latest}</p>}
               <div className="sa-card-foot">
                 <KindWords a={s} />

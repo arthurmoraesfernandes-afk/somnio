@@ -648,7 +648,7 @@ function Helpers({ settings, save }: { settings: AppSettings; save: (p: Partial<
   const set = (p: Partial<HelperSettings>) => save({ helpers: { ...h, ...p } });
   return (
     <Section title="Helper models">
-      <Field label="Helper models" hint="Small, cheap models run the vendors' own helper automations: titles, tags, recaps, next-prompt suggestions, turn state, tool labels, subagent progress, commit and pull request texts. They run only when this is on.">
+      <Field label="Helper models" hint="Small, cheap models run the vendors' own helper automations: titles, tags, recaps, next-prompt suggestions, turn state, tool labels, subagent summaries, commit and pull request texts. They run only when this is on.">
         <Toggle on={!!h.enabled} onChange={(v) => set({ enabled: v })} label="Helper models" />
       </Field>
       {h.enabled && (
