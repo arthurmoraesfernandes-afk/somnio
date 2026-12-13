@@ -1846,9 +1846,10 @@ export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; bra
  * to no single thread), and then owns only a pull request opened after it started: the checkout's
  * branch may carry one from before the thread existed. Threads marked resolved are left out.
  * `others`: open threads of other Teams. Several Teams can work in one repository, so a checkout
- * another Team's thread also works in is shared too.
+ * another Team's thread also works in is shared too. `sameCheckout` tells whether two folders are in
+ * one checkout (the server compares their checkout roots; by default, the same folder).
  */
-export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[] = []): Record<string, TeamPrTarget> {
+export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[] = [], sameCheckout: (a: string, b: string) => boolean = sameFolder): Record<string, TeamPrTarget> {
   const out: Record<string, TeamPrTarget> = {};
   const open = threads.filter((t) => !t.archived);
   const all = [...open, ...others.filter((o) => !o.archived && !open.some((t) => t.id === o.id))];
@@ -1859,7 +1860,7 @@ export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[
       continue;
     } else if (t.worktree) {
       out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
-    } else if (!all.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+    } else if (!all.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameCheckout(o.cwd, t.cwd))) {
       out[t.id] = { cwd: t.cwd, since: t.createdAt };
     }
   }
@@ -1873,7 +1874,8 @@ export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
   return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
-export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
+/** prompts: only the prompts named change (merged into the Team's own); null or "" goes back to Harness's. */
+export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt" | "prompts">> & { prompts?: Partial<Record<TeamPromptId, string | null>> };
 
 export interface GithubRepo {
   /** owner/name */

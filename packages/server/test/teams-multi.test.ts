@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { teamPrTargets, type GitPullRequest, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
-import { gitRootSync } from "../src/project-context.js";
+import { checkoutRootSync, gitRootSync } from "../src/project-context.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
 import { cleanConfig, TeamStore, teamBrief } from "../src/teams.js";
@@ -144,6 +144,56 @@ describe("Several Teams in one repository", () => {
     // On its own in the checkout, a thread owns the pull request opened after it started.
     await m.mcpHost.call(b.id, "team_resolve_thread", { session_id: tb.id });
     expect(Object.keys(await m.teamPrs(a.id))).toEqual([ta.id]);
+  });
+});
+
+describe("Several Teams in one repository: checkouts and edits", () => {
+  it("treats folders of one checkout as one, keeps worktrees apart, and sees through links", async () => {
+    const { m } = await setup();
+    const { repo, sub, tree } = fakeRepo();
+    const a = await m.create({ agentId: "alpha", cwd: repo, team: true });
+    const b = await m.create({ agentId: "alpha", cwd: repo, team: true });
+    const ta = await m.create({ agentId: "beta", cwd: repo, nestedUnder: a.id });
+    const tb = await m.create({ agentId: "beta", cwd: sub, nestedUnder: b.id });
+    // The checkout's root answers for both folders: neither Team claims its pull request.
+    prs.set(repo, { number: 3, title: "x", url: "https://github.com/o/r/pull/3", state: "open", checks: [], summary: "pass", createdAt: Date.now() + 1000 });
+    prs.set(sub, prs.get(repo)!);
+    expect(await m.teamPrs(a.id)).toEqual({});
+    expect(await m.teamPrs(b.id)).toEqual({});
+    // A linked worktree is its own checkout: B's thread there doesn't share A's.
+    await m.mcpHost.call(b.id, "team_resolve_thread", { session_id: tb.id });
+    const tw = await m.create({ agentId: "beta", cwd: tree, nestedUnder: b.id });
+    expect(checkoutRootSync(tree)).toBe(tree);
+    expect(Object.keys(await m.teamPrs(a.id))).toEqual([ta.id]);
+    expect(tw.team).toBe(b.id);
+
+    // A link to the repository is the same repository.
+    const link = path.join(path.dirname(repo), "alias");
+    try {
+      fs.symlinkSync(repo, link, "junction");
+    } catch {
+      return; // links not allowed here
+    }
+    expect(gitRootSync(link)).toBe(repo);
+    expect(gitRootSync(path.join(link, "src"))).toBe(repo);
+    const c = await m.create({ agentId: "alpha", cwd: link, team: true });
+    expect(m.teamList({ cwd: repo }).map((t) => t.id)).toContain(c.id);
+    expect(m.teamList({ cwd: link }).map((t) => t.id).sort()).toEqual(m.teamList({ cwd: repo }).map((t) => t.id).sort());
+  });
+
+  it("merges edits of different prompts, so neither undoes the other", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-teams-edit-"));
+    const store = new TeamStore(dataDir);
+    store.create("s_edit1");
+    // Two windows, each saving the prompt it edits.
+    store.update("s_edit1", { prompts: { lead: "Lead A" } });
+    store.update("s_edit1", { prompts: { thread: "Thread B" } });
+    expect(store.get("s_edit1").prompts).toEqual({ lead: "Lead A", thread: "Thread B" });
+    store.update("s_edit1", { prompts: { lead: null } });
+    expect(store.get("s_edit1").prompts).toEqual({ thread: "Thread B" });
+    // Other changes leave the prompts alone.
+    store.update("s_edit1", { name: "N" });
+    expect(new TeamStore(dataDir).get("s_edit1").prompts).toEqual({ thread: "Thread B" });
   });
 });
 

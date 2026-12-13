@@ -64,12 +64,27 @@ function gitRoot(cwd: string): string | undefined {
   return undefined;
 }
 
+/** A folder with links, junctions and aliases (macOS /tmp, Windows short names) resolved, when it exists. */
+function canonical(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+/** The root of the git checkout a folder is in (a linked worktree is its own checkout), canonical. */
+export function checkoutRootSync(cwd: string): string | undefined {
+  const root = gitRoot(canonical(cwd));
+  return root ? canonical(root) : undefined;
+}
+
 /**
  * The repository a folder belongs to: its git checkout's root, and for a linked worktree the main
  * checkout's root (so a worktree and its repository count as one). Read from the file system only.
  */
 export function gitRootSync(cwd: string): string | undefined {
-  const root = gitRoot(cwd);
+  const root = checkoutRootSync(cwd);
   if (!root) return undefined;
   try {
     const dotgit = path.join(root, ".git");
@@ -79,7 +94,7 @@ export function gitRootSync(cwd: string): string | undefined {
       const at = dir.split(/[\\/]/).lastIndexOf("worktrees");
       if (at > 0) {
         const common = dir.split(/[\\/]/).slice(0, at).join(path.sep);
-        if (path.basename(common) === ".git") return path.dirname(common);
+        if (path.basename(common) === ".git") return canonical(path.dirname(common));
       }
     }
   } catch {

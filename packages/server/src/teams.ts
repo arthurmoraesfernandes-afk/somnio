@@ -232,7 +232,10 @@ export class TeamStore {
 
   update(id: string, patch: TeamPatch): TeamConfig {
     const cur = this.get(id);
-    const next = cleanConfig({ ...cur, ...patch, threads: patch.threads ? patch.threads : cur.threads, id, createdAt: cur.createdAt, updatedAt: Date.now() }, id);
+    // Prompts merge one by one, so edits of different prompts (two windows, the lead) never undo each other.
+    const prompts: Record<string, string | null | undefined> = { ...cur.prompts };
+    for (const [k, v] of Object.entries(patch.prompts ?? {})) prompts[k] = v;
+    const next = cleanConfig({ ...cur, ...patch, prompts, threads: patch.threads ? patch.threads : cur.threads, id, createdAt: cur.createdAt, updatedAt: Date.now() }, id);
     this.save(next);
     return next;
   }
@@ -505,6 +508,8 @@ export class ThreadPrs {
   constructor(
     private lookup: PrLookup,
     private now: () => number = Date.now,
+    /** Whether two folders are in one checkout (the server compares checkout roots). */
+    private sameCheckout?: (a: string, b: string) => boolean,
   ) {}
 
   private key(t: TeamPrTarget): string {
@@ -531,7 +536,7 @@ export class ThreadPrs {
   /** What is already known, without looking anything up. */
   peek(threads: SessionSummary[], others: SessionSummary[] = []): Record<string, GitPullRequest> {
     const out: Record<string, GitPullRequest> = {};
-    for (const [id, t] of Object.entries(teamPrTargets(threads, others))) {
+    for (const [id, t] of Object.entries(teamPrTargets(threads, others, this.sameCheckout))) {
       const pr = this.cache.get(this.key(t))?.pr;
       // A checkout answers for whatever branch it is on: only the thread's own pull request counts.
       if (pr && teamPrOwned(t, pr)) out[id] = pr;
@@ -541,7 +546,7 @@ export class ThreadPrs {
 
   /** The threads' pull requests, looking up the ones not known or gone stale. */
   async get(threads: SessionSummary[], others: SessionSummary[] = []): Promise<Record<string, GitPullRequest>> {
-    const targets = teamPrTargets(threads, others);
+    const targets = teamPrTargets(threads, others, this.sameCheckout);
     const newest = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
     const due = new Map<string, TeamPrTarget>();
     for (const s of newest) {

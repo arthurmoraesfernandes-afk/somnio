@@ -100,10 +100,14 @@ function useRepoTeams(team: string, config: TeamConfig | undefined): TeamSummary
     const load = () => void rpc.call("team.list", { cwd, repo }).then((l) => live && setList(l), () => undefined);
     load();
     const off = rpc.on((event, data: unknown) => {
-      const lead = event === "session.summary" && (data as SessionSummary).team === (data as SessionSummary).id;
-      if (event !== "team.changed" && event !== "session.removed" && !lead) return;
-      clearTimeout(timer);
-      timer = setTimeout(load, 500);
+      // Any member's change (a thread joining, resolved or reopened) can change a Team's count.
+      const member = event === "session.summary" && !!(data as SessionSummary).team;
+      if (event !== "team.changed" && event !== "session.removed" && !member) return;
+      // At most one read per half second, even while members stream.
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        load();
+      }, 500);
     });
     return () => {
       live = false;
@@ -512,12 +516,8 @@ function PromptsTab({ config, onSave }: { config: TeamConfig; onSave: (p: TeamPa
   }, []);
   const own = config.prompts?.[id];
   const inherited = shared.find((v) => v.id === id)?.text ?? "";
-  const set = (text: string | null) => {
-    const next: Partial<Record<TeamPromptId, string>> = { ...config.prompts };
-    if (text === null || !text.trim() || text === inherited) delete next[id];
-    else next[id] = text;
-    onSave({ prompts: next });
-  };
+  // Only this prompt changes (the server merges it), so edits of other prompts elsewhere stay.
+  const set = (text: string | null) => onSave({ prompts: { [id]: text === null || !text.trim() || text === inherited ? null : text } });
   return (
     <div className="team-form">
       <div className="team-new-row">
