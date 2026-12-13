@@ -16,6 +16,7 @@
   --ok: #2f9e6a;
   --warn: #c98a1b;
   --err: #d14b4b;
+  --unread: #2f7fe0;
   --code-bg: #f4f2ee;
   --user-bubble: #efece5;
   --shadow: 0 1px 2px rgba(20, 15, 5, 0.04), 0 8px 28px rgba(20, 15, 5, 0.07);
@@ -40,6 +41,7 @@
   --accent: #9286ff;
   --accent-2: #c2b9ff;
   --accent-soft: rgba(146, 134, 255, 0.16);
+  --unread: #5a9dff;
   --code-bg: #232220;
   --user-bubble: #302f2b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -3618,6 +3620,13 @@ select {
 .msg-actions:focus-within {
   opacity: 1;
 }
+.msg-when {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .msg-actions .icon-btn {
   width: 26px;
   height: 26px;
@@ -4682,10 +4691,19 @@ kbd {
   }
 }
 
-/* A turn that ended while another view was showing. */
-.sb-row.unseen .sb-title {
-  font-weight: 600;
-  color: var(--text);
+/* Row dots: something waits on the person (amber), or a reply they have not opened (blue). */
+.sb-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+  border-radius: 50%;
+}
+.sb-dot.attention {
+  background: var(--warn);
+}
+.sb-dot.unread {
+  background: var(--unread);
 }
 
 /* Library: MCP servers, skills and plugins for every agent */
@@ -7791,6 +7809,24 @@ select.choice:focus {
   white-space: nowrap;
   min-width: 0;
 }
+.team-switch {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 4px;
+  min-width: 0;
+  max-width: 70%;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.team-switch:hover,
+.team-switch:focus-visible {
+  border-color: var(--line);
+}
 .team-tabs {
   display: flex;
   gap: 2px;
@@ -8240,4 +8276,81 @@ select.choice:focus {
   cursor: default;
   text-decoration: line-through;
   border-bottom: 0;
+}
+
+/* Messages queued while a turn runs, above the prompt box. */
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 6px;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.queue-list.held .queue-row {
+  opacity: 0.6;
+}
+.queue-row.steer .queue-mark {
+  color: var(--accent);
+}
+.queue-mark {
+  flex: none;
+  color: var(--muted);
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: inherit;
+  padding: 2px 0;
+}
+.queue-row > textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.queue-images {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.queue-act {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.queue-act:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.send.queue {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line-2);
 }
