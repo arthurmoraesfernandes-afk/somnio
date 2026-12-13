@@ -2669,9 +2669,11 @@ export class SessionManager extends EventEmitter {
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.
-    // While an earlier answer waits to be sent again, this one may go before it: it names its round.
+    // While another answer is still owed (going out, waiting, or to be sent again), this one may go
+    // before it: it names its round, and the transcript gives it to that round. (A note standing in
+    // for a round's results, and an answer sent again, name theirs too.)
     const round = calls[0]?.id;
-    const mark = round && (s.cloudRetry?.length || s.inbox?.some((m) => m.tries)) ? `${relayMarker(round)}\n\n` : "";
+    const mark = round && ((s.cloudOwed?.length ?? 0) > 1 || s.cloudRetry?.length || s.inbox?.some((m) => m.cloudAnswer !== undefined)) ? `${relayMarker(round)}\n\n` : "";
     const text = `<somnio-result>\n${mark}${results.join("\n\n")}\n</somnio-result>`;
     (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results, round });
     this.drain(s);
@@ -2739,7 +2741,8 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] ${errorText(err)}`);
     }
     const note = `Not confirmed: the results of your requests${which} could not be posted to this session after ${msg.tries ?? 1} tries (${msg.error ?? "the send failed"}); if they did reach you, ignore this. Whether each ran is in those results, not here: check before repeating any, and ask with narrower arguments for less.${where}`;
-    const text = `<somnio-result>\n${note}\n</somnio-result>`;
+    // It stands in for its round's results: named, so the transcript settles that round with it.
+    const text = `<somnio-result>\n${msg.round ? `${relayMarker(msg.round)}\n\n` : ""}${note}\n</somnio-result>`;
     return { ...msg, text, wire: text, cloudResults: [note] };
   }
 

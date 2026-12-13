@@ -702,13 +702,20 @@ function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem)
     const it = mine(call);
     return it?.type === "tool" && (it.status === "running" || it.status === "done" || (it.status === "error" && it.output !== RELAY_NOT_RUN && it.output !== RELAY_IMPORTED));
   };
+  const marked = relayMarked(message);
+  const named = marked ? open.find((r) => r.some((c) => c.id === marked)) : undefined;
+  // A note of Somnio's standing in for a round's results (they couldn't be posted) settles that round with it.
+  if (named && !fits.includes(named) && !/(^|\n\n)\[1\] /.test(cloudBody(message))) {
+    const note = cloudBody(message).replace(/^\[answers [^\]]+\]\n\n/, "");
+    for (const call of named) Object.assign(call, { status: "error", output: note });
+    return open.filter((r) => r !== named);
+  }
   // A message without sections (only a note of Somnio's) answers no round.
   if (!fits.length && !/(^|\n\n)\[1\] /.test(cloudBody(message))) return open;
   // An answer that may go out of order (one sent again after a failed post, or one sent while that
   // waits) names a request of its round; otherwise answers go out round by round, in order: the oldest
   // round Somnio ran is the one answered first.
-  const marked = relayMarked(message);
-  const round = (marked && fits.find((r) => r.some((c) => c.id === marked))) || (fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!);
+  const round = (named && fits.includes(named) ? named : undefined) || (fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!);
   const results = cloudResults(message, round.map(relayTool)) ?? [];
   for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
   return open.filter((r) => r !== round);
