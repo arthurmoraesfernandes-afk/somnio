@@ -173,8 +173,8 @@ const key = (list: PromptSection[]) => JSON.stringify(list.map(plain));
 const sorted = <T extends PromptSection>(list: T[]) => [...list].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
 interface Turn extends PromptAgentTurn {
-  /** The drafts before this answer's edits, while they can still be undone. */
-  undo?: { sections: PromptSection[]; team: TeamDrafts };
+  /** What was on screen before this answer's edits, while they can still be undone: the sections when it changed any, the text of each Team prompt it changed. */
+  undo?: { sections?: PromptSection[]; team: TeamDrafts };
   error?: boolean;
 }
 
@@ -351,8 +351,14 @@ export function Harness() {
     setTurns((t) => [...t.map(({ undo: _u, ...rest }) => rest), { role: "user", text: request }]);
     setBusy(true);
     agentBusy = true;
-    const before = { sections: draft, team: teamDrafts };
-    const teamPrompts = teamViews.map((v) => ({ id: v.id, text: teamDrafts[v.id] ?? v.text, ...(v.stale ? { newDefault: v.default } : {}) }));
+    const before = draft;
+    // The Team prompts may not have arrived yet when the page has just opened.
+    let tv = teamViews;
+    if (!tv.length) {
+      tv = await rpc.call("teamPrompts.get").catch(() => []);
+      if (tv.length) setTeamViews(tv);
+    }
+    const teamPrompts = tv.map((v) => ({ id: v.id, text: teamDrafts[v.id] ?? v.text, ...(v.stale ? { newDefault: v.default } : {}) }));
     const onTeam = page === "team";
     try {
       const r = await rpc.call("prompt.agent", {
@@ -367,7 +373,8 @@ export function Harness() {
         teamFocus: onTeam ? teamId : undefined,
       });
       const team = r.teamChanges ?? [];
-      agentResult = { changes: r.changes, team, turn: { role: "agent", text: r.reply, ...(r.changes.length || team.length ? { undo: before } : {}) } };
+      const undo = { ...(r.changes.length ? { sections: before } : {}), team: Object.fromEntries(team.map((c) => [c.id, teamPrompts.find((t) => t.id === c.id)!.text])) };
+      agentResult = { changes: r.changes, team, turn: { role: "agent", text: r.reply, ...(r.changes.length || team.length ? { undo } : {}) } };
     } catch (e) {
       agentResult = { changes: [], team: [], turn: { role: "agent", text: e instanceof Error ? e.message : String(e), error: true } };
     } finally {
@@ -430,8 +437,9 @@ export function Harness() {
                   type="button"
                   className="sp-link"
                   onClick={() => {
-                    setDraft(t.undo!.sections);
-                    setTeamDrafts(() => t.undo!.team);
+                    const u = t.undo!;
+                    if (u.sections) setDraft(u.sections);
+                    setTeamDrafts((d) => ({ ...d, ...u.team }));
                     setTurns((all) => all.map((x, j) => (j === i ? { ...x, undo: undefined, text: `${x.text} (undone)` } : x)));
                   }}
                 >

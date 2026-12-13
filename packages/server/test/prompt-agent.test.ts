@@ -105,5 +105,6 @@ describe("system prompt agent", () => {
     const brief = teamBrief({ config, session: { id: "s_lead" } as never, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n, prompts: store.texts() });
     expect(brief).toContain("Lead of Crew. Name sessions as [");
     expect(brief).not.toContain("{{");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { TEAM_PROMPT_IDS, type TeamPromptId, type TeamPromptView } from "@somnio/protocol";
 
@@ -38,6 +38,9 @@ export function TeamPrompts({
   const [showDefault, setShowDefaultState] = useState<TeamPromptId | null>(null);
   const showing = showDefault === id;
   const setShowDefault = (on: boolean) => setShowDefaultState(on ? id : null);
+
+  // An edit landing on this prompt (the agent's, an undo) shows the text, not the default.
+  useEffect(() => setShowDefaultState(null), [drafts[id]]);
 
   const view = views.find((v) => v.id === id);
   const text = drafts[id] ?? view?.text ?? "";
