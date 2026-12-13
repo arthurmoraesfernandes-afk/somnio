@@ -21,6 +21,8 @@ export interface HistoryEntry {
   createdAt: number;
   updatedAt: number;
   model?: string;
+  /** The permission mode the conversation last ran with, as the agent's mode picker names it. */
+  mode?: string;
   path: string;
   /** File revision (mtime:size) at scan time; changes whenever the scanner re-reads the file. */
   rev?: string;

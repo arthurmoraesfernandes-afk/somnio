@@ -3,8 +3,13 @@ import fsp from "node:fs/promises";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
+import { rolloutMode } from "../drivers/codex.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
-import { cleanTitle, lastRecordTime, parseJson, readHeadLines, readJsonl, walkFiles, type HistoryReader } from "./common.js";
+import { cleanTitle, lastRecordTime, parseJson, readHeadLines, readJsonl, readTailLines, walkFiles, type HistoryReader } from "./common.js";
+
+/** How much of a rollout is read from its start, and from its end for the latest turn context. */
+const HEAD = 64 * 1024;
+const TAIL = 64 * 1024;
 
 function findKey(obj: unknown, keys: string[]): string | undefined {
   if (!obj || typeof obj !== "object") return undefined;
@@ -60,15 +65,22 @@ export const codexHistory: HistoryReader = {
 
   async summarize({ path: file }, agentId) {
     const stat = await fsp.stat(file);
-    const lines = (await readHeadLines(file, 64 * 1024)).map(parseJson).filter(Boolean);
+    const lines = (await readHeadLines(file, HEAD)).map(parseJson).filter(Boolean);
     const meta = lines.find((l) => l.type === "session_meta")?.payload;
     if (!meta?.id) return null;
     let title = "";
     let model: string | undefined;
+    let context: any;
     for (const l of lines) {
       if (!title && l.type === "event_msg" && l.payload?.type === "user_message" && l.payload.message && !isInjected(l.payload.message)) title = l.payload.message;
       if (!model && l.type === "turn_context" && l.payload?.model) model = l.payload.model;
+      if (l.type === "turn_context") context = l.payload;
     }
+    // The permission mode the thread last ran with (a resume keeps it): its last turn context, read
+    // from the file's end (one bounded read), else the head's.
+    const tail = stat.size > HEAD ? (await readTailLines(file, stat.size, TAIL)).map(parseJson).filter(Boolean) : [];
+    for (const l of tail) if (l.type === "turn_context") context = l.payload;
+    const mode = context ? rolloutMode(context) : undefined;
     const cls = codexOrigin(meta.source, meta.originator);
     return {
       id: `h:${agentId}:${meta.id}`,
@@ -83,6 +95,7 @@ export const codexHistory: HistoryReader = {
       createdAt: Date.parse(meta.timestamp ?? lines[0]?.timestamp) || stat.birthtimeMs,
       updatedAt: (await lastRecordTime(file, stat.size)) ?? stat.mtimeMs,
       model: model ?? meta.model,
+      ...(mode ? { mode } : {}),
       path: file,
     };
   },
