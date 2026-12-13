@@ -10,6 +10,8 @@
 export * from "./vendor-settings";
 export * from "./helper-automations";
 export * from "./session-link";
+export * from "./tasks";
+import type { SessionTasks } from "./tasks";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -2197,7 +2199,7 @@ export interface RpcMethods {
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };
-    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean; /** How many leading items are waiting prompts from further back (page older items from the one after them). */ lead?: number };
+    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean; /** How many leading items are waiting prompts from further back (page older items from the one after them). */ lead?: number; /** The task list and goal from the whole transcript (foldTasks), when it has them; the client folds newer items onto it. */ tasks?: SessionTasks };
   };
   /** Items older than beforeId (newest last), at most limit of them. stale: beforeId is no longer in the transcript (it was re-read); open it again. */
   "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean; stale?: boolean } };

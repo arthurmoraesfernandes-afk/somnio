@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
+import { cloudKind, EMPTY_OPTIONS, foldTasks, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
@@ -23,6 +23,7 @@ import { ReviewPanelFor, reviewable } from "./Review";
 import { FilesPane } from "./Files";
 import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
+import { TaskList } from "./TaskList";
 import { Transcript } from "./Transcript";
 import { TeamPane } from "./Team";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
@@ -148,6 +149,11 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const items = transcript?.items ?? [];
   const prompts = useMemo(() => (transcript?.items ?? []).flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [transcript?.items]);
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
+  // Top-level sessions only: a subagent's, nested session's or side chat's plan stays in its own transcript.
+  const topLevel = !!summary && summary.kind !== "subagent" && !summary.parentId && !summary.nestedUnder && !summary.side;
+  const tasks = useMemo(() => (topLevel && transcript ? foldTasks(transcript.items, transcript.tasks) : undefined), [topLevel, transcript?.items, transcript?.tasks]);
+  // The pinned list shows the plan, so the transcript doesn't repeat it.
+  const shown = useMemo(() => (tasks?.entries.length ? items.filter((it) => it.type !== "plan") : items), [tasks, items]);
 
   // Ctrl/Cmd+F finds in the transcript; a new session starts without the bar.
   const headRef = useRef<HTMLElement>(null);
@@ -338,7 +344,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            {tasks && <TaskList key={id} tasks={tasks} />}
+            <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={shown} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
