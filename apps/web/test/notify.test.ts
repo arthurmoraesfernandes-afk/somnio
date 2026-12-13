@@ -60,7 +60,7 @@ beforeEach(() => {
 
 describe("notifications", () => {
   const live = { live: true, kind: "top" as const };
-  const was = (status: SessionSummary["status"], p: Partial<Pick<SessionSummary, "unread" | "turnFailed" | "attention" | "attentionKind">> = {}) => seen(undefined, { ...live, status, ...p });
+  const was = (status: SessionSummary["status"], p: Partial<Pick<SessionSummary, "unread" | "turnFailed" | "attention" | "attentionKind" | "attentionId">> = {}) => seen(undefined, { ...live, status, ...p });
   it("names each event", () => {
     expect(notable(was("running"), { ...live, status: "idle" })).toEqual(["done"]);
     expect(notable(was("awaiting"), { ...live, status: "idle" })).toEqual(["done"]);
@@ -87,6 +87,13 @@ describe("notifications", () => {
     const both = seen(first, { ...live, status: "awaiting", attention: "Which DB?", attentionKind: "question" });
     // The question answered, the older prompt shows again: already told.
     expect(notable(both, { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission" })).toEqual([]);
+  });
+  it("tells apart requests by id, even with the same wording", () => {
+    const a = seen(was("running"), { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission", attentionId: "r1" });
+    const b = seen(a, { ...live, status: "awaiting", attention: "Continue?", attentionKind: "question", attentionId: "r2" });
+    const back = seen(b, { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission", attentionId: "r1" });
+    expect(notable(back, { ...live, status: "awaiting", attention: "Continue?", attentionKind: "question", attentionId: "r3" })).toEqual(["question"]);
+    expect(notable(back, { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission", attentionId: "r1" })).toEqual([]);
   });
   it("stays quiet otherwise", () => {
     expect(notable(undefined, { ...live, status: "awaiting" })).toEqual([]);

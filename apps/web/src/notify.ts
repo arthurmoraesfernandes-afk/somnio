@@ -19,9 +19,10 @@ export interface Seen {
   asks: Set<string>;
 }
 
-type Seeable = Pick<SessionSummary, "status" | "live" | "kind"> & Partial<Pick<SessionSummary, "attention" | "attentionKind" | "team" | "nestedUnder" | "wakeParent" | "unread" | "turnFailed">>;
+type Seeable = Pick<SessionSummary, "status" | "live" | "kind"> & Partial<Pick<SessionSummary, "attention" | "attentionKind" | "attentionId" | "team" | "nestedUnder" | "wakeParent" | "unread" | "turnFailed">>;
 
-const askKey = (s: Seeable) => (s.attention ? `${s.attentionKind ?? "permission"}:${s.attention}` : "");
+/** Which request waits: its id, or (from a server that sends none) its kind and text. */
+const askKey = (s: Seeable) => s.attentionId ?? (s.attention ? `${s.attentionKind ?? "permission"}:${s.attention}` : "");
 
 export function seen(prev: Seen | undefined, s: Seeable): Seen {
   const asks = s.status === "awaiting" ? new Set(prev?.asks) : new Set<string>();

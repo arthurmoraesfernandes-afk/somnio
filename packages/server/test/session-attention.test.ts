@@ -26,6 +26,7 @@ describe("session list indicators", () => {
     expect(waiting.status).toBe("awaiting");
     expect(waiting.attention).toContain("Write hello.txt");
     expect(waiting.attentionKind).toBe("permission");
+    expect(waiting.attentionId).toBe(perm.request.requestId);
     expect(waiting.unread).toBeFalsy();
 
     m.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "allow" });
@@ -33,6 +34,7 @@ describe("session list indicators", () => {
     const done = (await m.open(s.id)).summary;
     expect(done.attention).toBeUndefined();
     expect(done.attentionKind).toBeUndefined();
+    expect(done.attentionId).toBeUndefined();
     expect(done.unread).toBe(true);
 
     // Kept with the session: a new server still shows it unread.
