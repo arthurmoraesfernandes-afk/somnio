@@ -483,6 +483,25 @@ export interface CloudChanges {
   files: CloudFile[];
 }
 
+/**
+ * How a message sent while a turn runs is delivered. queue: after the turn ends, as a turn of its own.
+ * steer: into the running turn now, the CLI's own way where it has one (Claude Agent SDK priority
+ * "now", Codex turn/steer), otherwise by stopping the turn and sending it as the next one.
+ */
+export type Delivery = "queue" | "steer";
+
+/** A message of the person's waiting in a session's queue (see SessionSummary.queued). */
+export interface QueuedMessage {
+  /** Becomes the transcript item's id once it is sent. */
+  id: string;
+  text: string;
+  /** How many attachments go with it (kept on the server, not shown here). */
+  images?: number;
+  /** Steering through Stop (a CLI without its own steering): it goes as soon as the turn has stopped. */
+  steer?: boolean;
+  at: number;
+}
+
 export interface SessionSummary {
   /** Somnio id (stable across restarts). */
   id: string;
@@ -555,6 +574,13 @@ export interface SessionSummary {
   titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
   recap?: { text: string; at: number };
+  /**
+   * The person's messages waiting for the current turn to end, oldest first: delivered one turn each,
+   * editable and removable until then. After Stop they wait (held) until the person sends again.
+   */
+  queued?: QueuedMessage[];
+  /** Set by Stop: the queue is not delivered until the person sends something or sends one of them now. */
+  queueHeld?: boolean;
   /** Helper automations: what the user would likely type next. Cleared when they send. */
   suggestion?: string;
   /** Helper automations: how the last turn ended, read by a classifier. */
@@ -2254,8 +2280,17 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
-  /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
-  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
+  /**
+   * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
+   * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
+   */
+  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string; delivery?: Delivery }; result: void };
+  /** Change the text of a message still waiting in the queue. */
+  "sessions.queue.edit": { params: { id: string; itemId: string; text: string }; result: void };
+  /** Take a waiting message out of the queue; it is not sent. */
+  "sessions.queue.remove": { params: { id: string; itemId: string }; result: void };
+  /** Send a waiting message now: steering a running turn, or right away when idle. */
+  "sessions.queue.send": { params: { id: string; itemId: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };
   "sessions.setModel": { params: { id: string; model: string }; result: void };
   "sessions.setMode": { params: { id: string; mode: string }; result: void };
