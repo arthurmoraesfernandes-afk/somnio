@@ -572,7 +572,7 @@ const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 102
 function Files({ team, area, files, dir, onView, editable }: { team: string; area: TeamArea; files: TeamFile[]; dir: string; onView: (v: TeamView) => void; editable?: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  if (open) return <FileEditor key={`${dir}|${open}`} team={team} area={area} path={open} dir={dir} editable={editable} onBack={() => setOpen(null)} onView={onView} />;
+  if (open) return <FileEditor key={open} team={team} area={area} path={open} dir={dir} editable={editable} onBack={() => setOpen(null)} onView={onView} />;
   return (
     <div className="team-files">
       <div className="team-files-head">
@@ -615,7 +615,9 @@ function Files({ team, area, files, dir, onView, editable }: { team: string; are
   );
 }
 
-function FileEditor({ team, area, path, dir, editable, onBack, onView }: { team: string; area: TeamArea; path: string; dir: string; editable?: boolean; onBack: () => void; onView: (v: TeamView) => void }) {
+function FileEditor({ team, area, path, dir: openedIn, editable, onBack, onView }: { team: string; area: TeamArea; path: string; dir: string; editable?: boolean; onBack: () => void; onView: (v: TeamView) => void }) {
+  // The folder the file was opened from: a save or delete after a migration moved the folder is refused (the draft stays here).
+  const [dir] = useState(openedIn);
   const [file, setFile] = useState<{ text: string; truncated?: boolean; binary?: boolean } | null>(null);
   const [draft, setDraft] = useState("");
   useEffect(() => {
