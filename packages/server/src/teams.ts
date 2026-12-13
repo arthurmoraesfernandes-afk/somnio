@@ -49,6 +49,12 @@ function envMap(v: unknown): Record<string, string> {
   return out;
 }
 
+/** An absolute folder (a workspace checkout's team/), else nothing: Team memory stays in Somnio's data folder. */
+function memoryFolder(v: unknown): string | undefined {
+  const dir = str(v, 1000);
+  return dir && path.isAbsolute(dir) && !dir.includes("\0") ? path.normalize(dir) : undefined;
+}
+
 /** A config with unknown or malformed fields dropped. */
 export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -66,6 +72,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
     env: envMap(r.env),
     repos: strList(r.repos).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)),
     cloudEnv: str(r.cloudEnv, 200),
+    memoryDir: memoryFolder(r.memoryDir),
     ...(prompts ? { prompts } : {}),
     createdAt: typeof r.createdAt === "number" ? r.createdAt : now,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : now,
@@ -174,9 +181,26 @@ export class TeamStore {
     return path.join(this.root, id);
   }
 
+  /** Memory lives in the Team's own memoryDir when it has one (a workspace checkout's team/), else beside team.json. */
   dirs(id: string): Record<TeamArea, string> {
     const d = this.dir(id);
-    return { memory: path.join(d, "memory"), outputs: path.join(d, "outputs") };
+    const own = this.has(id) ? this.get(id).memoryDir : undefined;
+    return { memory: own ?? path.join(d, "memory"), outputs: path.join(d, "outputs") };
+  }
+
+  /**
+   * Refuse an edit made from a folder the Team's area has since left (a migration moved its memory):
+   * the file there is another one, and the draft would overwrite it. No dir: no check.
+   */
+  sameDir(id: string, area: TeamArea, dir: string | undefined): void {
+    if (dir === undefined) return;
+    const now = this.dirs(id)[checkArea(area)];
+    if (path.resolve(dir) !== path.resolve(now)) throw Object.assign(new Error(`Team ${area} moved to ${now}: open the file again`), { bare: true });
+  }
+
+  /** The folder Team memory lives in when the Team keeps none of its own. */
+  defaultMemoryDir(id: string): string {
+    return path.join(this.dir(id), "memory");
   }
 
   has(id: string): boolean {
@@ -269,7 +293,10 @@ export class TeamStore {
   write(id: string, area: TeamArea, rel: string, text: string, append = false): string {
     this.get(id);
     if (typeof text !== "string") throw new Error("text must be a string");
-    const file = areaPath(this.dirs(id)[checkArea(area)], rel);
+    const root = this.dirs(id)[checkArea(area)];
+    // A memory folder the Team names (a workspace's team/) may not be there yet: the first file makes it.
+    fs.mkdirSync(root, { recursive: true });
+    const file = areaPath(root, rel);
     let next = text;
     if (append) {
       try {
