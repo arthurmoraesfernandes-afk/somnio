@@ -288,6 +288,8 @@ export class Reviews {
     if (p.seat !== undefined) next.seat = p.seat && typeof p.seat.agentId === "string" && p.seat.agentId ? p.seat : undefined;
     if (p.off !== undefined) next.off = p.off || undefined;
     if (p.on !== undefined) next.on = p.on || undefined;
+    // Another reviewer or other kinds picked by the person: a review that could not run gets a fresh try.
+    if (p.kinds !== undefined || p.seat !== undefined) next.failures = undefined;
     return this.sessions.setReview(id, next);
   }
 
@@ -745,12 +747,12 @@ export class Reviews {
         if (seat) patch.seat = seat;
         const changedSeat = !!seat && (seat.agentId !== s.review?.seat?.agentId || (seat.model ?? "") !== (s.review?.seat?.model ?? "") || (seat.effort ?? "") !== (s.review?.seat?.effort ?? ""));
         if (patch.on !== s.review?.on || changedSeat) this.sessions.setReview(callerId, patch);
-        // Two rounds in a row that could not run: another try with the same reviewers would fail the same way.
-        if (s.review?.state === "failed" && (s.review.failures ?? 0) >= 2 && !changedSeat) {
+        // Two rounds in a row that could not run on this same change: another try with the same reviewers would fail the same way.
+        const ch = await this.changeOf(s).catch(() => null);
+        if (s.review?.state === "failed" && (s.review.failures ?? 0) >= 2 && !changedSeat && !kinds?.length && (!ch || !s.review.tried || ch.fingerprint === s.review.tried)) {
           const why = (s.review.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
           return `The last ${s.review.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
         }
-        const ch = await this.changeOf(s).catch(() => null);
         if (!kinds?.length && !changedSeat && ch && ch.fingerprint === s.review?.reviewed && s.review?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
         const res = await this.request(callerId, { force: true, kinds, notify: true, reseat: changedSeat });
         if (!res.started) return res.why ?? "No review started.";

@@ -54,6 +54,21 @@ async function setup(review: Record<string, unknown> = {}) {
 /** A turn in which the agent edits files itself (a tool call, then the writes). */
 const editTurn = (m: RunningServer["manager"], id: string, files: Record<string, string>) => m.send(id, `write:${JSON.stringify(files)}`);
 
+/** One RPC call to the running server, as the app makes it. */
+async function rpc<T>(method: string, params: unknown): Promise<T> {
+  const { WebSocket } = await import("ws");
+  const ws = new WebSocket(`${server!.url.replace("http", "ws")}/ws`);
+  await new Promise((r, j) => (ws.once("open", r), ws.once("error", j)));
+  ws.send(JSON.stringify({ id: 1, method, params }));
+  const res: any = await new Promise((r) => ws.on("message", (raw) => {
+    const f = JSON.parse(raw.toString());
+    if (f.id === 1) r(f);
+  }));
+  ws.close();
+  if (res.error) throw new Error(res.error.message);
+  return res.result;
+}
+
 const users = (items: TranscriptItem[]) => items.filter((i): i is Extract<TranscriptItem, { type: "user" }> => i.type === "user");
 
 describe("review before ready", () => {
@@ -374,6 +389,11 @@ describe("the review tool runs reviewers as subagents", () => {
     // The same reviewers again: refused, nothing starts.
     expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/The last 2 reviews could not run.*Name another reviewer/);
     expect((await m.open(a.id)).summary.review?.state).toBe("failed");
+    // The person picking another reviewer in the app lifts it too.
+    await rpc("reviews.assign", { id: a.id, seat: { agentId: "alpha" } });
+    expect((await m.open(a.id)).summary.review?.failures).toBeUndefined();
+    await rpc("reviews.assign", { id: a.id, seat: null });
+    m.setReview(a.id, { ...(await m.open(a.id)).summary.review, failures: 2 });
     // Another reviewer setting is a new try.
     fs.writeFileSync(verdictFile, "PASS");
     expect(await m.mcpHost.call(a.id, "ready", { effort: "high" })).toMatch(/A review started/);
