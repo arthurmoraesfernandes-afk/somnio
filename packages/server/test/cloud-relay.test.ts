@@ -135,11 +135,13 @@ describe("cloud relay", () => {
 
   it("declines a permission nobody can answer, and follows the agent's mode", () => {
     const asked = turn(hook(relayPrompt(req(), "use a tool")).reason!);
+    expect(asked.error).toBeUndefined();
     const tool: any = asked.updates.find((u) => u.sessionUpdate === "tool_call");
     expect(tool).toMatchObject({ status: "failed", title: "Write hello.txt" });
     expect(String(tool.toolCallId)).toMatch(/^[0-9a-f]{8}:t1$/);
     expect(asked.updates.some((u: any) => u.sessionUpdate === "notice" && /Declined: Write hello.txt/.test(u.message))).toBe(true);
     const yolo = turn(hook(relayPrompt(req({ mode: "yolo", model: "fake-large" }), "use a tool")).reason!);
+    expect(yolo.error).toBeUndefined();
     expect(yolo.updates.find((u) => u.sessionUpdate === "tool_call")).toMatchObject({ status: "completed" });
     expect(yolo).toMatchObject({ mode: "yolo", model: "fake-large" });
   });
@@ -325,6 +327,14 @@ describe("cloud relay", () => {
     expect(missing.error).toMatch(/somnio-no-such-cli\) is not installed in this cloud environment/);
     const crash = turn(hook(relayPrompt(req({ args: [fakeAcp], env: { FAKE_ACP_HANG_INIT: "1" } }), "hi"), { SOMNIO_RELAY_SETUP_MS: "300" }).reason!);
     expect(crash.error).toMatch(/didn't answer initialize/);
+    // What the agent writes is read to its end, however long after its exit it arrives (a shell's
+    // message about a missing program, on a busy machine): here a program it started writes it later.
+    const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-late-")), "late.mjs");
+    fs.writeFileSync(late, `import { spawn } from "node:child_process";\nspawn(process.execPath, ["-e", "setTimeout(() => process.stderr.write('boom at the end\\\\n'), 300)"], { stdio: ["ignore", "ignore", "inherit"] });\nprocess.exit(1);\n`);
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([...fakeSpecs, { command: "node", args: [late] }]));
+    const ended = turn(hook(relayPrompt(req({ args: [late] }), "hi")).reason!);
+    expect(ended.error).toBe("Gemini CLI exited with code 1\nboom at the end");
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify(fakeSpecs));
   });
 
   it("asks for credentials from the environment when the agent needs a sign-in", () => {

@@ -1870,6 +1870,8 @@ export function idLikeTitle(title: string | undefined): boolean {
   const raw = (title ?? "").trim();
   const t = raw.replace(/(…|\.{3})$/, "");
   if (!t) return true;
+  // A whole Somnio session id (`s_` + base-36 time + 6 hex), even one that happens to hold no digit.
+  if (t === raw && /^s_[0-9a-z]{8,9}[0-9a-f]{6}$/i.test(t)) return true;
   if (!/^(s_[a-z0-9]{4,}|(session|cse|sess|thread|task)_[a-z0-9_-]{6,}|[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{0,12})?)$/i.test(t)) return false;
   // A plain word after the prefix ("session_store") is a name; digits, or an id cut short, are not.
   return /\d/.test(t) || (t !== raw && /^s_/i.test(t));

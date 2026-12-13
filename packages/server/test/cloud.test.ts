@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
-import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
+import { editState, signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
 import { claudeCloudItems, claudeCloudSession, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
@@ -79,12 +79,15 @@ async function cloudApi(conf: string) {
   return api;
 }
 
-const editState = (conf: string, fn: (s: any) => void) => {
-  const file = path.join(conf, "fake-cloud-state.json");
-  const s = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { prompts: [] };
-  fn(s);
-  fs.writeFileSync(file, JSON.stringify(s));
-};
+/**
+ * What a cloud screen shows, as one line of words: escape sequences out and no whitespace at all. On
+ * Windows the output comes through ConPTY, which repaints the screen in frames: a frame wraps its paint
+ * in cursor hide/show sequences, may position the cursor, and breaks a long line where it wraps, so a
+ * line printed at once can arrive cut by sequences and line breaks at any point (which is where depends
+ * on timing).
+ */
+const screenWords = (data: string) => screenText(data).replace(/\s+/g, "");
+const onScreen = (tid: string, text: string) => screenWords(terms!.attach(tid).buffer).includes(text.replace(/\s+/g, ""));
 
 /**
  * A session folder cloned from octo/repo on GitHub: a bare repository on disk stands in for it. Git
@@ -936,10 +939,10 @@ describe("cloud sessions", () => {
     const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, "--remote-agent", "--project", "{env}", "--conversation", "{id}", "-i", "{prompt}"], env: {}, enabled: true });
     const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: "plan it", cloud: { env: "web" } });
     const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
-    await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web", "-i", "plan it"])}`));
+    await waitFor(() => onScreen(tid, `remote ready ${JSON.stringify(["--remote-agent", "--project", "web", "-i", "plan it"])}`));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await m.send(s.id, "next step");
-    await waitFor(() => terms!.attach(tid).buffer.includes("got:next step"));
+    await waitFor(() => onScreen(tid, "got:next step"));
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
     // The screen named its conversation as it closed: the next message reopens that one.
@@ -947,7 +950,7 @@ describe("cloud sessions", () => {
     expect((await m.open(s.id)).summary.cloud).toBeTruthy();
     await m.send(s.id, "and then");
     const again = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
-    await waitFor(() => terms!.attach(again).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--conversation", "4fae3a70-409d-42a4-86ea-9de206a49ff4", "-i", "and then"])}`));
+    await waitFor(() => onScreen(again, `remote ready ${JSON.stringify(["--remote-agent", "--conversation", "4fae3a70-409d-42a4-86ea-9de206a49ff4", "-i", "and then"])}`));
   });
 
   it("tells an account sign-in from a token, and keeps tokens out of Claude's cloud runs", () => {
@@ -1148,7 +1151,7 @@ describe("cloud sessions", () => {
     await m.send(s.id, "next step", [png]);
     const ref = await waitFor(() => repo.refs()[0]);
     // The screen gets one line: the message, then which repository its image is in.
-    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`got:next step <somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
+    await waitFor(() => onScreen(tid, `got:next step <somnio-note>Images attached to this message: image-1.png. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
     expect(Buffer.from(execFileSync("git", ["cat-file", "blob", `${ref}:image-1.png`], { cwd: repo.remote })).toString("base64")).toBe(PNG);
     await m.send(s.id, "bye");
     await waitFor(async () => !(await m.open(s.id)).summary.cloud?.terminal);
@@ -1166,7 +1169,7 @@ describe("cloud sessions", () => {
     const note = { mediaType: "audio/webm", data: Buffer.from("not really audio").toString("base64"), name: "note.webm" };
     await m.send(s.id, "next step", [note, pdf]);
     const ref = await waitFor(() => repo.refs()[0]);
-    await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, " ").includes(`Files attached to this message: 1-note.webm, 2-spec.pdf. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
+    await waitFor(() => onScreen(tid, `Files attached to this message: 1-note.webm, 2-spec.pdf. They are in the repository github.com/octo/repo under the git ref ${ref}.`));
     expect(Buffer.from(execFileSync("git", ["cat-file", "blob", `${ref}:2-spec.pdf`], { cwd: repo.remote })).toString("base64")).toBe(pdf.data);
     const user = (await items(s.id)).filter((i) => i.type === "user").at(-1) as { images: { via?: string }[] };
     expect(user.images.map((a) => a.via)).toEqual([expect.stringMatching(/transcript|file/), "file"]);
