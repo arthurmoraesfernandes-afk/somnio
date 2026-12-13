@@ -4,6 +4,9 @@ import type { SessionSummary, SubagentInfo } from "@somnio/protocol";
 export const isSubagentOf = (s: Pick<SessionSummary, "kind" | "parentId" | "role" | "side"> | undefined, id: string): boolean =>
   !!s && s.kind === "subagent" && s.parentId === id && !s.role && !s.side;
 
+/** A subagent or teammate, as opposed to a nested session's group heading. */
+export const isAgentRow = (a: Pick<SubagentInfo, "kind">): boolean => a.kind !== "nested";
+
 const isWorking = (s: SubagentInfo["status"]) => s === "running" || s === "starting" || s === "awaiting";
 
 /** Working first, then by latest activity. */

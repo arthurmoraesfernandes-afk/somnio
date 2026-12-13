@@ -2973,8 +2973,8 @@ export class SessionManager extends EventEmitter {
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
   /**
-   * Catalog -> each session's own subagents and teammates, built once per catalog. Nested sessions
-   * (Somnio's, cloud child sessions, seats, side chats) belong to the session tree, not here.
+   * Catalog -> each session's subagents and teammates, and its nested sessions (Somnio's and cloud
+   * child sessions; seats and side chats aside), built once per catalog.
    */
   private childIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
   private childrenOf(id: string): SessionSummary[] {
@@ -2983,7 +2983,7 @@ export class SessionManager extends EventEmitter {
     if (!idx) {
       idx = new Map();
       for (const c of all) {
-        const up = c.kind === "subagent" && !c.role && !c.side ? c.parentId : undefined;
+        const up = c.role || c.side ? undefined : c.kind === "subagent" ? c.parentId : c.nestedUnder;
         if (!up) continue;
         const l = idx.get(up);
         if (l) l.push(c);
@@ -2995,15 +2995,16 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * The session's subagents and agent-team teammates (any vendor's), with theirs in turn. Nested
-   * sessions (Somnio's own and cloud child sessions) are left to the session tree.
+   * The session's subagents and agent-team teammates (any vendor's), with theirs in turn, and those of
+   * its nested sessions grouped under them: a nested session is listed only as the group of the
+   * subagents found under it, never on its own.
    * Bounded: SUBAGENT_CAP rows (the newest at each level win) and SUBAGENT_DEPTH levels.
    */
   async subagents(id: string): Promise<SubagentInfo[]> {
     const host = this.sessions.get(id) ?? (await this.load(id));
     const hostId = host.summary.id;
     // Breadth first, so a busy session's direct children are never crowded out by deeper ones.
-    const rows: { c: SessionSummary; under?: string }[] = [];
+    let rows: { c: SessionSummary; under?: string }[] = [];
     const seen = new Set<string>([hostId]);
     let level: { id: string; under?: string }[] = [{ id: hostId }];
     for (let depth = 0; depth < SUBAGENT_DEPTH && level.length && rows.length < SUBAGENT_CAP; depth++) {
@@ -3022,6 +3023,13 @@ export class SessionManager extends EventEmitter {
       }
       level = next;
     }
+    // Nested sessions stay only as groups of the subagents under them.
+    const hasSub = new Set<string>();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const { c, under } = rows[i]!;
+      if (c.kind === "subagent" || hasSub.has(c.id)) if (under) hasSub.add(under);
+    }
+    rows = rows.filter((r) => r.c.kind === "subagent" || hasSub.has(r.c.id));
     // What each child's tool call said: its report (for children whose own last reply never streamed),
     // and whether the vendor started it as a named teammate of its agent team.
     const reports = new Map<string, string>();
@@ -3063,7 +3071,7 @@ export class SessionManager extends EventEmitter {
       id: c.id,
       agentId: c.agentId,
       title: c.title,
-      kind: "subagent",
+      kind: c.kind === "subagent" ? "subagent" : "nested",
       ...(c.cloud ? { cloud: true } : {}),
       status: c.status,
       model: c.model,

@@ -8244,3 +8244,25 @@ select.choice:focus {
   text-decoration: line-through;
   border-bottom: 0;
 }
+.sub-row.sub-nest {
+  align-items: center;
+  padding-top: 5px;
+  padding-bottom: 3px;
+}
+.sub-nest .sub-title {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sa-nest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+  min-width: 0;
+}
+.sa-nest-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}

@@ -60,25 +60,38 @@ describe("subagent stats", () => {
 });
 
 describe("everything under a session", () => {
-  it("lists only the vendor's subagents, never nested sessions of any vendor (those nest in the session tree)", async () => {
+  it("lists the vendor's subagents and those of nested sessions, each nested session only as their group", async () => {
     const store = tempStore();
     store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
     store.saveAgent({ id: "acp", name: "ACP", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     mgr = new SessionManager(store);
+    const withHelper = async (s: { id: string }) => {
+      await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+      await mgr!.send(s.id, "hi");
+      const perm = (await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "permission"))) as any;
+      mgr!.respond(s.id, perm.request.requestId, { kind: "permission", optionId: "acceptForSession" });
+    };
     const lead = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access", title: "Lead" });
-    await waitFor(async () => (await mgr!.open(lead.id)).summary.status === "idle");
-    await mgr.send(lead.id, "hi");
-    const perm = (await waitFor(async () => (await mgr!.open(lead.id)).items.find((i) => i.type === "permission"))) as any;
-    mgr.respond(lead.id, perm.request.requestId, { kind: "permission", optionId: "acceptForSession" });
+    await withHelper(lead);
+    // Nested sessions without subagents under them are not listed at all.
     const thread = await mgr.create({ agentId: "acp", cwd: process.cwd(), nestedUnder: lead.id, prompt: "hello", title: "Thread" });
     await mgr.create({ agentId: "codex", cwd: process.cwd(), nestedUnder: thread.id, title: "Inner" });
+    // A nested session's subagent is listed under it, the nested session being its group.
+    const worker = await mgr.create({ agentId: "codex", cwd: process.cwd(), mode: "full-access", nestedUnder: thread.id, title: "Worker" });
+    await withHelper(worker);
     const list = await waitFor(async () => {
       const l = await mgr!.subagents(lead.id);
-      return l.some((i) => i.title === "helper") ? l : undefined;
+      return l.filter((i) => i.title === "helper").length === 2 ? l : undefined;
     });
-    expect(list.map((i) => [i.title, i.kind, i.agentId, i.under])).toEqual([["helper", "subagent", "codex", undefined]]);
-    // A nested session lists its own subagents only, not the sessions nested under it.
-    expect(await mgr.subagents(thread.id)).toEqual([]);
+    const rows = list.map((i) => [i.title, i.kind, i.under ?? null]).sort((x, y) => String(x).localeCompare(String(y)));
+    expect(rows).toEqual([
+      ["helper", "subagent", null],
+      ["helper", "subagent", worker.id],
+      ["Thread", "nested", null],
+      ["Worker", "nested", thread.id],
+    ].sort((x, y) => String(x).localeCompare(String(y))));
+    // The thread's own list starts from it.
+    expect((await mgr.subagents(thread.id)).map((i) => [i.title, i.under ?? null])).toEqual([["Worker", null], ["helper", worker.id]]);
   });
 
   it("tells agent-team teammates from subagents, from the history the CLI wrote", async () => {

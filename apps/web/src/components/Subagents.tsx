@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionStatus, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { isSubagentOf, treeOrder, type SubagentRow } from "../subagentTree";
+import { isAgentRow, isSubagentOf, treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
@@ -85,7 +85,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, active, connected, active ? sig : ""]);
-  // The vendor's own subagents and teammates; nested sessions are the session tree's.
+  // The vendor's own subagents and teammates, and nested sessions as groups of theirs (from the server only).
   if (!infos || infos.id !== id) return treeOrder(fallback);
   // Summaries the store has since updated keep their newer status.
   const byId = new Map(fallback.map((f) => [f.id, f]));
@@ -100,11 +100,13 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
   ]);
 }
 
-/** The words a row carries for what it is: teammate, and cloud. */
+/** The words a row carries for what it is: teammate, the agent for a nested session's group, and cloud. */
 function KindWords({ a }: { a: SubagentInfo }) {
+  const agent = useStore((s) => s.agents.find((x) => x.id === a.agentId)?.name ?? a.agentId);
   return (
     <>
       {a.kind === "teammate" && <span className="sa-word">teammate</span>}
+      {a.kind === "nested" && <span className="sa-word">{agent}</span>}
       {a.cloud && <span className="sa-word">cloud</span>}
     </>
   );
@@ -179,15 +181,16 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const list = useSubagents(id, open);
+  const agentRows = list.filter(isAgentRow);
   const runs = useCouncilRuns(id);
-  const working = list.filter((s) => isWorking(s.status)).length;
+  const working = agentRows.filter((s) => isWorking(s.status)).length;
   const deliberating = runs.filter((r) => r.status === "running").length;
   const swarmOn = useStore((s) => s.settings?.swarm?.enabled !== false);
   // Swarm seats nest under the session: only top-level Somnio sessions host them.
   const canSwarm = useStore((s) => { const v = s.sessions[id]; return !!v && !v.role && v.kind !== "subagent" && (v.origin === "somnio" || v.live); });
   const swarms = useSwarmRuns(id);
   const swarming = swarms.filter(swarmLive).length;
-  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && canSwarm) || swarms.length > 0));
+  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? agentRows.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && canSwarm) || swarms.length > 0));
   const [branch, setBranch] = useState<SidePane | null>(null);
   const active = shown.find((b) => b.key === branch) ?? shown[0];
 
@@ -199,8 +202,8 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const busy = working + deliberating + swarming;
   const busyOf = (k: SidePane) => (k === "subagents" ? working : k === "council" ? deliberating : swarming);
   // The chip names one branch, like the pickers name their value: the open pane's, else a busy one, else subagents once any ran.
-  const lead = shown.find((b) => b.key === pane) ?? shown.find((b) => busyOf(b.key) > 0) ?? shown.find((b) => b.key === "subagents" && list.length > 0) ?? shown[0]!;
-  const count = busy || list.length;
+  const lead = shown.find((b) => b.key === pane) ?? shown.find((b) => busyOf(b.key) > 0) ?? shown.find((b) => b.key === "subagents" && agentRows.length > 0) ?? shown[0]!;
+  const count = busy || agentRows.length;
   const names = shown.map((b) => b.label).join(" · ");
   return (
     <>
@@ -229,12 +232,19 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
 
 function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentRow[]; close: () => void }) {
   const home = useStore((s) => s.home);
-  const working = list.filter((s) => isWorking(s.status)).length;
+  const agentRows = list.filter(isAgentRow);
+  const working = agentRows.filter((s) => isWorking(s.status)).length;
   const now = useTick(working > 0);
   return (
     <div className="subagents" role="list">
-      <PopHead text={countText(working, list.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
-      {list.map((s) => (
+      <PopHead text={countText(working, agentRows.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
+      {list.map((s) =>
+        !isAgentRow(s) ? (
+          <button key={s.id} className="sub-row sub-nest" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
+            <span className="sub-title">{displayTitle(s.title, "", home) || "…"}</span>
+            <KindWords a={s} />
+          </button>
+        ) : (
         <button key={s.id} role="listitem" className="sub-row" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
           <span className="sub-text">
             <span className="sub-line">
@@ -245,7 +255,8 @@ function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list
             <Meta a={s} now={now} />
           </span>
         </button>
-      ))}
+        ),
+      )}
     </div>
   );
 }
@@ -261,7 +272,8 @@ const GROUP_LABEL: Record<Group, string> = { working: "Running", done: "Done", f
 export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void }) {
   const home = useStore((s) => s.home);
   const list = useSubagents(id, true);
-  const now = useTick(list.some((s) => isWorking(s.status)));
+  const agentRows = list.filter(isAgentRow);
+  const now = useTick(agentRows.some((s) => isWorking(s.status)));
   const [filter, setFilter] = useState<Group | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const toggle = (v: string) => {
@@ -270,14 +282,14 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
     else next.add(v);
     setExpanded(next);
   };
-  const counts = (["working", "done", "failed"] as Group[]).map((g) => [g, list.filter((s) => GROUP_OF(s.status) === g).length] as const).filter(([, n]) => n);
+  const counts = (["working", "done", "failed"] as Group[]).map((g) => [g, agentRows.filter((s) => GROUP_OF(s.status) === g).length] as const).filter(([, n]) => n);
   // A filtered row keeps the rows it nests under, so the tree reads the same.
   const shown = useMemo(() => {
     if (!filter) return list;
     const byId = new Map(list.map((s) => [s.id, s]));
     const keep = new Set<string>();
     for (const s of list) {
-      if (GROUP_OF(s.status) !== filter) continue;
+      if (!isAgentRow(s) || GROUP_OF(s.status) !== filter) continue;
       for (let cur: SubagentRow | undefined = s, d = 0; cur && !keep.has(cur.id) && d < 32; cur = cur.under ? byId.get(cur.under) : undefined, d++) keep.add(cur.id);
     }
     return list.filter((s) => keep.has(s.id));
@@ -287,7 +299,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
     <aside className="file-view sa-pane" aria-label="Subagents">
       <header className="file-head">
         <span className="sa-pane-title">Subagents</span>
-        <span className="sa-count">{list.length}</span>
+        <span className="sa-count">{agentRows.length}</span>
         <div className="grow" />
         <button className="txt-btn" onClick={onClose}>
           Close
@@ -297,7 +309,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
         <div className="seg sa-filter" role="tablist">
           <button role="tab" aria-selected={!filter} className={!filter ? "on" : ""} onClick={() => setFilter(null)}>
             <span>All</span>
-            <span className="chip-n">{list.length}</span>
+            <span className="chip-n">{agentRows.length}</span>
           </button>
           {counts.map(([g, n]) => (
             <button key={g} role="tab" aria-selected={filter === g} className={filter === g ? "on" : ""} onClick={() => setFilter(filter === g ? null : g)}>
@@ -309,6 +321,15 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
       )}
       <div className="sa-body">
         {shown.map((s) => {
+          if (!isAgentRow(s))
+            return (
+              <div key={s.id} className="sa-nest" style={s.depth ? { marginLeft: s.depth * 16 } : undefined}>
+                <button className="txt-btn sa-nest-title" title={s.title} onClick={() => void openSession(s.id)}>
+                  {displayTitle(s.title, "", home) || "…"}
+                </button>
+                <KindWords a={s} />
+              </div>
+            );
           const open = expanded.has(s.id);
           const done = s.plan?.filter((p) => p.status === "completed").length ?? 0;
           return (

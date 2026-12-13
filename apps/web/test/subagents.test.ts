@@ -35,3 +35,12 @@ describe("what the Subagents button lists", () => {
     expect(isSubagentOf(undefined, "p")).toBe(false);
   });
 });
+
+describe("nested session groups", () => {
+  it("counts subagents and teammates, not the nested sessions that group them", async () => {
+    const { isAgentRow } = await import("../src/subagentTree");
+    const list = [row("n", { kind: "nested" }), row("s", { under: "n" }), row("t", { kind: "teammate" })];
+    expect(list.filter(isAgentRow).map((r) => r.id)).toEqual(["s", "t"]);
+    expect(treeOrder(list).map((r) => [r.id, r.depth])).toEqual([["n", 0], ["s", 1], ["t", 0]]);
+  });
+});
