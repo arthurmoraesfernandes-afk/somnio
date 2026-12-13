@@ -590,6 +590,25 @@ describe("cloud sessions", () => {
     expect(quoted.items).toMatchObject([{ type: "assistant", text: "Like <somnio-request>...</somnio-request>." }]);
   });
 
+  it("never gives a new request the result of an older one read at the same position", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const req = (tool: string) => `<somnio-request>{"tool":"${tool}","arguments":{}}</somnio-request>`;
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    // An earlier read had tools/list at cl-1-q0, run and answered.
+    const first = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing.\n${req("tools/list")}`)], mine);
+    const local: TranscriptItem[] = [...mine, ...first.items.map((it) => (it.type === "tool" ? { ...it, status: "done" as const, output: "[tools]" } : it))];
+    // A later read puts a different request there: it waits for its own answer.
+    const other = await claudeCloudItems([user("u1", "go"), reply("a1", `Reviewing.\n${req("ready")}`)], local, { handled: 1 });
+    expect(other.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ name: "mcp__somnio__ready", status: "pending" });
+    // The same request in another reply is another request too.
+    const again = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing again.\n${req("tools/list")}`)], local, { handled: 1 });
+    expect(again.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ status: "pending" });
+    // The same read keeps Somnio's result.
+    const same = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing.\n${req("tools/list")}`)], local, { handled: 1 });
+    expect(same.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ status: "done", output: "[tools]" });
+  });
+
   it("counts result messages with the same text one by one", async () => {
     const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
     const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
