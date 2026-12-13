@@ -196,14 +196,14 @@ interface Session {
   cloudRun?: Promise<void>;
   /** Set while reports that land close together are gathered into one turn, or while a refused batch waits to be tried again. */
   noteTimer?: NodeJS.Timeout;
-  /** Refused report sends in a row (each waits longer before the next try). */
-  noteTries?: number;
   /** Request answers whose send failed, waiting to be tried again (outside the inbox, so reports and messages aren't held behind them). */
   cloudRetry?: { msg: InboxMessage; timer: NodeJS.Timeout }[];
   /** The replies whose answers haven't gone out yet (cloud.answering keeps the oldest, for a restart); in memory only. */
   cloudOwed?: number[];
   /** The replies the answers in cloudHeld are for. */
   cloudHeldOwed?: number[];
+  /** Refused sends that carried the answers in cloudHeld. */
+  cloudHeldTries?: number;
   /** An answer was given up on after its sends failed: the next round says so. */
   cloudGaveUp?: boolean;
   /** Bumped with every new report, so a refused batch is held only when nothing newer arrived. */
@@ -211,7 +211,7 @@ interface Session {
   /** Why the last turn failed (a refused send), for the report to the parent. */
   turnError?: string;
   /** Turn-end reports of nested sessions (and of ones that could not start), waiting until this one is idle. */
-  notes?: { sessionId: string; text: string }[];
+  notes?: { sessionId: string; text: string; tries?: number; summary?: boolean }[];
   /** start_session is waiting for this session's startup: a failure goes in its result, not in a report. */
   startWatched?: boolean;
   /** Token of Somnio's MCP server for the current driver run. */
@@ -2201,16 +2201,27 @@ export class SessionManager extends EventEmitter {
       answers = false;
       s.cloudSending = (s.cloudSending ?? 1) - 1;
       if (!ok) {
-        // Not delivered: held answers wait for the next message again; large ones as their short note
-        // (a size the cloud refused doesn't ride along with every later message).
+        // Not delivered: held answers wait for the next message again: as they are once (unless large),
+        // then as their short note (whatever the cloud refused doesn't ride along with every later
+        // message), and after a few refusals not at all (their replies stay owed: the next round says so).
         if (held) {
+          const tries = (s.cloudHeldTries ?? 0) + 1;
+          const why = clip(errorText(e) || "the send failed", 300);
+          if (tries > SEND_TRIES) {
+            s.cloudHeldTries = undefined;
+            s.cloudGaveUp = true;
+            this.upsertItem(s, { type: "notice", id: `relay-${Date.now().toString(36)}`, level: "error", text: `Request results not delivered: ${why}`, at: Date.now() });
+            return;
+          }
+          s.cloudHeldTries = tries;
           const text = `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>`;
-          const note = text.length > HELD_KEPT ? this.answerNote(s, { id: "", text, wire: text, from: this.sender(s), cloudResults: held, tries: 1, error: clip(errorText(e) || "the send failed", 300) }) : undefined;
+          const note = tries > 1 || text.length > HELD_KEPT ? this.answerNote(s, { id: "", text, wire: text, from: this.sender(s), cloudResults: held, tries, error: why }) : undefined;
           s.cloudHeld = [...(note ? answerSections(note) : held), ...(s.cloudHeld ?? [])];
           s.cloudHeldOwed = [...heldFor, ...(s.cloudHeldOwed ?? [])];
         }
         return;
       }
+      if (held) s.cloudHeldTries = undefined;
       this.answered(s, settled);
     };
     const rollback = (e?: unknown) => {
@@ -3349,24 +3360,30 @@ export class SessionManager extends EventEmitter {
     const from: MessageSender = { sessionId: notes[0]!.sessionId, agentId: first?.summary.agentId ?? "", title: first?.summary.title ?? "", kind: "event" };
     try {
       // A turn the vendor refuses hands the reports back for the next idle turn.
-      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onAccept: () => {
-          parent.noteTries = 0;
-        }, onReject: (e?: unknown) => {
-          // Not retried on the idle this failure causes: tried again a little later (longer each time),
-          // and after a few refusals held until the next report or user message, as one short line
-          // in place of the batch (whatever made it refused doesn't ride along with newer reports).
-          const tries = (parent.noteTries = (parent.noteTries ?? 0) + 1);
-          const gaveUp = tries > SEND_TRIES;
-          const ids = [...new Set(notes.map((n) => n.sessionId))];
-          const back = gaveUp ? [{ sessionId: notes[0]!.sessionId, text: `${notes.length} earlier report${notes.length === 1 ? "" : "s"} could not be posted to you (${clip(errorText(e) || "the send failed", 200)}), from: ${clip(ids.join(", "), 600)}. read_session shows each.` }] : notes;
+      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: (e?: unknown) => {
+          // Not retried on the idle this failure causes: tried again a little later (longer each time).
+          // Each report counts its own tries, so one that arrived since isn't charged for the batch's
+          // earlier refusals. Reports refused a few times become one short line (whatever made them
+          // refused doesn't ride along with newer reports); a line refused as often is dropped.
+          const why = clip(errorText(e) || "the send failed", 200);
+          const tried = notes.map((n) => ({ ...n, tries: (n.tries ?? 0) + 1 }));
+          const spent = tried.filter((n) => n.tries > SEND_TRIES);
+          const back = tried.filter((n) => n.tries <= SEND_TRIES);
+          const stale = spent.filter((n) => !n.summary);
+          if (stale.length) {
+            const ids = [...new Set(stale.map((n) => n.sessionId))];
+            back.unshift({ sessionId: stale[0]!.sessionId, text: `${stale.length} earlier report${stale.length === 1 ? "" : "s"} could not be posted to you (${why}), from: ${clip(ids.join(", "), 600)}. read_session shows each.`, tries: 0, summary: true });
+          }
+          if (spent.some((n) => n.summary)) this.upsertItem(parent, { type: "notice", id: `reports-${Date.now().toString(36)}`, level: "error", text: `Reports not delivered: ${why}`, at: Date.now() });
           (parent.notes ??= []).unshift(...back);
           if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
-          if (gaveUp) {
-            parent.noteTries = 0;
+          // Nothing left to try: held until the next report or user message.
+          if (!back.length) {
             parent.holdNotes = parent.noteRev === rev;
             return;
           }
           if (parent.noteTimer) return;
+          const tries = Math.max(...back.map((n) => n.tries ?? 0), 1);
           parent.noteTimer = setTimeout(() => {
             parent.noteTimer = undefined;
             this.wake(parent);

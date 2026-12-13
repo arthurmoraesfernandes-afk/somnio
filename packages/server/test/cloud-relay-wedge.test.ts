@@ -163,6 +163,23 @@ describe("cloud request results that can't go out", () => {
     await waitFor(() => m.sentToCloud().some((p) => p.startsWith("<somnio-result>\nNot confirmed:") && p.includes("again")), 20_000);
   }, 40_000);
 
+  it("turns a report batch refused a few times into one short line, and a newer report still goes", async () => {
+    sendRetry.ms = 300;
+    const m = cloudManager({ FAKE_EVENT_MAX: "4000" });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle" && (await m.open(lead.id)).items.some((i) => i.type === "assistant"));
+    const live = (m as any).sessions.get(lead.id);
+    live.notes = [{ sessionId: "thread-big", text: "y".repeat(5_000) }];
+    (m as any).wake(live);
+    const line = await waitFor(() => m.sentToCloud().find((p) => p.includes("<somnio-session-event>")), 20_000);
+    expect(line).toContain("1 earlier report could not be posted to you (request too large), from: thread-big.");
+    expect(line).not.toContain("yyyy");
+    // A newer report goes on its own.
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    (m as any).noteTurnEnd({ summary: { id: "thread-2", title: "Thread 2", agentId: "claude", nestedUnder: lead.id }, items: [{ type: "assistant", id: "a1", text: "second done" }] });
+    await waitFor(() => m.sentToCloud().some((p) => p.includes("<somnio-session-event>") && p.includes("second done")), 20_000);
+  }, 40_000);
+
   it("lists working sessions first and leaves closed ones out unless asked", async () => {
     const m = cloudManager();
     const a = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:a", cloud: { repo: "octo/repo" } });
