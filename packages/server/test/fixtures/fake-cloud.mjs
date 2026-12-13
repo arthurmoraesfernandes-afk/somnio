@@ -121,6 +121,14 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const input = await readAll();
   const resume = args.includes("resume");
   const id = resume ? args[args.length - 2] : "th_cloud_1";
+  // As the real CLI: the cloud manages a thread's effort, so --cloud refuses the local override.
+  const override = args.find((a, i) => args[i - 1] === "-c" && /^model_reasoning_effort=/.test(a));
+  if (override) {
+    process.stderr.write("Error: --cloud cannot enforce the local config override model_reasoning_effort\n");
+    process.exit(1);
+  }
+  // Every prompt the cloud thread got, for tests to read.
+  if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(input) + "\n");
   out({ type: "thread.started", thread_id: id });
   out({ type: "turn.started" });
   if (input.includes("FAIL")) {
@@ -133,7 +141,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const files = args.flatMap((a, i) => (args[i - 1] === "-i" ? [a] : []));
   const shown = args.map((a, i) => (args[i - 1] === "-i" ? path.basename(a) : a));
   const img = files.length ? `|img:${files.map((f) => fs.readFileSync(f).toString("base64")).join(",")}|dir:${path.dirname(files[0])}` : "";
-  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: `echo:${input.trim()}|${JSON.stringify(shown)}${img}` } });
+  // SAY:<text> replies with that text (up to Somnio's own framing after it); otherwise an echo.
+  const say = /SAY:([\s\S]*?)(?:\n\n<somnio-|$)/.exec(input)?.[1];
+  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: say !== undefined && !input.startsWith("<somnio-result>") ? say.trim() : `echo:${input.trim()}|${JSON.stringify(shown)}${img}` } });
   out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 } else if (args.includes("--cloud") && args.includes("-p")) {
   const input = await readAll();
