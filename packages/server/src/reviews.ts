@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice, SessionReview, SessionSummary, Verdict } from "@somnio/protocol";
+import type { CloudChanges, ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice, SessionReview, SessionSummary, Verdict } from "@somnio/protocol";
 
 import { githubChange, type RemoteChange } from "./cloud-setup.js";
+import { cloudChanges, CloudChangesCache } from "./cloud-changes.js";
 import { git } from "./git.js";
 import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
@@ -22,7 +23,7 @@ export interface Change {
   diff: string;
   fingerprint: string;
   /** Cloud work: the pushed branch on GitHub the change was read from (root is then the local checkout). */
-  remote?: Omit<RemoteChange, "files" | "diff">;
+  remote?: Omit<RemoteChange, "files" | "diff" | "entries">;
 }
 
 const DIFF_LIMIT = 80_000;
@@ -37,7 +38,7 @@ export function remoteToChange(root: string, repo: string, r: RemoteChange | und
   if (!r) return { root, files: [], diff: "", fingerprint: `remote:${repo}:none`, remote: { repo, branch: "", base: "" } };
   let diff = r.diff;
   if (diff.length > DIFF_LIMIT) diff = `${diff.slice(0, DIFF_LIMIT)}\n… (diff clipped at ${DIFF_LIMIT} of ${diff.length} characters; read the branch for the rest)`;
-  const { files, diff: _d, ...remote } = r;
+  const { files, diff: _d, entries: _e, ...remote } = r;
   const fingerprint = createHash("sha1").update(`remote\0${r.repo}\0${r.branch}\0${r.head ?? ""}\0${r.diff}`).digest("hex");
   return { root, base: r.base, files, diff, fingerprint, remote };
 }
@@ -228,6 +229,27 @@ export class Reviews {
     const author = this.store.agent(s.agentId);
     const env = author ? this.store.profile.env(author) : (process.env as Record<string, string>);
     return remoteToChange(s.cwd, repo, await this.remoteChange(repo, { branch, pr }, env));
+  }
+
+  private cloudReads = new CloudChangesCache();
+
+  /**
+   * A cloud session's changes for the changes pane: its pushed branch or pull request on GitHub
+   * (reads shared and reused for a few seconds), else the files its own edits name. null for a local session.
+   */
+  async cloudChanges(id: string): Promise<CloudChanges | null> {
+    const s = this.need(id);
+    if (!s.cloud) return null;
+    const repo = s.cloud.repo ?? s.cloud.sourceRepo;
+    const { branch, pr } = s.cloud;
+    let remote: RemoteChange | null = null;
+    if (repo && (branch || pr)) {
+      const author = this.store.agent(s.agentId);
+      const env = author ? this.store.profile.env(author) : (process.env as Record<string, string>);
+      remote = await this.cloudReads.get(repo, { branch, pr }, () => this.remoteChange(repo, { branch, pr }, env));
+    }
+    const items = remote?.files.length ? [] : (await this.sessions.open(id)).items;
+    return cloudChanges(s.cloud, remote, items);
   }
 
   /** Ranked kinds for the session's current change and task. */

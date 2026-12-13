@@ -17,6 +17,7 @@ import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
 import { cloudReply, cloudResults, head, withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
+import { claudeCloudUsage, codexCloudUsage, sameTokens } from "../cloud-usage.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
 /**
@@ -1335,6 +1336,7 @@ class CloudSession implements DriverSession {
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       this.notePush(JSON.stringify(cloudRecords(records)));
+      if (this.kind === "claude") this.noteUsage(records);
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
@@ -1367,6 +1369,18 @@ class CloudSession implements DriverSession {
     }
     return finished;
   }
+
+  /** The window and lifetime tokens the cloud conversation's own usage fields report: the context meter shows them. */
+  private noteUsage(records: any[]): void {
+    const { context, usage } = claudeCloudUsage(records);
+    if (usage && !sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
+    if (context && (context.used !== this.reported?.used || context.max !== this.reported?.max)) {
+      this.reported = context;
+      this.ctx.patchSummary({ context });
+    }
+  }
+
+  private reported: { used: number; max?: number } | undefined;
 
   private named = false;
   private nameTries = 0;
@@ -1623,9 +1637,12 @@ class CloudSession implements DriverSession {
           if (item) this.ctx.upsert(item);
           break;
         }
-        case "turn.completed":
+        case "turn.completed": {
           ended = true;
+          const usage = codexCloudUsage(this.cloud.usage, ev.usage, this.model);
+          if (!sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
           break;
+        }
         case "turn.failed":
           ended = true;
           failure = String(ev.error?.message ?? "The cloud turn failed");
