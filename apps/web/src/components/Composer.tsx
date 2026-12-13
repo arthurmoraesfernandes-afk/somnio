@@ -1,8 +1,8 @@
-import { ArrowUp, AudioLines, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, FileText, Film, Gauge, Image as ImageIcon, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, Users, X } from "lucide-react";
+import { ArrowUp, AudioLines, ListPlus, Zap, Blocks, Braces, Check, ChevronLeft, ChevronRight, File, Folder, FileText, Film, Gauge, Image as ImageIcon, LoaderCircle, Mic, Paperclip, Plug, Plus, Server, Shield, Square, SquareSlash, Trash2, Users, X } from "lucide-react";
 import { FolderPicker } from "./NewSession";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { mediaKind, type AgentDefaults, type AgentProfile, type ChoiceOption, type ImageAttachment, type Library, type SessionOptions, type SlashCommand } from "@somnio/protocol";
+import { mediaKind, type Delivery, type QueuedMessage, type AgentDefaults, type AgentProfile, type ChoiceOption, type ImageAttachment, type Library, type SessionOptions, type SlashCommand } from "@somnio/protocol";
 
 import { act, claimSubmit, getState, setView, releaseSubmit, restoreDraft, setDraft, textRev, toast, useStore, type ComposerDraft } from "../store";
 import { desktop } from "../desktop";
@@ -81,7 +81,9 @@ interface Props {
    * May return a promise. The input is cleared when `clear` is called (once the message is safely
    * queued) or when the promise settles successfully; if it rejects after clearing, it is put back.
    */
-  onSend: (text: string, images: ImageAttachment[], clear: () => ComposerDraft | void) => void | Promise<unknown>;
+  onSend: (text: string, images: ImageAttachment[], clear: () => ComposerDraft | void, delivery?: Delivery) => void | Promise<unknown>;
+  /** Messages waiting for the running turn to end, editable and removable until they go. */
+  queue?: { items: QueuedMessage[]; held?: boolean; onEdit(itemId: string, text: string): void; onRemove(itemId: string): void; onSend(itemId: string): void };
   onStop?: () => void;
   onModel: (v: string, agentId?: string) => void;
   onMode: (v: string) => void;
@@ -103,6 +105,61 @@ function labelOf(list: ChoiceOption[], id?: string): string | undefined {
 }
 
 const NO_IMAGES: ImageAttachment[] = [];
+
+/** The session's queued messages above the box: click one to edit it; send it now or remove it. */
+function QueueList(q: NonNullable<Props["queue"]>) {
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const save = () => {
+    if (!editing) return;
+    const cur = q.items.find((x) => x.id === editing.id);
+    setEditing(null);
+    if (cur && editing.text.trim() && editing.text !== cur.text) q.onEdit(editing.id, editing.text);
+  };
+  return (
+    <div className={`queue-list ${q.held ? "held" : ""}`}>
+      {q.items.map((m) => (
+        <div key={m.id} className={`queue-row ${m.steer ? "steer" : ""}`}>
+          {m.steer ? <Zap size={13} className="queue-mark" /> : <ListPlus size={13} className="queue-mark" />}
+          {editing?.id === m.id ? (
+            <textarea
+              autoFocus
+              rows={Math.min(6, editing.text.split("\n").length)}
+              aria-label="Edit"
+              value={editing.text}
+              onChange={(e) => setEditing({ id: m.id, text: e.target.value })}
+              onBlur={save}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  save();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditing(null);
+                }
+              }}
+            />
+          ) : (
+            <button className="queue-text" title="Edit" onClick={() => setEditing({ id: m.id, text: m.text })}>
+              {m.text}
+            </button>
+          )}
+          {!!m.images && (
+            <span className="queue-images" title={String(m.images)}>
+              <Paperclip size={12} />
+              {m.images > 1 && m.images}
+            </span>
+          )}
+          <button className="queue-act" aria-label="Steer now" title="Steer now" onClick={() => q.onSend(m.id)}>
+            <Zap size={13} />
+          </button>
+          <button className="queue-act" aria-label="Remove" title="Remove" onClick={() => q.onRemove(m.id)}>
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /**
  * Dictation: click to record, click again to finish. The transcript appears at the caret while you
@@ -426,7 +483,8 @@ export function Composer(p: Props) {
     taRef.current?.setSelectionRange(pos, pos);
   }, [text]);
 
-  const send = () => {
+  /** While a turn runs: queue (Tab) waits for it to end, steer (Enter) goes into it now. */
+  const send = (delivery?: Delivery) => {
     const t = text.trim();
     if ((!t && !images.length) || p.disabled) return;
     const key = p.draftKey;
@@ -449,7 +507,7 @@ export function Composer(p: Props) {
       return removed;
     };
     Promise.resolve()
-      .then(() => p.onSend(t, images, clear))
+      .then(() => p.onSend(t, images, clear, p.running ? delivery ?? "steer" : undefined))
       .then(clear, () => {
         releaseSubmit(key, token);
         // Put back exactly what clearing took (ahead of anything typed meanwhile), even if this view has been left.
@@ -551,6 +609,7 @@ export function Composer(p: Props) {
   const voiceNote = <VoiceNoteButton ref={noteRef} onNote={(att) => addAttachments([att])} />;
   return (
     <div className="composer-wrap">
+    {!!p.queue?.items.length && <QueueList {...p.queue} />}
     <div
       className={`composer ${p.running ? "running" : ""}`}
       onDragOver={(e) => e.preventDefault()}
@@ -696,6 +755,11 @@ export function Composer(p: Props) {
             setText(p.suggestion);
             return;
           }
+          if (e.key === "Tab" && !e.shiftKey && p.running && !empty) {
+            e.preventDefault();
+            send("queue");
+            return;
+          }
           if (e.key === "Tab" && e.shiftKey) {
             e.preventDefault();
             if (!fixed.includes("mode")) cycleMode();
@@ -716,10 +780,21 @@ export function Composer(p: Props) {
         {voiceNote}
         {/* Empty: dictation sits where Send goes; typing brings Send back. */}
         {mic}
-        {(!empty || !canDictate()) && (
-          <button className="send" aria-label="Send" title="Send" disabled={empty || p.disabled} onClick={send}>
-            <ArrowUp size={17} />
+        {p.running && !empty && (
+          <button className="send queue" aria-label="Queue" title="Queue (Tab)" disabled={p.disabled} onClick={() => send("queue")}>
+            <ListPlus size={16} />
           </button>
+        )}
+        {p.running && !empty ? (
+          <button className="send" aria-label="Steer" title="Steer (Enter)" disabled={p.disabled} onClick={() => send("steer")}>
+            <Zap size={15} />
+          </button>
+        ) : (
+          (!empty || !canDictate()) && (
+            <button className="send" aria-label="Send" title="Send" disabled={empty || p.disabled} onClick={() => send()}>
+              <ArrowUp size={17} />
+            </button>
+          )
         )}
       </div>
     </div>

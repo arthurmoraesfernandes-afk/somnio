@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Delivery, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -243,12 +243,12 @@ export function releaseSubmit(key: string, token: number): void {
  * Send a chat message. A retry after a dropped connection (or a reload) reuses the same client id,
  * so the server acknowledges it instead of running it twice.
  */
-export async function sendMessage(id: string, text: string, images?: ImageAttachment[], onQueued?: () => ComposerDraft | void): Promise<void> {
+export async function sendMessage(id: string, text: string, images?: ImageAttachment[], onQueued?: () => ComposerDraft | void, delivery?: Delivery): Promise<void> {
   // Queued for the backend that supplied this session, never whichever one answers next.
   const backend = state.backend;
   if (!backend) throw new Error("Not connected");
   const clientId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const entry: OutboxEntry = { backend, seq: nextSeq(), sessionId: id, clientId, text, images: images?.length ? images : undefined };
+  const entry: OutboxEntry = { backend, seq: nextSeq(), sessionId: id, clientId, text, images: images?.length ? images : undefined, ...(delivery ? { delivery } : {}) };
   if (tooLarge(entry)) throw new Error("Attachments are too large to send");
   delivering.add(deliveryKey(entry));
   try {
@@ -280,7 +280,7 @@ async function deliver(e: OutboxEntry, ambiguous: boolean): Promise<void> {
     let failure: unknown;
     for (;;) {
       try {
-        await rpc.call("sessions.send", { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend });
+        await rpc.call("sessions.send", { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend, delivery: e.delivery });
         break;
       } catch (err) {
         if (err instanceof RpcError && err.code === "wrong_backend") throw new ElsewhereError("Waiting for its server");
