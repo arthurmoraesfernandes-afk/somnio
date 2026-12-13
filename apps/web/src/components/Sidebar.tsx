@@ -420,7 +420,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
   // What waits on the person: a permission prompt or question, or what a blocked turn needs. Shown on hover.
-  const attention = s.status === "awaiting" ? s.attention || "awaiting" : s.status === "idle" && s.turnState?.state === "blocked" ? s.turnState.needs || s.turnState.detail : undefined;
+  const attention = s.status === "awaiting" ? s.attention : s.status === "idle" && s.turnState?.state === "blocked" ? s.turnState.needs || s.turnState.detail : undefined;
   const pad = 8 + depth * INDENT;
   const rowRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);

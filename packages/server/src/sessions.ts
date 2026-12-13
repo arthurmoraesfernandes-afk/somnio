@@ -2639,6 +2639,7 @@ export class SessionManager extends EventEmitter {
 
   /** Cancel requests owned by (or shown in) a session, optionally only those of one driver generation. */
   private cancelPending(sessionId: string, gen?: number): void {
+    const touched = new Set<string>();
     for (const [rid, p] of this.pending) {
       if (p.ownerId !== sessionId && p.sessionId !== sessionId) continue;
       if (gen !== undefined && p.gen !== gen) continue;
@@ -2646,6 +2647,12 @@ export class SessionManager extends EventEmitter {
       const target = this.sessions.get(p.sessionId);
       if (target) this.resolveItem(target, p.itemId, { kind: "cancel" });
       p.resolve({ kind: "cancel" });
+      touched.add(p.sessionId).add(p.ownerId);
+    }
+    // The cancelled requests no longer name what waits.
+    for (const sid of touched) {
+      const x = this.sessions.get(sid);
+      if (x?.summary.attention) this.patch(x, {}, false);
     }
   }
 
