@@ -9,7 +9,7 @@ import type { TranscriptItem } from "@somnio/protocol";
 
 import { workspaceNote, workspaceRepos } from "../src/cloud-setup.js";
 import { cloudPolling } from "../src/drivers/cloud.js";
-import { claudeProjectName, copyMemory } from "../src/migrate.js";
+import { claudeProjectName, copyClaudeHistory, copyMemory } from "../src/migrate.js";
 import { SessionManager } from "../src/sessions.js";
 import { TeamStore } from "../src/teams.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -156,6 +156,42 @@ describe("Team memory folder", () => {
     expect(copyMemory(from, to, false)).toEqual({ copied: ["deep/b.md", "same.md"], skipped: ["a.md"] });
     expect(fs.readFileSync(path.join(to, "a.md"), "utf8")).toBe("theirs");
     expect(fs.readFileSync(path.join(to, "deep", "b.md"), "utf8")).toBe("b");
+  });
+
+  it("never copies memory through a linked folder", () => {
+    const from = tmp("from");
+    const to = tmp("to");
+    const outside = tmp("outside");
+    fs.mkdirSync(path.join(from, "notes"));
+    fs.writeFileSync(path.join(from, "notes", "state.md"), "mine");
+    fs.writeFileSync(path.join(from, "top.md"), "top");
+    try {
+      fs.symlinkSync(outside, path.join(to, "notes"), "junction");
+    } catch {
+      return; // No links here (Windows without the right): nothing to check.
+    }
+    expect(copyMemory(from, to, false)).toEqual({ copied: ["top.md"], skipped: ["notes/state.md"] });
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe("Claude history copies", () => {
+  it("resumes the newest transcript after a move there and back, keeping the older copy aside", () => {
+    const root = tmp("projects");
+    const a = tmp("a");
+    const b = tmp("b");
+    const id = "5f0c4a1e-1111-2222-3333-444455556666";
+    const at = (dir: string) => path.join(root, claudeProjectName(dir), `${id}.jsonl`);
+    fs.mkdirSync(path.dirname(at(a)), { recursive: true });
+    fs.writeFileSync(at(a), "turn 1\n");
+    expect(copyClaudeHistory([root], root, id, a, b)).toBe(at(b));
+    // A turn in B, then back to A: A gets B's transcript, and A's stale one is set aside.
+    fs.appendFileSync(at(b), "turn 2\n");
+    expect(copyClaudeHistory([root], root, id, b, a, at(a))).toBe(at(a));
+    expect(fs.readFileSync(at(a), "utf8")).toBe("turn 1\nturn 2\n");
+    const aside = fs.readdirSync(path.dirname(at(a))).filter((f) => f.includes("before-migrate"));
+    expect(aside).toHaveLength(1);
+    expect(fs.readFileSync(path.join(path.dirname(at(a)), aside[0]!), "utf8")).toBe("turn 1\n");
   });
 });
 

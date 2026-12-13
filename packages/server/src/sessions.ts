@@ -2076,10 +2076,27 @@ export class SessionManager extends EventEmitter {
       repos = { team, from: cur, to: [repo, ...cur.filter((r) => r.toLowerCase() !== repo.toLowerCase())] };
     }
     if (dryRun) return { applied: false, sessions: steps, memory, repos };
+    // From here to the drivers' stops nothing awaits: no turn can start between a session's last
+    // check, its transcript copy and its move, and a message sent after the move starts the CLI in
+    // the new folder.
+    const stops: Promise<void>[] = [];
     for (const m of moves) {
       const sum = m.s.summary;
       const agent = this.store.agent(sum.agentId);
       const step = steps.find((x) => x.id === sum.id)!;
+      const stay = (reason: string) => {
+        step.history = "stays";
+        step.reason = reason;
+        step.to = undefined;
+      };
+      if (!this.current(m.s)) {
+        stay("It was removed");
+        continue;
+      }
+      if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting" || m.s.starting || m.s.outbox) {
+        stay("It is working: migrate it when its turn ends");
+        continue;
+      }
       if (step.history === "copied" && agent && sum.nativeId) {
         // Claude resumes a conversation from the folder's own project: the transcript goes there, in the home the CLI runs from.
         const destRoot = agent.historyDir ? path.resolve(agent.historyDir) : path.resolve(historyRoot("claude", this.store.profile.env(agent)));
@@ -2087,23 +2104,22 @@ export class SessionManager extends EventEmitter {
         try {
           copied = copyClaudeHistory(this.historyRoots(agent, "claude"), destRoot, sum.nativeId, sum.cwd, m.to, sum.historyPath);
         } catch (e) {
-          step.reason = `Couldn't copy its transcript: ${errorText(e)}`;
+          stay(`Couldn't copy its transcript: ${errorText(e)}`);
+          continue;
         }
         if (!copied) {
-          step.history = "stays";
-          step.reason ??= "Its transcript wasn't found";
-          step.to = undefined;
+          stay("Its transcript wasn't found");
           continue;
         }
       }
-      // A live process runs in the old folder: it stops, and the next message starts the CLI in the new one.
-      if (m.s.driver) await this.stopDriver(m.s);
-      if (!this.current(m.s)) continue;
       this.patch(m.s, { cwd: m.to, ...(sum.live ? { live: false, status: sum.status === "history" ? "history" : "closed" } : {}) }, false);
       for (const sub of this.descendants(m.s)) if (within(sum.cwd, sub.summary.cwd)) this.patch(sub, { cwd: path.join(m.to, path.relative(path.resolve(sum.cwd), path.resolve(sub.summary.cwd))) }, false);
+      // A live process runs in the old folder: it is detached now (a later message starts the CLI in the new folder) and stops below.
+      if (m.s.driver) stops.push(this.stopDriver(m.s));
     }
     if (memory) this.teams!.update(memory.team, { memoryDir: path.resolve(memory.to) === path.resolve(this.teams!.defaultMemoryDir(memory.team)) ? undefined : memory.to });
     if (repos) this.teams!.update(repos.team, { repos: repos.to });
+    await Promise.all(stops);
     return { applied: true, sessions: steps, memory, repos };
   }
 

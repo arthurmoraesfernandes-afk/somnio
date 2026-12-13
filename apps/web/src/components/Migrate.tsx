@@ -25,7 +25,8 @@ export function MigratePopover({ s, anchor, open, onClose }: { s: SessionSummary
     const r = await act(rpc.call("sessions.migrate", params(dryRun)));
     setBusy(false);
     if (r) setPlan(r);
-    if (r?.applied) onClose();
+    // Applied with nothing left behind: done. Otherwise what stayed (and why, on hover) stays in view.
+    if (r?.applied && !r.sessions.some((x) => x.history === "stays") && !r.memory?.skipped.length) onClose();
   };
   const edit = (set: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
     set(e.target.value);
@@ -66,7 +67,7 @@ export function MigratePopover({ s, anchor, open, onClose }: { s: SessionSummary
           <button className="btn sm" disabled={busy || empty} onClick={() => void run(true)}>
             Preview
           </button>
-          <button className="btn sm primary" disabled={busy || empty || !plan} onClick={() => void run(false)}>
+          <button className="btn sm primary" disabled={busy || empty || !plan || plan.applied} onClick={() => void run(false)}>
             Migrate
           </button>
         </div>
