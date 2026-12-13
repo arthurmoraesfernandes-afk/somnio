@@ -33,4 +33,13 @@ describe("styles.css", () => {
     const all = ["App.tsx", ...fs.readdirSync(path.join(__dirname, "../src/components")).map((f) => `components/${f}`)].filter((f) => /\.tsx$/.test(f));
     expect(all.filter((f) => src(f).includes("owns-titlebar")).sort()).toEqual(owners.sort());
   });
+  it("keeps message actions in their own row, so they never cover the calls or messages after them", () => {
+    const css = fs.readFileSync(path.join(__dirname, "../src/styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(([, sel]) => /\.msg-actions(?![\w-])/.test(sel!));
+    expect(rules.length).toBeGreaterThan(0);
+    for (const [, sel, body] of rules) {
+      expect(body, sel!.trim()).not.toMatch(/position:\s*(absolute|fixed)/);
+      expect(body, sel!.trim()).not.toMatch(/(^|[;\s])(top|bottom):\s*-/);
+    }
+  });
 });
