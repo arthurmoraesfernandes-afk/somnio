@@ -326,6 +326,15 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (text || key) sent.push({ text, key });
   }
   const known = new Map(local.map((it) => [it.id, it]));
+  // Relay call ids are positions ("cl-4-q0"), and a read can place items differently from an earlier
+  // one (a restart, another source of the conversation): Somnio's own record of a call counts only
+  // when it is the same request, else a new request at an old one's position would pass for answered.
+  const sameCall = (call: ToolItem, mine: TranscriptItem | undefined, reply?: string): mine is ToolItem => {
+    if (mine?.type !== "tool" || mine.name !== call.name || JSON.stringify(mine.input ?? null) !== JSON.stringify(call.input ?? null)) return false;
+    if (reply === undefined) return true;
+    const at = known.get(call.id.replace(/-q\d+$/, ""));
+    return (at?.type === "assistant" ? at.text : "") === reply;
+  };
   // The images a message without words has: its own, or those of the ref Somnio's note in it names.
   const keyOf = (it: Extract<TranscriptItem, { type: "user" }>): string | undefined => {
     if (it.images?.length) return imagesKey(it.images);
@@ -370,7 +379,10 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       // The result message, alone or merged with a send that was waiting behind it.
       const result = relayResult(it.text);
       if (result) {
-        open = answerRound(open, result.message, (call) => known.get(call.id));
+        open = answerRound(open, result.message, (call) => {
+          const mine = known.get(call.id);
+          return sameCall(call, mine) ? mine : undefined;
+        });
         const key = norm(result.message);
         shown.set(key, (shown.get(key) ?? 0) + 1);
         if (!norm(result.rest)) continue;
@@ -433,10 +445,12 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // itself. A passed round's call it never took up didn't run once Somnio has handled its reply (it
   // runs every reply since the last one handled), or when it handles none of this session's replies.
   const handled = opts.handled ?? -1;
+  const replyText = new Map<string, string>();
+  for (const it of out) if (it.type === "assistant" && /^cl-\d+$/.test(it.id)) replyText.set(it.id, it.text);
   for (const it of out) {
     if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
     const mine = known.get(it.id);
-    if (mine?.type === "tool" && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
+    if (sameCall(it, mine, replyText.get(it.id.replace(/-q\d+$/, "")) ?? "") && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
     else if (passed.has(it.id) && (handled < 0 || Number(RELAY_ID.exec(it.id)![1]) <= handled)) notRun(it, RELAY_NOT_RUN);
   }
   let missing = 0;
