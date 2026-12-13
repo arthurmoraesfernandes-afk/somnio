@@ -77,7 +77,7 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
 - **Built-in browser** pane that every session can drive through `browser_*` tools.
 - **Library**: one set of MCP servers, skills and plugins (with marketplaces and the MCP registry) shared by every
   agent, injected into each session at launch.
-- **Art**: image, video and speech generation from OpenRouter, Gemini, OpenAI and Codex models in one gallery.
+- **Media**: image, video and speech generation from OpenRouter, Gemini, OpenAI and Codex models in one gallery.
 - **Passive Memory**: distils what you work on into a local store and gives relevant notes back to every agent, on a
   weekly budget you set. Off by default.
 - **Harness editor**: Somnio's own system prompt, built from editable sections per vendor, plus each CLI's files
@@ -90,7 +90,7 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
 | | |
 |---|---|
 | ![Artifacts view](docs/screenshots/artifacts.webp) | ![A Vega-Lite chart rendered inline](docs/screenshots/chart.webp) |
-| ![Library of skills shared by every agent](docs/screenshots/library.webp) | ![Art gallery](docs/screenshots/art.webp) |
+| ![Library of skills shared by every agent](docs/screenshots/library.webp) | ![Media gallery](docs/screenshots/art.webp) |
 | ![Harness editor with Somnio's system prompt sections](docs/screenshots/harness.webp) | ![New page](docs/screenshots/new.webp) |
 
 ## Install

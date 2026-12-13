@@ -1750,7 +1750,7 @@ select {
 
 .settings {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 220px minmax(0, 1fr);
   height: 100%;
 }
 .settings-nav {
@@ -1855,6 +1855,7 @@ select {
   margin: 6px 8px;
 }
 .settings-body {
+  min-width: 0;
   overflow: auto;
 }
 .panel {
@@ -1872,7 +1873,7 @@ select {
 }
 .field {
   display: grid;
-  grid-template-columns: minmax(120px, 200px) 1fr;
+  grid-template-columns: minmax(120px, 200px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -1884,7 +1885,7 @@ select {
 }
 @media (max-width: 760px) {
   .field {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px;
   }
 }
@@ -1942,6 +1943,7 @@ select {
 }
 .agent-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 10px;
@@ -2001,6 +2003,7 @@ select {
 }
 .search-inline {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2011,6 +2014,7 @@ select {
 }
 .search-inline input {
   flex: 1;
+  min-width: 0;
   border: 0;
   outline: 0;
   background: transparent;
@@ -2111,7 +2115,7 @@ select {
   }
   /* Icon rails stay narrow; text-only entries (Settings sections, Library tabs) keep room for their names. */
   .settings {
-    grid-template-columns: fit-content(150px) 1fr;
+    grid-template-columns: fit-content(150px) minmax(0, 1fr);
   }
   .settings-nav {
     min-width: 64px;
@@ -4443,6 +4447,7 @@ button.jf-fold:hover {
   opacity: 1;
 }
 .task-cron {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4450,7 +4455,7 @@ button.jf-fold:hover {
 }
 .task-cron input {
   flex: 1;
-  min-width: 0;
+  min-width: 120px;
   height: 34px;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -4862,12 +4867,30 @@ kbd {
   flex-direction: column;
   gap: 2px;
   margin-left: 36px;
+  min-width: 0;
+  flex: 1;
+}
+.stack .field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.stack .homes {
+  margin-left: 0;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
 }
 .home-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 32px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .home-path {
   flex: 1;
@@ -6642,6 +6665,7 @@ kbd {
 .review-kind-row,
 .review-cat-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -7176,6 +7200,8 @@ select.choice:focus {
 /* ---------------------------------------------------------------- vendor settings */
 .vs-tabs {
   align-self: flex-start;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .vs {
   display: flex;

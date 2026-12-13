@@ -58,6 +58,7 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
         <Toggle on={on} onChange={(v) => act(rpc.call("settings.save", { profile: v ? "somnio" : "shared" }))} label="Somnio profile" />
       </Field>
       <Field label="GitHub" hint="One GitHub sign-in in Somnio for every agent: git, gh and Somnio's GitHub tools in every session, under your rules.">
+        <div className="stack">
         <GithubAccessPanel settings={settings} />
         <div className="homes">
           <div className="home-row">
@@ -89,6 +90,7 @@ export function ProfilePanel({ settings }: { settings: AppSettings }) {
               <TextButton onClick={() => window.open("https://claude.ai/code", "_blank", "noreferrer")}>Environments</TextButton>
             </div>
           )}
+        </div>
         </div>
       </Field>
       <div className="homes">

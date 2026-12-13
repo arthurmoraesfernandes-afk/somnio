@@ -198,7 +198,7 @@ export function Sidebar() {
         </button>
         <button className={`sb-nav-item ${view.kind === "art" ? "on" : ""}`} onClick={() => setView({ kind: "art" })}>
           <Palette size={16} />
-          <span>Art</span>
+          <span>Media</span>
         </button>
         <button className={`sb-nav-item ${view.kind === "settings" ? "on" : ""}`} onClick={() => setView({ kind: "settings" })}>
           <Settings size={16} />
