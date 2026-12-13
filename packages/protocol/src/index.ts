@@ -347,6 +347,24 @@ export interface PromptAgentRequest {
   /** The section open in the editor, if any. */
   focus?: string;
   history?: PromptAgentTurn[];
+  /** The Team prompts as edited now (unsaved edits included), which the agent can edit too. */
+  teamPrompts?: PromptAgentTeamPrompt[];
+  /** The Team prompt on screen, when the person is on Harness's Team page. */
+  teamFocus?: TeamPromptId;
+}
+
+/** A Team prompt as the system prompt agent sees it. */
+export interface PromptAgentTeamPrompt {
+  id: TeamPromptId;
+  text: string;
+  /** Somnio's default changed since this edit was saved: the new default, so the agent can merge it. */
+  newDefault?: string;
+}
+
+/** A Team prompt's new text from the agent; the Team page applies it as an unsaved edit. */
+export interface PromptAgentTeamChange {
+  id: TeamPromptId;
+  text: string;
 }
 
 /** A section the agent changed, added or removed; the editor applies these as unsaved edits. */
@@ -359,6 +377,7 @@ export interface PromptAgentChange {
 export interface PromptAgentResult {
   reply: string;
   changes: PromptAgentChange[];
+  teamChanges?: PromptAgentTeamChange[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
@@ -587,8 +606,22 @@ export interface SessionSummary {
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /** While awaiting: the permission prompt or question waiting on the person, as text (the newest when several wait). */
+  attention?: string;
+  /** While awaiting: whether what waits is a permission prompt or a question. */
+  attentionKind?: "permission" | "question";
+  /** While awaiting: the waiting request's id, new for every prompt or question. */
+  attentionId?: string;
+  /** The latest turn failed though the session went back to idle (a vendor error, a refused send); cleared when the next turn starts. */
+  turnFailed?: string;
+  /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
+  unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
   view?: TranscriptView;
+  /** When the person turned Focus on (ms): turns whose prompt came earlier keep their full view. Unset: every turn. */
+  focusSince?: number;
+  /** The view the session was in when Focus was turned on (unset: the app setting); turns from before Focus are shown in it. */
+  preFocusView?: TranscriptView;
   /**
    * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
    * always a top-level session started as a Team; its nested sessions (threads) and subagents are
@@ -821,8 +854,8 @@ export interface SwarmStartParams {
 }
 
 /**
- * A session's subagent, agent-team teammate or nested session (Somnio's own, or a cloud child
- * session), as its Subagents button and pane show it.
+ * A session's subagent or agent-team teammate, as its Subagents button and pane show it, or a nested
+ * session (Somnio's own, or a cloud child session) as the group of the subagents found under it.
  */
 export interface SubagentInfo {
   id: string;
@@ -830,8 +863,9 @@ export interface SubagentInfo {
   title: string;
   /**
    * subagent: the vendor's own subagent (a Claude Code Task, a Codex sub-thread, an ACP agent's
-   * sub-session...); teammate: a named member of the vendor's agent team; nested: a full session of
-   * any vendor started from this one (by the person, an agent, or a cloud session's child session).
+   * sub-session...); teammate: a named member of the vendor's agent team, spawned by the agent;
+   * nested: a reviewer Somnio ran as a subagent (role "reviewer"), else a nested session listed only
+   * as the group heading of subagents under it.
    */
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
@@ -1089,6 +1123,11 @@ export type TranscriptItem =
        * Every call one label covers carries it.
        */
       summary?: string;
+      /**
+       * A cloud relay call's identity across reads (its position can change): what it asks, the words
+       * of the reply it came in, and how many identical ones came before it.
+       */
+      relayKey?: string;
       at?: number;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
@@ -1184,6 +1223,63 @@ export type UserResponse =
 // Settings
 // ---------------------------------------------------------------------------
 
+/** What Somnio can tell the person about, each with its own desktop notification and sound. */
+export type NotifyEvent = "done" | "permission" | "question" | "error" | "team" | "unread";
+export const NOTIFY_EVENTS: NotifyEvent[] = ["done", "permission", "question", "error", "team", "unread"];
+
+/** A sound Somnio plays itself ("system": the OS notification's own sound; "none": silent). */
+export type NotifySound = "chime" | "ping" | "soft" | "system" | "none";
+export const NOTIFY_SOUNDS: NotifySound[] = ["chime", "ping", "soft", "system", "none"];
+
+export interface NotifyChannels {
+  desktop?: boolean;
+  sound?: boolean;
+}
+
+export interface NotifySettings {
+  /** Master mute: no desktop notification and no sound at all. */
+  mute?: boolean;
+  /** Only while Somnio's window is not focused (otherwise: while the session is not in view). */
+  unfocusedOnly?: boolean;
+  /** Which sound plays. Default "chime". */
+  sound?: NotifySound;
+  /** Per event; unset fields take NOTIFY_DEFAULTS. */
+  events?: Partial<Record<NotifyEvent, NotifyChannels>>;
+}
+
+/** What each event does until the person changes it. */
+export const NOTIFY_DEFAULTS: Record<NotifyEvent, Required<NotifyChannels>> = {
+  done: { desktop: true, sound: false },
+  permission: { desktop: true, sound: true },
+  question: { desktop: true, sound: true },
+  error: { desktop: true, sound: true },
+  team: { desktop: true, sound: false },
+  unread: { desktop: false, sound: false },
+};
+
+/** Whether an event shows a desktop notification and plays a sound under these settings. */
+export function notifyChannels(settings: Pick<AppSettings, "notifications" | "notify"> | null | undefined, event: NotifyEvent): Required<NotifyChannels> {
+  const n = settings?.notify;
+  if (settings?.notifications === false || n?.mute) return { desktop: false, sound: false };
+  const e = { ...NOTIFY_DEFAULTS[event], ...stripUndefined(n?.events?.[event]) };
+  return { desktop: e.desktop, sound: e.sound && (n?.sound ?? "chime") !== "none" };
+}
+
+/** A saved NotifySettings with a patch applied: top-level fields replace, events merge per event and channel. */
+export function mergeNotify(prev: NotifySettings | undefined, patch: NotifySettings): NotifySettings {
+  const events: Partial<Record<NotifyEvent, NotifyChannels>> = { ...prev?.events };
+  for (const [k, v] of Object.entries(patch.events ?? {}) as [NotifyEvent, NotifyChannels | undefined][]) {
+    if (NOTIFY_EVENTS.includes(k) && v && typeof v === "object") events[k] = { ...events[k], ...stripUndefined(v) };
+  }
+  return { ...prev, ...patch, events };
+}
+
+function stripUndefined<T extends object>(o: T | undefined): Partial<T> {
+  const r: Partial<T> = {};
+  if (o) for (const [k, v] of Object.entries(o)) if (v !== undefined) (r as Record<string, unknown>)[k] = v;
+  return r;
+}
+
 export interface AppSettings {
   /** Environment variables applied to every agent process. */
   env: Record<string, string>;
@@ -1202,8 +1298,10 @@ export interface AppSettings {
   showSubagents: boolean;
   /** Show every session in the sidebar, not only Somnio's own (desktop app, CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
-  /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
+  /** Legacy master switch: false mutes every notification and sound (as `notify.mute`). Default on. */
   notifications?: boolean;
+  /** Desktop notifications and sounds, per event. */
+  notify?: NotifySettings;
   /** Last app used to open a folder or file (an Opener id or a command). */
   opener?: string;
   /** Desktop: global shortcut (Electron accelerator) that opens quick entry; "" turns it off. Default CommandOrControl+Shift+Space. */
@@ -1755,11 +1853,87 @@ export interface TeamConfig {
   repos: string[];
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
+  /**
+   * An absolute folder holding the Team's memory instead of <dataDir>/teams/<id>/memory, such as the
+   * team/ folder of a workspace repository's checkout, so the notes are versioned with it.
+   */
+  memoryDir?: string;
+  /**
+   * This Team's own Team prompts (see TeamPromptId), in place of the ones Harness keeps for every
+   * Team. Absent ones follow Harness, so several Teams in one repository can each brief differently.
+   */
+  prompts?: Partial<Record<TeamPromptId, string>>;
   createdAt: number;
   updatedAt: number;
 }
 
+/**
+ * One Team as a list shows it (team.list): several Teams can work in the same repository at once,
+ * each with its own lead, threads, memory, prompts and settings.
+ */
+export interface TeamSummary {
+  /** The Team's id (its lead session's id). */
+  id: string;
+  /** Its own name, or "" to go by the lead's title. */
+  name: string;
+  leadTitle: string;
+  agentId: string;
+  /** Where the lead works: a folder, or a GitHub repository for a cloud lead. */
+  cwd: string;
+  cloudRepo?: string;
+  /** The lead's git checkout root, when it works in one (what Teams of "the same repository" share locally). */
+  root?: string;
+  /** GitHub repositories (owner/name) the Team is for: the lead's cloud repository, then the Team's own. */
+  repos: string[];
+  status: SessionStatus;
+  archived?: boolean;
+  /** Its threads that are not marked resolved. */
+  threads: number;
+  updatedAt: number;
+}
+
 export type TeamArea = "memory" | "outputs";
+
+/**
+ * Move a session to a new place, keeping its id (so its nesting, subagents and Team links stay) and
+ * its transcript: the session named and every session nested under it (and their subagents).
+ * cwd: a new folder for its local sessions working in the session's folder or inside it (the same
+ * relative place under the new one). repo: the GitHub repository (owner/name) its Team's cloud
+ * threads start on from now on. memoryDir: a folder to keep its Team's memory in (files are copied,
+ * never overwritten; the old folder is left as it was). dryRun: only say what would happen.
+ */
+export interface MigrateParams {
+  id: string;
+  cwd?: string;
+  repo?: string;
+  memoryDir?: string;
+  dryRun?: boolean;
+}
+
+/**
+ * One session's part of a migration. history: "copied" (its CLI keeps transcripts by folder, and
+ * Somnio copied them to the new folder's place, leaving the old ones), "resumes" (its CLI finds the
+ * conversation by id from any folder), "none" (moved; it has no conversation yet), "stays" (not
+ * moved; reason says why).
+ */
+export interface MigrateStep {
+  id: string;
+  title: string;
+  agentId: string;
+  from: string;
+  to?: string;
+  history: "copied" | "resumes" | "none" | "stays";
+  reason?: string;
+}
+
+export interface MigrateResult {
+  applied: boolean;
+  sessions: MigrateStep[];
+  /** The Team memory move: files copied, and the ones left out because the new folder already has them. */
+  memory?: { team: string; from: string; to: string; copied: string[]; skipped: string[] };
+  /** The Team's repositories, the new one first. */
+  repos?: { team: string; from: string[]; to: string[] };
+}
 
 /**
  * The texts a Team member starts with (see packages/server/src/team-prompts.ts): the lead's brief,
@@ -1856,10 +2030,14 @@ export type TeamPrTarget = { repo: string; branch: string } | { cwd: string; bra
  * up only when no other open thread works in its folder (a shared checkout's pull request belongs
  * to no single thread), and then owns only a pull request opened after it started: the checkout's
  * branch may carry one from before the thread existed. Threads marked resolved are left out.
+ * `others`: open threads of other Teams. Several Teams can work in one repository, so a checkout
+ * another Team's thread also works in is shared too. `sameCheckout` tells whether two folders are in
+ * one checkout (the server compares their checkout roots; by default, the same folder).
  */
-export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrTarget> {
+export function teamPrTargets(threads: SessionSummary[], others: SessionSummary[] = [], sameCheckout: (a: string, b: string) => boolean = sameFolder): Record<string, TeamPrTarget> {
   const out: Record<string, TeamPrTarget> = {};
   const open = threads.filter((t) => !t.archived);
+  const all = [...open, ...others.filter((o) => !o.archived && !open.some((t) => t.id === o.id))];
   for (const t of open) {
     if (t.cloud) {
       if (t.cloud.repo && t.cloud.branch) out[t.id] = { repo: t.cloud.repo, branch: t.cloud.branch };
@@ -1867,7 +2045,7 @@ export function teamPrTargets(threads: SessionSummary[]): Record<string, TeamPrT
       continue;
     } else if (t.worktree) {
       out[t.id] = { cwd: t.cwd, branch: t.worktree.branch, since: t.createdAt };
-    } else if (!open.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameFolder(o.cwd, t.cwd))) {
+    } else if (!all.some((o) => o.id !== t.id && !o.cloud && !!o.cwd && sameCheckout(o.cwd, t.cwd))) {
       out[t.id] = { cwd: t.cwd, since: t.createdAt };
     }
   }
@@ -1881,7 +2059,16 @@ export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
   return pr.createdAt !== undefined && pr.createdAt >= target.since;
 }
 
-export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
+/** prompts: only the prompts named change (merged into the Team's own); null or "" goes back to Harness's. */
+export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt" | "prompts">> & { prompts?: Partial<Record<TeamPromptId, string | null>> };
+
+/** A pull request or issue a transcript names (owner/name#number), as Somnio's GitHub sign-in reads it. */
+export interface GithubRef {
+  ref: string;
+  title: string;
+  state: "open" | "closed" | "merged" | "draft";
+  pr: boolean;
+}
 
 export interface GithubRepo {
   /** owner/name */
@@ -2279,6 +2466,8 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
+  /** Move a session (and what is nested under it) to a new folder, cloud repository or Team memory folder; see MigrateParams. */
+  "sessions.migrate": { params: MigrateParams; result: MigrateResult };
   /**
    * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
    * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
@@ -2300,6 +2489,8 @@ export interface RpcMethods {
   /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
   "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
   "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }; result: SessionSummary };
+  /** The person viewed the session: its reply is read (clears SessionSummary.unread). */
+  "sessions.read": { params: { id: string }; result: void };
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
@@ -2312,8 +2503,9 @@ export interface RpcMethods {
   /** A cloud session's changes (its pushed branch on GitHub, else the files its edits name); null for a session that isn't a cloud one. */
   "sessions.cloudChanges": { params: { id: string }; result: CloudChanges | null };
   /**
-   * Every subagent, teammate and nested session under the session (side chats and seats aside), each
-   * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
+   * Every subagent and teammate under the session (any vendor's), including those of its nested
+   * sessions, which appear only as their groups (seats and side chats aside); each with what it did,
+   * deeper ones naming the row they nest under. Bounded: at most 200 subagents (with their groups), 8 levels.
    */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };
@@ -2412,6 +2604,10 @@ export interface RpcMethods {
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
   "github.repos": { params: void; result: GithubRepo[] };
+  /** owner/name of the folder's github.com remote (origin first), null when it has none. */
+  "github.repoOf": { params: { cwd: string }; result: string | null };
+  /** Titles and states of pull requests and issues (owner/name#number, at most 20), cached; unknown or unreadable ones are left out. */
+  "github.refs": { params: { refs: string[] }; result: GithubRef[] };
   /** Starts GitHub's device-flow sign-in for Somnio; github.changed follows when it completes. */
   "github.signIn": { params: void; result: GithubDeviceCode };
   /** Copies the gh CLI's GitHub login into Somnio's protected store. */
@@ -2481,6 +2677,11 @@ export interface RpcMethods {
   "swarm.list": { params: { sessionId?: string } | undefined; result: SwarmRun[] };
   "swarm.start": { params: SwarmStartParams; result: SwarmRun };
   "swarm.stop": { params: { id: string }; result: SwarmRun };
+  /**
+   * The Teams, newest first. With cwd: those whose lead works in the same git repository (or folder);
+   * with repo (owner/name): those for that GitHub repository. Both given: either matches.
+   */
+  "team.list": { params: { cwd?: string; repo?: string } | void; result: TeamSummary[] };
   /** Team mode. id: any session of the Team. */
   "team.get": { params: { id: string }; result: TeamView };
   "team.update": { params: { id: string; patch: TeamPatch }; result: TeamConfig };
@@ -2489,8 +2690,9 @@ export interface RpcMethods {
   /** The pull requests of the Team's open threads, by thread id (see teamPrTargets); cached, read through `gh`. */
   "team.prs": { params: { id: string }; result: Record<string, GitPullRequest> };
   "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
-  "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
-  "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
+  /** dir: the area's folder the file was opened from (TeamView.dirs); refused when the Team's folder moved since (a migration). */
+  "team.write": { params: { id: string; area: TeamArea; path: string; text: string; dir?: string }; result: TeamView };
+  "team.remove": { params: { id: string; area: TeamArea; path: string; dir?: string }; result: TeamView };
   /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
   "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
   /** The Team prompts as Harness edits them. They reach each member's next agent process. */

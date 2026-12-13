@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, Power, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
+import { Check, ChevronDown, Users, Cloud, CloudDownload, Globe, CornerLeftUp, Download, Ellipsis, FolderOpen, FolderTree, History, Info, MessageSquareDashed, PanelLeftOpen, ScrollText, Shield, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { cloudKind, EMPTY_OPTIONS, sameFolder, type SessionSummary, type TranscriptView } from "@somnio/protocol";
@@ -7,6 +7,7 @@ import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
+import { SessionRepo, useSessionRepo } from "./GithubRef";
 import { sessionView } from "../focus";
 import { displayTitle } from "../tools";
 import { repoName } from "../listView";
@@ -128,6 +129,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
     if (p) setChangesOpen(false);
   }, []);
   const cwd = summary?.cwd || undefined;
+  const repo = useSessionRepo(summary);
   // Stable, so memoised transcript rows never re-render because of it.
   const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), [setViewing]);
   const infoRef = useRef<HTMLButtonElement>(null);
@@ -291,7 +293,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         )}
         <IconButton icon={SquareTerminal} label="Terminal" active={termOpen} onClick={() => setTermOpen(!termOpen)} />
         {summary.cwd && <OpenIn path={summary.cwd} />}
-        {summary.live && <IconButton icon={Power} label="Close" onClick={() => act(rpc.call("sessions.close", { id }))} />}
         </div>
         )}
         {isSub && subagents}
@@ -326,6 +327,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={infoTab === "logs" ? 560 : 380}>
         {infoOpen && <SessionDetails summary={summary} agentName={agent?.name} tab={infoTab} onTab={setInfoTab} />}
       </Popover>
+      <SessionRepo.Provider value={repo}>
       <FileLinks.Provider value={fileLinks}>
         <div className={`session-body ${viewing || changesOpen || sidePane || filesOpen ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
@@ -339,7 +341,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            <Transcript sessionId={id} view={sessionView(summary, settings)} focusSince={summary.focusSince} preFocusView={summary.preFocusView} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
@@ -402,6 +404,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
+      </SessionRepo.Provider>
     </div>
   );
 }

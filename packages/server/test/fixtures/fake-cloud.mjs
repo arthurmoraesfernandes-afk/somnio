@@ -1,6 +1,17 @@
 // A stand-in for the vendors' cloud commands: `codex exec --cloud --json`, `claude --cloud` and
 // `claude -p --cloud <id>`, and an interactive cloud screen (anything else).
 const args = process.argv.slice(2);
+// Windows refuses a command line over 32,767 characters (exit 206, ERROR_FILENAME_EXCED_RANGE) and
+// cmd.exe one over 8,191: the stand-in refuses the smaller on every system, and logs each command
+// line's length and arguments (FAKE_ARGV_LOG) for tests to read.
+{
+  const length = process.argv.join(" ").length;
+  if (process.env.FAKE_ARGV_LOG) fs.appendFileSync(process.env.FAKE_ARGV_LOG, `${JSON.stringify({ length, args: length > 8191 ? [] : args })}\n`);
+  if (length > 8191) {
+    process.stderr.write("The filename or extension is too long.\n");
+    process.exit(206);
+  }
+}
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const readAll = () =>
   new Promise((resolve) => {
@@ -173,14 +184,25 @@ if (args.includes("--teleport") && args.includes("-p")) {
   }, 100);
 } else {
   process.stdout.write(`remote ready ${JSON.stringify(args)}\r\n`);
+  // A full-screen CLI reads its keys raw: a line has no length limit (a cooked tty's is 4,096).
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.setEncoding("utf8");
+  // Keys arrive in chunks: a line counts once Enter ends it. A long one is shown by its length and end.
+  let line = "";
   process.stdin.on("data", (d) => {
-    // Antigravity prints how to resume the conversation as its screen closes.
-    if (d.includes("bye")) {
-      process.stdout.write(`\u001b[2mResume this conversation with:\u001b[0m agy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\r\n`);
-      setTimeout(() => process.exit(0), 100);
-      return;
+    line += d;
+    let at;
+    while ((at = line.search(/[\r\n]/)) >= 0) {
+      const typed = line.slice(0, at).trim();
+      line = line.slice(at + 1);
+      if (!typed) continue;
+      // Antigravity prints how to resume the conversation as its screen closes.
+      if (typed.includes("bye")) {
+        process.stdout.write(`\u001b[2mResume this conversation with:\u001b[0m agy --remote-agent --conversation=4fae3a70-409d-42a4-86ea-9de206a49ff4\r\n`);
+        setTimeout(() => process.exit(0), 100);
+        return;
+      }
+      process.stdout.write(typed.length > 2000 ? `got ${typed.length} chars ending ${typed.slice(-12)}\r\n` : `got:${typed}\r\n`);
     }
-    process.stdout.write(`got:${d.trim()}\r\n`);
   });
 }

@@ -1,9 +1,14 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import type { PromptSection } from "@somnio/protocol";
+import type { PromptAgentTeamPrompt, PromptSection } from "@somnio/protocol";
 
 import { Helpers, type Run } from "../src/helper-models.js";
 import { areaOf, buildAgentPrompt, parseAgentReply, runPromptAgent } from "../src/prompt-agent.js";
+import { TEAM_PROMPT_DEFAULTS, TeamPromptStore } from "../src/team-prompts.js";
+import { cleanConfig, teamBrief } from "../src/teams.js";
 
 const sections: PromptSection[] = [
   { id: "honesty", title: "Honesty", body: "Say what you checked.", order: 30 },
@@ -52,5 +57,54 @@ describe("system prompt agent", () => {
     await expect(runPromptAgent({ request: "  ", sections }, async () => "")).rejects.toThrow(/Say what to change/);
     expect(await runPromptAgent({ request: "hi", sections }, async (p) => (p.includes("Person: hi") ? '{"reply":"Hello","changes":[]}' : ""))).toEqual({ reply: "Hello", changes: [] });
     expect(runs).toEqual([]);
+  });
+
+  const team: PromptAgentTeamPrompt[] = [
+    { id: "lead", text: "Lead {{name}}; link {{sessionLink}}." },
+    { id: "thread", text: "Thread [[{{if:cloud}} cloud]].", newDefault: "New thread default" },
+  ];
+
+  it("offers the Team prompts in full, with their syntax, the one on screen and a changed default", () => {
+    const p = buildAgentPrompt({ request: "shorter", sections, teamPrompts: team, teamFocus: "thread" });
+    expect(p).toContain("Lead {{name}}; link {{sessionLink}}.");
+    expect(p).toContain('"newDefault":"New thread default"');
+    expect(p).toContain("{{memoryIndex}}, {{sessionLink}} are filled in");
+    expect(p).toContain('the "thread" prompt open');
+    expect(p).toContain('"team": [<objects>]');
+    // Without Team prompts the prompt stays as it was.
+    expect(buildAgentPrompt({ request: "x", sections })).not.toContain("Team prompts");
+  });
+
+  it("returns Team prompt edits as whole texts, dropping unknown ids, no-ops, duplicates and blanks", () => {
+    const reply = JSON.stringify({
+      reply: "Shortened the lead.",
+      changes: [],
+      team: [{ id: "lead", text: "Lead {{name}}, {{sessionLink}}.\r\n" }, { id: "lead", text: "dup" }, { id: "thread", text: team[1]!.text }, { id: "shared", text: "not offered" }, { id: "relay", text: "  " }, { id: "nope", text: "x" }, { id: "thread" }],
+    });
+    expect(parseAgentReply(reply, { request: "r", sections, teamPrompts: team })).toEqual({ reply: "Shortened the lead.", changes: [], teamChanges: [{ id: "lead", text: "Lead {{name}}, {{sessionLink}}.\n" }] });
+    expect(parseAgentReply('{"changes":[],"team":[{"id":"lead","text":"x"}]}', { request: "r", sections, teamPrompts: team }).reply).toBe("Done.");
+  });
+
+  it("cleans what the editor sends and keeps the brief filled after the agent's edit is saved", async () => {
+    let seen = "";
+    const r = await runPromptAgent(
+      { request: "make it shorter", sections, teamPrompts: [...team, { id: "bogus" as never, text: "x" }, { id: "lead", text: "again" }], teamFocus: "shared" },
+      async (p) => ((seen = p), JSON.stringify({ reply: "ok", changes: [], team: [{ id: "lead", text: "Lead of {{name}}. Name sessions as {{sessionLink}}." }] })),
+    );
+    expect(seen).not.toContain("bogus");
+    expect(seen).not.toContain('"again"');
+    // "shared" was not sent, so it is not the prompt on screen.
+    expect(seen).not.toContain("open; ");
+    expect(r.teamChanges).toEqual([{ id: "lead", text: "Lead of {{name}}. Name sessions as {{sessionLink}}." }]);
+
+    // The editor saves it like the person's own edit; the brief still fills its variables.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-prompt-agent-"));
+    const store = new TeamPromptStore(dir);
+    expect(store.save("lead", r.teamChanges![0]!.text).find((p) => p.id === "lead")).toMatchObject({ edited: true, stale: false, default: TEAM_PROMPT_DEFAULTS.lead });
+    const config = cleanConfig({ name: "Crew" }, "s_lead");
+    const brief = teamBrief({ config, session: { id: "s_lead" } as never, dirs: { memory: "/m", outputs: "/o" }, index: "", tool: (n) => n, prompts: store.texts() });
+    expect(brief).toContain("Lead of Crew. Name sessions as [");
+    expect(brief).not.toContain("{{");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
