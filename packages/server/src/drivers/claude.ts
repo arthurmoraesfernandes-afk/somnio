@@ -578,8 +578,9 @@ class ClaudeSession implements DriverSession {
     return claudeMedia(this.ctx.env, claudeSettingsLayers(this.ctx.env, this.ctx.cwd));
   }
 
-  async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
-    this.push(text, images, context);
+  /** A queued message goes with priority "later": should a steered turn still be running, it waits for that turn to end. */
+  async send(text: string, images?: ImageAttachment[], context?: string, opts?: { later?: boolean }): Promise<void> {
+    this.push(text, images, context, opts?.later ? { priority: "later" } : {});
   }
 
   /**

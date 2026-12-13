@@ -109,7 +109,8 @@ export interface DriverSession {
   /** Cloud sessions: true while the driver follows or watches the cloud conversation. */
   followingCloud?(): boolean;
   /** context: harness reminders for a CLI that takes them natively (a prompt hook) rather than inline. */
-  send(text: string, images?: ImageAttachment[], context?: string): Promise<void>;
+  /** opts.later: a message the person queued, sent after a turn ended; it must not join a turn that runs meanwhile. */
+  send(text: string, images?: ImageAttachment[], context?: string, opts?: { later?: boolean }): Promise<void>;
   /**
    * Hand a message to the turn running now, the CLI's own way (steering). Drivers whose CLI has no
    * such way leave it out, and the manager stops the turn and sends the message as the next one.

@@ -109,6 +109,49 @@ describe("messages sent while a turn runs", () => {
     expect((await mgr.open(s.id)).summary.queued).toBeUndefined();
   });
 
+  it("starts a session that is not running when a message is queued behind restored ones", async () => {
+    const { m, store } = acp();
+    const s = await m.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "hang");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "running");
+    await m.send(s.id, "restored", undefined, "q1", "queue");
+    await m.shutdown();
+    const m2 = (mgr = new SessionManager(store));
+    expect((await m2.open(s.id)).summary.live).toBe(false);
+    // A retry of a later message after the restart: the session starts and both go, in order.
+    await m2.send(s.id, "retried", undefined, "q2", "queue");
+    await waitFor(async () => (await users(m2, s.id)).includes("retried"));
+    expect((await users(m2, s.id)).slice(-2)).toEqual(["restored", "retried"]);
+  });
+
+  it("does not queue a removed message again when its send is retried", async () => {
+    const { m } = acp();
+    const s = await m.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "hang");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "running");
+    await m.send(s.id, "unwanted", undefined, "q1", "queue");
+    m.queueRemove(s.id, (await m.open(s.id)).summary.queued![0]!.id);
+    await m.send(s.id, "unwanted", undefined, "q1", "queue");
+    expect((await m.open(s.id)).summary.queued).toBeUndefined();
+  });
+
+  it("drops queued attachments lost in a restart, and a message that was only attachments", async () => {
+    const { m, store } = acp();
+    const s = await m.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    await m.send(s.id, "hang");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "running");
+    const img = [{ mediaType: "image/png", data: "iVBORw0KGgo=", name: "a.png" }];
+    await m.send(s.id, "", img, "q1", "queue");
+    await m.send(s.id, "with a file", img, "q2", "queue");
+    expect((await m.open(s.id)).summary.queued?.map((q) => q.images)).toEqual([1, 1]);
+    await m.shutdown();
+    mgr = new SessionManager(store);
+    expect((await mgr.open(s.id)).summary.queued).toEqual([{ id: expect.any(String), text: "with a file", at: expect.any(Number) }]);
+  });
+
   it("steers Codex with turn/steer inside the running turn", async () => {
     const store = tempStore();
     store.saveAgent({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [path.join(fixtures, "fake-codex.mjs")], env: {}, enabled: true });
@@ -144,5 +187,8 @@ describe("messages sent while a turn runs", () => {
     expect(a.message.content.at(-1)).toMatchObject({ type: "text", text: "plain" });
     expect(b).toMatchObject({ type: "user", priority: "now", origin: { kind: "human" } });
     expect(b.message.content.at(-1)).toMatchObject({ type: "text", text: "redirect" });
+    // A queued message waits for any turn still running instead of joining it.
+    await d.send("queued", undefined, undefined, { later: true });
+    expect((await it.next()).value).toMatchObject({ priority: "later" });
   });
 });

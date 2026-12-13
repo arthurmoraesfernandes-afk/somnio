@@ -191,6 +191,8 @@ interface Session {
    * shows them without. After a restart they come back from the summary, attachments left out.
    */
   queue?: QueuedSend[];
+  /** Ids the person removed from the queue (the latest QUEUE_GONE_KEPT): a retried send of one is acknowledged, not queued again. */
+  queueGone?: string[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
   /** Cloud request answers held back since the person stopped the session: they go with the next message it gets. */
@@ -269,6 +271,12 @@ export function decodeKey(enc: string): string {
 }
 
 function record(summary: SessionSummary, items: TranscriptItem[] = [], extra: Partial<Session> = {}): Session {
+  // A saved queue comes back without its attachments (they are kept in memory only): a message that was
+  // only attachments is gone, and the others no longer show any.
+  if (summary.queued?.length) {
+    const kept = summary.queued.filter((q) => q.text.trim()).map(({ images: _images, ...q }) => q);
+    summary = { ...summary, queued: kept.length ? kept : undefined, queueHeld: kept.length ? summary.queueHeld : undefined };
+  }
   return {
     summary,
     items,
@@ -2138,7 +2146,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; cloudAnswer?: number; onReject?: () => void; steer?: boolean } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; cloudAnswer?: number; onReject?: () => void; steer?: boolean; later?: boolean } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -2215,7 +2223,7 @@ export class SessionManager extends EventEmitter {
     };
     // Steering goes the CLI's own way into the running turn (the caller checked the driver has one).
     const hand = (atts: ImageAttachment[] | undefined, note: string) =>
-      (extra.steer && driver.steer ? driver.steer(withNote(wire.text, note), atts, wire.context) : driver.send(withNote(wire.text, note), atts, wire.context)).then(
+      (extra.steer && driver.steer ? driver.steer(withNote(wire.text, note), atts, wire.context) : driver.send(withNote(wire.text, note), atts, wire.context, extra.later ? { later: true } : undefined)).then(
         () => {
           sent(true);
           this.trimSent(s, item.id);
@@ -2575,7 +2583,7 @@ export class SessionManager extends EventEmitter {
     const itemId = clientId ? `u_c${clientId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}` : `u_${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
     // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded (or queued).
     if (clientId) {
-      if (s.index.has(itemId) || s.queue?.some((q) => q.id === itemId)) return Promise.resolve();
+      if (s.index.has(itemId) || s.queue?.some((q) => q.id === itemId) || s.queueGone?.includes(itemId)) return Promise.resolve();
       const running = s.inflight.get(itemId);
       if (running) return running;
     }
@@ -2594,6 +2602,16 @@ export class SessionManager extends EventEmitter {
     // Queued behind messages already waiting (the turn just ended): it keeps its place in line.
     if (delivery === "queue" && s.queue?.length) {
       this.enqueue(s, { id: itemId, text, images: images?.length ? images : undefined, at: Date.now() });
+      // Not running (restored after a restart, closed): started, and the queue goes once it is idle.
+      // The message is queued either way, so a failed start leaves it there, shown, instead of refusing it.
+      if (!s.driver || !s.summary.live || s.startGen !== undefined) {
+        try {
+          if (s.ephemeral) await this.resume(s.summary.id);
+          else await this.ensureStarted(s);
+        } catch (e) {
+          console.warn(`[somnio] queued message waits: ${errorText(e)}`);
+        }
+      }
       this.drain(s);
       return;
     }
@@ -2677,6 +2695,7 @@ export class SessionManager extends EventEmitter {
   queueRemove(id: string, itemId: string): void {
     const { s, q } = this.queued(id, itemId);
     s.queue = s.queue!.filter((x) => x !== q);
+    s.queueGone = [...(s.queueGone ?? []), q.id].slice(-QUEUE_GONE_KEPT);
     this.syncQueue(s);
   }
 
@@ -3341,19 +3360,21 @@ export class SessionManager extends EventEmitter {
     return { delivered: to.inbox?.includes(msg) ? "queued" : "sent", to: to.summary.id };
   }
 
-  /** Hand the next waiting message to an idle session. True when `inbox` went out now. */
+  /** Hand the next waiting message (the person's queue first, then other sessions') to an idle session. True when one went out now. */
   private drain(s: Session): boolean {
     // The person's own queue goes before other sessions' messages; while held (Stop), only steering goes.
     const mine = s.summary.queueHeld ? s.queue?.find((q) => q.steer) : s.queue?.[0];
     const next = s.inbox?.[0];
-    if ((!mine && !next) || !this.current(s) || !s.driver || !s.summary.live || s.summary.status !== "idle" || s.startGen !== undefined) return false;
+    // A turn that ended in an error leaves the session able to take the person's next message, as a send would.
+    const ready = s.summary.status === "idle" || (!!mine && s.summary.status === "error");
+    if ((!mine && !next) || !this.current(s) || !s.driver || !s.summary.live || !ready || s.startGen !== undefined) return false;
     // A first prompt still waiting for its dispatch goes first.
     if (s.draft && !s.draft.returned) return false;
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
     if (mine) {
       s.queue = s.queue!.filter((q) => q !== mine);
       try {
-        this.dispatch(s, mine.text, mine.images, mine.id, true);
+        this.dispatch(s, mine.text, mine.images, mine.id, true, { later: true });
       } catch {
         s.queue = [mine, ...(s.queue ?? [])];
         return false;
@@ -4322,6 +4343,7 @@ export class SessionManager extends EventEmitter {
 
 /** Messages one session may hold waiting for its turn to end. */
 const INBOX_LIMIT = 100;
+const QUEUE_GONE_KEPT = 200;
 
 /** How long turn-end reports of nested sessions are gathered before they wake the session that started them. */
 export const reportBatch = { ms: Number(process.env.SOMNIO_REPORT_BATCH_MS) || 3000 };
