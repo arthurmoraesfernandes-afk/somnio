@@ -591,6 +591,8 @@ export interface SessionSummary {
   attention?: string;
   /** While awaiting: whether what waits is a permission prompt or a question. */
   attentionKind?: "permission" | "question";
+  /** The latest turn failed though the session went back to idle (a vendor error, a refused send); cleared when the next turn starts. */
+  turnFailed?: string;
   /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
   unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */

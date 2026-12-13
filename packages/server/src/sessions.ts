@@ -1038,7 +1038,14 @@ export class SessionManager extends EventEmitter {
       }
     }
     // A turn ended with a reply: unread until the person views the session (sessions.read).
-    if (s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting") && s.summary.kind !== "subagent") s.summary.unread = true;
+    const turnEnded = s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting");
+    if (turnEnded && s.summary.kind !== "subagent") s.summary.unread = true;
+    // The latest turn failed though the session is back to idle (a vendor error, a refused send): said until the next turn.
+    if (s.summary.status === "running" || s.summary.status === "starting") delete s.summary.turnFailed;
+    else if (s.summary.status === "idle" && (turnEnded || s.turnError)) {
+      const failure = turnEnded ? this.turnFailure(s) : s.turnError;
+      if (failure) s.summary.turnFailed = failure.length > 300 ? `${failure.slice(0, 300)}…` : failure;
+    }
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";

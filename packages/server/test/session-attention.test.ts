@@ -48,6 +48,24 @@ describe("session list indicators", () => {
     again.markRead("s_unknown");
   });
 
+  it("says a turn failed though the session is back to idle, until the next turn", async () => {
+    const store = tempStore();
+    agent(store);
+    const m = (mgr = new SessionManager(store));
+    const s = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "fail turn" });
+    const failed = await waitFor(async () => {
+      const x = (await m.open(s.id)).summary;
+      return x.turnFailed ? x : undefined;
+    });
+    expect(failed.status).toBe("idle");
+    expect(failed.turnFailed).toContain("rate limited");
+    await m.send(s.id, "hello");
+    await waitFor(async () => {
+      const x = (await m.open(s.id)).summary;
+      return x.status === "idle" && !x.turnFailed && (await m.open(s.id)).items.some((i) => i.type === "assistant" && i.text.includes("hello"));
+    });
+  });
+
   it("writes a permission prompt or question as text", () => {
     expect(attentionText({ kind: "permission", request: { requestId: "r", title: "Run command", detail: "rm -rf build", options: [] } })).toBe("Run command\nrm -rf build");
     expect(attentionText({ kind: "question", request: { requestId: "q", questions: [{ id: "a", question: "Which database?", options: [] }] } })).toBe("Which database?");

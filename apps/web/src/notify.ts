@@ -6,31 +6,44 @@ import { rpc } from "./rpc";
 import { playSound } from "./sound";
 import { getState, openSession } from "./store";
 
-const BUSY: SessionStatus[] = ["running", "starting"];
-const last = new Map<string, SessionStatus>();
-const lastUnread = new Map<string, boolean>();
+const TURN: SessionStatus[] = ["running", "awaiting"];
+const last = new Map<string, Seen>();
 const waiting = new Set<string>();
 
-/** What a status change is worth telling the user about, if anything. */
-export function notable(
-  prev: SessionStatus | undefined,
-  s: Pick<SessionSummary, "status" | "live" | "kind"> & Partial<Pick<SessionSummary, "attentionKind" | "team" | "nestedUnder" | "unread">>,
-  prevUnread?: boolean,
-): NotifyEvent | null {
-  if (s.kind === "subagent") return null;
-  const change = s.live && prev !== s.status ? statusEvent(prev, s) : null;
-  if (change) return change;
-  // A reply landed some other way (a cloud or history session, say): it is unread.
-  if (s.unread && prevUnread === false) return "unread";
-  return null;
+/** What was last seen of a session, to tell what changed. */
+export interface Seen {
+  status: SessionStatus;
+  unread: boolean;
+  failed?: string;
+  /** The permission prompts and questions already told about while it waits. */
+  asks: Set<string>;
 }
 
-function statusEvent(prev: SessionStatus | undefined, s: Pick<SessionSummary, "status"> & Partial<Pick<SessionSummary, "attentionKind" | "team" | "nestedUnder">>): NotifyEvent | null {
-  if (s.status === "awaiting") return prev ? (s.attentionKind === "question" ? "question" : "permission") : null;
-  if (!prev || !BUSY.includes(prev)) return null;
-  if (s.status === "idle") return s.team && s.nestedUnder ? "team" : "done";
-  if (s.status === "error") return "error";
-  return null;
+type Seeable = Pick<SessionSummary, "status" | "live" | "kind"> & Partial<Pick<SessionSummary, "attention" | "attentionKind" | "team" | "nestedUnder" | "wakeParent" | "unread" | "turnFailed">>;
+
+const askKey = (s: Seeable) => (s.attention ? `${s.attentionKind ?? "permission"}:${s.attention}` : "");
+
+export function seen(prev: Seen | undefined, s: Seeable): Seen {
+  const asks = s.status === "awaiting" ? new Set(prev?.asks) : new Set<string>();
+  if (s.status === "awaiting" && askKey(s)) asks.add(askKey(s));
+  return { status: s.status, unread: !!s.unread, failed: s.turnFailed, asks };
+}
+
+/** What a change is worth telling the person about, the main event first; empty when nothing. */
+export function notable(prev: Seen | undefined, s: Seeable): NotifyEvent[] {
+  if (!prev || s.kind === "subagent") return [];
+  const events: NotifyEvent[] = [];
+  const failed = (s.status === "error" && prev.status !== "error") || (s.status === "idle" && !!s.turnFailed && s.turnFailed !== prev.failed);
+  if (failed) events.push("error");
+  if (s.live && s.status === "awaiting") {
+    const key = askKey(s);
+    // A new prompt or question, even while another still waits.
+    if (key ? !prev.asks.has(key) : prev.status !== "awaiting") events.push(s.attentionKind === "question" ? "question" : "permission");
+  }
+  // A turn ended: a Team thread's turn is its report to the lead.
+  if (!failed && s.live && s.status === "idle" && TURN.includes(prev.status)) events.push(s.team && s.nestedUnder && s.wakeParent ? "team" : "done");
+  if (s.unread && !prev.unread) events.push("unread");
+  return events;
 }
 
 /** Whether the person is already looking: at Somnio at all (unfocusedOnly), or at this session. */
@@ -51,15 +64,18 @@ function lastReply(id: string): string {
   return "";
 }
 
-/** Tells the person about one event, through the channels their settings leave on. */
-export function show(s: SessionSummary, event: NotifyEvent): void {
+/** Tells the person once about what happened, through every channel the events' settings leave on. */
+export function show(s: SessionSummary, events: NotifyEvent[]): void {
+  const event = events[0];
+  if (!event) return;
   const settings = getState().settings;
-  const { desktop: wantDesktop, sound: wantSound } = notifyChannels(settings, event);
+  const wantDesktop = events.some((e) => notifyChannels(settings, e).desktop);
+  const wantSound = events.some((e) => notifyChannels(settings, e).sound);
   const sound = settings?.notify?.sound ?? "chime";
   const canDesktop = wantDesktop && typeof Notification !== "undefined" && Notification.permission === "granted";
   if (canDesktop) {
     const agent = getState().agents.find((a) => a.id === s.agentId);
-    const body = event === "error" ? (s.error ?? "") : event === "permission" || event === "question" ? (s.attention ?? "") : lastReply(s.id);
+    const body = event === "error" ? (s.error ?? s.turnFailed ?? "") : event === "permission" || event === "question" ? (s.attention ?? "") : lastReply(s.id);
     // The OS plays its own sound only when the person picked it; otherwise the notification is silent.
     const n = new Notification(s.title || agent?.name || "Somnio", { body, tag: s.id, icon: "/somnio.svg", silent: !(wantSound && sound === "system") });
     n.onclick = () => {
@@ -94,23 +110,20 @@ export function initNotifications(): void {
   rpc.on((event, data: any) => {
     if (event === "session.removed") {
       last.delete(data.id);
-      lastUnread.delete(data.id);
       if (waiting.delete(data.id)) sync();
       return;
     }
     if (event !== "session.summary") return;
     const s = data as SessionSummary;
     const prev = last.get(s.id);
-    const prevUnread = lastUnread.get(s.id);
-    last.set(s.id, s.status);
-    lastUnread.set(s.id, !!s.unread);
+    last.set(s.id, seen(prev, s));
     const asking = s.live && s.kind !== "subagent" && s.status === "awaiting";
     if (asking !== waiting.has(s.id)) {
       if (asking) waiting.add(s.id);
       else waiting.delete(s.id);
       sync();
     }
-    const kind = notable(prev, s, prevUnread);
-    if (kind && !inView(s.id)) show(s, kind);
+    const events = notable(prev, s);
+    if (events.length && !inView(s.id)) show(s, events);
   });
 }

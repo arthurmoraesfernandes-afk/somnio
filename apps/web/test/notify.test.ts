@@ -37,7 +37,7 @@ class FakeNotification {
 }
 g.Notification = FakeNotification;
 
-const { notable, initNotifications } = await import("../src/notify");
+const { notable, seen, initNotifications } = await import("../src/notify");
 initNotifications();
 
 const summary = (p: Partial<SessionSummary>): SessionSummary =>
@@ -60,24 +60,45 @@ beforeEach(() => {
 
 describe("notifications", () => {
   const live = { live: true, kind: "top" as const };
+  const was = (status: SessionSummary["status"], p: Partial<Pick<SessionSummary, "unread" | "turnFailed" | "attention" | "attentionKind">> = {}) => seen(undefined, { ...live, status, ...p });
   it("names each event", () => {
-    expect(notable("running", { ...live, status: "idle" })).toBe("done");
-    expect(notable("running", { ...live, status: "error" })).toBe("error");
-    expect(notable("running", { ...live, status: "awaiting" })).toBe("permission");
-    expect(notable("running", { ...live, status: "awaiting", attentionKind: "permission" })).toBe("permission");
-    expect(notable("running", { ...live, status: "awaiting", attentionKind: "question" })).toBe("question");
-    expect(notable("running", { live: true, kind: "nested", status: "idle", team: "s_lead", nestedUnder: "s_lead" })).toBe("team");
-    expect(notable("closed", { live: false, kind: "top", status: "closed", unread: true }, false)).toBe("unread");
+    expect(notable(was("running"), { ...live, status: "idle" })).toEqual(["done"]);
+    expect(notable(was("awaiting"), { ...live, status: "idle" })).toEqual(["done"]);
+    expect(notable(was("running"), { ...live, status: "error" })).toEqual(["error"]);
+    expect(notable(was("running"), { ...live, status: "awaiting" })).toEqual(["permission"]);
+    expect(notable(was("running"), { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission" })).toEqual(["permission"]);
+    expect(notable(was("running"), { ...live, status: "awaiting", attention: "Which DB?", attentionKind: "question" })).toEqual(["question"]);
+    expect(notable(was("running"), { live: true, kind: "nested", status: "idle", team: "s_lead", nestedUnder: "s_lead", wakeParent: true })).toEqual(["team"]);
+    expect(notable(was("closed"), { live: false, kind: "top", status: "closed", unread: true })).toEqual(["unread"]);
+  });
+  it("a turn end that leaves a reply unread is both, told once", () => {
+    expect(notable(was("running"), { ...live, status: "idle", unread: true })).toEqual(["done", "unread"]);
+  });
+  it("a failed turn or start is an error, not a finished turn", () => {
+    expect(notable(was("running"), { ...live, status: "idle", unread: true, turnFailed: "rate limited" })).toEqual(["error", "unread"]);
+    expect(notable(was("idle"), { ...live, status: "idle", turnFailed: "refused" })).toEqual(["error"]);
+    expect(notable(was("idle", { turnFailed: "refused" }), { ...live, status: "idle", turnFailed: "refused" })).toEqual([]);
+    // A CLI that could not start goes to error and is no longer live.
+    expect(notable(was("starting"), { live: false, kind: "top", status: "error" })).toEqual(["error"]);
+  });
+  it("a question while a permission prompt still waits is told too", () => {
+    const first = seen(was("running"), { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission" });
+    expect(notable(first, { ...live, status: "awaiting", attention: "Which DB?", attentionKind: "question" })).toEqual(["question"]);
+    const both = seen(first, { ...live, status: "awaiting", attention: "Which DB?", attentionKind: "question" });
+    // The question answered, the older prompt shows again: already told.
+    expect(notable(both, { ...live, status: "awaiting", attention: "Run ls", attentionKind: "permission" })).toEqual([]);
   });
   it("stays quiet otherwise", () => {
-    expect(notable(undefined, { ...live, status: "awaiting" })).toBeNull();
-    expect(notable("idle", { ...live, status: "idle" })).toBeNull();
-    expect(notable("starting", { ...live, status: "idle" })).toBe("done");
-    expect(notable("history", { ...live, status: "idle" })).toBeNull();
-    expect(notable("running", { live: false, kind: "top", status: "idle" })).toBeNull();
-    expect(notable("running", { live: true, kind: "subagent", status: "idle" })).toBeNull();
-    expect(notable("closed", { live: false, kind: "top", status: "closed", unread: true }, true)).toBeNull();
-    expect(notable("closed", { live: false, kind: "top", status: "closed", unread: true })).toBeNull();
+    expect(notable(undefined, { ...live, status: "awaiting" })).toEqual([]);
+    expect(notable(was("idle"), { ...live, status: "idle" })).toEqual([]);
+    // A CLI that finished starting has not run a turn yet.
+    expect(notable(was("starting"), { ...live, status: "idle" })).toEqual([]);
+    expect(notable(was("history"), { ...live, status: "idle" })).toEqual([]);
+    expect(notable(was("running"), { live: false, kind: "top", status: "idle" })).toEqual([]);
+    expect(notable(was("running"), { live: true, kind: "subagent", status: "idle" })).toEqual([]);
+    expect(notable(was("closed", { unread: true }), { live: false, kind: "top", status: "closed", unread: true })).toEqual([]);
+    // A Team side chat reports to nobody: its turn end is an ordinary one.
+    expect(notable(was("running"), { live: true, kind: "nested", status: "idle", team: "s_lead", nestedUnder: "s_lead", wakeParent: false })).toEqual(["done"]);
   });
 
   it("decides channels from the settings, with defaults per event", () => {
@@ -149,6 +170,13 @@ describe("notifications", () => {
     expect(played).toEqual(["chime"]);
   });
 
+  it("only Unread reply on: a finished turn with an unread reply still tells, once", () => {
+    state.settings = { notify: { events: { done: { desktop: false, sound: false }, unread: { desktop: true, sound: true } } } };
+    change({ status: "running" }, { status: "idle", unread: true });
+    expect(shown).toHaveLength(1);
+    expect(played).toEqual(["chime"]);
+  });
+
   it("only when not focused: nothing while Somnio has focus, even on another session", () => {
     focused = true;
     state.settings = { notify: { unfocusedOnly: true } };
@@ -189,6 +217,9 @@ describe("notifications from a real session (fake agent)", () => {
     const t = await m.create({ agentId: "fake", cwd: process.cwd(), prompt: "hello again" });
     await waitFor(async () => (await m.open(t.id)).summary.status === "idle");
     await waitFor(() => shown.length > 0);
+    await new Promise((r) => setTimeout(r, 100));
+    // Exactly one: the startup reaching idle is not a finished turn.
+    expect(shown).toHaveLength(1);
     expect(shown[0]!.opts.silent).toBe(true);
     expect(played).toEqual([]);
 

@@ -402,14 +402,21 @@ function NotifyFields({ settings, save }: { settings: AppSettings; save: (p: Par
       {NOTIFY_EVENTS.map((e) => {
         const ch = { ...NOTIFY_DEFAULTS[e], ...n.events?.[e] };
         return (
-          <Field key={e} label={NOTIFY_LABELS[e]}>
-            <div className="notify-channels" onClick={(ev) => ev.preventDefault()}>
-              <span>Desktop</span>
-              <Toggle on={!!ch.desktop} disabled={muted} onChange={(v) => setEvent(e, { desktop: v })} label={`${NOTIFY_LABELS[e]}: desktop`} />
-              <span>Sound</span>
-              <Toggle on={!!ch.sound} disabled={muted || sound === "none"} onChange={(v) => setEvent(e, { sound: v })} label={`${NOTIFY_LABELS[e]}: sound`} />
+          <div key={e} className="field">
+            <span className="field-label" title={NOTIFY_LABELS[e]}>
+              {NOTIFY_LABELS[e]}
+            </span>
+            <div className="field-body notify-channels">
+              <label>
+                <span>Desktop</span>
+                <Toggle on={!!ch.desktop} disabled={muted} onChange={(v) => setEvent(e, { desktop: v })} label={`${NOTIFY_LABELS[e]}: desktop`} />
+              </label>
+              <label>
+                <span>Sound</span>
+                <Toggle on={!!ch.sound} disabled={muted || sound === "none"} onChange={(v) => setEvent(e, { sound: v })} label={`${NOTIFY_LABELS[e]}: sound`} />
+              </label>
             </div>
-          </Field>
+          </div>
         );
       })}
     </Section>
