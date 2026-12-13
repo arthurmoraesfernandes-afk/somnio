@@ -35,6 +35,7 @@ import { Helpers } from "./helper-models.js";
 import * as automations from "./helper-automations.js";
 import { blended, onPlan, PriceIndex } from "./prices.js";
 import { RankIndex } from "./rankings.js";
+import { ModelHubService } from "./model-hub.js";
 import { tokenLines } from "./tokens.js";
 import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
@@ -339,6 +340,29 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return list;
   };
   swarm.available = available;
+  /** Models hub: every enabled agent's list merged with OpenRouter's public catalog and the curated dataset. */
+  const modelHub = new ModelHubService({
+    openrouter: prices,
+    // SOMNIO_MODEL_CATALOGS=off keeps OpenRouter and Hugging Face unread (tests stay off the network).
+    offline: process.env.SOMNIO_MODEL_CATALOGS === "off",
+    agents: (refresh) =>
+      Promise.all(
+        store
+          .agents()
+          .filter((a) => a.enabled)
+          .map(async (a) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const models = await Promise.race([agentModels(a.id, undefined, refresh), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), 25_000)))]);
+              return { agent: a.id, name: a.name, models };
+            } catch (e) {
+              return { agent: a.id, name: a.name, models: [], error: (e as Error).message };
+            } finally {
+              clearTimeout(timer);
+            }
+          }),
+      ),
+  });
   /** The council's models: each available agent's live list (the picker's), ranked by the live leaderboard. */
   const councilModels = new CouncilModels({
     available,
@@ -533,6 +557,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return cachedDefaults(key, () => d.defaults!(agent, env, cwd, models));
     },
     "agents.registry": () => fetchRegistry(),
+    "models.hub": (p) => modelHub.hub(p?.scope === "all" ? "all" : "available", !!p?.refresh),
+    "models.details": ({ key, scope }) => modelHub.details(key, scope === "available" ? "available" : "all"),
     "vendorSettings.get": ({ id }) => {
       const agent = store.agent(id);
       if (!agent) throw new Error("Unknown agent");
