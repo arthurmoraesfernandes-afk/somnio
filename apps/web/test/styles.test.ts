@@ -41,5 +41,7 @@ describe("styles.css", () => {
       expect(body, sel!.trim()).not.toMatch(/position:\s*(absolute|fixed)/);
       expect(body, sel!.trim()).not.toMatch(/(^|[;\s])(top|bottom):\s*-/);
     }
+    // Nor does a row after them get pulled up over them.
+    expect(css).not.toMatch(/\.msg-actions\)\s*\+\s*\.result\s*\{[^}]*margin-top:\s*-/);
   });
 });
