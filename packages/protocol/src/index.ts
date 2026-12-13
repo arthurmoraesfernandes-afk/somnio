@@ -829,8 +829,8 @@ export interface SwarmStartParams {
 }
 
 /**
- * A session's subagent, agent-team teammate or nested session (Somnio's own, or a cloud child
- * session), as its Subagents button and pane show it.
+ * A session's subagent or agent-team teammate, as its Subagents button and pane show it, or a nested
+ * session (Somnio's own, or a cloud child session) as the group of the subagents found under it.
  */
 export interface SubagentInfo {
   id: string;
@@ -838,8 +838,9 @@ export interface SubagentInfo {
   title: string;
   /**
    * subagent: the vendor's own subagent (a Claude Code Task, a Codex sub-thread, an ACP agent's
-   * sub-session...); teammate: a named member of the vendor's agent team; nested: a full session of
-   * any vendor started from this one (by the person, an agent, or a cloud session's child session).
+   * sub-session...); teammate: a named member of the vendor's agent team, spawned by the agent;
+   * nested: a reviewer Somnio ran as a subagent (role "reviewer"), else a nested session listed only
+   * as the group heading of subagents under it.
    */
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
@@ -2350,8 +2351,9 @@ export interface RpcMethods {
   /** A cloud session's changes (its pushed branch on GitHub, else the files its edits name); null for a session that isn't a cloud one. */
   "sessions.cloudChanges": { params: { id: string }; result: CloudChanges | null };
   /**
-   * Every subagent, teammate and nested session under the session (side chats and seats aside), each
-   * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
+   * Every subagent and teammate under the session (any vendor's), including those of its nested
+   * sessions, which appear only as their groups (seats and side chats aside); each with what it did,
+   * deeper ones naming the row they nest under. Bounded: at most 200 subagents (with their groups), 8 levels.
    */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };
