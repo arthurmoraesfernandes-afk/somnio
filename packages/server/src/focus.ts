@@ -53,9 +53,15 @@ export function finalOf(items: TranscriptItem[], turnId: string): FinalItem | un
   return undefined;
 }
 
-/** Whether Focus shows this turn: Focus never applies to turns that began before the person turned it on. */
-export function focusesTurn(s: Pick<SessionSummary, "focusSince">, turn: Pick<Turn, "at">): boolean {
-  return s.focusSince === undefined || (turn.at !== undefined && turn.at >= s.focusSince);
+/**
+ * The index of the first turn Focus shows: Focus never applies to turns that began before the person
+ * turned it on. Once one turn is in Focus, every later one is (a prompt without a time, say).
+ */
+export function firstFocusTurn(s: Pick<SessionSummary, "focusSince">, turns: Pick<Turn, "at">[]): number {
+  const since = s.focusSince;
+  if (since === undefined) return 0;
+  const i = turns.findIndex((t) => t.at !== undefined && t.at >= since);
+  return i < 0 ? turns.length : i;
 }
 
 /** Whether a session's transcript defaults to Focus: nested sessions and subagents, unless the person picked a view. */

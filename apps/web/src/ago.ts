@@ -27,7 +27,8 @@ const listeners = new Set<() => void>();
 let now = Date.now();
 let timer: ReturnType<typeof setInterval> | undefined;
 
-function subscribe(fn: () => void): () => void {
+/** Exported for tests. */
+export function subscribe(fn: () => void): () => void {
   listeners.add(fn);
   if (!timer) {
     now = Date.now();
@@ -45,7 +46,10 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
+/** The clock's time (exported for tests). */
+export const clockNow = (): number => now;
+
 /** The current time, updated every 30 seconds while the component is mounted. */
 export function useNow(): number {
-  return useSyncExternalStore(subscribe, () => now);
+  return useSyncExternalStore(subscribe, clockNow);
 }

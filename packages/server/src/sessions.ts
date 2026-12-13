@@ -100,7 +100,7 @@ import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolN
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
-import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusesTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
@@ -1110,8 +1110,8 @@ export class SessionManager extends EventEmitter {
    */
   private maybeFinal(s: Session): void {
     if (s.ephemeral || !focusOn(s.summary)) return;
-    const turn = turnsOf(s.items).at(-1);
-    if (turn && focusesTurn(s.summary, turn)) this.finalFor(s, turn);
+    const turns = turnsOf(s.items);
+    if (turns.length && firstFocusTurn(s.summary, turns) < turns.length) this.finalFor(s, turns[turns.length - 1]!);
   }
 
   private finalFor(s: Session, turn: Turn): void {
@@ -2718,8 +2718,10 @@ export class SessionManager extends EventEmitter {
       // Focus applies from when it is turned on: earlier turns keep their full view.
       const was = focusOn(s.summary);
       const now = focusOn({ ...s.summary, view: allowed.view });
-      if (now && !was) allowed.focusSince = Date.now();
-      else if (!now) allowed.focusSince = undefined;
+      if (now && !was) {
+        allowed.focusSince = Date.now();
+        allowed.preFocusView = s.summary.view;
+      } else if (!now) allowed.focusSince = allowed.preFocusView = undefined;
     }
     this.patch(s, allowed, false);
     return s.summary;

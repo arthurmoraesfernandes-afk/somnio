@@ -36,7 +36,7 @@ import remarkMath from "remark-math";
 import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
 import { ago, useNow } from "../ago";
-import { focusRows, type FocusTurn } from "../focus";
+import { focusRows, focusStart, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
@@ -1046,6 +1046,7 @@ export function Transcript({
   onOlder,
   view,
   focusSince,
+  preFocusView,
 }: {
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
@@ -1064,6 +1065,8 @@ export function Transcript({
   view?: TranscriptView;
   /** When Focus was turned on: earlier turns keep their full view. */
   focusSince?: number;
+  /** The view turns from before Focus are shown in (unset: the app setting). */
+  preFocusView?: TranscriptView;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1122,6 +1125,10 @@ export function Transcript({
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   const focus = view === "focus";
   const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1, focusSince), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy, focusSince]);
+  // Turns from before Focus was turned on keep the view they were read in.
+  const from = useMemo(() => (focus ? focusStart(items, focusSince) : 0), [focus, items, focusSince]);
+  const indexOf = useMemo(() => (from > 0 ? new Map(items.slice(0, from).map((it, i) => [it.id, i])) : null), [items, from]);
+  const preFocus = (u: Unit) => !!indexOf && (u.it ? u.i < from : !!u.group && indexOf.has(u.group[0]!.id));
   const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div
@@ -1141,11 +1148,25 @@ export function Transcript({
         <WidgetPrompt.Provider value={onWidgetPrompt}>
         <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
-          if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           if (u.turn) return <FocusTurnView key={u.key} turn={u.turn} cwd={cwd} sessionId={sessionId} />;
-          const { it, i } = u;
-          const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          let key: string;
+          let row: ReactNode;
+          if (u.group) {
+            key = u.group[0]!.id;
+            row = <ToolGroup key={key} items={u.group} cwd={cwd} sessionId={sessionId} />;
+          } else {
+            const { it, i } = u;
+            const streaming = active && i > startIndex;
+            key = it.id;
+            row = <Item key={key} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          }
+          return preFocus(u) ? (
+            <ViewMode.Provider key={key} value={preFocusView}>
+              {row}
+            </ViewMode.Provider>
+          ) : (
+            row
+          );
         })}
         </LiveTools.Provider>
         </WidgetPrompt.Provider>

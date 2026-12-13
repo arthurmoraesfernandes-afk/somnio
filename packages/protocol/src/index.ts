@@ -525,6 +525,8 @@ export interface SessionSummary {
   view?: TranscriptView;
   /** When the person turned Focus on (ms): turns whose prompt came earlier keep their full view. Unset: every turn. */
   focusSince?: number;
+  /** The view the session was in when Focus was turned on (unset: the app setting); turns from before Focus are shown in it. */
+  preFocusView?: TranscriptView;
   /**
    * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
    * always a top-level session started as a Team; its nested sessions (threads) and subagents are

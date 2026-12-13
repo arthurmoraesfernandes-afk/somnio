@@ -337,7 +337,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            <Transcript sessionId={id} view={sessionView(summary, settings)} focusSince={summary.focusSince} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
+            <Transcript sessionId={id} view={sessionView(summary, settings)} focusSince={summary.focusSince} preFocusView={summary.preFocusView} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={items} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
                 {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
