@@ -109,7 +109,7 @@ describe("cloud requests across a restart", () => {
     t.shift(1);
     await m.send(s.id, "ASK_SOMNIO third");
     const answer = await waitFor(() => t.results()[2], 30_000);
-    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/);
     expect(old).toContain((m as any).sessions.get(s.id).driver.relayRounds().flat().at(-1));
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
     await new Promise((r) => setTimeout(r, 1000));
@@ -159,7 +159,7 @@ describe("cloud requests across a restart", () => {
     t.shift(0);
     await m.send(s.id, 'SAY:Checking the agents.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>');
     const answer = await waitFor(() => t.results()[2], 30_000);
-    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/);
     expect(t.ran).toHaveLength(3);
     // And the next one too, once.
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
@@ -196,7 +196,7 @@ describe("cloud requests across a restart", () => {
     (m as any).runCloudRequests = run;
     await (m as any).runCloudRequests((m as any).sessions.get(s.id));
     const answer = await waitFor(() => t.results()[2], 30_000);
-    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/);
     expect(answer).not.toContain("Not run");
     expect(t.ran).toHaveLength(3);
     // And only once.

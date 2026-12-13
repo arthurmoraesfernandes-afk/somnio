@@ -696,19 +696,51 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
  */
 function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
   if (!open.length) return open;
+  // Several answers carried in one message (held back, then sent together): each named part answers
+  // its own round. (Marks inside results are escaped, see relayEscape: every mark here is Somnio's.)
+  const parts = cloudBody(message).split(/\n\n(?=\[answers cl-\d+-q\d+\]\n)/);
+  if (parts.length > 1) return parts.reduce((left, part) => answerRound(left, `<somnio-result>\n${part}\n</somnio-result>`, mine), open);
   const fits = open.filter((round) => listsExactly(message, round.map(relayTool)));
   // Ran: Somnio has the call running or answered, not settled as never run.
   const ran = (call: ToolItem) => {
     const it = mine(call);
     return it?.type === "tool" && (it.status === "running" || it.status === "done" || (it.status === "error" && it.output !== RELAY_NOT_RUN && it.output !== RELAY_IMPORTED));
   };
+  const marked = relayMarked(message);
+  const named = marked ? open.find((r) => r.some((c) => c.id === marked)) : undefined;
+  // A note of Somnio's standing in for a round's results (they couldn't be posted) settles that round with it.
+  if (named && !fits.includes(named) && !/(^|\n\n)\[1\] /.test(cloudBody(message))) {
+    const note = cloudBody(message).replace(/^\[answers [^\]]+\]\n\n/, "");
+    for (const call of named) Object.assign(call, { status: "error", output: note });
+    return open.filter((r) => r !== named);
+  }
   // A message without sections (only a note of Somnio's) answers no round.
   if (!fits.length && !/(^|\n\n)\[1\] /.test(cloudBody(message))) return open;
-  // Answers go out round by round, in order: the oldest round Somnio ran is the one answered first.
-  const round = fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
+  // An answer that may go out of order (one sent again after a failed post, or one sent while that
+  // waits) names a request of its round; otherwise answers go out round by round, in order: the oldest
+  // round Somnio ran is the one answered first.
+  const round = (named && fits.includes(named) ? named : undefined) || (fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!);
   const results = cloudResults(message, round.map(relayTool)) ?? [];
   for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
   return open.filter((r) => r !== round);
+}
+
+/** The line an answer that may go out of order carries, naming a request of its round. */
+export function relayMarker(callId: string): string {
+  return `[answers ${callId}]`;
+}
+
+/** A result's text with any line that looks like a mark escaped, so only Somnio's own marks name rounds. */
+export function relayEscape(text: string): string {
+  return text.replace(/^\[answers /gm, "\\[answers ");
+}
+
+/** The request an answer's marker names, if it has one. */
+function relayMarked(message: string): string | undefined {
+  // Only before the answer's first section: a tool's output can quote a mark.
+  const body = cloudBody(message);
+  const first = /(^|\n\n)\[1\] /.exec(body);
+  return /(?:^|\n)\[answers (cl-\d+-q\d+)\](?:\n|$)/.exec(first ? body.slice(0, first.index) : body)?.[1];
 }
 
 /** The sections of a result message (its text between the tags), or "". */
@@ -764,6 +796,9 @@ function norm(text: string): string {
 }
 
 const TAIL = 64 * 1024;
+
+/** How long one `claude -p --cloud <id>` send may take before it is cut off (tests shorten it). */
+export const cloudSend = { ms: 120_000 };
 
 /** Scales the cloud transcript polling delays (tests shrink them). */
 export const cloudPolling = { scale: 1 };
@@ -992,7 +1027,20 @@ class CloudSession implements DriverSession {
 
   async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
     this.paused = false;
-    if (this.kind === "claude" && text.startsWith("<somnio-result>\n")) this.relayed.push(relayResult(text)?.message ?? text);
+    // A results message counts as sent (and waited for in the transcript) only while its send hasn't failed.
+    const relayedText = this.kind === "claude" && text.startsWith("<somnio-result>\n") ? (relayResult(text)?.message ?? text) : undefined;
+    if (relayedText === undefined) return this.sendNow(text, attachments);
+    this.relayed.push(relayedText);
+    try {
+      await this.sendNow(text, attachments);
+    } catch (e) {
+      const at = this.relayed.lastIndexOf(relayedText);
+      if (at >= 0) this.relayed.splice(at, 1);
+      throw e;
+    }
+  }
+
+  private async sendNow(text: string, attachments?: ImageAttachment[]): Promise<void> {
     // Images take each cloud's own route; every other file goes through the repository first, and so
     // do the images of a relayed agent (the relay hook in the container fetches them, cloud-relay-script.ts),
     // of a typed-into screen (it takes words only) and one too large for a Claude image block.
@@ -1327,7 +1375,13 @@ class CloudSession implements DriverSession {
 
   /** Queue one message into the Claude cloud session (`claude -p --cloud <id>`). */
   private async claudeQueue(text: string): Promise<void> {
-    const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
+    // A send that never returns would hold every later message (results, reports) behind it: it is
+    // cut off, and the failure goes to whoever sent it.
+    const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text, undefined, undefined, cloudSend.ms);
+    if (out.timedOut) {
+      this.ctx.patchSummary({ status: "idle" });
+      throw new Error(`The cloud session didn't take the message within ${Math.round(cloudSend.ms / 1000)} seconds; it may or may not have arrived`);
+    }
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
       try {
@@ -1731,7 +1785,7 @@ class CloudSession implements DriverSession {
   }
 
   /** Run the CLI to completion with text on stdin. */
-  private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>, timeoutMs?: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut?: boolean }> {
     return new Promise((resolve, reject) => {
       const cli = this.cli;
       const child = spawnAgent(cli.command, args, { cwd: this.ctx.cwd, env: extraEnv ? { ...cli.env, ...extraEnv } : cli.env });
@@ -1742,6 +1796,29 @@ class CloudSession implements DriverSession {
       let stdout = "";
       let stderr = "";
       let pending = "";
+      let timedOut = false;
+      let settled = false;
+      let grace: NodeJS.Timeout | undefined;
+      const finish = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(grace);
+        if (this.child === child) this.child = undefined;
+        if (this.copying === child) this.copying = undefined;
+        if (onLine && pending.trim()) onLine(pending);
+        // Cut off: pipes a descendant may still hold are let go, and their output no longer read.
+        if (timedOut) for (const st of [child.stdin, child.stdout, child.stderr]) st?.removeAllListeners("data").destroy();
+        resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
+      };
+      // Cut off when it takes too long; settled even if its pipes stay open (a descendant holding them).
+      const timer = timeoutMs
+        ? setTimeout(() => {
+            timedOut = true;
+            killTree(child);
+            grace = setTimeout(() => finish(null), 2_000);
+          }, timeoutMs)
+        : undefined;
       child.stdout!.setEncoding("utf8");
       child.stderr!.setEncoding("utf8");
       child.stdout!.on("data", (d: string) => {
@@ -1757,16 +1834,15 @@ class CloudSession implements DriverSession {
         for (const l of d.split(/\r?\n/)) if (l.trim()) this.ctx.log(l);
       });
       child.on("error", (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(grace);
         if (this.child === child) this.child = undefined;
         if (this.copying === child) this.copying = undefined;
         reject(e);
       });
-      child.on("close", (code) => {
-        if (this.child === child) this.child = undefined;
-        if (this.copying === child) this.copying = undefined;
-        if (onLine && pending.trim()) onLine(pending);
-        resolve({ code, stdout, stderr });
-      });
+      child.on("close", (code) => finish(code));
       child.stdin!.on("error", () => undefined);
       child.stdin!.end(input);
     });

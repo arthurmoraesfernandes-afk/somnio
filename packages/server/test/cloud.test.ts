@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudApi, CloudEventsError, eventRecords, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayEscape, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -534,7 +534,7 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
     // The cloud got the same message as before; here it is the call's result (the same after re-reading the conversation).
-    expect(state()[1]).toBe(`<somnio-result>\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
+    expect(state()[1]).toBe(`<somnio-result>\n[answers cl-1-q0]\n\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
     const all = await items(s.id);
     expect(all.map((i) => i.type)).toEqual(["user", "assistant", "tool", "assistant"]);
     expect(all[1]).toMatchObject({ text: "On it." });
@@ -869,6 +869,31 @@ describe("cloud sessions", () => {
     const two = cloudResult([{ tool: "list_agents", ok: true, text: "TWO" }]);
     const both = [...mine, { ...running, status: "done", output: "ONE" }, { ...running, id: "cl-3-q0", status: "done", output: "TWO" }] as TranscriptItem[];
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", one), user("u4", two)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
+    // Out of order (the older answer was sent again after a failed post): each names its round, and lands on it.
+    const twoFirst = `<somnio-result>\n[answers cl-3-q0]\n\n[1] list_agents\nTWO\n</somnio-result>`;
+    const oneLate = `<somnio-result>\nLate: these answer requests you sent earlier (sent again after a failed post), not your latest ones.\n[answers cl-1-q0]\n\n[1] list_agents\nONE\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", twoFirst), user("u4", oneLate)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
+    // A note standing in for a round's results settles that round; a later answer goes to the next one.
+    // Two answers carried in one message (held back over a Stop): each named part lands on its own round.
+    const together = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n\n[answers cl-3-q0]\n\n[1] list_agents\nTWO\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", together)], both)).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
+      ["done", "TWO"],
+    ]);
+    // A tool's output that quotes a marked answer has its mark escaped (relayEscape): it neither splits
+    // the message nor names a round, and the real marks around it still do.
+    const quoted = relayEscape("quoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD");
+    expect(quoted).toBe("quoted:\n\n\\[answers cl-9-q0]\n\n[1] list_agents\nOLD");
+    const quoting = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n\n[answers cl-3-q0]\n\n[1] list_agents\n${quoted}\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", quoting)], both)).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
+      ["done", quoted],
+    ]);
+    const standIn = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", standIn), user("u4", two)], both)).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
+      ["done", "TWO"],
+    ]);
     // A round a later turn passed stays to run while Somnio hasn't handled its reply (it runs every
     // reply since the last one handled), and is settled once it has.
     const passedRecs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions"))];
