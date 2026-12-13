@@ -478,6 +478,12 @@ export interface SessionSummary {
   status: SessionStatus;
   model?: string;
   mode?: string;
+  /**
+   * Whether `mode` was picked (by the person, a Team default or the agent that started it) rather than
+   * read from the CLI: only a picked mode is passed when the session starts again. Unset on sessions
+   * saved before this was recorded, whose mode is passed as before.
+   */
+  modeSet?: boolean;
   effort?: string;
   /** True when a live process is attached and can take input. */
   live: boolean;
