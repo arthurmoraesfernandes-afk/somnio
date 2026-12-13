@@ -585,6 +585,11 @@ class CodexSession implements DriverSession {
     }
   }
 
+  /** turn/steer adds the input to the running turn; with no turn running it starts one. */
+  async steer(text: string, images?: ImageAttachment[]): Promise<void> {
+    await this.send(text, images);
+  }
+
   async interrupt(): Promise<void> {
     if (!this.peer || !this.threadId || !this.mapper.currentTurnId) return;
     await this.peer.request("turn/interrupt", { threadId: this.threadId, turnId: this.mapper.currentTurnId });

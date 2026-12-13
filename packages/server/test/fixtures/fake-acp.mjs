@@ -165,6 +165,8 @@ rl.on("line", async (line) => {
         const { readFileSync } = await import("node:fs");
         let verdict = "PASS";
         try { verdict = readFileSync(process.env.FAKE_ACP_VERDICT_FILE, "utf8"); } catch {}
+        // "(silent)": a reviewer whose answer never arrives (an empty reply).
+        if (verdict.trim() === "(silent)") return send({ id, result: { stopReason: "end_turn" } });
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${verdict}\nround=${/round="(\d+)"/.exec(text)?.[1]} delta=${text.includes('delta="true"')}` } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
