@@ -734,26 +734,28 @@ export class Reviews {
         );
       }
       case "ready": {
-        if (!this.reviewed(s, true)) return "Reviews are off for this session: it is ready.";
+        if (!this.reviewed(s, true)) return s.origin !== "somnio" || s.kind !== "top" ? "Somnio doesn't review this session: it was not started in Somnio, so no review ran." : "Reviews are off for this session: it is ready.";
         if (kinds?.length) {
           const known = new Set(this.kinds().map((k) => k.id));
           const bad = kinds.filter((k) => !known.has(k));
           if (bad.length) throw new Error(`Unknown reviewer kinds: ${bad.join(", ")} (see review_kinds)`);
         }
         const seat = await this.askedSeat(s, a);
-        const patch: SessionReview = { ...s.review };
+        // The record as it is now: a running review may have ended during the sign-in check.
+        const cur = this.sessions.summaryOf(callerId)?.review ?? s.review;
+        const patch: SessionReview = { ...cur };
         // A nested session that asks for review is reviewed from now on: its fix rounds follow.
         if (!this.reviewed(s)) patch.on = true;
         if (seat) patch.seat = seat;
-        const changedSeat = !!seat && (seat.agentId !== s.review?.seat?.agentId || (seat.model ?? "") !== (s.review?.seat?.model ?? "") || (seat.effort ?? "") !== (s.review?.seat?.effort ?? ""));
-        if (patch.on !== s.review?.on || changedSeat) this.sessions.setReview(callerId, patch);
+        const changedSeat = !!seat && (seat.agentId !== cur?.seat?.agentId || (seat.model ?? "") !== (cur?.seat?.model ?? "") || (seat.effort ?? "") !== (cur?.seat?.effort ?? ""));
+        if (patch.on !== cur?.on || changedSeat) this.sessions.setReview(callerId, patch);
         // Two rounds in a row that could not run on this same change: another try with the same reviewers would fail the same way.
         const ch = await this.changeOf(s).catch(() => null);
-        if (s.review?.state === "failed" && (s.review.failures ?? 0) >= 2 && !changedSeat && !kinds?.length && (!ch || !s.review.tried || ch.fingerprint === s.review.tried)) {
-          const why = (s.review.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
-          return `The last ${s.review.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
+        if (cur?.state === "failed" && (cur.failures ?? 0) >= 2 && !changedSeat && !kinds?.length && (!ch || !cur.tried || ch.fingerprint === cur.tried)) {
+          const why = (cur.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
+          return `The last ${cur.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
         }
-        if (!kinds?.length && !changedSeat && ch && ch.fingerprint === s.review?.reviewed && s.review?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
+        if (!kinds?.length && !changedSeat && ch && ch.fingerprint === cur?.reviewed && cur?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
         const res = await this.request(callerId, { force: true, kinds, notify: true, reseat: changedSeat });
         if (!res.started) return res.why ?? "No review started.";
         return "A review started: the reviewers run as subagents of this session. End your turn now: their verdict arrives here as a message, with findings to fix or the pass.";

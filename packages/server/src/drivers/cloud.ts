@@ -154,7 +154,7 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
   for (const m of text.matchAll(/\bgh api\b[^\n]{0,800}/g)) {
     const cmd = m[0];
     const target = new RegExp(`(?:^|[\\s'"/])repos/${esc}/pulls(?![/\\w?])`).exec(cmd);
-    if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b)/i.test(cmd)) continue;
+    if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b|\s--input\s)/i.test(cmd)) continue;
     // A listing or an edit is not an opening, whatever its fields.
     if (/\s(?:-X|--method)\s+(?:GET|PATCH|PUT|DELETE)\b/i.test(cmd)) continue;
     // Its output: in a vendor's records, the next tool_result (records list metadata after the message,

@@ -96,6 +96,8 @@ describe("paths and pushes", () => {
     ]);
     expect(pushedIn(viaApi, "octo/repo").pr).toBe(217);
     expect(pushedIn('$ gh api -X POST repos/octo/repo/pulls -f head=b\n{"url":"https://api.github.com/repos/octo/repo/pulls/221","number": 221}', "octo/repo").pr).toBe(221);
+    // --input sends a POST too.
+    expect(pushedIn("gh api repos/octo/repo/pulls --input body.json --jq .html_url\nhttps://github.com/octo/repo/pull/43", "octo/repo").pr).toBe(43);
     // Reading a pull request through the API is not opening one.
     expect(pushedIn("gh api repos/octo/repo/pulls/40 --jq .html_url\nhttps://github.com/octo/repo/pull/40", "octo/repo").pr).toBeUndefined();
     expect(pushedIn("gh api repos/octo/repo/pulls?head=octo:b\nhttps://github.com/octo/repo/pull/41", "octo/repo").pr).toBeUndefined();
