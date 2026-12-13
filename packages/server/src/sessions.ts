@@ -108,7 +108,8 @@ import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolN
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
-import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusAnswer, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { HANDBACK_MIN_WORDS, HandbackCache, handbackKey, makeHandback, words } from "./handback.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
@@ -1187,8 +1188,8 @@ export class SessionManager extends EventEmitter {
   // Final Messages (the Focus view, see focus.ts)
   // -------------------------------------------------------------------------
 
-  /** Turns whose Final Message is being written now ("<session>:<turn>"). */
-  private finalizing = new Set<string>();
+  /** Turns whose Final Message is being written now ("<session>:<turn>"), until it is. */
+  private finalizing = new Map<string, Promise<void>>();
 
   /**
    * A turn of a session shown in Focus ended: a helper model that passed the fidelity benchmark
@@ -1213,8 +1214,7 @@ export class SessionManager extends EventEmitter {
     if (!h?.canFinal(prefer)) return;
     const key = `${s.summary.id}:${turn.id}`;
     if (this.finalizing.has(key)) return;
-    this.finalizing.add(key);
-    consolidate(h, turn.prompt, messages.map((m) => m.text), prefer)
+    const done = consolidate(h, turn.prompt, messages.map((m) => m.text), prefer)
       .then(
         (res) => {
           if (!this.current(s)) return;
@@ -1226,6 +1226,73 @@ export class SessionManager extends EventEmitter {
         (e) => console.warn(`[somnio] helper final message failed: ${errorText(e)}`),
       )
       .finally(() => this.finalizing.delete(key));
+    this.finalizing.set(key, done);
+  }
+
+  // -------------------------------------------------------------------------
+  // Focus handbacks (see handback.ts)
+  // -------------------------------------------------------------------------
+
+  private handbackCache?: HandbackCache;
+  private get handbacks(): HandbackCache {
+    return (this.handbackCache ??= new HandbackCache(path.join(this.store.dataDir, "handbacks.json")));
+  }
+  /** Handbacks being made now, by key: a second ask for one waits for the first. */
+  private handbacking = new Map<string, Promise<{ text: string; engine: string } | null>>();
+  /** Helper calls for handbacks running now, and the ones waiting for a slot. */
+  private handbackRunning = 0;
+  /** Calls waiting for a slot: told true when one is handed to them, false when Somnio stops. */
+  private handbackWaiting: ((granted: boolean) => void)[] = [];
+
+  /**
+   * Turn `turnId`'s answer `text` as a handback, or null when there is none to make (helpers or the
+   * automation off, a short answer, no model, or `text` is no longer what Focus shows for the turn:
+   * a Final Message written meanwhile replaced it). At most two helper calls run at once, a bounded
+   * line waits (past it the call fails, to be asked again later); a failure is not retried for a while.
+   */
+  async handback(id: string, turnId: string, text: string): Promise<{ text: string; engine: string } | null> {
+    const h = this.helpers;
+    const answer = text.trim();
+    if (this.stopped || !h?.automation("handback") || !turnId || words(answer) < HANDBACK_MIN_WORDS) return null;
+    const s = await this.load(id);
+    // A Final Message being written for the turn will replace its answer: wait for it, then check.
+    await this.finalizing.get(`${s.summary.id}:${turnId}`)?.catch(() => undefined);
+    const turn = turnsOf(s.items).find((t) => t.id === turnId);
+    if (!turn || focusAnswer(s.items, turn).trim() !== answer) return null;
+    const key = handbackKey(turn.prompt, answer);
+    const have = this.handbacks.get(key);
+    if (have) return { text: have.text, engine: have.engine };
+    if (this.handbacks.failedLately(key)) return null;
+    const running = this.handbacking.get(key);
+    if (running) return running;
+    if (this.handbackWaiting.length >= 50) throw new Error("Too many handbacks waiting; ask again later");
+    const prefer = this.planOf(s.summary.agentId);
+    const made = (async () => {
+      // Somnio may have stopped while this loaded the session or waited for a Final Message: once
+      // shutdown released the line, nothing may join it.
+      if (this.stopped) return null;
+      // A slot is handed straight from a call that ends to the next in line, so no more than two run.
+      if (this.handbackRunning >= 2) {
+        if (!(await new Promise<boolean>((go) => this.handbackWaiting.push(go)))) return null;
+      } else this.handbackRunning++;
+      try {
+        // Somnio stopping or the automation turned off while this waited: no call.
+        if (this.stopped || !h.automation("handback")) return null;
+        const res = await makeHandback(h, turn.prompt, answer, prefer);
+        this.handbacks.set(key, res.text, res.engine);
+        return res;
+      } catch (e) {
+        this.handbacks.fail(key);
+        console.warn(`[somnio] helper handback failed: ${errorText(e)}`);
+        return null;
+      } finally {
+        const next = this.handbackWaiting.shift();
+        if (next) next(true);
+        else this.handbackRunning--;
+      }
+    })().finally(() => this.handbacking.delete(key));
+    this.handbacking.set(key, made);
+    return made;
   }
 
   /**
@@ -4648,6 +4715,8 @@ export class SessionManager extends EventEmitter {
 
   async shutdown(): Promise<void> {
     this.stopped = true;
+    // Handbacks waiting for a slot make no call now.
+    for (const go of this.handbackWaiting.splice(0)) go(false);
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     if (this.cloudChildrenTimer) clearInterval(this.cloudChildrenTimer);
     // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
@@ -4661,6 +4730,7 @@ export class SessionManager extends EventEmitter {
       if (s.summary.cloud?.terminal) s.summary = { ...s.summary, cloud: { ...s.summary.cloud, terminal: undefined } };
       this.persist(s);
     }
+    this.handbackCache?.flush();
     this.store.flush();
     await this.cacheSaving;
   }

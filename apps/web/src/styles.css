@@ -8327,6 +8327,11 @@ select.choice:focus {
   color: var(--muted);
 }
 
+/* Focus: a turn's answer shown as its handback, plain prose. */
+.msg.final.handback {
+  line-height: 1.55;
+}
+
 /* Messages queued while a turn runs, above the prompt box. */
 .queue-list {
   display: flex;

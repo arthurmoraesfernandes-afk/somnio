@@ -18,6 +18,8 @@ export function sessionView(s: Pick<SessionSummary, "view" | "kind" | "nestedUnd
 
 /** One finished turn as Focus shows it. */
 export interface FocusTurn {
+  /** The id of the prompt that opened the turn ("" for rows before the first prompt). */
+  id: string;
   /** The Final Message: the stored one, or the turn's last message when there is none (or it is out of date). */
   text: string;
   final?: Final;
@@ -113,7 +115,7 @@ export function focusRows(items: TranscriptItem[], liveFrom: number, since?: num
       const text = usable?.text ?? sources[sources.length - 1]?.text ?? "";
       const results = shown.filter((r) => r.it.type === "result");
       for (const r of shown) if (r.it.type !== "result") out.push(r);
-      if (text || folded.length) out.push({ key: `t_${turnId || items[i]?.id || start}`, turn: { text, final: usable, sources, folded } });
+      if (text || folded.length) out.push({ key: `t_${turnId || items[i]?.id || start}`, turn: { id: turnId, text, final: usable, sources, folded } });
       out.push(...results);
     }
     i = end;
