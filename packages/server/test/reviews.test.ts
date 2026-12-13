@@ -50,7 +50,31 @@ async function setup(review: Record<string, unknown> = {}) {
   return { m: server.manager, verdictFile };
 }
 
-/** Send a prompt and make `edit` while that turn runs, as the agent would. */
+/**
+ * Write a file in a repository the server's git may be reading at that moment. On Windows git maps the
+ * files it hashes, and truncating a mapped file fails (UNKNOWN, or EBUSY/EPERM) until git lets go.
+ */
+async function write(file: string, body: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      return fs.writeFileSync(file, body);
+    } catch (e) {
+      if (i >= 100 || !["UNKNOWN", "EBUSY", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
+/** Resolves once the latest user message containing `needle` was answered and the session is idle again. */
+async function replied(m: RunningServer["manager"], id: string, needle: string, timeout = 15000): Promise<void> {
+  await waitFor(async () => {
+    const o = await m.open(id);
+    let at = -1;
+    o.items.forEach((i, n) => i.type === "user" && i.text.includes(needle) && (at = n));
+    return at >= 0 && o.summary.status === "idle" && o.items.slice(at + 1).some((i) => i.type === "assistant");
+  }, timeout);
+}
+
 /** A turn in which the agent edits files itself (a tool call, then the writes). */
 const editTurn = (m: RunningServer["manager"], id: string, files: Record<string, string>) => m.send(id, `write:${JSON.stringify(files)}`);
 
@@ -79,7 +103,7 @@ describe("review before ready", () => {
     const a = await m.create({ agentId: "alpha", cwd });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
     // Edits already in the folder before a turn are not this turn's: no review.
-    fs.writeFileSync(path.join(cwd, "stray.txt"), "left over\n");
+    await write(path.join(cwd, "stray.txt"), "left over\n");
     await m.send(a.id, "just a question");
     await waitFor(async () => (await m.open(a.id)).items.some((i) => i.type === "assistant" && i.text.includes("just a question")) && (await m.open(a.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
@@ -118,7 +142,7 @@ describe("review before ready", () => {
 
     // A fix: the same seat re-reviews the delta and passes it.
     fs.writeFileSync(verdictFile, "PASS");
-    fs.writeFileSync(path.join(cwd, "a.txt"), "one\ntwo\nthree\n");
+    await write(path.join(cwd, "a.txt"), "one\ntwo\nthree\n");
     await m.send(a.id, "fixed");
     const passed = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 15000);
     expect(passed.review).toMatchObject({ verdict: "PASS", round: 2, streak: 0 });
@@ -138,7 +162,7 @@ describe("review before ready", () => {
     m.on("event", (e: string, d: unknown) => e === "review.tension" && tension.push(d));
     const a = await m.create({ agentId: "alpha", cwd });
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
-    fs.writeFileSync(path.join(cwd, "a.txt"), "changed\n");
+    await write(path.join(cwd, "a.txt"), "changed\n");
     // trigger "ready": a turn with changes alone does not review.
     await m.send(a.id, "hello");
     await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "assistant"));
@@ -220,11 +244,12 @@ describe("the review tool runs reviewers as subagents", () => {
     await waitFor(async () => (await m.open(a.id)).summary.review?.state === "changes", 15000);
     // The fix round's reviewer has nothing to say: the round fails, and the author hears it once.
     fs.writeFileSync(verdictFile, "NO CHANGES");
-    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // The findings woke the author: the fix turn goes once that turn has ended.
+    await replied(m, a.id, "## Correctness");
     await editTurn(m, a.id, { "a.txt": "three\n" });
     await waitFor(async () => (await m.open(a.id)).summary.review?.state === "failed", 15000);
-    await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("could not run")), 15000);
-    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    // The news woke the author; that turn changed nothing, so no other round runs or reports.
+    await replied(m, a.id, "could not run");
     await new Promise((r) => setTimeout(r, 1500));
     const after = await m.open(a.id);
     expect(users(after.items).filter((u) => u.text.includes("could not run"))).toHaveLength(1);
@@ -233,9 +258,12 @@ describe("the review tool runs reviewers as subagents", () => {
 
   it("sends the verdict to an agent that calls ready while an automatic review runs", async () => {
     const { m, verdictFile } = await setup({ trigger: "changes" });
-    const store = (m as any).store as Store;
-    const beta = store.agent("beta")!;
-    store.saveAgent({ ...beta, env: { ...beta.env, FAKE_ACP_SLOW_PROMPT: "1500" } });
+    // The round's reviewer starts only once the test lets it: ready always meets the round still running,
+    // however long the git reads before it take.
+    let letSeatStart!: () => void;
+    const seatMayStart = new Promise<void>((r) => (letSeatStart = r));
+    const startSeat = m.startSeat.bind(m);
+    m.startSeat = async (p) => (await seatMayStart, startSeat(p));
     fs.writeFileSync(verdictFile, "PASS");
     const cwd = repo();
     const a = await m.create({ agentId: "alpha", cwd });
@@ -244,8 +272,10 @@ describe("the review tool runs reviewers as subagents", () => {
     await waitFor(async () => (await m.open(a.id)).summary.review?.state === "reviewing", 15000);
     // An automatic first round sends nothing by itself; asking meanwhile does.
     expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/its verdict comes back here/);
+    letSeatStart();
     await waitFor(async () => (await m.open(a.id)).summary.review?.state === "passed", 15000);
     await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("verdict PASS")), 15000);
+    await replied(m, a.id, "verdict PASS");
     await new Promise((r) => setTimeout(r, 1000));
     expect(users((await m.open(a.id)).items).filter((u) => u.text.includes("verdict PASS"))).toHaveLength(1);
   }, 40000);
