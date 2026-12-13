@@ -447,6 +447,40 @@ export interface SessionCloud {
   effort?: string;
   /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
   imageRefs?: string[];
+  /**
+   * Tokens the cloud session used over its life, as its own events report them (Claude: each API
+   * message's usage; Codex: each turn's running total). Input leaves out cache reads; thinking is part of output.
+   */
+  usage?: CloudTokens;
+}
+
+/** A cloud session's lifetime token counts (see SessionCloud.usage). */
+export interface CloudTokens {
+  model?: string;
+  input: number;
+  output: number;
+  thinking: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** One file a cloud session's work changes, with GitHub's patch when it has one. */
+export interface CloudFile extends GitFile {
+  patch?: string;
+}
+
+/**
+ * What a cloud session's work changes. from "github": its pushed branch (or pull request) against its
+ * base, read from GitHub. from "events": nothing pushed yet, so the files its own edits name, without patches.
+ */
+export interface CloudChanges {
+  from: "github" | "events";
+  repo?: string;
+  branch?: string;
+  base?: string;
+  head?: string;
+  pr?: number;
+  files: CloudFile[];
 }
 
 export interface SessionSummary {
@@ -478,6 +512,12 @@ export interface SessionSummary {
   status: SessionStatus;
   model?: string;
   mode?: string;
+  /**
+   * Whether `mode` was picked (by the person, a Team default or the agent that started it) rather than
+   * read from the CLI: only a picked mode is passed when the session starts again. Unset on sessions
+   * saved before this was recorded, whose mode is passed as before.
+   */
+  modeSet?: boolean;
   effort?: string;
   /** True when a live process is attached and can take input. */
   live: boolean;
@@ -2219,6 +2259,8 @@ export interface RpcMethods {
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
+  /** A cloud session's changes (its pushed branch on GitHub, else the files its edits name); null for a session that isn't a cloud one. */
+  "sessions.cloudChanges": { params: { id: string }; result: CloudChanges | null };
   /**
    * Every subagent, teammate and nested session under the session (side chats and seats aside), each
    * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.

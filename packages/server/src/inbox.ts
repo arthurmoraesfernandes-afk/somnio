@@ -14,15 +14,16 @@ import path from "node:path";
 
 export const INBOX = "inbox";
 
-/** What a cloud session's first prompt says about reaching Somnio through the inbox. */
-export function cloudNote(dataDir: string, sessionId: string): string {
+/** What a cloud session's first prompt says about reaching Somnio: request blocks in its replies, and (Claude's) the inbox. */
+export function cloudNote(dataDir: string, sessionId: string, folders = true): string {
   const dir = path.join(dataDir, INBOX);
   return [
     "<somnio-note>",
     `You were started from Somnio on the user's computer (your Somnio session id: ${sessionId}). Somnio runs coding agents of every vendor there and reads your replies.`,
     'To do something on that computer (start a session of any agent in one of its folders, message or read a Somnio session, start another cloud session Somnio follows), end your reply with one or more blocks <somnio-request>{"tool":"<tool>","arguments":{...}}</somnio-request> and end your turn. Somnio runs them there and sends you the results as the next message.',
     'Tools: list_agents, start_session {agent, prompt, model?, mode?, effort?, cwd? (a folder on that computer), cloud? (true: run on the vendor cloud), repo? (owner/name for cloud), branch? (an existing branch, e.g. a pull request head, the cloud session works and pushes on)}, send_message {session_id, message, model?, effort?, mode?}, read_session {session_id}, list_sessions; also swarm, council, ready (reviews), memory_*, team_* (in a Team); "tools/list" shows all with their arguments. A session you start reports back to you when its turn ends.',
-    `If list_computer_folders offers the user's folders you may also attach them directly. Or write the same request as JSON {"from":"${sessionId}","tool","arguments"} into ${path.join(dir, "<unique-name>.json")} after attaching only that folder; the answer appears as <unique-name>.result.json.`,
+    // Claude Code's cloud can attach the person's folders; another vendor's cloud has only the blocks.
+    ...(folders ? [`If list_computer_folders offers the user's folders you may also attach them directly. Or write the same request as JSON {"from":"${sessionId}","tool","arguments"} into ${path.join(dir, "<unique-name>.json")} after attaching only that folder; the answer appears as <unique-name>.result.json.`] : []),
     "</somnio-note>",
   ].join("\n");
 }
