@@ -9,6 +9,8 @@ import { Helpers, type Fetch } from "../src/helper-models.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
 import { relayResult } from "../src/drivers/cloud.js";
+import { AcpMapper } from "../src/drivers/acp.js";
+import { CodexMapper } from "../src/drivers/codex.js";
 import { boundedState, MAX_STATE, plainTeamSummary, teamResumeText, type TeamCompactionFacts } from "../src/team-compaction.js";
 import { teamBrief } from "../src/teams.js";
 import { fixtures, waitFor } from "./helpers.js";
@@ -177,6 +179,34 @@ describe("Team compaction edges", () => {
     expect(second).toContain("helper summary.");
     expect(second).not.toContain("You lead the Team");
     expect(await say(m, lead.id, "more")).not.toContain("helper summary");
+  });
+
+  it("marks a Codex or ACP compaction as running until it completes", () => {
+    const items: TranscriptItem[] = [];
+    const ctx = {
+      sessionId: "root",
+      upsert: (item: TranscriptItem) => {
+        const i = items.findIndex((x) => x.id === item.id);
+        if (i >= 0) items[i] = item;
+        else items.push(item);
+      },
+      appendText: () => undefined,
+      patchSummary: () => undefined,
+      getItem: (id: string) => items.find((x) => x.id === id),
+      setOptions: () => undefined,
+      child: () => ctx,
+    };
+    const codex = new CodexMapper(ctx as never);
+    codex.onNotification("item/started", { item: { type: "contextCompaction", id: "cc1" } });
+    expect(items[0]).toMatchObject({ compaction: true, compacting: true });
+    codex.onNotification("item/completed", { item: { type: "contextCompaction", id: "cc1" } });
+    expect((items[0] as Notice).compacting).toBeUndefined();
+    const acp = new AcpMapper(ctx as never);
+    acp.onUpdate({ sessionUpdate: "compaction_update", compactionId: "a1", status: "in_progress" });
+    acp.onUpdate({ sessionUpdate: "compaction_summary_chunk", compactionId: "a1", content: { type: "text", text: "x" } });
+    expect(items[1]).toMatchObject({ compaction: true, compacting: true });
+    acp.onUpdate({ sessionUpdate: "compaction_update", compactionId: "a1", status: "completed" });
+    expect((items[1] as Notice).compacting).toBeUndefined();
   });
 
   it("keeps the resume block out of a relay result's user message", () => {

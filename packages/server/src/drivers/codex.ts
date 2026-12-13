@@ -258,6 +258,8 @@ export class CodexMapper {
           }
         }
         if ((t.type === "assistant" || t.type === "thinking") && method === "item/started" && !t.text) return;
+        // A compaction is running until its item completes (an interrupted turn leaves it so).
+        if (t.type === "notice" && t.compaction && method === "item/started") t.compacting = true;
         const prev = sink.getItem(t.id);
         if (t.type === "tool" && !t.output && prev?.type === "tool") t.output = prev.output;
         if ((t.type === "assistant" || t.type === "thinking") && !t.text && prev && (prev.type === "assistant" || prev.type === "thinking")) return;
