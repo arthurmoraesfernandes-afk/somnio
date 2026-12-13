@@ -462,7 +462,7 @@ function General({ settings }: { settings: AppSettings }) {
         <Field label="Prices for chat models" hint="Shows each model's price per million tokens in the model pickers.">
           <Toggle on={!!settings.prices?.chat} onChange={(v) => save({ prices: { ...settings.prices, chat: v } })} label="Chat model prices" />
         </Field>
-        <Field label="Prices for image, video and audio models" hint="Shows prices in the Art model pickers.">
+        <Field label="Prices for image, video and audio models" hint="Shows prices in the Media model pickers.">
           <Toggle on={!!settings.prices?.media} onChange={(v) => save({ prices: { ...settings.prices, media: v } })} label="Media model prices" />
         </Field>
       </Section>
