@@ -23,7 +23,7 @@ import { ReviewPanelFor, reviewable } from "./Review";
 import { FilesPane } from "./Files";
 import { SwarmPane } from "./Swarm";
 import { SubagentsButton, SubagentsPane, type SidePane } from "./Subagents";
-import { TaskList } from "./TaskList";
+import { recapEntries, TaskList } from "./TaskList";
 import { Transcript } from "./Transcript";
 import { TeamPane } from "./Team";
 import { AgentMark, IconButton, OriginIcon, Popover, baseName } from "./ui";
@@ -149,11 +149,12 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   const items = transcript?.items ?? [];
   const prompts = useMemo(() => (transcript?.items ?? []).flatMap((it) => (it.type === "user" && !it.from && it.text.trim() ? [it.text] : [])), [transcript?.items]);
   const pending = items.find((i) => (i.type === "permission" && !i.resolution) || (i.type === "question" && !i.answers));
-  // Top-level sessions only: a subagent's, nested session's or side chat's plan stays in its own transcript.
+  // The goal banner is for top-level sessions only: a subagent's, nested session's or side chat's plan stays in its own transcript.
   const topLevel = !!summary && summary.kind !== "subagent" && !summary.parentId && !summary.nestedUnder && !summary.side;
   const tasks = useMemo(() => (topLevel && transcript ? foldTasks(transcript.items, transcript.tasks) : undefined), [topLevel, transcript?.items, transcript?.tasks]);
-  // The pinned list shows the plan, so the transcript doesn't repeat it.
+  // The banner shows the plan, so the transcript doesn't repeat it.
   const shown = useMemo(() => (tasks?.entries.length ? items.filter((it) => it.type !== "plan") : items), [tasks, items]);
+  const [dismissed, setDismissed] = useState<string | null>(null);
 
   // Ctrl/Cmd+F finds in the transcript; a new session starts without the bar.
   const headRef = useRef<HTMLElement>(null);
@@ -196,6 +197,14 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   if (!summary) return <div className="empty" />;
   const running = ["running", "starting", "awaiting"].includes(summary.status);
   const isSub = summary.kind === "subagent";
+  // The goal banner: the agent's own plan when it keeps one, else the helper's recap of a long turn (until the next prompt).
+  const recap = topLevel && !running ? summary.recap : undefined;
+  const plan = tasks?.entries ?? [];
+  const bannerEntries = plan.length ? plan : recapEntries(recap);
+  const banner =
+    topLevel && (bannerEntries.length || recap)
+      ? { key: `${id}|${recap?.at ?? ""}|${plan.length ? "plan" : ""}`, goal: recap?.goal ?? tasks?.goal, entries: bannerEntries, text: recap?.text }
+      : undefined;
   const subagents = (
     <SubagentsButton
       id={id}
@@ -344,11 +353,10 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            {!!tasks?.entries.length && <TaskList key={id} tasks={tasks} />}
             <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={shown} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
-                {summary.recap && !running && <Recap key={summary.recap.at} text={summary.recap.text} />}
+                {banner && banner.key !== dismissed && <TaskList key={banner.key} goal={banner.goal} entries={banner.entries} text={banner.text} onDismiss={() => setDismissed(banner.key)} />}
                 <Composer
                   draftKey={id}
                   cwd={summary.cwd || undefined}
@@ -438,21 +446,6 @@ function ViewPicker({ id, view }: { id: string; view: TranscriptView }) {
         </div>
       </Popover>
     </>
-  );
-}
-
-/** A helper's recap of a long turn (Claude Code's away summary), until the next prompt or a dismiss. */
-function Recap({ text }: { text: string }) {
-  const [shown, setShown] = useState(true);
-  if (!shown) return null;
-  return (
-    <div className="recap" role="note">
-      <History size={14} className="recap-icon" />
-      <span className="recap-text">{text}</span>
-      <button className="recap-x" aria-label="Dismiss" title="Dismiss" onClick={() => setShown(false)}>
-        <X size={12} />
-      </button>
-    </div>
   );
 }
 

@@ -1633,23 +1633,27 @@ select {
   color: var(--accent);
 }
 
-/* A top-level session's goal and task list, pinned above the transcript. */
-.task-list {
-  flex: none;
-  box-sizing: border-box;
-  width: calc(100% - 56px);
-  max-width: calc(var(--transcript-width, 780px) - 56px);
-  max-height: 45%;
+/* The goal banner (recap) as a task list: the goal, then the steps. */
+.recap.task-list {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  max-height: 40vh;
   overflow-y: auto;
-  margin: 8px auto 0;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg-2);
-  font-size: 13.5px;
-  line-height: 1.45;
 }
-.tl-goal,
+.tl-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tl-head .tl-goal {
+  flex: 1;
+  min-width: 0;
+}
+.task-list:has(.tl-rows) .tl-goal {
+  font-weight: 500;
+  color: var(--text);
+}
 .tl-row {
   display: flex;
   align-items: flex-start;
@@ -1657,14 +1661,8 @@ select {
   min-width: 0;
 }
 .tl-goal {
-  font-weight: 500;
-}
-.tl-goal + .tl-rows {
-  margin-top: 4px;
-}
-.tl-goal span {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

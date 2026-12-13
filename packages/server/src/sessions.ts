@@ -1095,8 +1095,8 @@ export class SessionManager extends EventEmitter {
       }, fail("suggestion"));
     // Claude Code recaps when the person was away; a turn this long is one they likely stepped away from.
     if (h.automation("recap") && turnAt && Date.now() - turnAt >= RECAP_AFTER_MS)
-      recap(h, s.items, prefer).then((text) => {
-        if (text && still()) this.patch(s, { recap: { text, at: Date.now() } }, false);
+      recap(h, s.items, prefer).then((r) => {
+        if (r && still()) this.patch(s, { recap: { ...r, at: Date.now() } }, false);
       }, fail("recap"));
   }
 

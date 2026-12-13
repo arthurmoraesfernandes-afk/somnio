@@ -162,3 +162,23 @@ describe("sessions.open task list", () => {
     expect((await m.open(s.id)).tasks).toBeUndefined();
   });
 });
+
+describe("recap as a task list", () => {
+  it("reads the helper's JSON: goal, done, current, next", async () => {
+    const { recapOf } = await import("../src/helper-automations.js");
+    expect(recapOf('```json\n{"recap":"Shipping 0.1.41; tests pass, next publish.","goal":"Ship release 0.1.41","done":["Bump versions","Run the check"],"current":"Build installers","next":["Publish",""]}\n```')).toEqual({
+      text: "Shipping 0.1.41; tests pass, next publish.",
+      goal: "Ship release 0.1.41",
+      done: ["Bump versions", "Run the check"],
+      current: "Build installers",
+      next: ["Publish"],
+    });
+    expect(recapOf('{"goal":"Fix login","current":null,"next":["Add a test"]}')).toEqual({ text: "Fix login. Add a test", goal: "Fix login", next: ["Add a test"] });
+  });
+
+  it("keeps the sentences when the model ignored the JSON", async () => {
+    const { recapOf } = await import("../src/helper-automations.js");
+    expect(recapOf("Fixing the login bug;\n next, add a test.")).toEqual({ text: "Fixing the login bug; next, add a test." });
+    expect(recapOf("   ")).toBeNull();
+  });
+});

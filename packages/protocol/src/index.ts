@@ -451,6 +451,19 @@ export interface SessionCloud {
   imageRefs?: string[];
 }
 
+/**
+ * A helper's recap of a long turn: one or two sentences (text), and the same as a task list when the
+ * helper gave one: the goal, the steps done, the current one and the next.
+ */
+export interface Recap {
+  text: string;
+  at: number;
+  goal?: string;
+  done?: string[];
+  current?: string;
+  next?: string[];
+}
+
 export interface SessionSummary {
   /** Somnio id (stable across restarts). */
   id: string;
@@ -522,7 +535,7 @@ export interface SessionSummary {
   /** Who named it: a helper model (so a later topic change may rename it), or whoever started or renamed it (so the agent's own title leaves it alone). Unset: taken from the prompt. */
   titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
-  recap?: { text: string; at: number };
+  recap?: Recap;
   /** Helper automations: what the user would likely type next. Cleared when they send. */
   suggestion?: string;
   /** Helper automations: how the last turn ended, read by a classifier. */
