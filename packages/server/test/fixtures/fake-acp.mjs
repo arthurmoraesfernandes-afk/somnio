@@ -105,7 +105,10 @@ rl.on("line", async (line) => {
         // Compacts its context mid-turn, then answers: "compact:" + the summary it hands its model.
         const summary = text.slice(8).split("\n\n<somnio-harness>")[0];
         const compactionId = `c${Date.now()}`;
-        update(sid, { sessionUpdate: "compaction_update", compactionId, status: "completed", summary: [{ type: "text", text: summary }] });
+        update(sid, { sessionUpdate: "compaction_update", compactionId, status: "in_progress" });
+        // "compact:CANCEL" starts one and cancels it.
+        if (summary === "CANCEL") update(sid, { sessionUpdate: "compaction_update", compactionId, status: "cancelled" });
+        else update(sid, { sessionUpdate: "compaction_update", compactionId, status: "completed", summary: [{ type: "text", text: summary }] });
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }

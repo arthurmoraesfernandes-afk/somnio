@@ -1029,9 +1029,9 @@ export type TranscriptItem =
    * CLI hands the model after compacting), shown behind the marker rather than as a message.
    * `teamSummary` is Somnio's Team-focused summary of a Team member's compaction (goal, threads and
    * their pull requests, merged work, decisions and rules, what's next), handed to the agent with its
-   * next prompt.
+   * next prompt. `compacting` marks a compaction the agent is still running (it may yet fail or be cancelled).
    */
-  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number; compaction?: boolean; detail?: string; teamSummary?: string }
+  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number; compaction?: boolean; compacting?: boolean; detail?: string; teamSummary?: string }
   /** An agent's own sign-in (e.g. a device code). Its output is cleared once the attempt ends. */
   | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }

@@ -103,7 +103,7 @@ import type { PassiveMemory } from "./memory.js";
 import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
-import { COMPACTION_FRESH_MS, plainTeamSummary, teamCompactionSummary, teamResumeText, type TeamCompactionFacts } from "./team-compaction.js";
+import { COMPACTION_FRESH_MS, plainTeamSummary, teamCompactionSummary, teamLateText, teamResumeText, type TeamCompactionFacts } from "./team-compaction.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
 
 /** One key per file whichever way it is named (links resolved, case folded on Windows). */
@@ -183,6 +183,10 @@ interface Session {
   teamGen?: number;
   /** A compaction (its notice id) whose Team summary and brief go with the next prompt (in memory only). */
   teamCompaction?: string;
+  /** A compaction the agent resumed from the plain summary while the helper's was being written (in memory only). */
+  teamPlain?: string;
+  /** A compaction whose helper summary came in after that: it goes with the next prompt (in memory only). */
+  teamLate?: string;
   /** A first prompt that has not been dispatched yet; `returned` once it was handed back to the composer. */
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
@@ -2174,6 +2178,8 @@ export class SessionManager extends EventEmitter {
     const memGen = s.memoryGen;
     const teamGen = s.teamGen;
     const compacted = s.teamCompaction;
+    const teamPlain = s.teamPlain;
+    const teamLate = s.teamLate;
     const sysPrompt = s.sysPrompt;
     const told = sysPrompt?.told;
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
@@ -2207,6 +2213,8 @@ export class SessionManager extends EventEmitter {
       if (s.memoryGen === gen && memGen !== gen) s.memoryGen = memGen;
       if (s.teamGen === gen && teamGen !== gen) s.teamGen = teamGen;
       if (compacted && !s.teamCompaction) s.teamCompaction = compacted;
+      if (compacted) s.teamPlain = teamPlain;
+      if (teamLate && !s.teamLate) s.teamLate = teamLate;
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
     };
@@ -3350,7 +3358,8 @@ export class SessionManager extends EventEmitter {
    */
   private teamCompacted(s: Session, item: Extract<TranscriptItem, { type: "notice" }>): void {
     const x = s.summary;
-    if (!x.team || !this.teams || s.ephemeral || x.kind === "subagent" || x.side || item.teamSummary) return;
+    // A compaction still running may yet fail or be cancelled: it counts once it completes.
+    if (!x.team || !this.teams || s.ephemeral || x.kind === "subagent" || x.side || item.teamSummary || item.compacting) return;
     if (item.at && Date.now() - item.at > COMPACTION_FRESH_MS) return;
     const key = `${x.id}:${item.id}`;
     if (this.teamCompactions.has(key)) return;
@@ -3394,10 +3403,12 @@ export class SessionManager extends EventEmitter {
     const facts = this.teamFacts(s, noticeId, prs);
     if (!facts) return;
     let text = "";
+    let helper = false;
     const h = this.helpers;
     if (h?.automation("teamCompaction")) {
       try {
         text = await teamCompactionSummary(h, facts, this.planOf(s.summary.agentId));
+        helper = !!text;
       } catch (e) {
         console.warn(`[somnio] helper team compaction summary failed: ${errorText(e)}`);
       }
@@ -3406,13 +3417,25 @@ export class SessionManager extends EventEmitter {
     if (!text || !this.current(s)) return;
     const at = s.index.get(noticeId);
     const cur = at === undefined ? undefined : s.items[at];
-    if (cur?.type === "notice" && cur.compaction && !cur.teamSummary) this.upsertItem(s, { ...cur, teamSummary: text });
+    if (cur?.type !== "notice" || !cur.compaction || cur.teamSummary) return;
+    this.upsertItem(s, { ...cur, teamSummary: text });
+    // The agent already resumed from the plain summary: the helper's goes with its next prompt.
+    if (helper && s.teamPlain === noticeId) {
+      s.teamPlain = undefined;
+      s.teamLate = noticeId;
+    }
   }
 
   /** The Team brief for the first prompt of this member's agent process (once per process). */
   private teamWire(s: Session): string | undefined {
     const x = s.summary;
-    if (!x.team || !this.teams || s.teamGen === s.gen) return undefined;
+    if (!x.team || !this.teams) return undefined;
+    // A helper summary that came in after the agent resumed from the plain one.
+    const lateId = s.teamLate;
+    s.teamLate = undefined;
+    const lateNotice = lateId === undefined ? undefined : s.items[s.index.get(lateId) ?? -1];
+    const late = lateNotice?.type === "notice" && lateNotice.teamSummary ? teamLateText(lateNotice.teamSummary) : undefined;
+    if (s.teamGen === s.gen) return late;
     s.teamGen = s.gen;
     // After a compaction the brief goes again, with where the Team stands (the state file in it, for the lead).
     const pending = s.teamCompaction;
@@ -3426,10 +3449,11 @@ export class SessionManager extends EventEmitter {
       const lead = x.id === x.team;
       const state = lead ? this.teams.state(x.team) : "";
       const brief = teamBrief({ config: this.teams.get(x.team), session: x, dirs: this.teams.dirs(x.team), index: this.teams.index(x.team), leadTitle: this.sessions.get(x.team)?.summary.title, passiveMemory: this.memory?.enabled(), tool: (n) => toolName(family, n), prompts: this.teamPrompts.texts(), state: resume ? "" : state });
-      if (!resume) return brief;
-      const at = s.index.get(resume);
-      const notice = at === undefined ? undefined : s.items[at];
-      let summary = notice?.type === "notice" ? notice.teamSummary : undefined;
+      if (!resume) return late ? `${brief}\n\n${late}` : brief;
+      const notice = marker?.type === "notice" ? marker : undefined;
+      let summary = notice?.teamSummary;
+      // Not written yet: the plain one now, the helper's with a later prompt once it is in.
+      s.teamPlain = summary ? undefined : resume;
       if (!summary) {
         const facts = this.teamFacts(s, resume, this.threadPrs?.peek(this.teamThreads(x.team)) ?? {});
         summary = facts ? plainTeamSummary(facts) : undefined;

@@ -252,7 +252,9 @@ export class AcpMapper {
         const cur = this.ctx.getItem(id);
         const summary = Array.isArray(update.summary) ? update.summary.map((b: any) => this.textOf(b)).join("") : undefined;
         const detail = summary !== undefined ? summary.trim() || undefined : cur?.type === "notice" ? cur.detail : undefined;
-        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(detail ? { detail } : {}) });
+        // Still running until it completes (an update without a status is a finished one).
+        const compacting = update.status !== undefined && update.status !== "completed";
+        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(compacting ? { compacting } : {}), ...(detail ? { detail } : {}) });
         return;
       }
       case "compaction_summary_chunk": {
@@ -260,7 +262,8 @@ export class AcpMapper {
         const id = `compact-${update.compactionId}`;
         const cur = this.ctx.getItem(id);
         const detail = (cur?.type === "notice" ? cur.detail ?? "" : "") + this.textOf(update.content);
-        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(detail ? { detail } : {}) });
+        const compacting = cur?.type === "notice" && cur.compaction ? cur.compacting : true;
+        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(compacting ? { compacting } : {}), ...(detail ? { detail } : {}) });
         return;
       }
       case "subagent_update": {

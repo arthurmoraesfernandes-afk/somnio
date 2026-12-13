@@ -8,6 +8,7 @@ import type { GitPullRequest, SessionSummary, TranscriptItem } from "@somnio/pro
 import { Helpers, type Fetch } from "../src/helper-models.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
+import { relayResult } from "../src/drivers/cloud.js";
 import { boundedState, MAX_STATE, plainTeamSummary, teamResumeText, type TeamCompactionFacts } from "../src/team-compaction.js";
 import { teamBrief } from "../src/teams.js";
 import { fixtures, waitFor } from "./helpers.js";
@@ -48,10 +49,11 @@ const summarized = (items: TranscriptItem[]): Notice | undefined => {
 async function say(m: RunningServer["manager"], id: string, text: string): Promise<string> {
   await waitFor(async () => ["idle", "closed"].includes((await m.open(id)).summary.status));
   await m.send(id, text);
+  const want = text.startsWith("compact:") ? "Compacted." : text;
   return waitFor(async () => {
     const o = await m.open(id);
     const t = lastAssistant(o.items)?.text;
-    return o.summary.status === "idle" && t?.includes(text.split(":")[0]!) ? t : undefined;
+    return o.summary.status === "idle" && t?.includes(want) ? t : undefined;
   });
 }
 
@@ -135,6 +137,54 @@ describe("Team compaction", () => {
   });
 });
 
+describe("Team compaction edges", () => {
+  it("leaves a cancelled compaction alone", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    await say(m, lead.id, "hello");
+    await say(m, lead.id, "compact:CANCEL");
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(compaction((await m.open(lead.id)).items)).toBeUndefined();
+    const reply = await say(m, lead.id, "next");
+    expect(reply).not.toContain("You lead the Team");
+    expect(reply).not.toContain("somnio-team-compaction");
+  });
+
+  it("hands over the helper's summary with a later prompt when the agent resumed before it was in", async () => {
+    const { m, store } = await setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const fetch: Fetch = async (_url, init) => {
+      const content: string = JSON.parse(init.body).messages[0].content;
+      if (!content.includes("Team of coding agents")) return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: "" } }] }) };
+      await gate;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: "**Next**: helper summary." } }] }) };
+    };
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true, preferPlan: false, free: false } });
+    m.helpers = new Helpers(() => store.settings().helpers, () => ({ PATH: "", OPENROUTER_API_KEY: "o" }), fetch);
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    await say(m, lead.id, "Ship billing");
+    await say(m, lead.id, "compact:Halfway.");
+    // Sent before the helper answers: the plain summary.
+    const first = await say(m, lead.id, "next");
+    expect(first).toContain("<somnio-team-compaction>");
+    expect(first).toContain("**Goal**: Ship billing");
+    expect(first).not.toContain("helper summary");
+    release();
+    await waitFor(async () => summarized((await m.open(lead.id)).items)?.teamSummary === "**Next**: helper summary.");
+    const second = await say(m, lead.id, "then");
+    expect(second).toContain("A fuller summary of where the Team stood");
+    expect(second).toContain("helper summary.");
+    expect(second).not.toContain("You lead the Team");
+    expect(await say(m, lead.id, "more")).not.toContain("helper summary");
+  });
+
+  it("keeps the resume block out of a relay result's user message", () => {
+    const r = relayResult("<somnio-result>\nok\n</somnio-result>\n\nhi\n\n<somnio-team>\nbrief\n</somnio-team>\n\n<somnio-team-compaction>\nsecret state\n</somnio-team-compaction>");
+    expect(r?.rest).toBe("hi");
+  });
+});
+
 describe("Team compaction texts", () => {
   const summary = (over: Partial<SessionSummary> = {}): SessionSummary => ({ id: "s_t1", agentId: "alpha", title: "Invoice table", cwd: "/w", createdAt: 0, updatedAt: Date.now(), status: "idle", origin: "somnio", kind: "top", live: true, ...over }) as SessionSummary;
   const facts = (over: Partial<TeamCompactionFacts> = {}): TeamCompactionFacts => ({ name: "Launch", session: summary({ id: "s_lead" }), lead: true, goal: "Ship billing", instructions: "", memoryIndex: "", state: "", threads: [], items: [], ...over });
@@ -145,6 +195,12 @@ describe("Team compaction texts", () => {
     expect(text).toContain("[Invoice table](somnio://session/s_t1)");
     expect(text).toContain("[#7](https://github.com/o/r/pull/7) draft, review changes requested, CI fail");
     expect(text).toContain("**Merged**\n- Old fix: [#3]");
+  });
+
+  it("bounds the plain summary", () => {
+    const threads = Array.from({ length: 30 }, (_, k) => ({ summary: summary({ id: `s_t${k}`, title: "T".repeat(5000) }) }));
+    const text = plainTeamSummary(facts({ threads }));
+    expect(text.length).toBeLessThan(6100);
   });
 
   it("bounds the state file and asks a lead without one to write it", () => {

@@ -16,6 +16,8 @@ export const STATE_FILE = "state.md";
 export const MAX_STATE = 8000;
 /** A compaction older than this (a transcript read again, history) gets no summary. */
 export const COMPACTION_FRESH_MS = 30 * 60_000;
+/** The longest Team summary handed to an agent (characters). */
+export const MAX_SUMMARY = 6000;
 
 const clip = (t: string, max: number) => (t.length > max ? `${t.slice(0, max)}\n…` : t);
 
@@ -59,7 +61,7 @@ function prLine(pr: GitPullRequest): string {
 function threadLine(t: TeamThreadFacts, you: string): string {
   const s = t.summary;
   const parts = [teamThreadState(s, t.pr), t.pr && prLine(t.pr)].filter(Boolean).join(", ");
-  return `- ${sessionLink(s.id, s.title)}${s.id === you ? " (you)" : ""}: ${parts}`;
+  return `- ${sessionLink(s.id, s.title.length > 120 ? `${s.title.slice(0, 120)}…` : s.title)}${s.id === you ? " (you)" : ""}: ${parts}`;
 }
 
 /** The helper model's input: each source in its own tag. */
@@ -87,14 +89,19 @@ export function plainTeamSummary(f: TeamCompactionFacts): string {
   const out: string[] = [];
   if (f.goal?.trim()) out.push(`**Goal**: ${clip(f.goal.trim().replace(/\s+/g, " "), 400)}`);
   if (open.length) out.push(`**Threads**\n${open.slice(0, 30).map((t) => threadLine(t, f.session.id)).join("\n")}`);
-  if (merged.length) out.push(`**Merged**\n${merged.slice(0, 30).map((t) => `- ${t.summary.title}: ${prLine(t.pr!)}`).join("\n")}`);
-  return out.join("\n\n");
+  if (merged.length) out.push(`**Merged**\n${merged.slice(0, 30).map((t) => `- ${clip(t.summary.title, 120)}: ${prLine(t.pr!)}`).join("\n")}`);
+  return clip(out.join("\n\n"), MAX_SUMMARY);
 }
 
 /** The helper model's Team-focused summary. */
 export async function teamCompactionSummary(h: Helpers, f: TeamCompactionFacts, prefer?: string): Promise<string> {
   const { text } = await h.ask(h.prompt("teamCompaction"), teamCompactionInput(f), 900, prefer, "teamCompaction");
-  return clip(text.trim(), 6000);
+  return clip(text.trim(), MAX_SUMMARY);
+}
+
+/** A helper's summary that came in after the agent had resumed from the plain one. */
+export function teamLateText(summary: string): string {
+  return `<somnio-team-compaction>\nA fuller summary of where the Team stood at your last compaction:\n\n${summary.trim()}\n</somnio-team-compaction>`;
 }
 
 /** What the agent gets with its first prompt after compacting (after the Team's brief, which goes again). */
