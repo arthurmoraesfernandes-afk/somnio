@@ -447,6 +447,7 @@ export class SessionManager extends EventEmitter {
       }
       // Requests die with the server that showed them.
       delete summary.attention;
+      delete summary.attentionKind;
       const raw = s.items ?? [];
       // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
       const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
@@ -1028,10 +1029,13 @@ export class SessionManager extends EventEmitter {
     s.summary = { ...before, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) };
     if (s.summary.status === "running" && this.hasPendingFor(s.summary.id)) s.summary.status = "awaiting";
     // What waits on the person, while something does; the newest request is the one named.
-    const attention = s.summary.status === "awaiting" ? this.pendingText(s.summary.id) : undefined;
-    if (attention !== s.summary.attention) {
-      if (attention) s.summary.attention = attention;
-      else delete s.summary.attention;
+    const waiting = s.summary.status === "awaiting" ? this.newestPending(s.summary.id) : undefined;
+    if (waiting?.text !== s.summary.attention || waiting?.kind !== s.summary.attentionKind) {
+      if (waiting) Object.assign(s.summary, { attention: waiting.text, attentionKind: waiting.kind });
+      else {
+        delete s.summary.attention;
+        delete s.summary.attentionKind;
+      }
     }
     // A turn ended with a reply: unread until the person views the session (sessions.read).
     if (s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting") && s.summary.kind !== "subagent") s.summary.unread = true;
@@ -1069,10 +1073,10 @@ export class SessionManager extends EventEmitter {
   }
 
   /** The newest request shown in, or asked by, a session, as text. */
-  private pendingText(sessionId: string): string | undefined {
+  private newestPending(sessionId: string): Pending | undefined {
     let best: Pending | undefined;
     for (const p of this.pending.values()) if ((p.sessionId === sessionId || p.ownerId === sessionId) && (!best || p.at >= best.at)) best = p;
-    return best?.text;
+    return best;
   }
 
   /** The person viewed the session: its last reply is read. */

@@ -8,7 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
-import { cloudKind, vendorSettingsFor } from "@somnio/protocol";
+import { cloudKind, mergeNotify, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, CouncilModels, councilTools, sessionSeats } from "./council.js";
@@ -613,6 +613,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         }
         p = { ...p, review };
       }
+      // Notification settings merge per event, so toggling one channel never resets another.
+      if (p.notify && typeof p.notify === "object") p = { ...p, notify: mergeNotify(store.settings().notify, p.notify) };
       const s = store.saveSettings(p);
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();
