@@ -267,17 +267,17 @@ describe("helper automations in sessions", () => {
     expect(batches[1]).toContain("<earlier_phrases>\nphrase 1\n</earlier_phrases>");
     // Its calls get no tool group labels: the batches stand in for them.
     expect(child.items.filter((i) => i.type === "tool" && i.summary)).toEqual([]);
-    const rows = await m.subagents(parent.id);
-    expect(rows.find((r) => r.id === out.session_id)?.summary).toBe("phrase 1, phrase 2");
+    // A nested session shows it on its row (the Subagents tree lists nested sessions only as groups of their subagents).
+    expect(batchSummary(child.summary.batches)).toBe("phrase 1, phrase 2");
   });
 
-  it("catches up a subsession's calls from before, and leaves top-level sessions alone", async () => {
+  it("catches up a subagent's calls from before, and leaves top-level sessions alone", async () => {
     const store = tempStore();
     const now = Date.now();
     const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
     const items = Array.from({ length: 20 }, (_, k) => tool(`c${k}`));
     store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items, options: {} as any }));
-    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "top", nestedUnder: "p" } as SessionSummary, items, options: {} as any }));
+    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "subagent", parentId: "p" } as SessionSummary, items, options: {} as any }));
     store.flushSession("p");
     store.flushSession("c");
     store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
@@ -305,7 +305,7 @@ describe("helper automations in sessions", () => {
     store.flushSession("p");
     const kids = Array.from({ length: 12 }, (_, k) => `c${k}`);
     for (const id of kids) {
-      store.saveSession(id, () => ({ summary: { ...base, id, title: id, kind: "top", nestedUnder: "p" } as SessionSummary, items: [tool(`${id}a`), tool(`${id}b`)], options: {} as any }));
+      store.saveSession(id, () => ({ summary: { ...base, id, title: id, kind: "subagent", parentId: "p" } as SessionSummary, items: [tool(`${id}a`), tool(`${id}b`)], options: {} as any }));
       store.flushSession(id);
     }
     store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
@@ -328,7 +328,7 @@ describe("helper automations in sessions", () => {
     const now = Date.now();
     const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
     store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items: [], options: {} as any }));
-    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "top", nestedUnder: "p" } as SessionSummary, items: [tool("a")], options: {} as any }));
+    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "subagent", parentId: "p" } as SessionSummary, items: [tool("a")], options: {} as any }));
     store.flushSession("p");
     store.flushSession("c");
     store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
