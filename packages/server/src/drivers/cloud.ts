@@ -156,11 +156,14 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
     if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b)/i.test(cmd)) continue;
     // A listing or an edit is not an opening, whatever its fields.
     if (/\s(?:-X|--method)\s+(?:GET|PATCH|PUT|DELETE)\b/i.test(cmd)) continue;
-    // The record holds the command and then its output, on one line once escaped: read on from the target,
-    // only as far as that command's own result (the next command or assistant turn ends it).
-    const from = m.index! + target.index + target[0].length;
+    // Its output: in a vendor's records, the next tool_result (records list metadata after the message,
+    // so it may sit a while after the command); in plain output, what follows the command. Read only that
+    // command's own result: the next command or tool call ends it.
+    let from = m.index! + target.index + target[0].length;
+    const result = text.slice(from, from + 20_000).search(/\btool_result\b/);
+    if (result >= 0) from += result;
     let after = text.slice(from, from + 2500);
-    const end = after.search(/\bgh api\b|\\?"type\\?"\s*:\s*\\?"(?:assistant|tool_use)\\?"/);
+    const end = after.search(/\bgh api\b|\\?"type\\?"\s*:\s*\\?"tool_use\\?"/);
     if (end >= 0) after = after.slice(0, end);
     // A refused creation (the pull request exists already, a validation error) opened nothing.
     if (/Validation Failed|HTTP 422|\\?"status\\?"\s*:\s*\\?"?422/.test(after)) continue;

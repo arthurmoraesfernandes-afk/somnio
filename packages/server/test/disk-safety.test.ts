@@ -87,9 +87,11 @@ describe("paths and pushes", () => {
     expect(pushedIn("git push origin local:remote-b", "octo/repo").branch).toBe("remote-b");
     expect(pushedIn("I'll open the existing PR at https://github.com/octo/repo/pull/3", "octo/repo").pr).toBeUndefined();
     // A pull request opened through the REST API (cloud sessions can't run gh pr create), as Claude Code's records hold it.
+    // Claude Code's key order: the message first, then the record's metadata and its type.
+    const meta = { requestId: "req_x", wireToolInputs: { note: "m".repeat(3000) }, uuid: "u1", timestamp: "2026-12-13T00:00:00Z" };
     const viaApi = JSON.stringify([
-      { type: "assistant", message: { content: [{ type: "tool_use", input: { command: 'gh api repos/octo/repo/pulls -f title="Fix it" -f head=claude/fix-x -f base=main -F draft=true --jq \'.number,.html_url\'' } }] } },
-      { type: "user", message: { content: [{ type: "tool_result", content: "217\nhttps://github.com/octo/repo/pull/217" }] } },
+      { parentUuid: null, isSidechain: false, message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: 'gh api repos/octo/repo/pulls -f title="Fix it" -f head=claude/fix-x -f base=main -F draft=true --jq \'.number,.html_url\'' } }] }, ...meta, type: "assistant" },
+      { parentUuid: "u1", isSidechain: false, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "217\nhttps://github.com/octo/repo/pull/217" }] }, ...meta, type: "user" },
     ]);
     expect(pushedIn(viaApi, "octo/repo").pr).toBe(217);
     expect(pushedIn('$ gh api -X POST repos/octo/repo/pulls -f head=b\n{"url":"https://api.github.com/repos/octo/repo/pulls/221","number": 221}', "octo/repo").pr).toBe(221);
