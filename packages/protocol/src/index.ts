@@ -1749,6 +1749,23 @@ export interface TeamAgentModel {
 }
 
 /**
+ * The model, effort and mode a Team session of `agentId` starts with: what is given, else the Team's
+ * model for that agent (TeamConfig.models), else the thread defaults when they belong to that agent
+ * (no default agent, or this one; `same` overrides that check where agent ids resolve by alias).
+ * Shared by the server (start_session, Team pane threads) and the New thread composer, which shows it.
+ */
+export function teamSessionPick(config: Pick<TeamConfig, "threads" | "models"> | undefined, agentId: string | undefined, given: { model?: string; effort?: string; mode?: string } = {}, same?: boolean): { model?: string; effort?: string; mode?: string } {
+  const d = config?.threads ?? {};
+  const own = agentId ? config?.models?.[agentId] : undefined;
+  const def = !!config && (same ?? (!d.agentId || d.agentId === agentId));
+  return {
+    model: given.model || own?.model || (def ? d.model : undefined),
+    effort: given.effort || own?.effort || (def ? d.effort : undefined),
+    mode: given.mode || (def ? d.mode : undefined),
+  };
+}
+
+/**
  * A Team's standing context, shared by its lead and every thread (Somnio's take on a Claude
  * project): instructions, added context, thread defaults, environment. Memory and output files
  * live beside it on disk (<dataDir>/teams/<id>/memory, /outputs).

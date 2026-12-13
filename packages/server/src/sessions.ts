@@ -58,6 +58,7 @@ import {
   type TeamConfig,
   TeamPatch,
   type TeamAgentModel,
+  teamSessionPick,
   type TeamSummary,
   peerAttr,
 } from "@somnio/protocol";
@@ -3566,17 +3567,16 @@ export class SessionManager extends EventEmitter {
         same = false;
       }
     }
-    // The Team's model for this agent comes next, then the thread defaults (which belong to the default agent).
-    const own = team?.models?.[profile.id];
-    const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
     // Without a repository named or set for the Team, a new cloud session works on its cloud caller's
     // (a cloud lead's threads on the lead's repository). An attached session keeps none of its own.
-    const ownRepoName = ownRepo && from.summary.cloud ? from.summary.cloud.repo || from.summary.cloud.sourceRepo : undefined;
-    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || ownRepoName || undefined, env: team?.cloudEnv, ...(params.branch?.trim() ? { branch: params.branch.trim() } : {}) } : undefined;
+    const own = ownRepo && from.summary.cloud ? from.summary.cloud.repo || from.summary.cloud.sourceRepo : undefined;
+    const cloud = wantCloud && cloudKind(profile) ? { repo: params.repo || team?.repos[0] || own || undefined, env: team?.cloudEnv, ...(params.branch?.trim() ? { branch: params.branch.trim() } : {}) } : undefined;
     if (params.cloud && !cloud) throw new Error(`${profile.name} has no cloud mode`);
     const cwd = params.cwd ? path.resolve(from.summary.cwd, params.cwd) : from.summary.cwd;
-    return { agentId: profile.id, cwd, model: pick(params.model || own?.model, d.model), mode: pick(params.mode, d.mode), effort: pick(params.effort || own?.effort, d.effort), cloud };
+    // Given, else the Team's model for this agent, else the thread defaults (which belong to the default agent).
+    const { model, effort, mode } = teamSessionPick(team, profile.id, params, same);
+    return { agentId: profile.id, cwd, model, mode, effort, cloud };
   }
 
   // -------------------------------------------------------------------------

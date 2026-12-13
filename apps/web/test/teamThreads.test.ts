@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { idLikeTitle, TEAM_RESOLVE_AFTER_MS, teamPrOwned, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
+import { idLikeTitle, TEAM_RESOLVE_AFTER_MS, teamSessionPick, teamPrOwned, teamPrTargets, teamThreadState, type GitPullRequest, type SessionSummary } from "@somnio/protocol";
 
 import { groupThreads, isThread, threadLatest, threadName, withoutResolvedThreads } from "../src/teamThreads";
 
@@ -126,5 +126,22 @@ describe("Team thread states", () => {
     for (const name of ["Checkout webhook retries", "s_ prefix cleanup", "Session_store refactor", "session_store", "Fix #212", "deadbeef", "s_x"]) expect(idLikeTitle(name), name).toBe(false);
     expect(threadName({ title: "s_mxjgg2ujf8d226" })).toBe("");
     expect(threadName({ title: "Checkout webhook retries" })).toBe("Checkout webhook retries");
+  });
+});
+
+describe("New thread composer", () => {
+  // The composer shows what the server starts the thread with (both use teamSessionPick).
+  const config = { threads: { agentId: "claude", model: "sonnet", effort: "low", mode: "auto" }, models: { claude: { model: "opus" }, codex: { model: "gpt-5", effort: "high" } } };
+  it("shows the Team's model for the agent over the thread defaults", () => {
+    expect(teamSessionPick(config, "claude")).toEqual({ model: "opus", effort: "low", mode: "auto" });
+  });
+  it("gives another agent its own Team model and none of the default agent's", () => {
+    expect(teamSessionPick(config, "codex")).toEqual({ model: "gpt-5", effort: "high", mode: undefined });
+    expect(teamSessionPick(config, "gemini")).toEqual({ model: undefined, effort: undefined, mode: undefined });
+  });
+  it("lets what is picked win, and passes nothing outside a Team", () => {
+    expect(teamSessionPick(config, "claude", { model: "haiku", effort: "max" })).toEqual({ model: "haiku", effort: "max", mode: "auto" });
+    expect(teamSessionPick({ threads: { model: "m" } }, "any")).toEqual({ model: "m", effort: undefined, mode: undefined });
+    expect(teamSessionPick(undefined, "claude", {})).toEqual({ model: undefined, effort: undefined, mode: undefined });
   });
 });
