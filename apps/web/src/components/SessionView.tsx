@@ -152,9 +152,22 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   // The goal banner is for top-level sessions only: a subagent's, nested session's or side chat's plan stays in its own transcript.
   const topLevel = !!summary && summary.kind !== "subagent" && !summary.parentId && !summary.nestedUnder && !summary.side;
   const tasks = useMemo(() => (topLevel && transcript ? foldTasks(transcript.items, transcript.tasks) : undefined), [topLevel, transcript?.items, transcript?.tasks]);
-  // The banner shows the plan, so the transcript doesn't repeat it.
-  const shown = useMemo(() => (tasks?.entries.length ? items.filter((it) => it.type !== "plan") : items), [tasks, items]);
+  // The goal banner: the agent's own plan when it keeps one, else the helper's recap of a long turn (until the next prompt).
+  // The user's own /goal heads it over the helper's paraphrase. A dismiss lasts until the plan or the recap changes.
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const working = !!summary && ["running", "starting", "awaiting"].includes(summary.status);
+  const recap = topLevel && !working ? summary?.recap : undefined;
+  const plan = tasks?.entries ?? [];
+  const bannerEntries = plan.length ? plan : recapEntries(recap);
+  const planSig = plan.map((e) => `${e.status[0]}${e.content}`).join("\n");
+  const banner =
+    topLevel && (bannerEntries.length || recap)
+      ? { key: `${id}|${recap?.at ?? ""}`, dismissKey: `${id}|${recap?.at ?? ""}|${planSig}`, goal: tasks?.goal ?? recap?.goal, entries: bannerEntries, text: recap?.text }
+      : undefined;
+  const bannerOn = !!banner && banner.dismissKey !== dismissed;
+  // While the banner shows the plan, the transcript doesn't repeat it; dismissed, the plan is back in the transcript.
+  const planInBanner = bannerOn && plan.length > 0;
+  const shown = useMemo(() => (planInBanner ? items.filter((it) => it.type !== "plan") : items), [planInBanner, items]);
 
   // Ctrl/Cmd+F finds in the transcript; a new session starts without the bar.
   const headRef = useRef<HTMLElement>(null);
@@ -197,14 +210,6 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
   if (!summary) return <div className="empty" />;
   const running = ["running", "starting", "awaiting"].includes(summary.status);
   const isSub = summary.kind === "subagent";
-  // The goal banner: the agent's own plan when it keeps one, else the helper's recap of a long turn (until the next prompt).
-  const recap = topLevel && !running ? summary.recap : undefined;
-  const plan = tasks?.entries ?? [];
-  const bannerEntries = plan.length ? plan : recapEntries(recap);
-  const banner =
-    topLevel && (bannerEntries.length || recap)
-      ? { key: `${id}|${recap?.at ?? ""}|${plan.length ? "plan" : ""}`, goal: recap?.goal ?? tasks?.goal, entries: bannerEntries, text: recap?.text }
-      : undefined;
   const subagents = (
     <SubagentsButton
       id={id}
@@ -356,7 +361,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={shown} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
-                {banner && banner.key !== dismissed && <TaskList key={banner.key} goal={banner.goal} entries={banner.entries} text={banner.text} onDismiss={() => setDismissed(banner.key)} />}
+                {banner && bannerOn && <TaskList key={banner.key} goal={banner.goal} entries={banner.entries} text={banner.text} onDismiss={() => setDismissed(banner.dismissKey)} />}
                 <Composer
                   draftKey={id}
                   cwd={summary.cwd || undefined}
