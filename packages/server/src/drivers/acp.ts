@@ -12,7 +12,7 @@ import { remoteBridge } from "../mcp.js";
 import { killTree, spawnAgent, spawnOwned } from "../proc.js";
 import { toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./types.js";
-import { CODEX_COMPACTED, liveCompaction } from "../compaction.js";
+import { CODEX_COMPACTED } from "../compaction.js";
 
 const PROTOCOL_VERSION = 1;
 
@@ -45,7 +45,7 @@ async function initialize(peer: JsonRpcPeer): Promise<any> {
     "initialize",
     {
       protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, auth: { terminal: true }, _meta: { "terminal-auth": true } },
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, session: { compaction: {} }, auth: { terminal: true }, _meta: { "terminal-auth": true } },
       clientInfo: { name: "somnio", title: "Somnio", version: "0.1.40" },
     },
     { timeoutMs: SETUP_TIMEOUT }
@@ -170,7 +170,7 @@ export class AcpMapper {
     for (const inner of this.innerMappers.values()) inner.cancelOpenTools();
   }
 
-  private static CONTENT = new Set(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update", "plan", "plan_update", "subagent_update", "notice", "compaction_update"]);
+  private static CONTENT = new Set(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update", "plan", "plan_update", "subagent_update", "notice", "compaction_update", "compaction_summary_chunk"]);
 
   onUpdate(update: any): void {
     if (this.suppressContent && AcpMapper.CONTENT.has(update?.sessionUpdate)) return;
@@ -240,9 +240,27 @@ export class AcpMapper {
       case "notice":
         this.ctx.upsert({ type: "notice", id: `notice-${Date.now()}-${this.seq++}`, level: update.level === "error" ? "error" : update.level === "warning" ? "warning" : "info", text: update.message ?? update.text ?? "", at: Date.now() });
         return;
-      case "compaction_update":
-        this.ctx.upsert(liveCompaction(undefined, { id: `compact-${Date.now()}`, text: CODEX_COMPACTED, at: Date.now() }));
+      case "compaction_update": {
+        // A compaction keeps one row by its id; `summary` replaces what chunks streamed.
+        const id = `compact-${update.compactionId ?? `${Date.now()}-${this.seq++}`}`;
+        if (update.status === "failed" || update.status === "cancelled") {
+          if (update.status === "failed") this.ctx.upsert({ type: "notice", id, level: "warning", text: update.error || "Compaction failed", at: Date.now() });
+          return;
+        }
+        const cur = this.ctx.getItem(id);
+        const summary = Array.isArray(update.summary) ? update.summary.map((b: any) => this.textOf(b)).join("") : undefined;
+        const detail = summary !== undefined ? summary.trim() || undefined : cur?.type === "notice" ? cur.detail : undefined;
+        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(detail ? { detail } : {}) });
         return;
+      }
+      case "compaction_summary_chunk": {
+        if (!update.compactionId) return;
+        const id = `compact-${update.compactionId}`;
+        const cur = this.ctx.getItem(id);
+        const detail = (cur?.type === "notice" ? cur.detail ?? "" : "") + this.textOf(update.content);
+        this.ctx.upsert({ type: "notice", id, level: "info", text: CODEX_COMPACTED, compaction: true, at: cur?.at ?? Date.now(), ...(detail ? { detail } : {}) });
+        return;
+      }
       case "subagent_update": {
         const key = update.subagentId ?? update.toolCallId ?? "subagent";
         const child = this.childFor(key, update.title ?? update.name);
