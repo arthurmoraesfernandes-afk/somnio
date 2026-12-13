@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudApi, CloudEventsError, eventRecords, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayEscape, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -880,11 +880,14 @@ describe("cloud sessions", () => {
       ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
       ["done", "TWO"],
     ]);
-    // A tool's output that quotes a marked answer doesn't split the message.
-    const quoting = `<somnio-result>\n[answers cl-1-q0]\n\n[1] list_agents\nquoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD\n</somnio-result>`;
+    // A tool's output that quotes a marked answer has its mark escaped (relayEscape): it neither splits
+    // the message nor names a round, and the real marks around it still do.
+    const quoted = relayEscape("quoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD");
+    expect(quoted).toBe("quoted:\n\n\\[answers cl-9-q0]\n\n[1] list_agents\nOLD");
+    const quoting = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n\n[answers cl-3-q0]\n\n[1] list_agents\n${quoted}\n</somnio-result>`;
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", quoting)], both)).items).map((t) => [t[1], t[2]])).toEqual([
-      ["done", "quoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD"],
-      ["done", "TWO"],
+      ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
+      ["done", quoted],
     ]);
     const standIn = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n</somnio-result>`;
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", standIn), user("u4", two)], both)).items).map((t) => [t[1], t[2]])).toEqual([

@@ -67,7 +67,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayMarker, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayEscape, relayMarker, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
@@ -2664,6 +2664,8 @@ export class SessionManager extends EventEmitter {
     // carried with other answers): one can go out of order (sent again after a failed post) or be
     // replaced by a note, and the transcript gives each to its own round.
     const round = calls[0]?.id;
+    // A result that quotes a mark (a transcript, an earlier answer) can't pass for one.
+    for (const [i, r] of results.entries()) results[i] = relayEscape(r);
     if (round && results.length) results[0] = `${relayMarker(round)}\n\n${results[0]}`;
     // Once the person stopped it, the answers wait for the next message the session gets, so they
     // can't start another turn themselves.
