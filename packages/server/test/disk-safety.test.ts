@@ -102,6 +102,23 @@ describe("paths and pushes", () => {
     // Somnio's own github_pr_create, its result relayed back into the cloud session.
     expect(pushedIn('<somnio-result>\n[1] github_pr_create\n{\n "number": 219,\n "head": "claude/x",\n "url": "https://github.com/octo/repo/pull/219"\n}\n</somnio-result>', "octo/repo").pr).toBe(219);
     expect(pushedIn(JSON.stringify({ text: '[1] github_pr_create\n{"number":219,"url":"https://github.com/octo/repo/pull/219"}' }), "octo/repo").pr).toBe(219);
+    // A creation that fails another way, followed by the agent naming an existing PR, claims nothing.
+    const refused = JSON.stringify([
+      { message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_01abc", name: "Bash", input: { command: "gh api repos/octo/repo/pulls -f head=b -f title=x" } }] }, type: "assistant" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_01abc", is_error: true, content: "gh: Resource not accessible by integration (HTTP 403)" }] }, type: "user" },
+      { message: { role: "assistant", content: [{ type: "text", text: "The existing PR is https://github.com/octo/repo/pull/3" }] }, type: "assistant" },
+    ]);
+    expect(pushedIn(refused, "octo/repo").pr).toBeUndefined();
+    // Parallel calls: the gh api POST's own result, not the first one after it.
+    const parallel = JSON.stringify([
+      { message: { role: "assistant", content: [
+        { type: "tool_use", id: "toolu_list", name: "Bash", input: { command: "gh pr list --json number,url" } },
+        { type: "tool_use", id: "toolu_make", name: "Bash", input: { command: "gh api repos/octo/repo/pulls -f head=b -f title=x --jq .html_url" } },
+      ] }, type: "assistant" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_list", content: '[{"number":60,"url":"https://github.com/octo/repo/pull/60"}]' }] }, type: "user" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_make", content: "https://github.com/octo/repo/pull/61" }] }, type: "user" },
+    ]);
+    expect(pushedIn(parallel, "octo/repo").pr).toBe(61);
     // A listing by head, a refused creation, or a failed or merely named github_pr_create claims nothing.
     expect(pushedIn('gh api -X GET repos/octo/repo/pulls -f head=octo:other\n[{"number": 50}]', "octo/repo").pr).toBeUndefined();
     expect(pushedIn('gh api repos/octo/repo/pulls -f head=b -f title=x\n{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}],"status":"422"}\nlater: https://github.com/octo/repo/pull/51', "octo/repo").pr).toBeUndefined();

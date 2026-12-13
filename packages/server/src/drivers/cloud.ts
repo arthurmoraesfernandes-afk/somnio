@@ -160,13 +160,22 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
     // so it may sit a while after the command); in plain output, what follows the command. Read only that
     // command's own result: the next command or tool call ends it.
     let from = m.index! + target.index + target[0].length;
-    const result = text.slice(from, from + 20_000).search(/\btool_result\b/);
-    if (result >= 0) from += result;
+    // The tool call's own id (just before its input), so a parallel call's result is not taken for this one.
+    const id = [...text.slice(Math.max(0, m.index! - 600), m.index!).matchAll(/\\?"id\\?"\s*:\s*\\?"([\w-]{6,})\\?"/g)].at(-1)?.[1];
+    const rest = text.slice(from, from + 20_000);
+    const own = id ? rest.search(new RegExp(`\\\\?"tool_use_id\\\\?"\\s*:\\s*\\\\?"${id}`)) : -1;
+    const result = own >= 0 ? own : rest.search(/\btool_result\b/);
+    let records = false;
+    if (result >= 0) {
+      from += result;
+      records = true;
+    }
     let after = text.slice(from, from + 2500);
-    const end = after.search(/\bgh api\b|\\?"type\\?"\s*:\s*\\?"tool_use\\?"/);
+    // The result ends at the next command or tool call, and in records at the next assistant turn.
+    const end = after.search(records ? /\bgh api\b|\\?"type\\?"\s*:\s*\\?"(?:tool_use|assistant)\\?"/ : /\bgh api\b|\\?"type\\?"\s*:\s*\\?"tool_use\\?"/);
     if (end >= 0) after = after.slice(0, end);
-    // A refused creation (the pull request exists already, a validation error) opened nothing.
-    if (/Validation Failed|HTTP 422|\\?"status\\?"\s*:\s*\\?"?422/.test(after)) continue;
+    // A refused creation (the pull request exists already, no access, any HTTP error) opened nothing.
+    if (/Validation Failed|HTTP [45]\d\d|\\?"status\\?"\s*:\s*\\?"?[45]\d\d|\\?"is_error\\?"\s*:\s*true|Resource not accessible/.test(after)) continue;
     const got = new RegExp(`${link}|\\\\?"number\\\\?"\\s*:\\s*(\\d+)`).exec(after);
     if (got) notePr(Number(got[1] ?? got[2]), m.index!);
   }
