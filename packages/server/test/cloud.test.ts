@@ -313,6 +313,20 @@ describe("cloud sessions", () => {
       expect(Math.max(...lengths(log))).toBeLessThan(8191);
     });
 
+    it("Claude Code: a message the cloud refused after the session was created shows the error, and the next send goes", async () => {
+      const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+      const m = setup(claudeAgent(conf));
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      // The stand-in refuses a `-p --cloud` message holding FAIL.
+      const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `${LONG} FAIL`, cloud: { repo: "octo/repo" } }).catch(() => undefined);
+      const id = s?.id ?? (await waitFor(() => m.list().find((x) => x.agentId === "claude")))!.id;
+      await waitFor(async () => (await errorNotice(id))?.text.includes("session archived"));
+      expect((await m.open(id)).summary.nativeId).toBe("session_01TESTabcdEFGH");
+      await waitFor(async () => (await m.open(id)).summary.status === "idle");
+      await m.send(id, "SAY:retried");
+      await waitFor(async () => replied(id, "retried"));
+    });
+
     it("Codex: sends the message through stdin", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cx-"));
       const log = path.join(dir, "argv.log");
@@ -325,10 +339,14 @@ describe("cloud sessions", () => {
 
     it("a CLI's own cloud screen: opens it without the message and types the message in", async () => {
       const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
-      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      // In lines, as a review prompt is: typed in as one line, as every message to the screen is (a line
+      // break would be Enter).
+      const lines = LONG.replace(/\. /g, ".\n");
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: lines, cloud: { env: "web" } });
       const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
       await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web"])}`));
       await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, "").includes(`got${LONG.length}charsending${LONG.slice(-12).trim()}`), 15_000);
+      expect(terms!.attach(tid).buffer).not.toContain("got:");
     });
 
     it("a CLI's own cloud screen: closing the session while the long message waits opens no screen for the next", async () => {
