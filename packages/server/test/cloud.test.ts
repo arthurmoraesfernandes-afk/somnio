@@ -397,7 +397,10 @@ describe("cloud sessions", () => {
       await m.close(s.id);
       await expect(second).rejects.toThrow(/closed/);
       expect(asked).toHaveLength(1);
-      expect(terms!.list()).toEqual([]);
+      // The screen goes once its pty reports the exit: on Windows a ConPTY still starting (no pid yet)
+      // is killed when it is ready, a moment after the close.
+      await waitFor(() => terms!.list().length === 0);
+      expect(asked).toHaveLength(1);
     });
 
     it("a CLI's own cloud screen: closing the session while its screen starts closes that screen", async () => {

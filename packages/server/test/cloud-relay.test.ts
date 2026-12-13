@@ -330,8 +330,15 @@ describe("cloud relay", () => {
     expect(crash.error).toMatch(/didn't answer initialize/);
     // What the agent writes is read to its end, however long after its exit it arrives (a shell's
     // message about a missing program, on a busy machine): here a program it started writes it later.
-    const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-late-")), "late.mjs");
-    fs.writeFileSync(late, `import { spawn } from "node:child_process";\nspawn(process.execPath, ["-e", "setTimeout(() => process.stderr.write('boom at the end\\\\n'), 300)"], { stdio: ["ignore", "ignore", "inherit"] });\nprocess.exit(1);\n`);
+    const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-late-")), "late.cjs");
+    // On Windows the agent runs under cmd.exe, and a program it starts there doesn't reliably keep the
+    // relay's stderr pipe once both have exited: there the agent writes the line itself as it exits, as
+    // cmd.exe does with its own message.
+    const lateSrc =
+      process.platform === "win32"
+        ? `require("node:fs").writeSync(2, "boom at the end\\n");\nprocess.exit(1);\n`
+        : `const { spawn } = require("node:child_process");\nspawn(process.execPath, ["-e", "setTimeout(() => process.stderr.write('boom at the end\\\\n'), 300)"], { stdio: ["ignore", "ignore", "inherit"] });\nprocess.exit(1);\n`;
+    fs.writeFileSync(late, lateSrc);
     fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([...fakeSpecs, { command: "node", args: [late] }]));
     const ended = turn(hook(relayPrompt(req({ args: [late] }), "hi")).reason!);
     expect(ended.error).toBe("Gemini CLI exited with code 1\nboom at the end");
