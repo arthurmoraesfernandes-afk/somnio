@@ -77,6 +77,24 @@ describe("compaction summaries", () => {
       ]);
       expect(shown(items)).toEqual(["user", "notice:Context compacted+Summary of e", "assistant"]);
     }
+    // A remote compaction leaves the record's message empty: still one marker, in either order.
+    for (const order of [0, 1]) {
+      const parts = [
+        { timestamp: ts, type: "compacted", payload: { message: "", replacement_history: [] } },
+        { timestamp: ts, type: "event_msg", payload: { type: "context_compacted" } },
+      ];
+      const items = await parseCodexRollout([{ timestamp: ts, type: "event_msg", payload: { type: "user_message", message: "hi" } }, ...(order ? parts.reverse() : parts)]);
+      expect(shown(items)).toEqual(["user", "notice:Context compacted"]);
+    }
+    // Two compactions with a message between them stay two.
+    const two = await parseCodexRollout([
+      { timestamp: ts, type: "compacted", payload: { message: "" } },
+      { timestamp: ts, type: "event_msg", payload: { type: "context_compacted" } },
+      { timestamp: ts, type: "event_msg", payload: { type: "agent_message", message: "ok" } },
+      { timestamp: ts, type: "compacted", payload: { message: "" } },
+      { timestamp: ts, type: "event_msg", payload: { type: "context_compacted" } },
+    ]);
+    expect(shown(two)).toEqual(["notice:Context compacted", "assistant", "notice:Context compacted"]);
   });
 
   it("Claude live: the summary message opens the marker the boundary upserted", () => {

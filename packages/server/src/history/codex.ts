@@ -109,6 +109,15 @@ export async function parseCodexRollout(records: AsyncIterable<any> | Iterable<a
   const items: TranscriptItem[] = [];
   const tools = new Map<string, Extract<TranscriptItem, { type: "tool" }>>();
   let n = 0;
+  // A compaction writes a `compacted` record and a `context_compacted` event: one row. `half` is the
+  // part seen last and the transcript length then, so its partner (nothing said between) joins it.
+  let half: { kind: "record" | "event"; at: number } | undefined;
+  const compaction = (kind: "record" | "event", part: { id: string; at?: number; summary?: string }) => {
+    const partner = half && half.kind !== kind && half.at === items.length;
+    half = partner ? undefined : { kind, at: 0 };
+    if (!partner || part.summary) addCompaction(items, { ...part, text: CODEX_COMPACTED });
+    if (half) half.at = items.length;
+  };
   for await (const r of records as AsyncIterable<any>) {
     const p = r.payload ?? {};
     const at = r.timestamp ? Date.parse(r.timestamp) : undefined;
@@ -116,12 +125,12 @@ export async function parseCodexRollout(records: AsyncIterable<any> | Iterable<a
     if (r.type === "event_msg") {
       if (p.type === "user_message" && p.message && !isInjected(p.message)) items.push({ type: "user", id: id(), text: p.message, at });
       else if (p.type === "agent_message" && p.message) items.push({ type: "assistant", id: id(), text: p.message, at });
-      else if (p.type === "context_compacted") addCompaction(items, { id: id(), text: CODEX_COMPACTED, at });
+      else if (p.type === "context_compacted") compaction("event", { id: id(), at });
       else if (p.type === "turn_aborted") items.push({ type: "notice", id: id(), level: "warning", text: "Interrupted", at });
       else if (p.type === "error" && p.message) items.push({ type: "notice", id: id(), level: "error", text: p.message, at });
     } else if (r.type === "compacted") {
       // The continuity summary a local compaction hands the model (a remote one leaves it empty).
-      addCompaction(items, { id: id(), text: CODEX_COMPACTED, at, summary: typeof p.message === "string" ? p.message : undefined });
+      compaction("record", { id: id(), at, summary: typeof p.message === "string" ? p.message : undefined });
     } else if (r.type === "response_item") {
       if (p.type === "reasoning") {
         const text = (p.summary ?? []).map((s: any) => s.text ?? "").filter(Boolean).join("\n\n");
