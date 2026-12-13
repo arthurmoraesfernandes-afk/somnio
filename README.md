@@ -56,6 +56,7 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   count and context use, one click from the composer.
 - **Native reviewers**: seventeen reviewer kinds (correctness, tests, security, regressions, UI, accessibility, ...)
   that review a session's changes with another model, by default from another vendor, before it calls the work ready.
+  An agent's `ready` tool runs them as subagents of its session (any agent and model it names) and returns the verdict.
 - **Council**: strong models from three or more vendors (picked for you, or your own lineup) give
   independent opinions, peer-review them and get a chaired verdict that quotes the dissent; with fewer vendors, one
   or two judges score the work instead. It can judge plans, break review deadlocks
