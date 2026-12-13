@@ -846,7 +846,7 @@ const TOOLS: McpTool[] = [
       properties: {
         kinds: { type: "array", items: { type: "string" }, description: "Reviewer kinds to use (ids from review_kinds); default: the ones assigned to this session, else the best fit." },
         agent: { type: "string", description: "Reviewer agent (id or name, any vendor); default: the session's reviewer, else another vendor than yours. Kept for this session's later rounds." },
-        model: { type: "string", description: "Reviewer model, as that agent's CLI names it (free text, e.g. opus); default: the agent's own." },
+        model: { type: "string", description: "Reviewer model, as that agent's CLI names it (free text); default: the agent's own." },
         effort: { type: "string", description: "Reviewer reasoning effort, where the CLI takes one." },
       },
     },
