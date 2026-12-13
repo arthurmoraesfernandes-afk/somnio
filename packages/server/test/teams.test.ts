@@ -170,7 +170,7 @@ describe("Team mode", () => {
 
     // Cleared: unset passes nothing, and outside a Team nothing applies.
     await m.mcpHost.call(lead.id, "team_update", { models: { alpha: null, beta: { model: "", effort: "" } } });
-    expect(m.teams!.get(lead.id).models).toEqual({});
+    expect(m.teams!.get(lead.id).models).toBeUndefined();
     const d = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "five", agent: "beta", title: "D" }));
     // (the fake agent then reports its own default model)
     expect((await m.open(d.session_id)).summary.model).not.toBe("b-gpt");

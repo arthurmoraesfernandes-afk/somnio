@@ -477,7 +477,7 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
   const agent = agents.find((a) => a.id === t.agentId);
   const setThreads = (patch: Partial<TeamConfig["threads"]>) => onSave({ threads: { ...t, ...patch } });
   const setModel = (agentId: string, patch: TeamAgentModel) => {
-    const next = { ...config.models, [agentId]: { ...config.models[agentId], ...patch } };
+    const next = { ...config.models, [agentId]: { ...config.models?.[agentId], ...patch } };
     if (!next[agentId].model && !next[agentId].effort) delete next[agentId];
     onSave({ models: next });
   };
@@ -507,12 +507,12 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
       </Section>
       <Section title="Models">
         {agents
-          .filter((a) => a.enabled || config.models[a.id])
+          .filter((a) => a.enabled || config.models?.[a.id])
           .map((a) => (
             <Field key={a.id} label={a.name}>
               <div className="team-agent-model">
-                <ModelSelect agentId={a.id} value={config.models[a.id]?.model} label={`${a.name} model`} onChange={(model) => setModel(a.id, { model })} />
-                <EffortChoice driver={a.driver} value={config.models[a.id]?.effort} onChange={(effort) => setModel(a.id, { effort })} />
+                <ModelSelect agentId={a.id} value={config.models?.[a.id]?.model} label={`${a.name} model`} onChange={(model) => setModel(a.id, { model })} />
+                <EffortChoice driver={a.driver} value={config.models?.[a.id]?.effort} onChange={(effort) => setModel(a.id, { effort })} />
               </div>
             </Field>
           ))}

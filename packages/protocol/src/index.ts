@@ -1724,9 +1724,10 @@ export interface TeamConfig {
   threads: TeamThreadDefaults;
   /**
    * Per agent (by agent id): the model and effort its sessions in this Team start with when none is
-   * named (threads, reviewers, council seats). An agent left out runs with its CLI's own default.
+   * named (threads, reviewers, council seats). An agent left out runs with its CLI's own default;
+   * absent when none is set.
    */
-  models: Record<string, TeamAgentModel>;
+  models?: Record<string, TeamAgentModel>;
   /** Environment variables every session of the Team gets (a session's own win). */
   env: Record<string, string>;
   /** GitHub repositories (owner/name) cloud threads work on, first one by default. */

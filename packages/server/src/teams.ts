@@ -82,6 +82,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
   const threads: TeamConfig["threads"] = { agentId: str(t.agentId, 120), model: str(t.model), effort: str(t.effort, 60), mode: str(t.mode, 60), cloud: t.cloud === true || undefined };
   for (const k of Object.keys(threads) as (keyof typeof threads)[]) if (threads[k] === undefined) delete threads[k];
   const prompts = promptMap(r.prompts);
+  const models = cleanModels(r.models);
   return {
     id,
     // Empty: the Team goes by its lead's title (which helper titles keep short).
@@ -89,7 +90,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
     instructions: typeof r.instructions === "string" ? r.instructions.slice(0, MAX_INSTRUCTIONS) : "",
     context: strList(r.context),
     threads,
-    models: cleanModels(r.models),
+    ...(Object.keys(models).length ? { models } : {}),
     env: envMap(r.env),
     repos: strList(r.repos).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)),
     cloudEnv: str(r.cloudEnv, 200),
@@ -450,7 +451,7 @@ export function teamBrief(b: BriefContext): string {
       instructions: config.instructions.trim(),
       memoryIndex: b.index.trim(),
       sessionLink: SESSION_LINK_FORM,
-      models: modelsLine(config.models, b.agentName),
+      models: modelsLine(config.models ?? {}, b.agentName),
     },
     flags: { cloud, local: !cloud, passiveMemory: !!b.passiveMemory },
     // In a request block a tool goes by its plain name.

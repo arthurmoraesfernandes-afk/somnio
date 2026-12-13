@@ -3303,7 +3303,7 @@ export class SessionManager extends EventEmitter {
       }
     }
     // The Team's model for this agent comes next, then the thread defaults (which belong to the default agent).
-    const own = team?.models[profile.id];
+    const own = team?.models?.[profile.id];
     const pick = (v: string | undefined, def: string | undefined) => v || (team && same ? def : undefined);
     const wantCloud = params.cloud ?? (team ? !!d.cloud : false);
     // Without a repository named or set for the Team, a new cloud session works on its cloud caller's
@@ -3331,7 +3331,7 @@ export class SessionManager extends EventEmitter {
   private teamModel(x: SessionSummary | undefined, agentId: string): TeamAgentModel | undefined {
     if (!x?.team || !this.teams) return undefined;
     try {
-      return this.teams.get(x.team).models[agentId];
+      return this.teams.get(x.team).models?.[agentId];
     } catch {
       return undefined;
     }
