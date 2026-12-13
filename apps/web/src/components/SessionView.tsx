@@ -7,6 +7,7 @@ import { rpc } from "../rpc";
 import { browserCommand, desktop, useBrowser } from "../desktop";
 import { act, ElsewhereError, getState, loadOlder, loadSession, openSession, openSplit, sendMessage, setListQuery, setView, toast, toggleSidebar, useCodingView, useStore } from "../store";
 import { FileLinks } from "../fileLinks";
+import { SessionRepo, useSessionRepo } from "./GithubRef";
 import { sessionView } from "../focus";
 import { displayTitle } from "../tools";
 import { repoName } from "../listView";
@@ -128,6 +129,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
     if (p) setChangesOpen(false);
   }, []);
   const cwd = summary?.cwd || undefined;
+  const repo = useSessionRepo(summary);
   // Stable, so memoised transcript rows never re-render because of it.
   const fileLinks = useMemo(() => ({ open: (p: string) => setViewing(p) }), [setViewing]);
   const infoRef = useRef<HTMLButtonElement>(null);
@@ -326,6 +328,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
       <Popover anchor={infoRef.current} open={infoOpen} onClose={() => setInfoOpen(false)} placement="bottom" width={infoTab === "logs" ? 560 : 380}>
         {infoOpen && <SessionDetails summary={summary} agentName={agent?.name} tab={infoTab} onTab={setInfoTab} />}
       </Popover>
+      <SessionRepo.Provider value={repo}>
       <FileLinks.Provider value={fileLinks}>
         <div className={`session-body ${viewing || changesOpen || sidePane || filesOpen ? "with-file" : ""}`}>
           <div className="session-main" ref={mainRef}>
@@ -391,6 +394,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
           {viewing && <FileView key={viewing} path={viewing} cwd={cwd} rev={items.length} onClose={() => setViewing(null)} />}
         </div>
       </FileLinks.Provider>
+      </SessionRepo.Provider>
     </div>
   );
 }

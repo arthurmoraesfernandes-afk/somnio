@@ -1842,6 +1842,14 @@ export function teamPrOwned(target: TeamPrTarget, pr: GitPullRequest): boolean {
 
 export type TeamPatch = Partial<Omit<TeamConfig, "id" | "createdAt" | "updatedAt">>;
 
+/** A pull request or issue a transcript names (owner/name#number), as Somnio's GitHub sign-in reads it. */
+export interface GithubRef {
+  ref: string;
+  title: string;
+  state: "open" | "closed" | "merged" | "draft";
+  pr: boolean;
+}
+
 export interface GithubRepo {
   /** owner/name */
   name: string;
@@ -2362,6 +2370,10 @@ export interface RpcMethods {
   "profile.imports": { params: void; result: ImportOption[] };
   "github.status": { params: void; result: GithubStatus };
   "github.repos": { params: void; result: GithubRepo[] };
+  /** owner/name of the folder's github.com remote (origin first), null when it has none. */
+  "github.repoOf": { params: { cwd: string }; result: string | null };
+  /** Titles and states of pull requests and issues (owner/name#number, at most 20), cached; unknown or unreadable ones are left out. */
+  "github.refs": { params: { refs: string[] }; result: GithubRef[] };
   /** Starts GitHub's device-flow sign-in for Somnio; github.changed follows when it completes. */
   "github.signIn": { params: void; result: GithubDeviceCode };
   /** Copies the gh CLI's GitHub login into Somnio's protected store. */

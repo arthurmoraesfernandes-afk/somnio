@@ -39,6 +39,7 @@ import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
 import type { SecretProtector } from "./github-auth.js";
 import { GIT_PATH } from "./github-git.js";
+import { GithubRefs } from "./github-refs.js";
 import { GithubService } from "./github-service.js";
 import { GithubTools } from "./github-tools.js";
 import { setGhToken } from "./pr.js";
@@ -271,6 +272,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.github = github;
   setGhToken(() => github.auth.token());
   mcp.addHost(new GithubTools(github));
+  const githubRefs = new GithubRefs(github);
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
   manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))));
@@ -770,6 +772,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "github.audit": ({ limit, sessionId } = {}) => github.auditLog(Math.min(Math.max(Number(limit) || 200, 1), 2000), typeof sessionId === "string" && sessionId ? sessionId : undefined),
     "github.repos": () => githubRepos(buildEnv(store.settings().env)),
+    "github.repoOf": ({ cwd }) => githubRefs.repoOf(typeof cwd === "string" ? cwd : ""),
+    "github.refs": ({ refs }) => githubRefs.lookup(Array.isArray(refs) ? refs : []),
     "cloud.need": async ({ agentId, repo }) => {
       const agent = store.agent(String(agentId ?? ""));
       if (!agent) throw new Error("Unknown agent");
