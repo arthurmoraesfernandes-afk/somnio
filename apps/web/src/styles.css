@@ -1856,8 +1856,7 @@ select {
 }
 .settings-body {
   min-width: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: auto;
 }
 .panel {
   max-width: 680px;
@@ -4448,6 +4447,7 @@ button.jf-fold:hover {
   opacity: 1;
 }
 .task-cron {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4455,7 +4455,7 @@ button.jf-fold:hover {
 }
 .task-cron input {
   flex: 1;
-  min-width: 0;
+  min-width: 120px;
   height: 34px;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -4869,6 +4869,13 @@ kbd {
   margin-left: 36px;
   min-width: 0;
   flex: 1;
+}
+.stack .field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.stack .homes {
+  margin-left: 0;
 }
 .stack {
   display: flex;
