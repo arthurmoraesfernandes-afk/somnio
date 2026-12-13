@@ -16,6 +16,7 @@
   --ok: #2f9e6a;
   --warn: #c98a1b;
   --err: #d14b4b;
+  --unread: #2f7fe0;
   --code-bg: #f4f2ee;
   --user-bubble: #efece5;
   --shadow: 0 1px 2px rgba(20, 15, 5, 0.04), 0 8px 28px rgba(20, 15, 5, 0.07);
@@ -40,6 +41,7 @@
   --accent: #9286ff;
   --accent-2: #c2b9ff;
   --accent-soft: rgba(146, 134, 255, 0.16);
+  --unread: #5a9dff;
   --code-bg: #232220;
   --user-bubble: #302f2b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -1658,10 +1660,6 @@ select {
   color: var(--muted);
   opacity: 0.7;
   padding: 2px 0 6px;
-}
-/* The answer's copy button floats over this line: start the time and cost after it. */
-.msg.assistant:has(> .msg-actions) + .result {
-  padding-left: 26px;
 }
 .working {
   display: flex;
@@ -3627,26 +3625,29 @@ select {
   height: 26px;
   color: var(--muted);
 }
-/* Actions float below their message, so they take no room until hovered. */
-.msg.user,
-.msg.assistant {
-  position: relative;
-}
+/* Actions keep a row of their own under their message: shown on hover, they never cover the calls,
+   cards or messages that follow it. */
 .msg .msg-actions {
-  position: absolute;
-  /* Above the next row, which they overlap. */
-  z-index: 2;
-  bottom: -27px;
-  margin: 0;
+  position: relative;
+  z-index: 1;
   pointer-events: none;
 }
 .msg.user .msg-actions {
-  right: 0;
+  margin-top: -4px;
+}
+.msg.user:has(> .msg-actions) {
+  margin-bottom: 0;
 }
 .msg.assistant .msg-actions {
-  left: -6px;
+  margin-left: -6px;
 }
-.msg:hover .msg-actions {
+/* That row already parts an answer from the next prompt. */
+.msg.assistant:has(> .msg-actions) + .msg.user,
+.focus-turn:has(> .msg > .msg-actions) + .msg.user {
+  margin-top: 2px;
+}
+.msg:hover .msg-actions,
+.msg .msg-actions:focus-within {
   pointer-events: auto;
 }
 .to-bottom {
@@ -4683,10 +4684,19 @@ kbd {
   }
 }
 
-/* A turn that ended while another view was showing. */
-.sb-row.unseen .sb-title {
-  font-weight: 600;
-  color: var(--text);
+/* Row dots: something waits on the person (amber), or a reply they have not opened (blue). */
+.sb-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+  border-radius: 50%;
+}
+.sb-dot.attention {
+  background: var(--warn);
+}
+.sb-dot.unread {
+  background: var(--unread);
 }
 
 /* Library: MCP servers, skills and plugins for every agent */
@@ -8191,8 +8201,6 @@ select.choice:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* Clear the final message's floating actions, so its toggle stays clickable. */
-  margin-top: 30px;
   padding: 8px 0 8px 12px;
   border-left: 2px solid var(--line-2);
   opacity: 0.85;
@@ -8243,6 +8251,83 @@ select.choice:focus {
   cursor: default;
   text-decoration: line-through;
   border-bottom: 0;
+}
+
+/* Messages queued while a turn runs, above the prompt box. */
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 6px;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.queue-list.held .queue-row {
+  opacity: 0.6;
+}
+.queue-row.steer .queue-mark {
+  color: var(--accent);
+}
+.queue-mark {
+  flex: none;
+  color: var(--muted);
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: inherit;
+  padding: 2px 0;
+}
+.queue-row > textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.queue-images {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.queue-act {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.queue-act:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.send.queue {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line-2);
 }
 
 /* A compaction marker, open on its continuity summary. */
