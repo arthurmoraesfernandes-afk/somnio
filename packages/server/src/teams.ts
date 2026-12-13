@@ -188,6 +188,16 @@ export class TeamStore {
     return { memory: own ?? path.join(d, "memory"), outputs: path.join(d, "outputs") };
   }
 
+  /**
+   * Refuse an edit made from a folder the Team's area has since left (a migration moved its memory):
+   * the file there is another one, and the draft would overwrite it. No dir: no check.
+   */
+  sameDir(id: string, area: TeamArea, dir: string | undefined): void {
+    if (dir === undefined) return;
+    const now = this.dirs(id)[checkArea(area)];
+    if (path.resolve(dir) !== path.resolve(now)) throw Object.assign(new Error(`Team ${area} moved to ${now}: open the file again`), { bare: true });
+  }
+
   /** The folder Team memory lives in when the Team keeps none of its own. */
   defaultMemoryDir(id: string): string {
     return path.join(this.dir(id), "memory");

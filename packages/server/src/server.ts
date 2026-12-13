@@ -702,13 +702,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "team.threads": ({ id }) => manager.teamThreads(id),
     "team.prs": ({ id }) => manager.teamPrs(id),
     "team.read": ({ id, area, path: rel }) => teams.read(manager.teamOf(id), area, rel),
-    "team.write": ({ id, area, path: rel, text }) => {
+    "team.write": ({ id, area, path: rel, text, dir }) => {
       const team = manager.teamOf(id);
+      teams.sameDir(team, area, dir);
       teams.write(team, area, rel, text);
       return teams.view(team);
     },
-    "team.remove": ({ id, area, path: rel }) => {
+    "team.remove": ({ id, area, path: rel, dir }) => {
       const team = manager.teamOf(id);
+      teams.sameDir(team, area, dir);
       teams.remove(team, area, rel);
       return teams.view(team);
     },

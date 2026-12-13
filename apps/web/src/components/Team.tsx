@@ -572,7 +572,7 @@ const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 102
 function Files({ team, area, files, dir, onView, editable }: { team: string; area: TeamArea; files: TeamFile[]; dir: string; onView: (v: TeamView) => void; editable?: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  if (open) return <FileEditor key={open} team={team} area={area} path={open} editable={editable} onBack={() => setOpen(null)} onView={onView} />;
+  if (open) return <FileEditor key={`${dir}|${open}`} team={team} area={area} path={open} dir={dir} editable={editable} onBack={() => setOpen(null)} onView={onView} />;
   return (
     <div className="team-files">
       <div className="team-files-head">
@@ -594,7 +594,7 @@ function Files({ team, area, files, dir, onView, editable }: { team: string; are
             if (e.key !== "Enter") return;
             const name = e.currentTarget.value.trim();
             if (!name) return;
-            const v = await act(rpc.call("team.write", { id: team, area, path: name, text: "" }));
+            const v = await act(rpc.call("team.write", { id: team, area, path: name, text: "", dir }));
             setAdding(false);
             if (v) {
               onView(v);
@@ -615,7 +615,7 @@ function Files({ team, area, files, dir, onView, editable }: { team: string; are
   );
 }
 
-function FileEditor({ team, area, path, editable, onBack, onView }: { team: string; area: TeamArea; path: string; editable?: boolean; onBack: () => void; onView: (v: TeamView) => void }) {
+function FileEditor({ team, area, path, dir, editable, onBack, onView }: { team: string; area: TeamArea; path: string; dir: string; editable?: boolean; onBack: () => void; onView: (v: TeamView) => void }) {
   const [file, setFile] = useState<{ text: string; truncated?: boolean; binary?: boolean } | null>(null);
   const [draft, setDraft] = useState("");
   useEffect(() => {
@@ -635,7 +635,7 @@ function FileEditor({ team, area, path, editable, onBack, onView }: { team: stri
   const canEdit = editable && file && !file.binary && !file.truncated;
   const dirty = !!file && draft !== file.text;
   const save = async () => {
-    const v = await act(rpc.call("team.write", { id: team, area, path, text: draft }));
+    const v = await act(rpc.call("team.write", { id: team, area, path, text: draft, dir }));
     if (v) {
       onView(v);
       setFile({ text: draft });
@@ -653,7 +653,7 @@ function FileEditor({ team, area, path, editable, onBack, onView }: { team: stri
             label="Delete"
             size={13}
             onClick={async () => {
-              const v = await act(rpc.call("team.remove", { id: team, area, path }));
+              const v = await act(rpc.call("team.remove", { id: team, area, path, dir }));
               if (v) {
                 onView(v);
                 onBack();

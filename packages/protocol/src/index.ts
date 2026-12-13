@@ -2580,8 +2580,9 @@ export interface RpcMethods {
   /** The pull requests of the Team's open threads, by thread id (see teamPrTargets); cached, read through `gh`. */
   "team.prs": { params: { id: string }; result: Record<string, GitPullRequest> };
   "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
-  "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
-  "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
+  /** dir: the area's folder the file was opened from (TeamView.dirs); refused when the Team's folder moved since (a migration). */
+  "team.write": { params: { id: string; area: TeamArea; path: string; text: string; dir?: string }; result: TeamView };
+  "team.remove": { params: { id: string; area: TeamArea; path: string; dir?: string }; result: TeamView };
   /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
   "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
   /** The Team prompts as Harness edits them. They reach each member's next agent process. */

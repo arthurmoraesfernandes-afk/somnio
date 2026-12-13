@@ -165,6 +165,10 @@ describe("Team memory folder", () => {
     teams.write("s_lead1", "memory", "notes.md", "kept in the workspace");
     expect(fs.readFileSync(path.join(dir, "notes.md"), "utf8")).toBe("kept in the workspace");
     expect(teams.view("s_lead1").memory.map((f) => f.path)).toContain("notes.md");
+    // An edit from the folder memory has left is refused; one from the current folder goes through.
+    expect(() => teams.sameDir("s_lead1", "memory", path.join(dataDir, "teams", "s_lead1", "memory"))).toThrow(/moved to/);
+    expect(() => teams.sameDir("s_lead1", "memory", dir)).not.toThrow();
+    expect(() => teams.sameDir("s_lead1", "memory", undefined)).not.toThrow();
   });
 
   it("copies memory without overwriting", () => {
