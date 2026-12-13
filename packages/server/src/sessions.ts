@@ -2201,12 +2201,12 @@ export class SessionManager extends EventEmitter {
       answers = false;
       s.cloudSending = (s.cloudSending ?? 1) - 1;
       if (!ok) {
-        // Not delivered: held answers wait for the next message again, as their short note (whatever
-        // refused them, their size say, doesn't ride along with every later message).
+        // Not delivered: held answers wait for the next message again; large ones as their short note
+        // (a size the cloud refused doesn't ride along with every later message).
         if (held) {
           const text = `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>`;
-          const note = this.answerNote(s, { id: "", text, wire: text, from: this.sender(s), cloudResults: held, tries: 1, error: clip(errorText(e) || "the send failed", 300) });
-          s.cloudHeld = [...answerSections(note), ...(s.cloudHeld ?? [])];
+          const note = text.length > HELD_KEPT ? this.answerNote(s, { id: "", text, wire: text, from: this.sender(s), cloudResults: held, tries: 1, error: clip(errorText(e) || "the send failed", 300) }) : undefined;
+          s.cloudHeld = [...(note ? answerSections(note) : held), ...(s.cloudHeld ?? [])];
           s.cloudHeldOwed = [...heldFor, ...(s.cloudHeldOwed ?? [])];
         }
         return;
@@ -4639,6 +4639,9 @@ const RELAY_FILES_KEPT = 50;
 
 /** Nested sessions a report names at most. */
 const ROSTER_MAX = 25;
+
+/** Held answers up to this many characters are carried again as they are after a refused send; larger ones as a short note. */
+const HELD_KEPT = 4_000;
 
 /** Tries of a refused send of request answers or reports before giving up on it as it is. */
 const SEND_TRIES = 3;
