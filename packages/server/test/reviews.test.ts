@@ -147,6 +147,66 @@ describe("review before ready", () => {
   });
 });
 
+describe("the review tool runs reviewers as subagents", () => {
+  it("reviews a nested session that calls ready on the named agent and model, nests the reviewer under it, and returns the verdict", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    const cwd = repo();
+    fs.writeFileSync(verdictFile, "PASS");
+    const lead = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    // A thread: nested under the lead, so not reviewed automatically (settings.nested is off).
+    const thread = await m.create({ agentId: "alpha", cwd, nestedUnder: lead.id });
+    await waitFor(async () => (await m.open(thread.id)).summary.status === "idle");
+    await editTurn(m, thread.id, { "a.txt": "one\ntwo\n" });
+    await waitFor(async () => (await m.open(thread.id)).summary.status === "idle" && (await m.open(thread.id)).items.some((i) => i.type === "tool"));
+
+    await expect(m.mcpHost.call(thread.id, "ready", { agent: "nobody" })).rejects.toThrow(/Unknown agent "nobody"/);
+    expect(await m.mcpHost.call(thread.id, "ready", { agent: "Beta", model: "fake-large" })).toMatch(/subagents of this session/);
+    const passed = await waitFor(async () => ((await m.open(thread.id)).summary.review?.state === "passed" ? (await m.open(thread.id)).summary : undefined), 15000);
+    const run = passed.review!.runs![0]!;
+    expect(run).toMatchObject({ agentId: "beta", model: "fake-large", verdict: "PASS" });
+    // The named reviewer is kept for this session's later rounds; the session is reviewed from now on.
+    expect(passed.review).toMatchObject({ on: true, seat: { agentId: "beta", model: "fake-large" } });
+    const seat = (await m.open(run.seatId!)).summary;
+    expect(seat).toMatchObject({ role: "reviewer", nestedUnder: thread.id, agentId: "beta" });
+    // The thread's change was its own turn's edit, measured from where it started.
+    expect(users((await m.open(run.seatId!)).items)[0]!.text).toContain("+two");
+
+    // Under the thread's Subagents, and under the lead's as the thread's subagent.
+    const own = await m.subagents(thread.id);
+    expect(own.find((x) => x.id === run.seatId)).toMatchObject({ kind: "nested", role: "reviewer", agentId: "beta" });
+    expect(own.find((x) => x.id === run.seatId)!.under).toBeUndefined();
+    const fromLead = await m.subagents(lead.id);
+    expect(fromLead.find((x) => x.id === thread.id)).toBeTruthy();
+    expect(fromLead.find((x) => x.id === run.seatId)).toMatchObject({ role: "reviewer", under: thread.id });
+    // Never a top-level sidebar session.
+    expect(m.page({ all: true }).sessions.map((x) => x.id)).not.toContain(run.seatId);
+
+    // The verdict comes back to the caller as a message from the reviewer.
+    const verdict = await waitFor(async () => users((await m.open(thread.id)).items).find((u) => u.text.includes("verdict PASS")), 15000);
+    expect(verdict.from).toMatchObject({ kind: "event", sessionId: run.seatId });
+    const echoed = await waitFor(async () => (await m.open(thread.id)).items.find((i) => i.type === "assistant" && i.text.includes("<somnio-review-verdict")));
+    expect(echoed).toBeTruthy();
+    // The lead itself was never reviewed.
+    expect((await m.open(lead.id)).summary.review?.state).toBeUndefined();
+  }, 40000);
+
+  it("tells the caller when its review could not run", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    // A reviewer that found nothing to read: never a pass, so no verdict.
+    fs.writeFileSync(verdictFile, "NO CHANGES");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/A review started/);
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "failed", 20000);
+    const told = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("could not run")), 15000);
+    expect(told.text).toContain("Call ready again");
+  }, 40000);
+});
+
 describe("reviewer seats that cannot run", () => {
   it("skips a missing CLI and hands over from a seat that fails to the next agent", async () => {
     const { m, verdictFile } = await setup({ trigger: "changes", seat: { agentId: "broken" }, fallback: { agentId: "missing" } });

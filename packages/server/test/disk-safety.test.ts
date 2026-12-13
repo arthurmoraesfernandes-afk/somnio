@@ -314,6 +314,32 @@ describe("reviews of cloud work", () => {
     }
   });
 
+  it("nest a cloud caller's reviewer under it, on the agent and model it names", async () => {
+    const prev = process.env.SOMNIO_REVIEWS;
+    delete process.env.SOMNIO_REVIEWS;
+    try {
+      const { m, store } = setup([cloudCodex(), acp("lead")]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      (reviews as unknown as { refreshSignIn: () => Promise<void> }).refreshSignIn = async () => undefined;
+      reviews.remoteChange = async (repo, ref) => ({ repo, branch: ref.branch ?? "", base: "main", head: "abc", files: ["src/a.ts"], diff: "diff --git a/src/a.ts b/src/a.ts\n+x" });
+      const lead = await m.create({ agentId: "lead", cwd: process.cwd() });
+      // A cloud thread nested under a local lead, with its branch pushed.
+      const s = await m.create({ agentId: "cx", cwd: process.cwd(), nestedUnder: lead.id, cloud: { repo: "octo/repo", branch: "feat" } });
+      const call = (reviews as unknown as { callTool: (id: string, name: string, a: Record<string, unknown>) => Promise<string> }).callTool.bind(reviews);
+      expect(await call(s.id, "ready", { agent: "cx", model: "gpt-big" })).toMatch(/subagents of this session/);
+      const seat = await waitFor(() => m.list().find((x) => x.role === "reviewer"));
+      expect(seat).toMatchObject({ nestedUnder: s.id, agentId: "cx", cloud: { repo: "octo/repo" } });
+      expect(m.summaryOf(s.id)!.review!.runs![0]).toMatchObject({ agentId: "cx", model: "gpt-big" });
+      expect((await m.subagents(s.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", cloud: true });
+      expect((await m.subagents(lead.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", under: s.id });
+      expect(m.page({ all: true }).sessions.map((x) => x.id)).not.toContain(seat.id);
+    } finally {
+      if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
   it("tell council seats where cloud work is", () => {
     expect(cloudWorkNote(undefined)).toBe("");
     expect(cloudWorkNote({ cloud: { repo: "octo/repo" } })).toMatch(/has not reported a pushed branch or pull request/);

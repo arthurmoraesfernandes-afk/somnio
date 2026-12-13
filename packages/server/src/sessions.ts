@@ -2972,7 +2972,7 @@ export class SessionManager extends EventEmitter {
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
-  /** Catalog -> each session's subagents and nested sessions (side chats and seats aside), built once per catalog. */
+  /** Catalog -> each session's subagents and nested sessions (its reviewers included; side chats and other seats aside), built once per catalog. */
   private childIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
   private childrenOf(id: string): SessionSummary[] {
     const all = this.catalog();
@@ -2980,7 +2980,7 @@ export class SessionManager extends EventEmitter {
     if (!idx) {
       idx = new Map();
       for (const c of all) {
-        const up = c.parentId ?? (c.nestedUnder && !c.side && !c.role ? c.nestedUnder : undefined);
+        const up = c.parentId ?? (c.nestedUnder && !c.side && (!c.role || c.role === "reviewer") ? c.nestedUnder : undefined);
         if (!up) continue;
         const l = idx.get(up);
         if (l) l.push(c);
@@ -3061,6 +3061,7 @@ export class SessionManager extends EventEmitter {
       agentId: c.agentId,
       title: c.title,
       kind: c.kind === "subagent" ? "subagent" : "nested",
+      ...(c.role ? { role: c.role } : {}),
       ...(c.cloud ? { cloud: true } : {}),
       status: c.status,
       model: c.model,

@@ -764,6 +764,8 @@ export interface SubagentInfo {
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
+  /** A seat Somnio started for the session: its reviewer (the ready tool). */
+  role?: SeatRole;
   /** Runs on the vendor's cloud. */
   cloud?: boolean;
   status: SessionStatus;
