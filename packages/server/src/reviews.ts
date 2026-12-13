@@ -6,6 +6,7 @@ import type { ReviewerKind, ReviewerPick, ReviewRun, ReviewSettings, SeatChoice,
 
 import { githubChange, type RemoteChange } from "./cloud-setup.js";
 import { git } from "./git.js";
+import { withGhToken } from "./pr.js";
 import { resolveCommand } from "./proc.js";
 import type { McpTool } from "./mcp.js";
 import { BASE_BRIEF, recommend, reviewerKinds } from "./reviewers.js";
@@ -233,7 +234,8 @@ export class Reviews {
     const pr = s.cloud?.pr;
     if (!branch && !pr) return remoteToChange(s.cwd, repo, undefined);
     const author = this.store.agent(s.agentId);
-    const env = author ? this.store.profile.env(author) : (process.env as Record<string, string>);
+    // Somnio's own GitHub sign-in reads it, as for Somnio's other gh calls: the machine's gh may not be signed in to that account.
+    const env = withGhToken(author ? this.store.profile.env(author) : (process.env as Record<string, string>));
     return remoteToChange(s.cwd, repo, await this.remoteChange(repo, { branch, pr }, env));
   }
 

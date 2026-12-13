@@ -11,6 +11,12 @@ export function setGhToken(get: () => string | undefined): void {
   ghToken = get;
 }
 
+/** `env` with Somnio's own GitHub sign-in for gh, unless it names a token of its own. */
+export function withGhToken(env: Record<string, string>): Record<string, string> {
+  const token = ghToken();
+  return token && !env.GH_TOKEN && !env.GITHUB_TOKEN ? { ...env, GH_TOKEN: token } : env;
+}
+
 /** Run the user's own `gh` CLI. Prompts and update checks are off; `missing` when gh isn't installed. */
 function gh(cwd: string, args: string[], timeout = 30_000): Promise<{ code: number | null; stdout: string; stderr: string; missing?: boolean }> {
   return new Promise((resolve) => {

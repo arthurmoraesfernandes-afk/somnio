@@ -1332,7 +1332,8 @@ class CloudSession implements DriverSession {
       const records = read.records;
       void this.nameImported(records);
       // The branch the cloud session works on (relay sessions too): reviews read it from GitHub.
-      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
+      // A detached checkout reports HEAD, which names no branch.
+      const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch && r.gitBranch !== "HEAD")?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       this.notePush(JSON.stringify(cloudRecords(records)));
       if (this.kind === "relay") {
