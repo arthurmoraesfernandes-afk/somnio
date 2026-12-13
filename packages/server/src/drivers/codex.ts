@@ -49,6 +49,8 @@ export function sandboxPolicy(sandbox: string): unknown {
       return { type: "dangerFullAccess" };
     case "read-only":
       return { type: "readOnly", networkAccess: false };
+    case "external-sandbox":
+      return { type: "externalSandbox", networkAccess: "restricted" };
     default:
       return { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   }
@@ -330,8 +332,11 @@ class CodexSession implements DriverSession {
   private threadId: string | null = null;
   private model?: string;
   private effort?: string;
+  /** The approval policy and sandbox the thread runs with: picked, else what Codex reports (its config, or a resumed thread's saved ones). */
   private approval?: string;
   private sandbox?: string;
+  /** Set once the user picks an approval policy; until then turns take the thread's own. */
+  private approvalPicked = false;
   /** Set once the user picks a sandbox mid-session; until then turns inherit the thread's full policy (writable roots, network). */
   private sandboxPicked = false;
   private extraConfig: Record<string, unknown> = {};
@@ -344,6 +349,7 @@ class CodexSession implements DriverSession {
     const pol = codexModeToPolicy(ctx.mode);
     this.approval = pol.approval;
     this.sandbox = pol.sandbox;
+    this.approvalPicked = pickable(pol.approval);
   }
 
   async start(): Promise<void> {
@@ -374,7 +380,7 @@ class CodexSession implements DriverSession {
 
     const threadParams: Record<string, unknown> = { cwd: ctx.cwd };
     if (this.model) threadParams.model = this.model;
-    if (this.approval) threadParams.approvalPolicy = this.approval;
+    if (this.approval && this.approvalPicked) threadParams.approvalPolicy = this.approval;
     if (this.sandbox) threadParams.sandbox = this.sandbox;
     // Harness system prompt: Codex's base instructions replaced, or developer instructions added to them.
     const sys = ctx.profile.harness?.systemPrompt?.trim();
@@ -407,11 +413,10 @@ class CodexSession implements DriverSession {
     this.model = res.model ?? this.model;
     // Effort goes with each turn: one picked for the session wins over the config's default that the thread reports.
     this.effort = ctx.effort || (res.reasoningEffort ?? this.effort);
-    const approval = typeof res.approvalPolicy === "string" ? res.approvalPolicy : this.approval;
-    const sandbox = res.sandbox?.type ? sandboxModeOf(res.sandbox.type) : this.sandbox;
-    this.approval = approval;
-    this.sandbox = sandbox;
-    ctx.patchSummary({ nativeId: res.thread.id, model: this.model, effort: this.effort ?? undefined, mode: presetFor(approval, sandbox), status: "idle" });
+    // What the thread runs with: a new thread Codex's config (or the pick), a resumed one its saved permissions.
+    this.approval = approvalName(res.approvalPolicy) ?? this.approval;
+    this.sandbox = res.sandbox?.type ? sandboxModeOf(res.sandbox.type) : this.sandbox;
+    ctx.patchSummary({ nativeId: res.thread.id, model: this.model, effort: this.effort ?? undefined, mode: presetFor(this.approval, this.sandbox), status: "idle" });
     this.publishConfig();
     void this.loadModels();
   }
@@ -558,7 +563,7 @@ class CodexSession implements DriverSession {
     const params: Record<string, unknown> = { threadId: this.threadId, input };
     if (this.model) params.model = this.model;
     if (this.effort) params.effort = this.effort;
-    if (this.approval) params.approvalPolicy = this.approval;
+    if (this.approval && this.approvalPicked) params.approvalPolicy = this.approval;
     if (this.sandbox && this.sandboxPicked) params.sandboxPolicy = sandboxPolicy(this.sandbox);
     if (Object.keys(this.extraConfig).length) Object.assign(params, this.extraConfig);
     this.ctx.patchSummary({ status: "running" });
@@ -577,6 +582,11 @@ class CodexSession implements DriverSession {
     }
   }
 
+  /** turn/steer adds the input to the running turn; with no turn running it starts one. */
+  async steer(text: string, images?: ImageAttachment[]): Promise<void> {
+    await this.send(text, images);
+  }
+
   async interrupt(): Promise<void> {
     if (!this.peer || !this.threadId || !this.mapper.currentTurnId) return;
     await this.peer.request("turn/interrupt", { threadId: this.threadId, turnId: this.mapper.currentTurnId });
@@ -591,6 +601,7 @@ class CodexSession implements DriverSession {
     const pol = codexModeToPolicy(mode);
     this.approval = pol.approval ?? this.approval;
     this.sandbox = pol.sandbox ?? this.sandbox;
+    if (pickable(pol.approval)) this.approvalPicked = true;
     if (pol.sandbox) this.sandboxPicked = true;
     this.ctx.patchSummary({ mode });
     this.publishConfig();
@@ -602,8 +613,10 @@ class CodexSession implements DriverSession {
   }
 
   async setConfig(configId: string, value: string): Promise<void> {
-    if (configId === "approval") this.approval = value;
-    else if (configId === "sandbox") {
+    if (configId === "approval") {
+      this.approval = value;
+      this.approvalPicked = pickable(value);
+    } else if (configId === "sandbox") {
       this.sandbox = value;
       this.sandboxPicked = true;
     }
@@ -626,8 +639,40 @@ class CodexSession implements DriverSession {
   }
 }
 
-function sandboxModeOf(type: string): string {
-  return type === "dangerFullAccess" ? "danger-full-access" : type === "readOnly" ? "read-only" : "workspace-write";
+/** A reported sandbox policy's type ("workspaceWrite", or a rollout's "workspace-write") as a sandbox mode. */
+export function sandboxModeOf(type: string): string {
+  switch (type) {
+    case "dangerFullAccess":
+    case "danger-full-access":
+      return "danger-full-access";
+    case "readOnly":
+    case "read-only":
+      return "read-only";
+    case "externalSandbox":
+    case "external-sandbox":
+      return "external-sandbox";
+    default:
+      return "workspace-write";
+  }
+}
+
+/** Whether an approval policy can be sent by name ("granular" is only reported: its categories aren't in the name). */
+function pickable(approval: string | undefined): boolean {
+  return !!approval && approval !== "granular";
+}
+
+/** A reported approval policy by name: "on-request", or "granular" for Codex's per-category one. */
+export function approvalName(policy: unknown): string | undefined {
+  if (typeof policy === "string" && policy) return policy;
+  if (policy && typeof policy === "object" && "granular" in policy) return "granular";
+  return undefined;
+}
+
+/** The permission mode a Codex rollout's turn_context ran with (approval_policy, sandbox_policy), if it names one. */
+export function rolloutMode(turnContext: any): string | undefined {
+  const approval = approvalName(turnContext?.approval_policy);
+  const type = turnContext?.sandbox_policy?.type;
+  return presetFor(approval, typeof type === "string" && type ? sandboxModeOf(type) : undefined);
 }
 
 export function presetFor(approval?: string, sandbox?: string): string | undefined {

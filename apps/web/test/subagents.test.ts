@@ -57,3 +57,13 @@ describe("nested sessions signature", () => {
     expect(sig({ seat: { updatedAt: 5 } })).toBe(before);
   });
 });
+
+describe("reviewers", () => {
+  it("are listed as subagents of the session they review, not as groups", async () => {
+    const { isAgentRow, isSubagentOf } = await import("../src/subagentTree");
+    expect(isAgentRow(row("r", { kind: "nested", role: "reviewer" }))).toBe(true);
+    expect(isSubagentOf({ kind: "top", role: "reviewer", nestedUnder: "p" }, "p")).toBe(true);
+    expect(isSubagentOf({ kind: "top", role: "worker", nestedUnder: "p" }, "p")).toBe(false);
+    expect(isSubagentOf({ kind: "top", nestedUnder: "p" }, "p")).toBe(false);
+  });
+});

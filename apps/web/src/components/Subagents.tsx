@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionStatus, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { isAgentRow, isSubagentOf, nestedSignature, treeOrder, type SubagentRow } from "../subagentTree";
+import { isAgentRow, isSubagentOf, nestedOf, nestedSignature, treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
@@ -39,11 +39,12 @@ export function workedMs(a: Pick<SubagentInfo, "status" | "startedAt" | "lastAt"
   return (isWorking(a.status) ? Math.max(now, a.lastAt) : a.lastAt) - a.startedAt;
 }
 
-/** The ids of a session's own subagents and teammates, as the store knows them (nested sessions live in the session tree). */
+/** The ids of a session's own subagents, teammates and reviewers, as the store knows them (nested sessions live in the session tree). */
 function useChildIds(id: string): string[] {
   const sig = useStore((s) => {
     const out: string[] = [];
     for (const c of s.children[id] ?? []) if (isSubagentOf(s.sessions[c], id)) out.push(c);
+    for (const v of nestedOf(s.sessions, id)) if (isSubagentOf(v, id)) out.push(v.id);
     return out.join("\n");
   });
   return useMemo(() => (sig ? sig.split("\n") : []), [sig]);
@@ -66,7 +67,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
       ids
         .map((c) => sessions[c])
         .filter((v): v is NonNullable<typeof v> => !!v)
-        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: "subagent", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
+        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, ...(v.kind === "subagent" ? { kind: "subagent" } : { kind: "nested", role: v.role }), ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
     [ids, sessions],
   );
   const [infos, setInfos] = useState<{ id: string; nest: string; list: SubagentInfo[] } | null>(null);
