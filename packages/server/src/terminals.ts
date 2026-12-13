@@ -41,6 +41,20 @@ export function defaultShell(env: Record<string, string | undefined> = process.e
   return { file: sh, args: ["-l"] };
 }
 
+/**
+ * node-pty's kill() on Windows asks a forked helper for the processes attached to the pseudoconsole,
+ * closes the pseudoconsole at once, and only then process.kill()s every pid the helper listed; when the
+ * helper takes over 5s to answer it kills the shell's pid instead. By then those processes have ended
+ * (closing a pseudoconsole terminates the programs attached to it) and their pids may belong to anything
+ * else: an unrelated program of the user's, or a test worker (vitest's "Worker exited unexpectedly with
+ * exit code 1" on Windows). Somnio closes the pseudoconsole only, which ends what is attached to it by
+ * handle, never by a pid that may be stale.
+ */
+export function disarmConsoleListKill(pty: Pty): void {
+  const agent = (pty as unknown as { _agent?: { _getConsoleProcessList?: () => Promise<number[]> } })._agent;
+  if (agent && typeof agent._getConsoleProcessList === "function") agent._getConsoleProcessList = () => Promise.resolve([]);
+}
+
 interface Term {
   info: TerminalInfo;
   pty: Pty;
@@ -79,6 +93,7 @@ export class TerminalManager {
       cwd,
       env: { ...p.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Somnio" },
     });
+    disarmConsoleListKill(proc);
     const info: TerminalInfo = { id, owner: p.owner, cwd, shell: p.run ? path.basename(p.run.command) : path.basename(shell.file).replace(/\.exe$/i, ""), pid: proc.pid };
     const term: Term = { info, pty: proc, buffer: "" };
     this.terms.set(id, term);

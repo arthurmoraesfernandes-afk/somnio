@@ -34,6 +34,20 @@ const fetchImages = (text) => {
 // Claude: the conversation so far lives in a state file in the config dir, so `-p --teleport` can copy it.
 const conf = process.env.CLAUDE_CONFIG_DIR;
 const stateFile = conf && path.join(conf, "fake-cloud-state.json");
+// Written whole (a temp file renamed over it): Somnio, the fake sessions API and the tests read it while this writes.
+const writeAtomic = (file, data) => {
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, data);
+  for (let i = 0; ; i++) {
+    try {
+      return fs.renameSync(tmp, file);
+    } catch (e) {
+      if (i >= 50 || !["EPERM", "EACCES", "EBUSY"].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+};
+const save = (st) => writeAtomic(stateFile, JSON.stringify(st));
 const state = () => (stateFile && fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { prompts: [] });
 // A container with the Somnio relay hook (FAKE_RELAY_SCRIPT): a relay message runs the hook, which blocks it.
 const hook = (text) => {
@@ -49,7 +63,7 @@ const remember = (text) => {
   const seen = fetchImages(text);
   if (seen) (s.images ??= {})[s.prompts.length - 1] = seen;
   fs.mkdirSync(conf, { recursive: true });
-  fs.writeFileSync(stateFile, JSON.stringify(s));
+  save(s);
 };
 
 if (args.includes("--teleport") && args.includes("-p")) {
@@ -66,7 +80,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const st = state();
   if ((st.teleports ?? 0) < Number(process.env.FAKE_TELEPORT_FAILS ?? 0)) {
     st.teleports = (st.teleports ?? 0) + 1;
-    fs.writeFileSync(stateFile, JSON.stringify(st));
+    save(st);
     process.stderr.write("Error: session logs are not available yet\n");
     process.exit(1);
   }
@@ -75,7 +89,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const sid = randomUUID();
   // Record times are the conversation's, the same in every copy.
   const baseFile = path.join(conf, "fake-cloud-base");
-  if (!fs.existsSync(baseFile)) fs.writeFileSync(baseFile, String(Date.now() - 1000));
+  if (!fs.existsSync(baseFile)) writeAtomic(baseFile, String(Date.now() - 1000));
   const base = Number(fs.readFileSync(baseFile, "utf8"));
   const at = (i) => new Date(base + i).toISOString();
   const recs = [{ type: "data-flow-incomplete", v: 1, sessionId: sid, codes: [] }];
@@ -88,7 +102,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
   // Counted in a file of its own: a send may write the state file meanwhile.
   const countFile = path.join(conf, "fake-cloud-copies");
   const copies = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) : 0) + 1;
-  fs.writeFileSync(countFile, String(copies));
+  writeAtomic(countFile, String(copies));
   st.prompts.forEach((p, i) => {
     if (typeof p === "object") {
       recs.push({ type: "system", subtype: "informational", level: "warning", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2), content: `UserPromptSubmit operation blocked by hook:\n${p.blocked}\n\nOriginal prompt: ${p.text}` });
@@ -154,7 +168,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
     const st = state();
     st.commands = [...(st.commands ?? []), input.trim()];
     fs.mkdirSync(conf, { recursive: true });
-    fs.writeFileSync(stateFile, JSON.stringify(st));
+    save(st);
     out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
   } else remember(input.trim()), out({ ok: true, session_id: id, url: `https://claude.ai/code/${id}?from=cli&m=0` });
 } else if (args.some((a) => a.startsWith("--cloud="))) {
@@ -163,7 +177,7 @@ if (args.includes("--teleport") && args.includes("-p")) {
     const st = state();
     st.launch = args.filter((a) => !a.startsWith("--cloud=") && !a.endsWith(".mjs"));
     fs.mkdirSync(conf, { recursive: true });
-    fs.writeFileSync(stateFile, JSON.stringify(st));
+    save(st);
   }
   remember(args.find((a) => a.startsWith("--cloud=")).slice("--cloud=".length));
   process.stdout.write(`\u001b[1mCreating cloud session…\u001b[0m\r\n`);

@@ -2,7 +2,7 @@ import os from "node:os";
 
 import { describe, expect, it } from "vitest";
 
-import { defaultShell, TerminalManager } from "../src/terminals.js";
+import { defaultShell, disarmConsoleListKill, TerminalManager } from "../src/terminals.js";
 
 describe("terminals", () => {
   it("picks the user's shell", () => {
@@ -30,5 +30,17 @@ describe("terminals", () => {
     expect(events.find((e) => e.event === "terminal.exit")?.data.id).toBe(t.id);
     expect(tm.list()).toEqual([]);
     expect(() => tm.write(t.id, "x")).toThrow(/closed/);
+  });
+
+  it("never kills a Windows pty's console processes by pid, which may be stale by then", async () => {
+    // The shape of node-pty's Windows terminal: kill() kills every pid _getConsoleProcessList lists.
+    const listed: number[][] = [];
+    const agent = { _getConsoleProcessList: async () => [4242, 4343] };
+    const pty = { _agent: agent, pid: 1 } as never;
+    disarmConsoleListKill(pty);
+    listed.push(await agent._getConsoleProcessList());
+    expect(listed).toEqual([[]]);
+    // A POSIX pty has no agent: nothing to change.
+    expect(() => disarmConsoleListKill({ pid: 1 } as never)).not.toThrow();
   });
 });
