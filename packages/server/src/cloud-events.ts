@@ -285,13 +285,26 @@ export async function postCloudMessage(account: ClaudeAccount, sessionId: string
   const content: unknown[] = [];
   if (text.trim()) content.push({ type: "text", text });
   for (const img of images) content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data || attachmentBytes(img).toString("base64") } });
-  const event = { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } };
+  await postEvent(account, sessionId, { uuid: randomUUID(), session_id: sessionId, type: "user", parent_tool_use_id: null, message: { role: "user", content } }, 120_000);
+}
+
+/**
+ * Send a control request (the SDK control protocol the CLI's own `--cloud` start uses for its permission
+ * mode) to a cloud session through the same endpoint: the session's Claude Code applies it, as a local
+ * one applies what its SDK host sends. Throws a CloudEventsError like postCloudMessage.
+ */
+export async function postCloudControl(account: ClaudeAccount, sessionId: string, request: Record<string, unknown> & { subtype: string }): Promise<void> {
+  if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new CloudEventsError(400, "not a cloud session id");
+  await postEvent(account, sessionId, { uuid: randomUUID(), session_id: sessionId, type: "control_request", request_id: randomUUID(), request }, 10_000);
+}
+
+async function postEvent(account: ClaudeAccount, sessionId: string, event: Record<string, unknown>, timeout: number): Promise<void> {
   const headers: Record<string, string> = { authorization: `Bearer ${account.token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29" };
   if (account.org) headers["x-organization-uuid"] = account.org;
   let res: Response;
   try {
     // No redirects: the token is for this host only.
-    res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}/events`, { method: "POST", headers, body: JSON.stringify({ events: [event] }), redirect: "error", signal: AbortSignal.timeout(120_000) });
+    res = await fetch(`${claudeCloudApi.base}/v1/sessions/${sessionId}/events`, { method: "POST", headers, body: JSON.stringify({ events: [event] }), redirect: "error", signal: AbortSignal.timeout(timeout) });
   } catch {
     throw new CloudEventsError(0, "no answer");
   }
