@@ -696,6 +696,9 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
  */
 function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
   if (!open.length) return open;
+  // Several answers carried in one message (held back, then sent together): each named part answers its own round.
+  const parts = cloudBody(message).split(/\n\n(?=\[answers cl-\d+-q\d+\]\n)/);
+  if (parts.length > 1) return parts.reduce((left, part) => answerRound(left, `<somnio-result>\n${part}\n</somnio-result>`, mine), open);
   const fits = open.filter((round) => listsExactly(message, round.map(relayTool)));
   // Ran: Somnio has the call running or answered, not settled as never run.
   const ran = (call: ToolItem) => {

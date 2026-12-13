@@ -2660,6 +2660,11 @@ export class SessionManager extends EventEmitter {
       }
     }
     if (!this.current(s)) return;
+    // Each answer names its round, first thing in its sections (so it stays named when held back and
+    // carried with other answers): one can go out of order (sent again after a failed post) or be
+    // replaced by a note, and the transcript gives each to its own round.
+    const round = calls[0]?.id;
+    if (round && results.length) results[0] = `${relayMarker(round)}\n\n${results[0]}`;
     // Once the person stopped it, the answers wait for the next message the session gets, so they
     // can't start another turn themselves.
     if (s.cloudStopped) {
@@ -2669,11 +2674,7 @@ export class SessionManager extends EventEmitter {
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.
-    // Each answer names its round: one can go out of order (sent again after a failed post) or be
-    // replaced by a note, and the transcript gives each to its own round.
-    const round = calls[0]?.id;
-    const mark = round ? `${relayMarker(round)}\n\n` : "";
-    const text = `<somnio-result>\n${mark}${results.join("\n\n")}\n</somnio-result>`;
+    const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
     (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results, round });
     this.drain(s);
   }
@@ -2730,7 +2731,7 @@ export class SessionManager extends EventEmitter {
    */
   private answerNote(s: Session, msg: InboxMessage): InboxMessage {
     if (msg.cloudResults?.length === 1 && /^(\[answers [^\]]+\]\n\n)?Not confirmed:/.test(msg.cloudResults[0]!)) return msg;
-    const heads = answerSections(msg).map((r) => r.split("\n", 1)[0]!.replace(/ \(failed\)$/, "")).filter((h) => /^\[\d+\] /.test(h));
+    const heads = answerSections(msg).map((r) => r.replace(/^\[answers [^\]]+\]\n\n/, "").split("\n", 1)[0]!.replace(/ \(failed\)$/, "")).filter((h) => /^\[\d+\] /.test(h));
     const which = heads.length ? ` (${clip(heads.join(", "), 300)})` : "";
     let where = "";
     try {

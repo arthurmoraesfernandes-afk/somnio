@@ -874,6 +874,12 @@ describe("cloud sessions", () => {
     const oneLate = `<somnio-result>\nLate: these answer requests you sent earlier (sent again after a failed post), not your latest ones.\n[answers cl-1-q0]\n\n[1] list_agents\nONE\n</somnio-result>`;
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", twoFirst), user("u4", oneLate)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
     // A note standing in for a round's results settles that round; a later answer goes to the next one.
+    // Two answers carried in one message (held back over a Stop): each named part lands on its own round.
+    const together = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n\n[answers cl-3-q0]\n\n[1] list_agents\nTWO\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", together)], both)).items).map((t) => [t[1], t[2]])).toEqual([
+      ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
+      ["done", "TWO"],
+    ]);
     const standIn = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n</somnio-result>`;
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", standIn), user("u4", two)], both)).items).map((t) => [t[1], t[2]])).toEqual([
       ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
