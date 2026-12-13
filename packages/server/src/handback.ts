@@ -18,14 +18,18 @@ export const HANDBACK_MIN_WORDS = 150;
 export const HANDBACK_WORDS = 500;
 const HANDBACK_REFUSE_WORDS = 600;
 
-export const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
+/** Words in a text; scripts written without spaces (Chinese, Japanese, Korean) count two characters as a word. */
+export const words = (s: string) => s.replace(CJK, " ").split(/\s+/).filter(Boolean).length + Math.ceil((s.match(CJK)?.length ?? 0) / 2);
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+/** A long answer's head and tail: what is pending and the questions usually come last. */
+const ends = (s: string, head: number, tail: number) => (s.length > head + tail ? `${s.slice(0, head)}\n\n[…]\n\n${s.slice(-tail)}` : s);
 
 /** The helper model's input: the request and the answer, fenced. */
 export function handbackInput(prompt: string, answer: string): string {
   const esc = (s: string) => s.replace(/<\/?(request|answer)\b[^>]*>/gi, (m) => m.replace(/</g, "&lt;"));
-  return `<request>\n${esc(clip(prompt, 3000))}\n</request>\n\n<answer>\n${esc(clip(answer, 16_000))}\n</answer>`;
+  return `<request>\n${esc(clip(prompt, 3000))}\n</request>\n\n<answer>\n${esc(ends(answer, 6000, 10_000))}\n</answer>`;
 }
 
 /**
@@ -33,7 +37,7 @@ export function handbackInput(prompt: string, answer: string): string {
  * which some models add whatever the prompt says.
  */
 export function plainHandback(reply: string): string {
-  const label = /^(?:\*\*|__)?(?:goal|objective|what was done|done|work done|completed|pending|next steps?|status|summary|handback|remaining|outstanding|to do|todo)(?:\*\*|__)?\s*[:：.-]\s*(?:\*\*|__)?\s*/i;
+  const label = /^(?:\*\*|__)?(?:goal|objective|what was done|done|work done|completed|pending|next steps?|status|summary|handback|remaining|outstanding|to do|todo)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*/i;
   return reply
     .trim()
     .replace(/^```(?:\w+)?\n([\s\S]*)\n```$/, "$1")

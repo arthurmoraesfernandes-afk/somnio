@@ -2221,14 +2221,14 @@ export interface RpcMethods {
   "sessions.teleport": { params: { id: string; cols?: number; rows?: number }; result: TerminalInfo };
   /** The whole conversation as Markdown. */
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
-  /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   /**
    * A Focus turn's answer as a handback (helper "handback" automation): `text` is the answer Focus
    * shows for turn `turn` (its prompt's id). null when there is none to make: helper models or the
    * automation off, an answer short enough as it is, no model answered, or `text` is no longer the
-   * turn's answer. Cached per turn and answer.
+   * turn's answer. Cached per turn and answer. Fails when too many are waiting: ask again later.
    */
   "sessions.handback": { params: { id: string; turn: string; text: string }; result: { text: string; engine: string } | null };
+  /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
   /**
    * Every subagent, teammate and nested session under the session (side chats and seats aside), each

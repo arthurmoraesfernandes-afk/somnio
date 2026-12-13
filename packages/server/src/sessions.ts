@@ -1160,7 +1160,7 @@ export class SessionManager extends EventEmitter {
    * Turn `turnId`'s answer `text` as a handback, or null when there is none to make (helpers or the
    * automation off, a short answer, no model, or `text` is no longer what Focus shows for the turn:
    * a Final Message written meanwhile replaced it). At most two helper calls run at once, a bounded
-   * line waits; a failure is not retried for a while.
+   * line waits (past it the call fails, to be asked again later); a failure is not retried for a while.
    */
   async handback(id: string, turnId: string, text: string): Promise<{ text: string; engine: string } | null> {
     const h = this.helpers;
@@ -1177,11 +1177,12 @@ export class SessionManager extends EventEmitter {
     if (this.handbacks.failedLately(key)) return null;
     const running = this.handbacking.get(key);
     if (running) return running;
-    if (this.handbackWaiting.length >= 50) return null;
+    if (this.handbackWaiting.length >= 50) throw new Error("Too many handbacks waiting; ask again later");
     const prefer = this.planOf(s.summary.agentId);
     const made = (async () => {
+      // A slot is handed straight from a call that ends to the next in line, so no more than two run.
       if (this.handbackRunning >= 2) await new Promise<void>((go) => this.handbackWaiting.push(go));
-      this.handbackRunning++;
+      else this.handbackRunning++;
       try {
         const res = await makeHandback(h, turn.prompt, answer, prefer);
         this.handbacks.set(key, res.text, res.engine);
@@ -1191,8 +1192,9 @@ export class SessionManager extends EventEmitter {
         console.warn(`[somnio] helper handback failed: ${errorText(e)}`);
         return null;
       } finally {
-        this.handbackRunning--;
-        this.handbackWaiting.shift()?.();
+        const next = this.handbackWaiting.shift();
+        if (next) next();
+        else this.handbackRunning--;
       }
     })().finally(() => this.handbacking.delete(key));
     this.handbacking.set(key, made);

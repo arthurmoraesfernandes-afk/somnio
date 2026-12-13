@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HELPER_AUTOMATIONS, HELPER_PROMPTS, type TranscriptItem } from "@somnio/protocol";
 
-import { focusAnswer, turnsOf } from "../src/focus.js";
-import { HANDBACK_MIN_WORDS, HandbackCache, handbackInput, makeHandback, plainHandback } from "../src/handback.js";
+import { finalOf, focusAnswer, turnsOf } from "../src/focus.js";
+import { HANDBACK_MIN_WORDS, HandbackCache, handbackInput, makeHandback, plainHandback, words } from "../src/handback.js";
 import { Helpers, type Fetch } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { Store } from "../src/store.js";
@@ -14,18 +14,52 @@ import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 const noPath = { PATH: "" };
 
-/** A fake OpenRouter that answers handback asks with `write(request, answer)`; it counts the calls. */
-function fakeRouter(write: (request: string, answer: string) => string): { fetch: Fetch; calls: number } {
-  const net = { calls: 0, fetch: (async () => undefined) as unknown as Fetch };
+/**
+ * A fake OpenRouter that answers handback asks with `write(request, answer)` after `delay` ms, and
+ * Final Message asks with the messages joined after `finalDelay` ms; it counts handback calls and
+ * the most that ran at once.
+ */
+function fakeRouter(write: (request: string, answer: string) => string, delay = 0, finalDelay = 0): { fetch: Fetch; calls: number; running: number; most: number; inputs: string[] } {
+  const net = { calls: 0, running: 0, most: 0, inputs: [] as string[], fetch: (async () => undefined) as unknown as Fetch };
   net.fetch = async (_url, init) => {
     const content: string = JSON.parse(init.body).messages[0].content;
     const answer = /<answer>\n([\s\S]*?)\n<\/answer>/.exec(content)?.[1];
     const request = /<request>\n([\s\S]*?)\n<\/request>/.exec(content)?.[1] ?? "";
-    if (answer !== undefined) net.calls++;
-    const text = answer === undefined ? "" : write(request, answer);
+    let text = "";
+    if (answer !== undefined) {
+      net.calls++;
+      net.inputs.push(answer);
+      net.most = Math.max(net.most, ++net.running);
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+      net.running--;
+      text = write(request, answer);
+    } else if (content.includes("Final Message")) {
+      if (finalDelay) await new Promise((r) => setTimeout(r, finalDelay));
+      text = [...content.matchAll(/<message n="\d+">\n([\s\S]*?)\n<\/message>/g)].map((m) => m[1]!).join("\n\n");
+    }
     return { ok: true, status: 200, text: async () => JSON.stringify({ model: "m", choices: [{ message: { content: text } }] }) };
   };
   return net;
+}
+
+/** A manager with the fake ACP agent and helper models on (only the handback, and Final Messages when `final`). */
+async function setup(net: { fetch: Fetch }, final = false): Promise<{ mgr: SessionManager; store: Store }> {
+  const store = tempStore();
+  store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+  store.saveSettings({ helpers: { enabled: true, automations: { title: false, topic: false, status: false, suggestion: false, toolLabels: false, recap: false, final } } });
+  const mgr = new SessionManager(store);
+  mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+  return { mgr, store };
+}
+
+/** Run one turn of `messages` and wait for it to end. */
+async function turnOf(mgr: SessionManager, id: string, messages: string[]) {
+  await mgr.send(id, `steps:${JSON.stringify(messages)}`);
+  await waitFor(async () => {
+    const o = await mgr.open(id);
+    return o.summary.status === "idle" && o.items.some((i) => i.type === "assistant" && i.text === messages[messages.length - 1]);
+  });
+  return turnsOf((await mgr.open(id)).items).at(-1)!;
 }
 
 const filler = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
@@ -47,6 +81,24 @@ describe("handback pieces", () => {
   it("strips headings, labels, list markers and fences a model adds", () => {
     expect(plainHandback("```\n## Summary\n**Goal:** fix the export.\n\n- Done: fixed src/export.ts.\n1. Pending: the docs.\n```")).toBe("fix the export.\n\nfixed src/export.ts.\nthe docs.");
     expect(plainHandback("You asked for the export fix. I fixed it in src/export.ts; the docs are pending.")).toBe("You asked for the export fix. I fixed it in src/export.ts; the docs are pending.");
+    // A word that only starts like a label stays.
+    expect(plainHandback("Status-quo remains. Done. Pending review.")).toBe("Status-quo remains. Done. Pending review.");
+  });
+
+  it("counts words in scripts without spaces by characters", () => {
+    expect(words("one two three")).toBe(3);
+    expect(words("修复了导出")).toBe(3);
+    expect(words(`修`.repeat(2 * HANDBACK_MIN_WORDS))).toBeGreaterThanOrEqual(HANDBACK_MIN_WORDS);
+  });
+
+  it("shows the model a long answer's head and tail, so what is pending at the end survives", async () => {
+    const net = fakeRouter(() => "Fixed. The docs are pending.");
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    const long = `Start of the answer. ${"x".repeat(30_000)} Still pending: the docs.`;
+    await makeHandback(h, "fix", long);
+    expect(net.inputs[0]).toContain("Start of the answer.");
+    expect(net.inputs[0]).toContain("Still pending: the docs.");
+    expect(net.inputs[0]!.length).toBeLessThan(17_000);
   });
 
   it("keeps a good handback and turns down one that makes things up, drops a question or runs long", async () => {
@@ -151,6 +203,43 @@ describe("handbacks in sessions", () => {
     off.helpers = new Helpers(() => ({ ...store.settings().helpers, automations: { handback: false } }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
     expect(await off.handback(s.id, turn.id, LONG)).toBeNull();
     await off.shutdown();
+  });
+
+  it("waits for a Final Message being written for the turn, then makes none for the answer it replaced", async () => {
+    const net = fakeRouter(() => "You wanted the export fixed. It is fixed in src/export.ts with PR #42 open. The docs are pending.", 0, 400);
+    ({ mgr } = await setup(net, true));
+    const s = await mgr.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    mgr.update(s.id, { view: "focus" });
+    const turn = await turnOf(mgr, s.id, ["Let me look at src/export.ts.", LONG]);
+    // The turn's last message is what Focus shows until the Final Message lands; asked now, it waits.
+    expect(finalOf((await mgr.open(s.id)).items, turn.id)).toBeUndefined();
+    expect(await mgr.handback(s.id, turn.id, LONG)).toBeNull();
+    const final = finalOf((await mgr.open(s.id)).items, turn.id);
+    expect(final?.text).toContain(LONG);
+    expect(net.calls).toBe(0);
+    expect((await mgr.handback(s.id, turn.id, final!.text))?.text).toMatch(/docs are pending/);
+    expect(net.calls).toBe(1);
+  });
+
+  it("runs at most two at once and fails past a bounded line", async () => {
+    const net = fakeRouter(() => "You wanted the export fixed. It is fixed in src/export.ts with PR #42 open. The docs are pending.", 150);
+    ({ mgr } = await setup(net));
+    const s = await mgr.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    const turns = [];
+    for (let i = 0; i < 5; i++) turns.push({ turn: await turnOf(mgr, s.id, [`${LONG} (${i})`]), text: `${LONG} (${i})` });
+    const got = await Promise.all(turns.map((t) => mgr!.handback(s.id, t.turn.id, t.text)));
+    expect(got.every((g) => g?.text)).toBe(true);
+    expect(net.calls).toBe(5);
+    expect(net.most).toBe(2);
+    // A full line: the ask fails (the web asks again later) instead of queueing without end.
+    const m = mgr as unknown as { handbackWaiting: (() => void)[] };
+    const keep = m.handbackWaiting;
+    m.handbackWaiting = Array.from({ length: 50 }, () => () => undefined);
+    const more = await turnOf(mgr, s.id, [`${LONG} (more)`]);
+    await expect(mgr.handback(s.id, more.id, `${LONG} (more)`)).rejects.toThrow(/later/);
+    m.handbackWaiting = keep;
   });
 
   it("does not retry a failed handback right away", async () => {
