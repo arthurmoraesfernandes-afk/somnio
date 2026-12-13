@@ -153,6 +153,31 @@ describe("model catalog", () => {
     expect(await ids()).toContain("vendor/beta");
   });
 
+  it("builds the models hub from the CLI's own list without reading any catalog", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-srv-"));
+    const srv = await startServer({ dataDir, port: 0 });
+    try {
+      for (const a of srv.store.agents()) srv.store.saveAgent({ ...a, enabled: false });
+      srv.store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true, modelsUrl: catalogUrl });
+      const ws = new WebSocket(`${srv.url.replace("http", "ws")}/ws`);
+      const msgs: any[] = [];
+      ws.on("message", (d) => msgs.push(JSON.parse(String(d))));
+      await new Promise((r) => ws.once("open", r));
+      ws.send(JSON.stringify({ id: 1, method: "models.hub", params: {} }));
+      const reply = await waitFor(() => msgs.find((x) => x.id === 1), 15000);
+      expect(reply.result.models.map((m: any) => m.runners[0].model).sort()).toEqual(["fake-large", "fake-small"]);
+      expect(reply.result.sources.find((s: any) => s.id === "openrouter")).toMatchObject({ ok: false, error: "off" });
+      // SOMNIO_MODEL_CATALOGS=off (vitest): the agent's configured catalog stays unread too.
+      expect(hits).toBe(0);
+      ws.send(JSON.stringify({ id: 2, method: "models.details", params: { key: "fake-small", agent: "fake" } }));
+      const page = await waitFor(() => msgs.find((x) => x.id === 2), 8000);
+      expect(page.result.runners).toEqual([{ agent: "fake", model: "fake-small" }]);
+      ws.close();
+    } finally {
+      await srv.close();
+    }
+  });
+
   it("serves the catalog through agents.models alongside the CLI's own list and extra models", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-srv-"));
     const srv = await startServer({ dataDir, port: 0 });

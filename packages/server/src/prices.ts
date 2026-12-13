@@ -141,6 +141,7 @@ export class PriceIndex {
   private imageCache = new Map<string, { at: number; price?: string }>();
   /** Why the last load failed, until one succeeds. */
   error?: string;
+  private force = false;
 
   constructor(private fetchImpl: Fetch = (...a) => fetch(...a)) {}
 
@@ -149,8 +150,9 @@ export class PriceIndex {
    * unreachable catalog never holds a picker; a failure isn't retried for five minutes.
    */
   async ready(waitMs = 1500): Promise<void> {
-    if (Date.now() - this.at < TTL && this.byId.size) return;
+    if (!this.force && Date.now() - this.at < TTL && this.byId.size) return;
     if (Date.now() - this.failedAt < 5 * 60_000) return;
+    this.force = false;
     this.loading ??= (async () => {
       try {
         const res = await this.fetchImpl(`${OPENROUTER}/models?output_modalities=all`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT), redirect: "error" });
@@ -195,9 +197,9 @@ export class PriceIndex {
     return { at: this.at, models: [...this.byId.values()].map((e) => e.raw) };
   }
 
-  /** Force the next ready() to load again. */
+  /** Force the next ready() to load again; the current catalog and its date stay until a load succeeds. */
   invalidate(): void {
-    this.at = 0;
+    this.force = true;
     this.failedAt = 0;
   }
 

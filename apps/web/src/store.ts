@@ -8,7 +8,7 @@ import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
 /** Composer input. */
 export type ComposerDraft = Draft;
 
-export type View = { kind: "new"; /** Start it nested under this session. */ under?: string; /** Start a Team (top-level) in this folder, or on this GitHub repository in the cloud. */ team?: { cwd?: string; repo?: string } } | { kind: "session"; id: string } | { kind: "settings"; tab?: string; /** Settings > Models: this model's page (a hub key). */ model?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" } | { kind: "art" };
+export type View = { kind: "new"; /** Start it nested under this session. */ under?: string; /** Start a Team (top-level) in this folder, or on this GitHub repository in the cloud. */ team?: { cwd?: string; repo?: string } } | { kind: "session"; id: string } | { kind: "settings"; tab?: string; /** Settings > Models: this model's page (a hub key, or the id modelAgent lists it under). */ model?: string; modelAgent?: string } | { kind: "harness" } | { kind: "tasks" } | { kind: "artifacts"; id?: string } | { kind: "library" } | { kind: "art" };
 
 export interface Transcript {
   items: TranscriptItem[];
@@ -793,8 +793,8 @@ async function loadChildrenOnce(id: string): Promise<boolean> {
 }
 
 /** Open a model's page in Settings > Models (from a picker or anywhere a model is named). */
-export function openModel(key: string): void {
-  setView({ kind: "settings", tab: "models", model: key });
+export function openModel(key: string, agent?: string): void {
+  setView({ kind: "settings", tab: "models", model: key, ...(agent ? { modelAgent: agent } : {}) });
 }
 
 export function setView(view: View): void {

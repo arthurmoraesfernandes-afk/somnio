@@ -3935,9 +3935,7 @@
    "ids": [
     "gemini-3.8-flash"
    ],
-   "aliases": [
-    "flash"
-   ],
+   "aliases": [],
    "description": {
     "value": "Gemini 3.8 Flash is our most intelligent Flash model, engineered for long-horizon software engineering, autonomous agents, and complex enterprise workflows—all with the speed and cost efficiency of Flash.",
     "source": "Gemini API model page: Gemini 3.8 Flash",
@@ -4197,9 +4195,7 @@
    "ids": [
     "gemini-3.5-flash-lite"
    ],
-   "aliases": [
-    "flash-lite"
-   ],
+   "aliases": [],
    "description": {
     "value": "Gemini 3.5 Flash-Lite is a low-latency, cost-effective multimodal model optimized for high-throughput, low-cost execution for subagent tasks and document parsing.",
     "source": "Gemini API model page: Gemini 3.5 Flash-Lite",
@@ -4305,9 +4301,7 @@
    "ids": [
     "gemini-3.1-flash-lite"
    ],
-   "aliases": [
-    "flash-lite"
-   ],
+   "aliases": [],
    "description": {
     "value": "Gemini 3.1 Flash-Lite is a low-latency, cost-effective multimodal model optimized for high-frequency, lightweight tasks.",
     "source": "Gemini API model page: Gemini 3.1 Flash-Lite",
@@ -4420,11 +4414,7 @@
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools"
    ],
-   "aliases": [
-    "auto",
-    "pro",
-    "auto-gemini-3"
-   ],
+   "aliases": [],
    "description": {
     "value": "Gemini 3.1 Pro Preview provides better thinking, improved token efficiency, and a more grounded, factually consistent experience. It's optimized for software engineering behavior and usability, as well as agentic workflows requiring precise tool usage and reliable multi-step execution across real-world domains.",
     "source": "Gemini API model page: Gemini 3.1 Pro Preview",
@@ -4529,9 +4519,7 @@
    "ids": [
     "gemini-3-flash-preview"
    ],
-   "aliases": [
-    "flash"
-   ],
+   "aliases": [],
    "description": {
     "value": "Frontier-class performance rivaling larger models at a fraction of the cost.",
     "source": "Gemini API models",

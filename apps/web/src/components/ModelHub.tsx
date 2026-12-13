@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { blendedPrice, modelKey, type AppSettings, type ChoiceOption, type ModelHub as Hub, type ModelHubScope, type ModelInfo, type Sourced } from "@somnio/protocol";
 
@@ -29,6 +29,7 @@ const MAX_COMPARE = 4;
 /** Settings > Models: every model's page, a compare view, and the model picker's own settings. */
 export function ModelsHub({ settings }: { settings: AppSettings }) {
   const page = useStore((s) => (s.view.kind === "settings" ? s.view.model : undefined));
+  const pageAgent = useStore((s) => (s.view.kind === "settings" ? s.view.modelAgent : undefined));
   const [tab, setTab] = useState<Tab>("list");
   const [scope, setScope] = useState<ModelHubScope>("available");
   const [hub, setHub] = useState<Hub | null>(null);
@@ -38,15 +39,20 @@ export function ModelsHub({ settings }: { settings: AppSettings }) {
   const [filter, setFilter] = useState<HubFilter>({});
   const [sort, setSort] = useState<HubSort>("name");
 
+  // Only the latest request lands: a slower answer for the scope just left never replaces it.
+  const seq = useRef(0);
   const load = (refresh = false) => {
+    const n = ++seq.current;
     setLoading(true);
     setFailed("");
     rpc.call("models.hub", { scope, refresh }).then(
       (h) => {
+        if (n !== seq.current) return;
         setHub(h);
         setLoading(false);
       },
       (e: Error) => {
+        if (n !== seq.current) return;
         setFailed(e.message);
         setLoading(false);
       },
@@ -57,7 +63,7 @@ export function ModelsHub({ settings }: { settings: AppSettings }) {
   const toggleCompare = (key: string) => setCompare((c) => (c.includes(key) ? c.filter((k) => k !== key) : [...c, key].slice(-MAX_COMPARE)));
   const close = () => setView({ kind: "settings", tab: "models" });
 
-  if (page) return <ModelPage key={page} id={page} hub={hub} onBack={close} compare={compare} onCompare={toggleCompare} />;
+  if (page) return <ModelPage key={`${pageAgent ?? ""}\n${page}`} id={page} agent={pageAgent} hub={hub} onBack={close} compare={compare} onCompare={toggleCompare} />;
 
   return (
     <div className="panel mh">
@@ -124,13 +130,13 @@ function ModelList({ hub, loading, failed, scope, setScope, onRefresh, compare, 
         <span className="mh-count">{hub ? `${shown.length} / ${models.length}` : ""}</span>
       </div>
       {failed && <div className="mh-error">{failed}</div>}
-      {hub && hub.sources.some((s) => !s.ok && s.error) && (
+      {hub && hub.sources.some((s) => s.error) && (
         <div className="mh-sources">
           {hub.sources
-            .filter((s) => !s.ok && s.error)
+            .filter((s) => s.error)
             .map((s) => (
               <span key={s.id} title={s.error}>
-                {s.name}: {s.error === "off" ? "off" : "unreachable"}
+                {s.name}: {s.error === "off" ? "off" : s.ok ? "stale" : "unreachable"}
               </span>
             ))}
         </div>
@@ -238,19 +244,19 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function ModelPage({ id, hub, onBack, compare, onCompare }: { id: string; hub: Hub | null; onBack: () => void; compare: string[]; onCompare: (key: string) => void }) {
+function ModelPage({ id, agent, hub, onBack, compare, onCompare }: { id: string; agent?: string; hub: Hub | null; onBack: () => void; compare: string[]; onCompare: (key: string) => void }) {
   const agents = useStore((s) => s.agents);
-  const [m, setM] = useState<ModelInfo | null | undefined>(() => hub?.models.find((x) => x.key === modelKey(id) || x.runners.some((r) => r.model === id)));
+  const [m, setM] = useState<ModelInfo | null | undefined>(() => (agent ? hub?.models.find((x) => x.runners.some((r) => r.agent === agent && r.model === id)) : hub?.models.find((x) => x.key === modelKey(id))));
   useEffect(() => {
     let live = true;
-    rpc.call("models.details", { key: id }).then(
+    rpc.call("models.details", { key: id, ...(agent ? { agent } : {}) }).then(
       (d) => live && setM(d),
       () => live && setM((x) => x ?? null),
     );
     return () => {
       live = false;
     };
-  }, [id]);
+  }, [id, agent]);
 
   return (
     <div className="panel mh mh-page">

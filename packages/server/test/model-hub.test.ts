@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { modelKey } from "@somnio/protocol";
 import type { CuratedModel } from "@somnio/protocol";
 
-import { buildHub, CURATED, fromHuggingFace, fromOpenRouter, ModelHubService, paramCount } from "../src/model-hub";
+import { buildHub, CURATED, findModel, fromHuggingFace, fromOpenRouter, ModelHubService, paramCount } from "../src/model-hub";
+import { PriceIndex } from "../src/prices";
 
 const OR = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "models", "openrouter.json"), "utf8")).data as Record<string, any>[];
 const AT = Date.parse("2026-12-10T12:00:00Z");
@@ -207,5 +208,82 @@ describe("Hugging Face", () => {
     const hub = await svc.hub();
     expect(hub.models.map((m) => m.key)).toContain("claude-opus-5-5");
     expect(hub.sources.find((s) => s.id === "openrouter")?.ok).toBe(false);
+  });
+});
+
+describe("review fixes", () => {
+  const raw = (id: string, prompt: string, extra: Record<string, unknown> = {}) => ({ id, name: id, created: 1790000000, context_length: 1000, architecture: { input_modalities: ["text"], output_modalities: ["text"] }, pricing: { prompt, completion: prompt }, top_provider: {}, supported_parameters: [], ...extra });
+  const empty = { version: "2026-12-13", models: [] as CuratedModel[] };
+
+  it("keeps two makers' models with one short name apart", () => {
+    const hub = buildHub({
+      agents: [{ agent: "opencode", models: [{ id: "openrouter/maker-b/shared", label: "B" }, { id: "openrouter/maker-a/shared", label: "A" }, { id: "shared", label: "bare" }] }],
+      openrouter: { at: AT, models: [raw("maker-a/shared", "0.000001"), raw("maker-b/shared", "0.000002")] },
+      curated: empty,
+      today: "2026-12-13",
+    });
+    const a = hub.models.find((m) => m.openrouterId === "maker-a/shared")!;
+    const b = hub.models.find((m) => m.openrouterId === "maker-b/shared")!;
+    expect(a.key).not.toBe(b.key);
+    expect(a.runners.map((r) => r.model)).toEqual(["openrouter/maker-a/shared"]);
+    expect(b.runners.map((r) => r.model)).toEqual(["openrouter/maker-b/shared"]);
+    expect(b.pricing?.value.input).toBe(2);
+    // The bare short name is ambiguous: it resolves to neither.
+    expect(hub.models.find((m) => m.runners.some((r) => r.model === "shared"))?.key).not.toBe(a.key);
+    expect(hub.models.find((m) => m.runners.some((r) => r.model === "shared"))?.key).not.toBe(b.key);
+  });
+
+  it("opens what an agent runs, and keeps a qualified openrouter/auto", () => {
+    const geminiPro: CuratedModel = { key: "gemini-3-1-pro-preview", name: "Gemini 3.1 Pro Preview", vendor: "google", ids: ["gemini-3.1-pro-preview"] };
+    const hub = buildHub({
+      agents: [
+        { agent: "gemini", models: [{ id: "auto", label: "Auto", resolved: "gemini-3.1-pro-preview" }] },
+        { agent: "openrouter", models: [{ id: "openrouter/auto", label: "Auto Router" }] },
+      ],
+      openrouter: { at: AT, models: OR },
+      curated: { version: "2026-12-13", models: [geminiPro] },
+      today: "2026-12-13",
+    });
+    expect(hub.models.find((m) => m.key === "gemini-3-1-pro-preview")?.runners).toEqual([{ agent: "gemini", model: "auto" }]);
+    expect(hub.models.find((m) => m.openrouterId === "openrouter/auto")?.runners).toEqual([{ agent: "openrouter", model: "openrouter/auto" }]);
+    expect(findModel(hub.models, "auto", "gemini")?.key).toBe("gemini-3-1-pro-preview");
+    expect(findModel(hub.models, "openrouter/auto", "openrouter")?.openrouterId).toBe("openrouter/auto");
+    // Without the agent, a bare setting name names nothing.
+    expect(findModel(hub.models, "auto")).toBeUndefined();
+  });
+
+  it("drops an alias two curated models claim", () => {
+    const m = (key: string): CuratedModel => ({ key, name: key, vendor: "google", ids: [key], aliases: ["flash"] });
+    const hub = buildHub({ agents: [{ agent: "gemini", models: [{ id: "flash", label: "flash" }] }], openrouter: { at: 0, models: [] }, curated: { version: "2026-12-13", models: [m("flash-a"), m("flash-b")] }, scope: "all", today: "2026-12-13" });
+    expect(hub.models.find((x) => x.key === "flash-a")!.runners).toEqual([]);
+    expect(hub.models.find((x) => x.key === "flash-b")!.runners).toEqual([]);
+    expect(hub.models.find((x) => x.key === "flash-a")!.aliases).toEqual([]);
+  });
+
+  it("keeps a variant listed without its base", () => {
+    const hub = buildHub({ agents: [], openrouter: { at: AT, models: [raw("maker/solo:free", "0")] }, curated: empty, scope: "all", today: "2026-12-13" });
+    const solo = hub.models.find((m) => m.key === "solo")!;
+    expect(solo.pricing?.value).toEqual({ input: 0, output: 0 });
+    expect(solo.contextWindow?.value).toBe(1000);
+  });
+
+  it("keeps the last good catalog's date and reports a failed refresh", async () => {
+    let fail = false;
+    const prices = new PriceIndex((async () => {
+      if (fail) throw new Error("offline");
+      return new Response(JSON.stringify({ data: OR }), { status: 200 });
+    }) as unknown as typeof fetch);
+    await prices.ready(5000);
+    const at = prices.all().at;
+    expect(at).toBeGreaterThan(0);
+    fail = true;
+    const svc = new ModelHubService({ openrouter: prices, agents: async () => [], curated: empty, fetchImpl: (() => Promise.reject(new Error("no"))) as unknown as typeof fetch });
+    const hub = await svc.hub("all", true);
+    expect(prices.all().at).toBe(at);
+    const src = hub.sources.find((s) => s.id === "openrouter")!;
+    expect(src.ok).toBe(true);
+    expect(src.error).toBe("offline");
+    expect(src.asOf).toBe(new Date(at).toISOString());
+    expect(hub.models.find((m) => m.openrouterId === "openai/gpt-6.3-astra")?.pricing?.asOf).toBe(new Date(at).toISOString().slice(0, 10));
   });
 });

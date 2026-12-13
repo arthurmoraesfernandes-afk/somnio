@@ -267,7 +267,7 @@ export function ModelPicker({
                     aria-label={`About ${label}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      openModel(r.model.resolved || r.model.id);
+                      openModel(r.model.id, r.agentId);
                     }}
                   >
                     info
