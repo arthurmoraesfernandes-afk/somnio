@@ -2386,8 +2386,8 @@ export class SessionManager extends EventEmitter {
     // key for was settled then (or predates cloud.ran), and doesn't run now. (Only the request itself:
     // an item at its reply's position may be an older read's, anywhere in the transcript. Each round
     // taken up so moves on: its requests join cloud.ran.)
-    const order = s.driver?.relayRounds?.().flat() ?? [];
-    const seq = order.length ? order : s.items.filter((it) => it.type === "tool" && RELAY_ID.test(it.id)).map((it) => it.id);
+    // (Only in the order of the driver's latest read: s.items keeps older reads' calls at old ids.)
+    const seq = s.driver?.relayRounds?.().flat() ?? [];
     let last = -1;
     for (const [i, id] of seq.entries()) if (ran.has(keys.get(id) ?? "")) last = i;
     const fresh = new Set<string>();
