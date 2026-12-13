@@ -56,6 +56,8 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
 
 /** How long after a cloud screen first shows something a message too long for its command line is typed in (ms). */
 const TYPE_DELAY_MS = 500;
+/** How long a cloud screen that shows nothing is waited for before the message is typed in anyway (ms). */
+const TYPE_WAIT_MS = 10_000;
 
 /** The largest image a Claude image block holds (Messages API). */
 const CLAUDE_IMAGE_MAX = 5 * 1024 * 1024;
@@ -328,6 +330,14 @@ function cloudRecords(records: any[]): any[] {
     // (A real API error from the cloud stays: it ends that turn and says why.)
     if (r?.type === "assistant" && !r.isApiErrorMessage && /^No response requested\.?$/.test(contentText(r.message?.content).trim())) continue;
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
+    // A message that reached the cloud mid-turn is recorded as a queued command, not a user turn: one of
+    // the person's sends counts as a user turn where it arrived (results are matched to their rounds
+    // apart, see relayResult). Somnio queues a long first message right behind MESSAGE_FOLLOWS_NOTE.
+    else if (r?.type === "attachment" && r.attachment?.type === "queued_command") {
+      const prompt = r.attachment.prompt;
+      const text = contentText(prompt);
+      if (text.trim() && !text.startsWith("<somnio-result>")) out.push({ type: "user", uuid: r.uuid, sessionId: r.sessionId, timestamp: r.timestamp, message: { role: "user", content: prompt } });
+    }
   }
   return out;
 }
@@ -434,11 +444,16 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     open.push(calls);
     rounds.push(calls.map((call) => call.id));
   };
-  // The cloud's turn on MESSAGE_FOLLOWS_NOTE alone: not shown, up to the next user turn.
+  // The cloud's answer to MESSAGE_FOLLOWS_NOTE alone: not shown. Only its thinking and first reply go;
+  // anything after (a tool call, a second reply, the next user turn) shows.
   let quiet = false;
   for (const it of parsed) {
-    if (it.type === "user") quiet = false;
-    else if (quiet) continue;
+    if (quiet && it.type === "thinking") continue;
+    if (quiet && it.type === "assistant" && !it.parentToolId) {
+      quiet = false;
+      continue;
+    }
+    quiet = false;
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
     // give the rest the same positions.
     const id = it.type === "tool" ? it.id : it.type === "thinking" ? `cl-th-${t++}` : `cl-${n++}`;
@@ -878,7 +893,7 @@ class CloudSession implements DriverSession {
   }
 
   /** Run the CLI in a terminal. show: open it in the session's terminal panel now. */
-  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void, show = true): Promise<void> {
+  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void, show = true): Promise<TerminalHandle | undefined> {
     if (!this.ctx.terminal) throw new Error("Terminals are unavailable here");
     this.screen = "";
     let mine: TerminalHandle | undefined;
@@ -902,9 +917,10 @@ class CloudSession implements DriverSession {
       },
     );
     mine = term;
-    if (exited) return;
+    if (exited) return undefined;
     this.term = term;
     if (show) this.setCloud({ terminal: term.id });
+    return term;
   }
 
   /** Result messages sent to a Claude cloud session this run (see inbox.ts): sends the transcript has no message for. */
@@ -1817,7 +1833,17 @@ class CloudSession implements DriverSession {
     return out;
   }
 
-  private async terminalSend(text: string): Promise<void> {
+  /** Messages to a CLI's own cloud screen go one at a time, in order (a first one opens the screen). */
+  private terminalChain: Promise<void> = Promise.resolve();
+
+  private terminalSend(text: string): Promise<void> {
+    const run = () => this.terminalDeliver(text);
+    const p = this.terminalChain.then(run, run);
+    this.terminalChain = p.catch(() => undefined);
+    return p;
+  }
+
+  private async terminalDeliver(text: string): Promise<void> {
     if (this.term) {
       // The CLI's own screen takes the message as if typed.
       this.term.write(text.replace(/\r?\n/g, " ") + "\r");
@@ -1828,16 +1854,15 @@ class CloudSession implements DriverSession {
     const template = this.ctx.profile.cloud ?? [];
     const resumable = template.some((a) => a.includes("{id}"));
     // A message too long for the command line opens the screen without it and is typed in, as later
-    // messages are, once the screen has shown something.
-    let typing = fitsCommandLine(text) ? undefined : text;
-    await this.openTerminal(
-      cloudArgs(template, typing === undefined ? text : "", this.cloud.env, resumable ? this.nativeId : undefined),
+    // messages are, once the screen has shown something; the send ends only once it is typed in, so a
+    // later message can't overtake it.
+    const long = !fitsCommandLine(text);
+    let shown: () => void = () => undefined;
+    const firstOutput = new Promise<void>((resolve) => (shown = resolve));
+    const opened = await this.openTerminal(
+      cloudArgs(template, long ? "" : text, this.cloud.env, resumable ? this.nativeId : undefined),
       (screen) => {
-        if (typing !== undefined) {
-          const t = typing;
-          typing = undefined;
-          setTimeout(() => this.term?.write(t.replace(/\r?\n/g, " ") + "\r"), TYPE_DELAY_MS);
-        }
+        shown();
         if (!resumable) return;
         const id = screenConversationId(screen);
         if (id && id !== this.nativeId) {
@@ -1846,11 +1871,23 @@ class CloudSession implements DriverSession {
         }
       },
       () => {
+        shown();
         // Somnio can't tell when a typed-into screen has fetched its images: they go when the screen does.
         void this.dropImages();
         if (!this.closed) this.ctx.patchSummary({ status: "idle" });
       },
     );
+    if (long) {
+      // Typed only into the screen it opened for: one that closed or was replaced meanwhile gets nothing.
+      const term = opened;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([firstOutput, new Promise((r) => (timer = setTimeout(r, TYPE_WAIT_MS)))]);
+      clearTimeout(timer);
+      await new Promise((r) => setTimeout(r, TYPE_DELAY_MS));
+      // (this.term may have changed while waiting: TypeScript still holds it as undefined from above.)
+      if (!term || (this.term as TerminalHandle | undefined) !== term) throw new Error("The cloud screen closed before the message could be typed in");
+      term.write(text.replace(/\r?\n/g, " ") + "\r");
+    }
     this.ctx.patchSummary({ status: "idle" });
   }
 

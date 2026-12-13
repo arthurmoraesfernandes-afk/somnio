@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -265,6 +265,25 @@ describe("cloud sessions", () => {
       expect(fitsCommandLine('"'.repeat(COMMAND_LINE_TEXT_MAX / 2 + 1))).toBe(false);
     });
 
+    it("Claude Code: hides only the cloud's answer to the note, also when the message arrived mid-turn as a queued command", async () => {
+      const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+      const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+      const queued = (uuid: string, prompt: string) => ({ type: "attachment", uuid, attachment: { type: "queued_command", prompt } });
+      const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: LONG, at: 0 }];
+      const texts = (got: TranscriptItem[]) => got.map((i) => [i.type, (i as { text?: string }).text]);
+      // As its own turn.
+      const own = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), user("u2", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(own.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(own.unseen).toBe(0);
+      // Queued while the cloud answered the note: it still counts as arrived, and the answer to it shows.
+      const mid = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), queued("q1", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(mid.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(mid.unseen).toBe(0);
+      // Not recorded as arriving at all: only the first answer goes, the rest shows.
+      const lost = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), reply("a2", "Reviewed.")], mine);
+      expect(texts(lost.items)).toEqual([["assistant", "Reviewed."]]);
+    });
+
     it("Claude Code: creates the session with a short note and sends the message through stdin", async () => {
       expect(LONG.length).toBeGreaterThan(40_000);
       const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
@@ -305,6 +324,18 @@ describe("cloud sessions", () => {
       const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
       await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web"])}`));
       await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, "").includes(`got${LONG.length}charsending${LONG.slice(-12).trim()}`), 15_000);
+    });
+
+    it("a CLI's own cloud screen: a message sent right after the long one is typed in after it", async () => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      await m.send(s.id, "second");
+      const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      const screen = () => terms!.attach(tid).buffer.replace(/\s+/g, "");
+      await waitFor(() => screen().includes("got:second"), 15_000);
+      const first = screen().indexOf(`got${LONG.length}chars`);
+      expect(first).toBeGreaterThan(-1);
+      expect(first).toBeLessThan(screen().indexOf("got:second"));
     });
   });
 
