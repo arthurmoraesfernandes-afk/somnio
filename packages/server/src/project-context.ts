@@ -64,6 +64,30 @@ function gitRoot(cwd: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The repository a folder belongs to: its git checkout's root, and for a linked worktree the main
+ * checkout's root (so a worktree and its repository count as one). Read from the file system only.
+ */
+export function gitRootSync(cwd: string): string | undefined {
+  const root = gitRoot(cwd);
+  if (!root) return undefined;
+  try {
+    const dotgit = path.join(root, ".git");
+    if (fs.statSync(dotgit).isFile()) {
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotgit, "utf8"));
+      const dir = m ? path.resolve(root, m[1]!) : "";
+      const at = dir.split(/[\\/]/).lastIndexOf("worktrees");
+      if (at > 0) {
+        const common = dir.split(/[\\/]/).slice(0, at).join(path.sep);
+        if (path.basename(common) === ".git") return path.dirname(common);
+      }
+    }
+  } catch {
+    /* unreadable: the checkout's own root */
+  }
+  return root;
+}
+
 /** Folders from the git root (or cwd) down to cwd. */
 export function instructionFolders(cwd: string): string[] {
   const end = path.resolve(cwd);

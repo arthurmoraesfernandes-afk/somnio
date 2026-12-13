@@ -46,7 +46,9 @@ Gemini CLI and OpenCode sessions in a demo workspace.</sub>
   project. The lead routes your requests and gives each piece of work its own thread, which can use any agent,
   model and effort and can run locally or in the cloud. Threads report back to the lead. The Team pane holds the
   shared context (instructions, folders), thread defaults, environment variables and repositories, the threads
-  grouped by state, Team memory every thread reads, and output files.
+  grouped by state, Team memory every thread reads, output files, and the Team's own prompts (in place of
+  Harness's). Several Teams can work in one repository at once, each with its own lead, threads, memory, prompts
+  and settings; the Team pane's name switches between them or starts a new one there.
 - **Cloud sessions for every agent**: Claude Code and Codex run on their own clouds; every other agent (Gemini,
   OpenCode, OpenRouter, Grok, Copilot, Qwen, Cursor, Kimi, Kiro, goose, any ACP agent) runs inside a Claude Code
   cloud container through a relay hook, with no Claude model turn. See [docs/cloud-relay.md](docs/cloud-relay.md).

@@ -675,6 +675,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
     "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
     "swarm.stop": ({ id }) => swarm.stop(id),
+    "team.list": (p) => manager.teamList(p ?? {}),
     "team.get": ({ id }) => teams.view(manager.teamOf(id)),
     "team.update": ({ id, patch }) => teams.update(manager.teamOf(id), patch ?? {}),
     "team.threads": ({ id }) => manager.teamThreads(id),
