@@ -4012,7 +4012,12 @@ export class SessionManager extends EventEmitter {
     const s = this.sessions.get(id);
     if (!s) return "";
     // The person's own asks: not messages from other sessions, nor what a CLI injects as a user turn (reminders, subagent hand-backs, tool results, Somnio's relay results).
-    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => personAsk(it.text)).filter((t): t is string => !!t);
+    // A nested session's brief and follow-ups come from the session it is nested under (a Team's lead): they are its task too.
+    const host = s.summary.nestedUnder;
+    const asks = s.items
+      .filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && (!it.from || (!!host && it.from.sessionId === host && it.from.kind !== "event")))
+      .map((it) => personAsk(it.text))
+      .filter((t): t is string => !!t);
     const first = asks[0] ?? "";
     const rest = asks.slice(1).slice(-3);
     return clip([first, ...rest].join("\n\n---\n\n"), max);
