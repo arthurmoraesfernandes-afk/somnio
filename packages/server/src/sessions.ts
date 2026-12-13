@@ -100,7 +100,7 @@ import { harnessLaunch } from "./prompts.js";
 import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
-import { batchPhrase, branchName, conversationText, lastTurn, nextBatch, recap, retitle as newTopicTitle, suggestion, topTools, turnState } from "./helper-automations.js";
+import { batchPhrase, branchName, conversationText, coveredCalls, lastTurn, nextBatch, recap, retitle as newTopicTitle, suggestion, topTools, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
 import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
@@ -1195,9 +1195,13 @@ export class SessionManager extends EventEmitter {
     return (sum.kind === "subagent" || !!sum.nestedUnder) && !sum.role && !sum.side;
   }
 
-  /** A subsession's batch phrases: on its record when Somnio keeps one, else (history) in a bounded cache. */
+  /**
+   * A subsession's batch phrases: on its record when Somnio keeps one, else (history, or a history
+   * session open in an ephemeral record, whose summary is rewritten on each read) in a bounded cache.
+   */
   private batchesOf(id: string): ToolBatches | undefined {
-    return this.sessions.get(id)?.summary.batches ?? this.historyBatches.get(id);
+    const rec = this.sessions.get(id);
+    return rec && !rec.ephemeral ? rec.summary.batches : this.historyBatches.get(id);
   }
 
   /** A record's next batch, when one is due (TOOL_BATCH finished calls, or the rest once its turn ended). */
@@ -1207,21 +1211,37 @@ export class SessionManager extends EventEmitter {
     this.sumBatches(s.summary, s.items, !(st === "running" || st === "starting" || st === "awaiting"));
   }
 
+  /** Check a subsession's batches again: its record when Somnio keeps one loaded, else the items it was read with. */
+  private recheckBatches(id: string, sum: SessionSummary, items: TranscriptItem[], ended: boolean): void {
+    if (this.stopped) return;
+    const rec = this.sessions.get(id);
+    if (rec && !rec.ephemeral && rec.loaded) this.maybeBatches(rec);
+    else this.sumBatches(rec?.summary ?? sum, items, ended);
+  }
+
+  /** A batch that could not start yet (too many waiting, or a failure's backoff): checked again later. */
+  private deferBatches(id: string, sum: SessionSummary, items: TranscriptItem[], ended: boolean): void {
+    if (!this.batchDeferred.has(id) && this.batchDeferred.size >= SUBAGENT_CAP) return;
+    this.batchDeferred.set(id, { sum, items, ended });
+  }
+
   /**
    * Subagent summaries: every TOOL_BATCH tool calls a subagent or nested session makes, one helper
    * call sums them up in a short phrase; when a turn ends, the calls left over are summed up too.
    * The phrases, in order, joined with commas, are the session's summary. One batch at a time per
-   * session, BATCHES_WAITING across sessions, MAX_BATCHES per session.
+   * session, BATCHES_WAITING across sessions (the rest wait their turn), MAX_BATCHES per session.
    */
   private sumBatches(sum: SessionSummary, items: TranscriptItem[], ended: boolean): void {
     const h = this.helpers;
     const id = sum.id;
-    if (!h?.automation("progress") || !SessionManager.subsession(sum) || this.batching.has(id) || this.batchesWaiting >= BATCHES_WAITING) return;
-    if ((this.batchFailed.get(id) ?? 0) > Date.now() - BATCH_RETRY_MS) return;
+    if (this.stopped || !h?.automation("progress") || !SessionManager.subsession(sum) || this.batching.has(id)) return;
     const cur = this.batchesOf(id) ?? { phrases: [], calls: 0 };
     if (cur.phrases.length >= MAX_BATCHES) return;
-    const take = nextBatch(topTools(items), cur.calls, ended);
+    const tools = topTools(items);
+    const take = nextBatch(tools, coveredCalls(tools, cur), ended);
     if (!take) return;
+    if (this.batchesWaiting >= BATCHES_WAITING || (this.batchFailed.get(id) ?? 0) > Date.now() - BATCH_RETRY_MS) return this.deferBatches(id, sum, items, ended);
+    this.batchDeferred.delete(id);
     const first = items.find((it) => it.type === "user");
     const task = first?.type === "user" ? first.text : "";
     this.batching.add(id);
@@ -1233,15 +1253,20 @@ export class SessionManager extends EventEmitter {
         (phrase) => {
           const now = this.batchesOf(id) ?? { phrases: [], calls: 0 };
           // Someone else moved it on meanwhile (a reset, another copy of the record): leave theirs.
-          if (now.calls !== cur.calls) return;
-          const next: ToolBatches = { phrases: phrase ? [...now.phrases, phrase] : now.phrases, calls: now.calls + take.length };
+          if (now.calls !== cur.calls || now.last !== cur.last) return;
+          const next: ToolBatches = { phrases: phrase ? [...now.phrases, phrase] : now.phrases, calls: now.calls + take.length, last: take.at(-1)!.id };
           const rec = this.sessions.get(id);
-          if (rec) {
+          if (rec && !rec.ephemeral) {
             if (!this.current(rec)) return;
             this.patch(rec, { batches: next }, false);
           } else {
             if (this.historyBatches.size > 2000) this.historyBatches.clear();
             this.historyBatches.set(id, next);
+            // An open history session shows it too (its summary is not saved).
+            if (rec && this.current(rec)) {
+              rec.summary = { ...rec.summary, batches: next };
+              this.emitEvent("session.summary", rec.summary);
+            }
           }
           this.batchFailed.delete(id);
           done = true;
@@ -1249,16 +1274,26 @@ export class SessionManager extends EventEmitter {
         (e) => {
           this.batchFailed.set(id, Date.now());
           console.warn(`[somnio] helper subagent summary failed: ${errorText(e)}`);
+          // Retried once the backoff is over, so a turn's last batch is not lost.
+          this.deferBatches(id, sum, items, ended);
+          setTimeout(() => {
+            const d = this.batchDeferred.get(id);
+            if (d) this.recheckBatches(id, d.sum, d.items, d.ended);
+          }, BATCH_RETRY_MS + 100).unref?.();
         }
       )
       .finally(() => {
         this.batchesWaiting--;
         this.batching.delete(id);
-        if (!done) return;
         // The next batch may be due already (a long turn caught up at its end, or history).
-        const rec = this.sessions.get(id);
-        if (rec?.loaded) this.maybeBatches(rec);
-        else this.sumBatches(rec?.summary ?? sum, items, ended);
+        if (done) this.recheckBatches(id, sum, items, ended);
+        // A session that had to wait for room gets it now.
+        for (const [did, d] of this.batchDeferred) {
+          if (this.batchesWaiting >= BATCHES_WAITING) break;
+          if (did === id || this.batching.has(did) || (this.batchFailed.get(did) ?? 0) > Date.now() - BATCH_RETRY_MS) continue;
+          this.batchDeferred.delete(did);
+          this.recheckBatches(did, d.sum, d.items, d.ended);
+        }
       });
   }
 
@@ -3047,6 +3082,8 @@ export class SessionManager extends EventEmitter {
   private batching = new Set<string>();
   private batchQueue: Promise<void> = Promise.resolve();
   private batchesWaiting = 0;
+  /** Subsessions whose next batch had to wait (no room, or a failure's backoff), with what to check it from. */
+  private batchDeferred = new Map<string, { sum: SessionSummary; items: TranscriptItem[]; ended: boolean }>();
   /** When a subsession's last batch phrase failed. */
   private batchFailed = new Map<string, number>();
   /** Batch phrases of subsessions read from history, with no record of Somnio's (bounded). */

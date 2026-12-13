@@ -1,7 +1,7 @@
 import { Loader2, Circle, CircleCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
+import { batchSummary, type SessionStatus, type SessionSummary, type SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { treeOrder, type SubagentRow } from "../subagentTree";
@@ -74,15 +74,15 @@ function useChildIds(id: string): string[] {
 export function useSubagents(id: string, active: boolean): SubagentRow[] {
   const ids = useChildIds(id);
   const connected = useStore((s) => s.connected);
-  // Changes whenever a child's summary does (status, model, activity).
-  const sig = useStore((s) => ids.map((c) => { const v = s.sessions[c]; return v ? `${v.id}:${v.status}:${v.updatedAt}:${v.model ?? ""}` : c; }).join("|"));
+  // Changes whenever a child's summary does (status, model, activity, batch phrases).
+  const sig = useStore((s) => ids.map((c) => { const v = s.sessions[c]; return v ? `${v.id}:${v.status}:${v.updatedAt}:${v.model ?? ""}:${v.batches?.calls ?? ""}` : c; }).join("|"));
   const sessions = useStore((s) => s.sessions);
   const fallback = useMemo(
     () =>
       ids
         .map((c) => sessions[c])
         .filter((v): v is NonNullable<typeof v> => !!v)
-        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
+        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context, ...(v.batches?.phrases.length ? { summary: batchSummary(v.batches) } : {}) })),
     [ids, sessions],
   );
   const [infos, setInfos] = useState<{ id: string; list: SubagentInfo[] } | null>(null);

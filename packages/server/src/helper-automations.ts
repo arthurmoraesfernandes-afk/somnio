@@ -111,6 +111,20 @@ export function topTools(items: TranscriptItem[]): ToolItem[] {
 }
 
 /**
+ * How many of `tools` the phrases already cover: the calls up to the last one covered, when it is
+ * still there; else the count, unless the transcript holds fewer calls than that (it is still being
+ * read, or was cut): then all of them, so nothing is summed up twice.
+ */
+export function coveredCalls(tools: ToolItem[], b: { calls: number; last?: string } | undefined): number {
+  if (!b) return 0;
+  if (b.last) {
+    const at = tools.findIndex((t) => t.id === b.last);
+    if (at >= 0) return at + 1;
+  }
+  return Math.min(b.calls, tools.length);
+}
+
+/**
  * The next batch of tool calls to sum up after the first `covered`: TOOL_BATCH finished calls, or,
  * once the turn has ended, whatever is left (a shorter last batch). Null while it is not due.
  */

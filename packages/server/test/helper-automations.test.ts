@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { batchSummary, HELPER_AUTOMATIONS, HELPER_PROMPTS, helperAutomationOn, TOOL_BATCH, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
-import { batchPhrase, conversationText, lastTurn, nextBatch, prTexts, safeBranch, topTools, turnState, usableSuggestion } from "../src/helper-automations.js";
+import { batchPhrase, conversationText, coveredCalls, lastTurn, nextBatch, prTexts, safeBranch, topTools, turnState, usableSuggestion } from "../src/helper-automations.js";
 import { Helpers, llmRoutes, type Fetch } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -118,6 +118,17 @@ describe("helper automation pieces", () => {
     const running = [...tools.slice(0, 14), { ...tools[14]!, status: "running" as const }];
     expect(nextBatch(running, 0, false)).toBeNull();
     expect(nextBatch(running, 0, true)).toHaveLength(15);
+  });
+
+  it("lines the covered calls up by the last one's id, never summing a call up twice", () => {
+    const tools = topTools(Array.from({ length: 20 }, (_, k) => tool(`t${k}`)));
+    expect(coveredCalls(tools, undefined)).toBe(0);
+    expect(coveredCalls(tools, { calls: 15, last: "t14" })).toBe(15);
+    // Read again with older calls left out: the id still finds where the phrases stop.
+    expect(coveredCalls(tools.slice(5), { calls: 15, last: "t14" })).toBe(10);
+    // The last one is gone: the count, capped at the calls there are.
+    expect(coveredCalls(tools.slice(0, 8), { calls: 15, last: "x" })).toBe(8);
+    expect(coveredCalls(tools, { calls: 15 })).toBe(15);
   });
 
   it("writes one phrase per batch and joins them with commas", async () => {
@@ -246,7 +257,7 @@ describe("helper automations in sessions", () => {
       const x = await m.open(out.session_id);
       return x.summary.status === "idle" && x.summary.batches?.calls === 17 ? x : null;
     });
-    expect(child.summary.batches).toEqual({ phrases: ["phrase 1", "phrase 2"], calls: 17 });
+    expect(child.summary.batches).toEqual({ phrases: ["phrase 1", "phrase 2"], calls: 17, last: "ts16" });
     expect(batches).toHaveLength(2);
     expect(batches[0]).toContain("Step 1\n");
     expect(batches[0]).toContain("Step 15");
@@ -284,5 +295,31 @@ describe("helper automations in sessions", () => {
     expect((await m.open("c")).summary.batches?.phrases).toEqual(["phrase 1", "phrase 2"]);
     expect((await m.open("p")).summary.batches).toBeUndefined();
     expect((await m.subagents("p")).find((r) => r.id === "c")?.summary).toBe("phrase 1, phrase 2");
+  });
+
+  it("sums up every subsession's last batch when more end at once than may wait", async () => {
+    const store = tempStore();
+    const now = Date.now();
+    const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
+    store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items: [], options: {} as any }));
+    store.flushSession("p");
+    const kids = Array.from({ length: 12 }, (_, k) => `c${k}`);
+    for (const id of kids) {
+      store.saveSession(id, () => ({ summary: { ...base, id, title: id, kind: "top", nestedUnder: "p" } as SessionSummary, items: [tool(`${id}a`), tool(`${id}b`)], options: {} as any }));
+      store.flushSession(id);
+    }
+    store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
+    let n = 0;
+    const fetch: Fetch = async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: `phrase ${++n}` } }] }) };
+    };
+    mgr = new SessionManager(store);
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    const m = mgr;
+    await m.subagents("p");
+    for (const id of kids) await waitFor(async () => (await m.open(id)).summary.batches?.calls === 2);
+    expect(n).toBe(12);
   });
 });

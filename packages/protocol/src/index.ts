@@ -490,6 +490,8 @@ export const TOOL_BATCH = 15;
 export interface ToolBatches {
   phrases: string[];
   calls: number;
+  /** The id of the last call covered, so a transcript read again with more or fewer items still lines up. */
+  last?: string;
 }
 
 /** A subsession's summary: its batch phrases joined with commas. */
