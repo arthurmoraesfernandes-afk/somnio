@@ -4,6 +4,7 @@ import path from "node:path";
 import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
+import { boundedState, STATE_FILE } from "./team-compaction.js";
 import { fillTeamPrompt, TEAM_PROMPT_DEFAULTS, type TeamPromptVars } from "./team-prompts.js";
 
 /**
@@ -339,6 +340,16 @@ export class TeamStore {
     return t + unindexedNote(this.unindexed(id));
   }
 
+  /** The lead's state file (STATE_FILE in memory), bounded; "" when there is none. */
+  state(id: string): string {
+    try {
+      const r = this.read(id, "memory", STATE_FILE);
+      return r.binary ? "" : boundedState(r.text);
+    } catch {
+      return "";
+    }
+  }
+
   /** Forget a Team whose lead was deleted. */
   delete(id: string): void {
     this.cache.delete(id);
@@ -375,6 +386,8 @@ export interface BriefContext {
   tool: (name: string) => string;
   /** The Team prompt templates in effect (TeamPromptStore.texts); the defaults when absent. */
   prompts?: Record<TeamPromptId, string>;
+  /** The lead's state file, bounded (see team-compaction.ts); the lead's brief carries it. */
+  state?: string;
 }
 
 /**
@@ -404,6 +417,8 @@ export function teamBrief(b: BriefContext): string {
       instructions: config.instructions.trim(),
       memoryIndex: b.index.trim(),
       sessionLink: SESSION_LINK_FORM,
+      stateFile: STATE_FILE,
+      state: s.id === config.id ? (b.state ?? "") : "",
     },
     flags: { cloud, local: !cloud, passiveMemory: !!b.passiveMemory },
     // In a request block a tool goes by its plain name.

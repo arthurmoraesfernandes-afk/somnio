@@ -1027,8 +1027,11 @@ export type TranscriptItem =
   /**
    * `compaction` marks a context compaction's marker; `detail` is its continuity summary (the text the
    * CLI hands the model after compacting), shown behind the marker rather than as a message.
+   * `teamSummary` is Somnio's Team-focused summary of a Team member's compaction (goal, threads and
+   * their pull requests, merged work, decisions and rules, what's next), handed to the agent with its
+   * next prompt.
    */
-  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number; compaction?: boolean; detail?: string }
+  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number; compaction?: boolean; detail?: string; teamSummary?: string }
   /** An agent's own sign-in (e.g. a device code). Its output is cleared once the attempt ends. */
   | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }
@@ -1702,7 +1705,7 @@ export const TEAM_PROMPT_IDS: readonly TeamPromptId[] = ["lead", "thread", "shar
  * {{if:local}} and {{if:passiveMemory}} are empty unless true. A line with an empty variable is
  * dropped, and so is a [[...]] part (which may span lines) holding one.
  */
-export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink"] as const;
+export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink", "stateFile", "state"] as const;
 
 export interface TeamPromptView {
   id: TeamPromptId;

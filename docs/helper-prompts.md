@@ -31,6 +31,7 @@ Sources, read on 2026-12-07:
 | Pull request texts | Claude Code `ship_pr_texts` | creating a PR from the changes pane | on | Replaces `gh pr create --fill`; falls back to it on failure. |
 | Worktree branch names | Claude Code `teleport_generate_title` (2.1.42) | new session with a worktree | on | `claude/` prefix changed to `somnio/`; waits 8 s at most, then the prompt's slug. |
 | Dictation cleanup | Somnio | when a dictation stops | on | Removes filler words and speech habits, applies spoken corrections and formatting, infers lists and paragraphs, keeps the language spoken. Its own model picker (Settings > Dictation cleanup model); see `dictation-cleanup-benchmark.md`. The raw transcript stays when no model answers or the reply isn't a cleanup of it. |
+| Team compaction summaries | Somnio | a Team lead or thread compacts (any vendor, local or cloud) | on | Goal, threads with their pull request, review and CI, merged work, decisions and rules, what's next. Shown inside the compaction marker and handed, with the Team's brief and the lead's `state.md`, to the agent with its next prompt. Without a helper model Somnio writes it from the threads and their pull requests. |
 
 Codex title prompt (`titleStyle: "codex"`): "Generate a concise, single-line task title of at most
 N characters...". The binary builds N at run time; Somnio uses 40.

@@ -8255,3 +8255,17 @@ select.choice:focus {
   overflow: auto;
   font-size: 13px;
 }
+/* A Team member's compaction: Somnio's Team summary, above the vendor's. */
+.compaction-team {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.compaction-team > .compaction-icon {
+  margin-top: 3px;
+}
+.compaction-team + * {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}

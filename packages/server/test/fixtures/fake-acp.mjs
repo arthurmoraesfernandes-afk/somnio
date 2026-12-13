@@ -101,6 +101,14 @@ rl.on("line", async (line) => {
         update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Wrote it." } });
         return send({ id, result: { stopReason: "end_turn" } });
       }
+      if (text.startsWith("compact:")) {
+        // Compacts its context mid-turn, then answers: "compact:" + the summary it hands its model.
+        const summary = text.slice(8).split("\n\n<somnio-harness>")[0];
+        const compactionId = `c${Date.now()}`;
+        update(sid, { sessionUpdate: "compaction_update", compactionId, status: "completed", summary: [{ type: "text", text: summary }] });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted." } });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
       if (text.startsWith("steps:")) {
         // A turn with interim messages between calls: "steps:" + JSON array of messages, a call after each but the last.
         const msgs = JSON.parse(text.slice(6).split("\n\n<somnio-harness>")[0]);
