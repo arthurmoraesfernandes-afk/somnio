@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
 import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -250,6 +250,62 @@ describe("cloud sessions", () => {
     }
     await m.send(s.id, "FAIL");
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
+  });
+
+  describe("a first message too long for a command line (Windows: 32,767 characters, cmd.exe: 8,191)", () => {
+    // Somnio's review prompts run past 44,000 characters.
+    const LONG = `${"Review the whole diff carefully. ".repeat(1400)}END-OF-TASK`;
+    const lengths = (log: string) => fs.readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean).map(Number);
+
+    it("weighs a message as a batch shim's quoting writes it", () => {
+      expect(fitsCommandLine("a".repeat(COMMAND_LINE_TEXT_MAX))).toBe(true);
+      expect(fitsCommandLine("a".repeat(COMMAND_LINE_TEXT_MAX + 1))).toBe(false);
+      expect(fitsCommandLine("%".repeat(COMMAND_LINE_TEXT_MAX / 10))).toBe(true);
+      expect(fitsCommandLine("%".repeat(COMMAND_LINE_TEXT_MAX / 10 + 1))).toBe(false);
+      expect(fitsCommandLine('"'.repeat(COMMAND_LINE_TEXT_MAX / 2 + 1))).toBe(false);
+    });
+
+    it("Claude Code: creates the session with a short note and sends the message through stdin", async () => {
+      expect(LONG.length).toBeGreaterThan(40_000);
+      const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+      const log = path.join(conf, "argv.log");
+      const m = setup({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_ARGV_LOG: log } });
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: LONG, cloud: { repo: "octo/repo" } });
+      await waitFor(async () => (await m.open(s.id)).summary.nativeId);
+      await waitFor(async () => replied(s.id, `reply:${LONG}`));
+      await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+      // The cloud got the whole message after the note it was created with.
+      const prompts = JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts;
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toMatch(/^<somnio-note>/);
+      expect(prompts[1]).toBe(LONG);
+      // The message shows once, and the cloud's answer to the note alone doesn't show.
+      const all = await items(s.id);
+      expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual([LONG]);
+      expect(all.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text)).toEqual([`reply:${LONG}`]);
+      expect(await errorNotice(s.id)).toBeUndefined();
+      // No command line carried it.
+      expect(Math.max(...lengths(log))).toBeLessThan(8191);
+    });
+
+    it("Codex: sends the message through stdin", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cx-"));
+      const log = path.join(dir, "argv.log");
+      const m = setup({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: { FAKE_ARGV_LOG: log }, enabled: true });
+      const s = await m.create({ agentId: "codex", cwd: process.cwd(), prompt: LONG, cloud: { env: "env_1" } });
+      const first = (await waitFor(async () => (await items(s.id)).find((i) => i.type === "assistant"))) as { text: string };
+      expect(first.text.startsWith(`echo:${LONG}|`)).toBe(true);
+      expect(Math.max(...lengths(log))).toBeLessThan(8191);
+    });
+
+    it("a CLI's own cloud screen: opens it without the message and types the message in", async () => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web"])}`));
+      await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, "").includes(`got${LONG.length}charsending${LONG.slice(-12).trim()}`), 15_000);
+    });
   });
 
   it("adds Passive Memory's notes to a cloud session's first prompt", async () => {

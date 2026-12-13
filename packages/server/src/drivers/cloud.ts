@@ -54,6 +54,9 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * never left out quietly.
  */
 
+/** How long after a cloud screen first shows something a message too long for its command line is typed in (ms). */
+const TYPE_DELAY_MS = 500;
+
 /** The largest image a Claude image block holds (Messages API). */
 const CLAUDE_IMAGE_MAX = 5 * 1024 * 1024;
 
@@ -73,6 +76,31 @@ export function claudeCloudSession(text: string): { id: string; url?: string } |
   const id = /\b((?:session|cse)_[A-Za-z0-9]{8,})(?=[^A-Za-z0-9])/.exec(text);
   return id ? { id: id[1]! } : undefined;
 }
+
+/**
+ * The most a message may weigh to go on a CLI's command line. Windows caps a command line at 32,767
+ * characters (CreateProcess, exit 206) and cmd.exe, which runs an npm .cmd shim, at 8,191; a shim's
+ * quoting writes each % as 10 characters and each quote as 2. A message over it never goes on the
+ * command line, on any system: each CLI takes it another way (stdin, or typed into its screen).
+ */
+export const COMMAND_LINE_TEXT_MAX = 4000;
+
+/** Whether a message is short enough for a CLI's command line (COMMAND_LINE_TEXT_MAX). */
+export function fitsCommandLine(text: string): boolean {
+  let n = 0;
+  for (const ch of text) {
+    n += ch === "%" ? 10 : ch === '"' ? 2 : 1;
+    if (n > COMMAND_LINE_TEXT_MAX) return false;
+  }
+  return true;
+}
+
+/**
+ * What `claude --cloud=<task>` creates a session with when the first message is too long for the
+ * command line: the message itself follows at once through `claude -p --cloud <id>`, which reads it
+ * from stdin. The cloud's answer to this note alone isn't shown (claudeCloudItems).
+ */
+export const MESSAGE_FOLLOWS_NOTE = "<somnio-note>This session's first message arrives as the next message. Reply only with the word Waiting and end your turn.</somnio-note>";
 
 /**
  * A profile's cloud arguments with the message, environment and conversation id filled in; a flag
@@ -406,7 +434,11 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     open.push(calls);
     rounds.push(calls.map((call) => call.id));
   };
+  // The cloud's turn on MESSAGE_FOLLOWS_NOTE alone: not shown, up to the next user turn.
+  let quiet = false;
   for (const it of parsed) {
+    if (it.type === "user") quiet = false;
+    else if (quiet) continue;
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
     // give the rest the same positions.
     const id = it.type === "tool" ? it.id : it.type === "thinking" ? `cl-th-${t++}` : `cl-${n++}`;
@@ -439,6 +471,7 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
           k = j + 1;
           continue;
         }
+        if (it.text.includes(MESSAGE_FOLLOWS_NOTE)) quiet = true;
         if (it.text.includes("<somnio-note>")) continue;
       }
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
@@ -1105,6 +1138,17 @@ class CloudSession implements DriverSession {
   }
 
   private async claudeCreate(text: string): Promise<void> {
+    // A message too long for the command line goes through stdin once the session exists (`claude
+    // --cloud` reads no stdin; `claude -p --cloud <id>` does).
+    const long = !fitsCommandLine(text);
+    await this.claudeStart(long ? MESSAGE_FOLLOWS_NOTE : text);
+    if (long) await this.claudeQueue(text);
+    // Not waited for: the first turn is followed at once.
+    void this.applyThinkingDisplay();
+    this.follow();
+  }
+
+  private async claudeStart(text: string): Promise<void> {
     // --cloud's value may also name an existing session; the = form keeps a task that starts with "-" a task.
     // It prints the new session's id and page, then exits; it needs a terminal, so it runs in a hidden one.
     const args = [...this.claudeLaunchArgs(), `--cloud=${text}`];
@@ -1157,9 +1201,6 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
-    // Not waited for: the first turn is followed at once.
-    void this.applyThinkingDisplay();
-    this.follow();
   }
 
   /**
@@ -1786,17 +1827,24 @@ class CloudSession implements DriverSession {
     // Once the screen has shown its conversation id, a message after it closed reopens that conversation.
     const template = this.ctx.profile.cloud ?? [];
     const resumable = template.some((a) => a.includes("{id}"));
+    // A message too long for the command line opens the screen without it and is typed in, as later
+    // messages are, once the screen has shown something.
+    let typing = fitsCommandLine(text) ? undefined : text;
     await this.openTerminal(
-      cloudArgs(template, text, this.cloud.env, resumable ? this.nativeId : undefined),
-      resumable
-        ? (screen) => {
-            const id = screenConversationId(screen);
-            if (id && id !== this.nativeId) {
-              this.nativeId = id;
-              this.ctx.patchSummary({ nativeId: id });
-            }
-          }
-        : undefined,
+      cloudArgs(template, typing === undefined ? text : "", this.cloud.env, resumable ? this.nativeId : undefined),
+      (screen) => {
+        if (typing !== undefined) {
+          const t = typing;
+          typing = undefined;
+          setTimeout(() => this.term?.write(t.replace(/\r?\n/g, " ") + "\r"), TYPE_DELAY_MS);
+        }
+        if (!resumable) return;
+        const id = screenConversationId(screen);
+        if (id && id !== this.nativeId) {
+          this.nativeId = id;
+          this.ctx.patchSummary({ nativeId: id });
+        }
+      },
       () => {
         // Somnio can't tell when a typed-into screen has fetched its images: they go when the screen does.
         void this.dropImages();
