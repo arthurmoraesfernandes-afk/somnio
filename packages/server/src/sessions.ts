@@ -2481,7 +2481,7 @@ export class SessionManager extends EventEmitter {
     if (lost)
       results.push(
         gaveUp
-          ? "Not answered: the results of your earlier requests could not be posted to this session (see the note that may have reached you). They ran: check before repeating them."
+          ? "Not answered: the results of your earlier requests could not be posted to this session (see the note that may have reached you). Whether each ran is in those results, not here: check before repeating them."
           : "Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.",
       );
     const took = calls.filter((call) => call.status === "pending").map((call) => keys.get(call.id)).filter((k): k is string => !!k);
@@ -2625,7 +2625,7 @@ export class SessionManager extends EventEmitter {
     } catch (err) {
       console.warn(`[somnio] ${errorText(err)}`);
     }
-    const note = `Not confirmed: the results of your requests${which} could not be posted to this session after ${msg.tries ?? 1} tries (${msg.error ?? "the send failed"}); if they did reach you, ignore this. They ran: check before repeating any, and ask with narrower arguments for less.${where}`;
+    const note = `Not confirmed: the results of your requests${which} could not be posted to this session after ${msg.tries ?? 1} tries (${msg.error ?? "the send failed"}); if they did reach you, ignore this. Whether each ran is in those results, not here: check before repeating any, and ask with narrower arguments for less.${where}`;
     const text = `<somnio-result>\n${note}\n</somnio-result>`;
     return { ...msg, text, wire: text, cloudResults: [note] };
   }
