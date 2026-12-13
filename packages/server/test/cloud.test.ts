@@ -292,6 +292,12 @@ describe("cloud sessions", () => {
       const repeat = await claudeCloudItems([user("u0", "start"), queued("q1", "continue"), reply("a1", "Continued."), user("u2", "continue"), reply("a2", "Continued again.")], again);
       expect(texts(repeat.items)).toEqual([["user", "start"], ["assistant", "Continued."], ["assistant", "Continued again."]]);
       expect(repeat.unseen).toBe(0);
+      // The events' replies carry no stop reason: a result record ends the turn.
+      const live = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: null } });
+      const result = (uuid: string) => ({ type: "result", uuid, subtype: "success" });
+      const viaLive = await claudeCloudItems(eventRecords([user("u0", "start"), queued("q1", "continue"), live("a1", "Continued."), result("r1"), user("u2", "continue"), live("a2", "Continued again."), result("r2")]), again);
+      expect(texts(viaLive.items)).toEqual([["user", "start"], ["assistant", "Continued."], ["assistant", "Continued again."]]);
+      expect(viaLive.unseen).toBe(0);
       // The events endpoint carries the queued command too.
       const events = eventRecords([{ type: "user", uuid: "u1", message: { role: "user", content: MESSAGE_FOLLOWS_NOTE } }, { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "Waiting" }], stop_reason: "end_turn" } }, { type: "attachment", uuid: "q1", attachment: { type: "queued_command", prompt: LONG } }, { type: "assistant", uuid: "a2", message: { role: "assistant", content: [{ type: "text", text: "Reviewed." }], stop_reason: "end_turn" } }]);
       const viaEvents = await claudeCloudItems(events, mine);

@@ -338,7 +338,8 @@ function cloudRecords(records: any[]): any[] {
       queued.set(text, queued.get(text)! - 1);
       continue;
     }
-    if (r?.type === "assistant" && r.message?.stop_reason && r.message.stop_reason !== "tool_use") queued.clear();
+    // A turn ends with a stop reason in a copy, with a result record in the events.
+    if (r?.type === "result" || (r?.type === "assistant" && r.message?.stop_reason && r.message.stop_reason !== "tool_use")) queued.clear();
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
     // A message that reached the cloud mid-turn is recorded as a queued command, not a user turn: one of
     // the person's sends counts as a user turn where it arrived (results are matched to their rounds
