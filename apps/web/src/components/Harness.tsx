@@ -8,17 +8,20 @@ import {
   type AgentProfile,
   type ChoiceOption,
   type PromptAgentChange,
+  type PromptAgentTeamChange,
   type PromptAgentTurn,
   type PromptCondition,
   type PromptPreview,
   type PromptSection,
   type PromptSectionView,
   type SeatRole,
+  type TeamPromptId,
+  type TeamPromptView,
 } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, toggleSidebar, useStore } from "../store";
-import { TeamPrompts } from "./TeamPrompts";
+import { TeamPrompts, type TeamDrafts } from "./TeamPrompts";
 import { IconButton } from "./ui";
 
 type Family = (typeof PROMPT_FAMILIES)[number];
@@ -153,10 +156,11 @@ function whenText(w: PromptCondition | undefined, agents: AgentProfile[]): strin
   return parts.join(" · ") || "Every session";
 }
 
-const HINTS: Record<Area, string[]> = {
+const HINTS: Record<Page, string[]> = {
   base: ["Make the whole prompt more concise", "Tell sub-sessions to never push to git", "Make judges flag only real bugs", "Add a rule: keep answers short"],
   native: ["Make the tool guidance more concise", "Tell it to run long builds in the background", "Tell it to never commit unless asked"],
   somnio: ["Use sub-sessions only for big tasks", "Tell agents to draw charts more often", "Make the Somnio tools text shorter"],
+  team: ["Make the lead's brief more concise", "Tell threads to run the tests before pushing", "Make thread reports shorter"],
 };
 
 const plain = (s: PromptSection): PromptSection => {
@@ -169,13 +173,15 @@ const key = (list: PromptSection[]) => JSON.stringify(list.map(plain));
 const sorted = <T extends PromptSection>(list: T[]) => [...list].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
 interface Turn extends PromptAgentTurn {
-  /** The draft before this answer's edits, while they can still be undone. */
-  undo?: PromptSection[];
+  /** What was on screen before this answer's edits, while they can still be undone: the sections when it changed any, the text of each Team prompt it changed. */
+  undo?: { sections?: PromptSection[]; team: TeamDrafts };
   error?: boolean;
 }
 
 /** Unsaved edits and the agent conversation outlive the view. */
 let keptDraft: PromptSection[] | null = null;
+let keptTeamDrafts: TeamDrafts = {};
+let keptTeamId: TeamPromptId = "lead";
 let keptTurns: Turn[] = [];
 let keptArea: Page = "base";
 /**
@@ -183,7 +189,7 @@ let keptArea: Page = "base";
  * it busy, and its answer lands in whichever page is open (or waits for the next one).
  */
 let agentBusy = false;
-let agentResult: { turn: Turn; changes: PromptAgentChange[] } | null = null;
+let agentResult: { turn: Turn; changes: PromptAgentChange[]; team: PromptAgentTeamChange[] } | null = null;
 let agentWake: (() => void) | null = null;
 
 /** One section's text, sized to its content so the sections read as one document. */
@@ -243,6 +249,14 @@ export function Harness() {
   const setTurns = (fn: (t: Turn[]) => Turn[]) => setTurnsState((t) => (keptTurns = fn(t)));
   const turnsRef = useRef<HTMLDivElement>(null);
   const askRef = useRef<HTMLTextAreaElement>(null);
+  const [teamViews, setTeamViews] = useState<TeamPromptView[]>([]);
+  const [teamDrafts, setTeamDraftsState] = useState<TeamDrafts>(keptTeamDrafts);
+  const setTeamDrafts = (fn: (d: TeamDrafts) => TeamDrafts) => setTeamDraftsState((d) => (keptTeamDrafts = fn(d)));
+  const [teamId, setTeamIdState] = useState<TeamPromptId>(keptTeamId);
+  const setTeamId = (id: TeamPromptId) => {
+    keptTeamId = id;
+    setTeamIdState(id);
+  };
 
   const load = (list: PromptSectionView[], keep = false) => {
     setViews(list);
@@ -250,6 +264,7 @@ export function Harness() {
   };
   useEffect(() => {
     void act(rpc.call("prompt.get")).then((l) => l && load(l, true));
+    void act(rpc.call("teamPrompts.get")).then((l) => l && setTeamViews(l));
   }, []);
   useEffect(() => {
     // Not before the saved list arrived: the first render's empty list would drop what was kept.
@@ -266,7 +281,7 @@ export function Harness() {
 
   const dirty = key(draft) !== key(views);
   const byId = useMemo(() => new Map(views.map((v) => [v.id, v])), [views]);
-  const label = scopeLabel(scope);
+  const label = page === "team" ? "the Team prompts" : scopeLabel(scope);
   const when = scopeWhen(scope, agents);
   useEffect(() => setFocus(null), [scope, area]);
   const setArea = (a: Page) => {
@@ -337,11 +352,31 @@ export function Harness() {
     setBusy(true);
     agentBusy = true;
     const before = draft;
+    // The Team prompts may not have arrived yet when the page has just opened.
+    let tv = teamViews;
+    if (!tv.length) {
+      tv = await rpc.call("teamPrompts.get").catch(() => []);
+      if (tv.length) setTeamViews(tv);
+    }
+    const teamPrompts = tv.map((v) => ({ id: v.id, text: teamDrafts[v.id] ?? v.text, ...(v.stale ? { newDefault: v.default } : {}) }));
+    const onTeam = page === "team";
     try {
-      const r = await rpc.call("prompt.agent", { request, sections: draft, scope: when, scopeLabel: label, area, focus: focus ?? undefined, history });
-      agentResult = { changes: r.changes, turn: { role: "agent", text: r.reply, ...(r.changes.length ? { undo: before } : {}) } };
+      const r = await rpc.call("prompt.agent", {
+        request,
+        sections: draft,
+        scope: onTeam ? undefined : when,
+        scopeLabel: onTeam ? undefined : label,
+        area,
+        focus: onTeam ? undefined : focus ?? undefined,
+        history,
+        teamPrompts,
+        teamFocus: onTeam ? teamId : undefined,
+      });
+      const team = r.teamChanges ?? [];
+      const undo = { ...(r.changes.length ? { sections: before } : {}), team: Object.fromEntries(team.map((c) => [c.id, teamPrompts.find((t) => t.id === c.id)!.text])) };
+      agentResult = { changes: r.changes, team, turn: { role: "agent", text: r.reply, ...(r.changes.length || team.length ? { undo } : {}) } };
     } catch (e) {
-      agentResult = { changes: [], turn: { role: "agent", text: e instanceof Error ? e.message : String(e), error: true } };
+      agentResult = { changes: [], team: [], turn: { role: "agent", text: e instanceof Error ? e.message : String(e), error: true } };
     } finally {
       agentBusy = false;
       agentWake?.();
@@ -351,14 +386,20 @@ export function Harness() {
   // The agent's answer lands once the saved sections are loaded (the page may have been reopened).
   useEffect(() => {
     if (!views.length || !agentResult || agentBusy) return;
-    const { turn, changes } = agentResult;
+    const { turn, changes, team } = agentResult;
     agentResult = null;
     setBusy(false);
+    if (team.length) setTeamDrafts((d) => ({ ...d, ...Object.fromEntries(team.map((c) => [c.id, c.text])) }));
+    const first = changes.find((c) => c.section)?.section;
+    // Show where the first edit landed: the Team page when it is open or only Team prompts changed.
+    if (team.length && (keptArea === "team" || !first)) {
+      keptArea = "team";
+      setAreaState("team");
+      if (!team.some((c) => c.id === keptTeamId)) setTeamId(team[0]!.id);
+    }
     if (changes.length) {
       setDraft((d) => apply(d, changes));
-      // Show where the first edit landed.
-      const first = changes.find((c) => c.section)?.section;
-      if (first) {
+      if (first && !(team.length && keptArea === "team")) {
         const a = areaOf(first.id);
         keptArea = a;
         setAreaState(a);
@@ -384,6 +425,62 @@ export function Harness() {
   const scopeValue = scope.kind === "role" ? `role:${scope.role}` : scope.kind;
   const modelList = scope.kind === "model" ? (models.some((m) => m.id === scope.model) || !scope.model ? models : [{ id: scope.model, label: scope.model }, ...models]) : [];
 
+  const agentPanel = (
+    <div className="sp-agent">
+      {(turns.length > 0 || busy) && (
+        <div className="sp-turns" ref={turnsRef}>
+          {turns.map((t, i) => (
+            <div key={i} className={`sp-turn ${t.role} ${t.error ? "error" : ""}`}>
+              <span>{t.text}</span>
+              {t.undo && (
+                <button
+                  type="button"
+                  className="sp-link"
+                  onClick={() => {
+                    const u = t.undo!;
+                    if (u.sections) setDraft(u.sections);
+                    setTeamDrafts((d) => ({ ...d, ...u.team }));
+                    setTurns((all) => all.map((x, j) => (j === i ? { ...x, undo: undefined, text: `${x.text} (undone)` } : x)));
+                  }}
+                >
+                  Undo
+                </button>
+              )}
+            </div>
+          ))}
+          {busy && <div className="sp-turn agent busy">Editing…</div>}
+        </div>
+      )}
+      {!turns.length && !busy && (
+        <div className="sp-hints">
+          {HINTS[page].map((h) => (
+            <button key={h} type="button" className="sp-hint" onClick={() => (setAsk(h), askRef.current?.focus())}>
+              {h}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="sp-ask">
+        <textarea
+          ref={askRef}
+          rows={1}
+          value={ask}
+          disabled={busy}
+          aria-label="Ask the system prompt agent"
+          placeholder={`Tell the system prompt agent what to change for ${label}`}
+          onChange={(e) => setAsk(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <IconButton icon={ArrowUp} label="Send" className="sp-send" disabled={busy || !ask.trim()} onClick={() => void send()} />
+      </div>
+    </div>
+  );
+
   return (
     <div
       className="harness"
@@ -408,7 +505,9 @@ export function Harness() {
       </nav>
 
       {page === "team" ? (
-        <TeamPrompts />
+        <TeamPrompts views={teamViews} setViews={setTeamViews} drafts={teamDrafts} setDrafts={setTeamDrafts} id={teamId} setId={setTeamId} busy={busy}>
+          {agentPanel}
+        </TeamPrompts>
       ) : (
         <div className="sp-main">
           <div className="sp-top">
@@ -496,57 +595,7 @@ export function Harness() {
             )}
           </div>
 
-          <div className="sp-agent">
-            {(turns.length > 0 || busy) && (
-              <div className="sp-turns" ref={turnsRef}>
-                {turns.map((t, i) => (
-                  <div key={i} className={`sp-turn ${t.role} ${t.error ? "error" : ""}`}>
-                    <span>{t.text}</span>
-                    {t.undo && (
-                      <button
-                        type="button"
-                        className="sp-link"
-                        onClick={() => {
-                          setDraft(t.undo!);
-                          setTurns((all) => all.map((x, j) => (j === i ? { ...x, undo: undefined, text: `${x.text} (undone)` } : x)));
-                        }}
-                      >
-                        Undo
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {busy && <div className="sp-turn agent busy">Editing…</div>}
-              </div>
-            )}
-            {!turns.length && !busy && (
-              <div className="sp-hints">
-                {HINTS[area].map((h) => (
-                  <button key={h} type="button" className="sp-hint" onClick={() => (setAsk(h), askRef.current?.focus())}>
-                    {h}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="sp-ask">
-              <textarea
-                ref={askRef}
-                rows={1}
-                value={ask}
-                disabled={busy}
-                aria-label="Ask the system prompt agent"
-                placeholder={`Tell the system prompt agent what to change for ${label}`}
-                onChange={(e) => setAsk(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-              />
-              <IconButton icon={ArrowUp} label="Send" className="sp-send" disabled={busy || !ask.trim()} onClick={() => void send()} />
-            </div>
-          </div>
+          {agentPanel}
         </div>
       )}
     </div>

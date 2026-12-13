@@ -347,6 +347,24 @@ export interface PromptAgentRequest {
   /** The section open in the editor, if any. */
   focus?: string;
   history?: PromptAgentTurn[];
+  /** The Team prompts as edited now (unsaved edits included), which the agent can edit too. */
+  teamPrompts?: PromptAgentTeamPrompt[];
+  /** The Team prompt on screen, when the person is on Harness's Team page. */
+  teamFocus?: TeamPromptId;
+}
+
+/** A Team prompt as the system prompt agent sees it. */
+export interface PromptAgentTeamPrompt {
+  id: TeamPromptId;
+  text: string;
+  /** Somnio's default changed since this edit was saved: the new default, so the agent can merge it. */
+  newDefault?: string;
+}
+
+/** A Team prompt's new text from the agent; the Team page applies it as an unsaved edit. */
+export interface PromptAgentTeamChange {
+  id: TeamPromptId;
+  text: string;
 }
 
 /** A section the agent changed, added or removed; the editor applies these as unsaved edits. */
@@ -359,6 +377,7 @@ export interface PromptAgentChange {
 export interface PromptAgentResult {
   reply: string;
   changes: PromptAgentChange[];
+  teamChanges?: PromptAgentTeamChange[];
 }
 
 export type HistoryFormat = "claude" | "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "grok" | "copilot" | "cursor" | "kiro" | "goose" | "none";
