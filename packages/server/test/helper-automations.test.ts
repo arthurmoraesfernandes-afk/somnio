@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { batchSummary, HELPER_AUTOMATIONS, HELPER_PROMPTS, helperAutomationOn, TOOL_BATCH, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
@@ -321,5 +321,43 @@ describe("helper automations in sessions", () => {
     await m.subagents("p");
     for (const id of kids) await waitFor(async () => (await m.open(id)).summary.batches?.calls === 2);
     expect(n).toBe(12);
+  });
+
+  it("retries a failing batch a few times, waiting longer each time, then stops", async () => {
+    const store = tempStore();
+    const now = Date.now();
+    const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
+    store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items: [], options: {} as any }));
+    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "top", nestedUnder: "p" } as SessionSummary, items: [tool("a")], options: {} as any }));
+    store.flushSession("p");
+    store.flushSession("c");
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
+    let n = 0;
+    const fetch: Fetch = async () => {
+      n++;
+      return { ok: false, status: 500, text: async () => "down" };
+    };
+    mgr = new SessionManager(store);
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    const m = mgr;
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      await m.subagents("p");
+      await vi.advanceTimersByTimeAsync(10);
+      const first = n;
+      expect(first).toBeGreaterThan(0);
+      // Backoffs of 1, 2 and 4 minutes, then no more timed retries.
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(n).toBe(first * 2);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(n).toBe(first * 3);
+      await vi.advanceTimersByTimeAsync(241_000);
+      expect(n).toBe(first * 4);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(n).toBe(first * 4);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await m.open("c")).summary.batches).toBeUndefined();
   });
 });
