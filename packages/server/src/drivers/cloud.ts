@@ -154,14 +154,28 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
     const cmd = m[0];
     const target = new RegExp(`(?:^|[\\s'"/])repos/${esc}/pulls(?![/\\w?])`).exec(cmd);
     if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b)/i.test(cmd)) continue;
-    // The record holds the command and then its output, on one line once escaped: read on from the target.
+    // A listing or an edit is not an opening, whatever its fields.
+    if (/\s(?:-X|--method)\s+(?:GET|PATCH|PUT|DELETE)\b/i.test(cmd)) continue;
+    // The record holds the command and then its output, on one line once escaped: read on from the target,
+    // only as far as that command's own result (the next command or assistant turn ends it).
     const from = m.index! + target.index + target[0].length;
-    const after = text.slice(from, from + 6000);
+    let after = text.slice(from, from + 2500);
+    const end = after.search(/\bgh api\b|\\?"type\\?"\s*:\s*\\?"(?:assistant|tool_use)\\?"/);
+    if (end >= 0) after = after.slice(0, end);
+    // A refused creation (the pull request exists already, a validation error) opened nothing.
+    if (/Validation Failed|HTTP 422|\\?"status\\?"\s*:\s*\\?"?422/.test(after)) continue;
     const got = new RegExp(`${link}|\\\\?"number\\\\?"\\s*:\\s*(\\d+)`).exec(after);
     if (got) notePr(Number(got[1] ?? got[2]), m.index!);
   }
   // Somnio's own github_pr_create tool, whose result names the pull request it opened.
-  for (const m of text.matchAll(new RegExp(`github_pr_create[\\s\\S]{0,3000}?\\\\?"url\\\\?"\\s*:\\s*\\\\?"${link}`, "g"))) notePr(Number(m[1]), m.index!);
+  // Only its result section in Somnio's relay results ("[N] github_pr_create", not "(failed)"), up to the next result.
+  for (const m of text.matchAll(/\[\d+\] github_pr_create(?! \(failed\))/g)) {
+    let section = text.slice(m.index! + m[0].length, m.index! + m[0].length + 3000);
+    const end = section.search(/(?:\\n|\n)\[\d+\] |<\/somnio-result>/);
+    if (end >= 0) section = section.slice(0, end);
+    const got = new RegExp(`\\\\?"url\\\\?"\\s*:\\s*\\\\?"${link}`).exec(section);
+    if (got) notePr(Number(got[1]), m.index!);
+  }
   let branch: string | undefined;
   const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
   const pats = [

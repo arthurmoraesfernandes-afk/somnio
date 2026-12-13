@@ -394,7 +394,8 @@ export class Reviews {
     if (!chosen.length) chosen = known(ranked.slice(0, Math.min(Math.max(r.count ?? 1, 1), 3)).map((p) => p.kind));
     if (!chosen.length) chosen = known(["correctness"]);
     if (!chosen.length) chosen = all.filter((k) => !k.off).slice(0, 1);
-    chosen = chosen.slice(0, 3);
+    // Up to three kinds besides correctness (a delta round's earlier kinds already hold it).
+    chosen = chosen.filter((k) => k.id !== "correctness").slice(0, 3);
     // Every review reads correctness, on top of the kinds picked (unless that kind is turned off in settings);
     // it also serves as a guard kind's second lens.
     const correctness = known(["correctness"])[0];

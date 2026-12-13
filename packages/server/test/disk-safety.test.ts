@@ -100,6 +100,11 @@ describe("paths and pushes", () => {
     // Somnio's own github_pr_create, its result relayed back into the cloud session.
     expect(pushedIn('<somnio-result>\n[1] github_pr_create\n{\n "number": 219,\n "head": "claude/x",\n "url": "https://github.com/octo/repo/pull/219"\n}\n</somnio-result>', "octo/repo").pr).toBe(219);
     expect(pushedIn(JSON.stringify({ text: '[1] github_pr_create\n{"number":219,"url":"https://github.com/octo/repo/pull/219"}' }), "octo/repo").pr).toBe(219);
+    // A listing by head, a refused creation, or a failed or merely named github_pr_create claims nothing.
+    expect(pushedIn('gh api -X GET repos/octo/repo/pulls -f head=octo:other\n[{"number": 50}]', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('gh api repos/octo/repo/pulls -f head=b -f title=x\n{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}],"status":"422"}\nlater: https://github.com/octo/repo/pull/51', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('<somnio-result>\n[1] github_pr_create (failed)\nhead exists\n\n[2] github_pr\n{"number": 52, "url": "https://github.com/octo/repo/pull/52"}\n</somnio-result>', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('I will call github_pr_create next.\n[1] github_pr\n{"url": "https://github.com/octo/repo/pull/53"}', "octo/repo").pr).toBeUndefined();
     // The latest pull request the session made wins.
     expect(pushedIn('Created https://github.com/octo/repo/pull/5\ngh api repos/octo/repo/pulls -f head=c\nhttps://github.com/octo/repo/pull/6', "octo/repo").pr).toBe(6);
   });

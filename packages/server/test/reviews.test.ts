@@ -296,6 +296,38 @@ describe("the review tool runs reviewers as subagents", () => {
     await m.mcpHost.call(a.id, "ready", { kinds: ["security", "tests", "ui"] });
     const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
     expect(done.review!.runs!.map((r) => r.kind)).toEqual(["correctness", "security", "tests", "ui"]);
+    // A fix round after findings re-runs all four.
+    fs.writeFileSync(verdictFile, "FAIL\n- a.txt:1 · critical · x · y · z");
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      const at = o.items.findIndex((i) => i.type === "user" && i.text.includes("verdict PASS"));
+      return at >= 0 && o.summary.status === "idle" && o.items.slice(at + 1).some((i) => i.type === "assistant");
+    }, 15000);
+    await editTurn(m, a.id, { "a.txt": "two and a half\n" });
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      const at = o.items.findIndex((i) => i.type === "user" && i.text.includes("two and a half"));
+      return at >= 0 && o.summary.status === "idle" && o.items.slice(at + 1).some((i) => i.type === "assistant");
+    }, 15000);
+    await m.mcpHost.call(a.id, "ready", { kinds: ["security", "tests", "ui"] });
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "changes", 20000);
+    fs.writeFileSync(verdictFile, "PASS");
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two and three quarters\n" });
+    const fixed = await waitFor(async () => {
+      const r = (await m.open(a.id)).summary.review;
+      return r?.state === "passed" && (r.round ?? 0) >= 2 ? r : undefined;
+    }, 20000);
+    expect(fixed.runs!.map((r) => r.kind)).toEqual(["correctness", "security", "tests", "ui"]);
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      return o.summary.status === "idle" && users(o.items).filter((u) => u.text.includes("verdict PASS")).length >= 2;
+    }, 15000);
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      const ups = o.items.map((i, n) => (i.type === "user" && i.text.includes("verdict PASS") ? n : -1)).filter((n) => n >= 0);
+      return o.summary.status === "idle" && o.items.slice(ups.at(-1)! + 1).some((i) => i.type === "assistant");
+    }, 15000);
     // A guard kind alone: correctness is its second lens, no third seat.
     // (The pass woke the author: its turn ends first.)
     await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("verdict PASS")), 15000);
