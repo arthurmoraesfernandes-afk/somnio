@@ -3,10 +3,10 @@
 const args = process.argv.slice(2);
 // Windows refuses a command line over 32,767 characters (exit 206, ERROR_FILENAME_EXCED_RANGE) and
 // cmd.exe one over 8,191: the stand-in refuses the smaller on every system, and logs each command
-// line's length (FAKE_ARGV_LOG) for tests to read.
+// line's length and arguments (FAKE_ARGV_LOG) for tests to read.
 {
   const length = process.argv.join(" ").length;
-  if (process.env.FAKE_ARGV_LOG) fs.appendFileSync(process.env.FAKE_ARGV_LOG, `${length}\n`);
+  if (process.env.FAKE_ARGV_LOG) fs.appendFileSync(process.env.FAKE_ARGV_LOG, `${JSON.stringify({ length, args: length > 8191 ? [] : args })}\n`);
   if (length > 8191) {
     process.stderr.write("The filename or extension is too long.\n");
     process.exit(206);

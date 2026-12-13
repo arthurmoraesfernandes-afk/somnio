@@ -323,12 +323,20 @@ function syncSettingsFile(): string {
 /** The conversation records of a teleported copy: everything before Claude Code's "continued from another machine" note. */
 function cloudRecords(records: any[]): any[] {
   const out: any[] = [];
+  // Queued sends taken as user turns below, by text: should the cloud also record one as a user turn
+  // once it takes it up, that record is the same message, not another.
+  const queued = new Map<string, number>();
   for (const r of records) {
     if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
     // Claude Code's own fillers (model "<synthetic>", e.g. "No response requested." when a copy ends on a
     // user turn) aren't the cloud's answers: one would read as a finished turn.
     // (A real API error from the cloud stays: it ends that turn and says why.)
     if (r?.type === "assistant" && !r.isApiErrorMessage && /^No response requested\.?$/.test(contentText(r.message?.content).trim())) continue;
+    if (r?.type === "user" && !r.isMeta && queued.get(contentText(r.message?.content))) {
+      const text = contentText(r.message?.content);
+      queued.set(text, queued.get(text)! - 1);
+      continue;
+    }
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
     // A message that reached the cloud mid-turn is recorded as a queued command, not a user turn: one of
     // the person's sends counts as a user turn where it arrived (results are matched to their rounds
@@ -336,7 +344,9 @@ function cloudRecords(records: any[]): any[] {
     else if (r?.type === "attachment" && r.attachment?.type === "queued_command") {
       const prompt = r.attachment.prompt;
       const text = contentText(prompt);
-      if (text.trim() && !text.startsWith("<somnio-result>")) out.push({ type: "user", uuid: r.uuid, sessionId: r.sessionId, timestamp: r.timestamp, message: { role: "user", content: prompt } });
+      if (!text.trim() || text.startsWith("<somnio-result>")) continue;
+      queued.set(text, (queued.get(text) ?? 0) + 1);
+      out.push({ type: "user", uuid: r.uuid, sessionId: r.sessionId, timestamp: r.timestamp, message: { role: "user", content: prompt } });
     }
   }
   return out;

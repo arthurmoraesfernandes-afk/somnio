@@ -255,7 +255,8 @@ describe("cloud sessions", () => {
   describe("a first message too long for a command line (Windows: 32,767 characters, cmd.exe: 8,191)", () => {
     // Somnio's review prompts run past 44,000 characters.
     const LONG = `${"Review the whole diff carefully. ".repeat(1400)}END-OF-TASK`;
-    const lengths = (log: string) => fs.readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean).map(Number);
+    const launches = (log: string): { length: number; args: string[] }[] => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const lengths = (log: string) => launches(log).map((l) => l.length);
 
     it("weighs a message as a batch shim's quoting writes it", () => {
       expect(fitsCommandLine("a".repeat(COMMAND_LINE_TEXT_MAX))).toBe(true);
@@ -282,6 +283,10 @@ describe("cloud sessions", () => {
       // Not recorded as arriving at all: only the first answer goes, the rest shows.
       const lost = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), reply("a2", "Reviewed.")], mine);
       expect(texts(lost.items)).toEqual([["assistant", "Reviewed."]]);
+      // Recorded again as a user turn once taken up: still one message.
+      const twice = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), queued("q1", LONG), user("u2", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(twice.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(twice.unseen).toBe(0);
       // The events endpoint carries the queued command too.
       const events = eventRecords([{ type: "user", uuid: "u1", message: { role: "user", content: MESSAGE_FOLLOWS_NOTE } }, { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "Waiting" }], stop_reason: "end_turn" } }, { type: "attachment", uuid: "q1", attachment: { type: "queued_command", prompt: LONG } }, { type: "assistant", uuid: "a2", message: { role: "assistant", content: [{ type: "text", text: "Reviewed." }], stop_reason: "end_turn" } }]);
       const viaEvents = await claudeCloudItems(events, mine);
@@ -349,14 +354,43 @@ describe("cloud sessions", () => {
       expect(terms!.attach(tid).buffer).not.toContain("got:");
     });
 
-    it("a CLI's own cloud screen: closing the session while the long message waits opens no screen for the next", async () => {
+    /** A CLI's own cloud screen whose screens are counted as they are asked for, and its driver. */
+    const screenSession = async (gate?: Promise<void>) => {
       const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const asked: string[][] = [];
+      const create = terms!.create.bind(terms);
+      terms!.create = async (p) => {
+        asked.push(p.run?.args ?? []);
+        // gate: the screen takes until then to start.
+        await gate;
+        return create(p);
+      };
       const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
-      void m.send(s.id, "second").catch(() => undefined);
-      await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      const driver = await waitFor(() => (m as any).sessions.get(s.id).driver as { send(t: string): Promise<void> } | undefined);
+      return { m, s, asked, driver };
+    };
+
+    it("a CLI's own cloud screen: closing the session while the long message waits to be typed opens no screen for the next", async () => {
+      const { m, s, asked, driver } = await screenSession();
+      await waitFor(() => asked.length === 1 && terms!.list().length === 1);
+      // Straight to the driver (Somnio's own queue would hold it and drop it at the close): it waits
+      // behind the long message.
+      const second = driver.send("second");
+      second.catch(() => undefined);
       await m.close(s.id);
-      await new Promise((r) => setTimeout(r, 1500));
-      expect(terms!.list().filter((t) => terms!.attach(t.id).buffer.includes('"second"'))).toEqual([]);
+      await expect(second).rejects.toThrow(/closed/);
+      expect(asked).toHaveLength(1);
+      expect(terms!.list()).toEqual([]);
+    });
+
+    it("a CLI's own cloud screen: closing the session while its screen starts closes that screen", async () => {
+      let open!: () => void;
+      const { m, s, asked } = await screenSession(new Promise<void>((r) => (open = r)));
+      await waitFor(() => asked.length === 1);
+      await m.close(s.id);
+      open();
+      await waitFor(() => terms!.list().length === 0);
+      await new Promise((r) => setTimeout(r, 1000));
       expect(terms!.list()).toEqual([]);
     });
 
