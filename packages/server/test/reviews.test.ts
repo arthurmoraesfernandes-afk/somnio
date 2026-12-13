@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentProfile, TranscriptItem } from "@somnio/protocol";
 
 import { BUILTIN_KINDS, recommend } from "../src/reviewers.js";
-import { readChange } from "../src/reviews.js";
+import { CLOUD_BRIEF_LIMIT, fullBrief, readChange, remoteToChange } from "../src/reviews.js";
+import { personAsk } from "../src/sessions.js";
 import { countFindings, defaultSeat, parseVerdict, worstVerdict } from "../src/seats.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
@@ -135,7 +136,8 @@ describe("review before ready", () => {
     await expect(m.mcpHost.call(a.id, "ready", { kinds: ["nope"] })).rejects.toThrow(/Unknown reviewer kinds/);
     expect(await m.mcpHost.call(a.id, "ready", { kinds: ["tests"] })).toContain("A review started");
     const stopped = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "stopped" ? (await m.open(a.id)).summary : undefined), 15000);
-    expect(stopped.review!.runs!.map((r) => r.kind)).toEqual(["tests"]);
+    // Correctness reads every review, whatever else was asked for.
+    expect(stopped.review!.runs!.map((r) => r.kind)).toEqual(["correctness", "tests"]);
     await waitFor(() => tension.length === 1);
     expect(tension[0]).toMatchObject({ sessionId: a.id, rounds: 1 });
     expect(tension[0].findings).toContain("PASS-WITH-FIXES");
@@ -263,6 +265,26 @@ describe("the review tool runs reviewers as subagents", () => {
     expect(told.text).toContain("could not run");
   }, 40000);
 
+  it("never passes a review whose reviewers fail to start or answer nothing", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    const store = (m as any).store as Store;
+    for (const x of store.agents()) if (!["alpha", "broken"].includes(x.id)) store.saveAgent({ ...x, enabled: false });
+    store.saveAgent({ id: "broken", name: "Broken", driver: "acp", command: process.execPath, args: ["-e", "process.exit(3)"], env: {}, enabled: true });
+    // The only other seat (the author's own agent) answers nothing.
+    fs.writeFileSync(verdictFile, "(silent)");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    expect(await m.mcpHost.call(a.id, "ready", { agent: "broken" })).toMatch(/A review started/);
+    const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "failed" ? (await m.open(a.id)).summary : undefined), 30000);
+    expect(done.review!.verdict).toBeUndefined();
+    expect(done.review!.runs!.every((r) => r.state === "error" && !r.verdict)).toBe(true);
+    const told = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("could not run")), 15000);
+    expect(told.text).not.toMatch(/verdict PASS/);
+  }, 60000);
+
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
     // A reviewer that found nothing to read: never a pass, so no verdict.
@@ -295,6 +317,50 @@ describe("reviewer seats that cannot run", () => {
     const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
     expect(done.review!.runs![0]).toMatchObject({ agentId: "beta", verdict: "PASS" });
   }, 40000);
+});
+
+describe("review briefs", () => {
+  const kind = BUILTIN_KINDS.find((k) => k.id === "correctness")!;
+
+  it("stay bounded for a cloud seat, whose first prompt goes on the command line", () => {
+    const diff = `diff --git a/x b/x\n${"+line of code\n".repeat(10_000)}`;
+    const ch = remoteToChange("/tmp", "octo/repo", { repo: "octo/repo", branch: "feat", base: "main", head: "abc", pr: 7, files: ["x"], diff });
+    const big = fullBrief(kind, 1, ch, "do the thing ".repeat(2_000), "report ".repeat(3_000));
+    expect(big.length).toBeGreaterThan(CLOUD_BRIEF_LIMIT);
+    const brief = fullBrief(kind, 1, ch, "do the thing ".repeat(2_000), "report ".repeat(3_000), undefined, CLOUD_BRIEF_LIMIT);
+    expect(brief.length).toBeLessThanOrEqual(CLOUD_BRIEF_LIMIT);
+    expect(brief).toContain("diff clipped to fit the brief; read the rest from GitHub");
+    expect(brief).toContain("refs/pull/7/head");
+    expect(brief).toContain("+line of code");
+    // A small brief is unchanged by the limit.
+    const small = remoteToChange("/tmp", "octo/repo", { repo: "octo/repo", branch: "feat", base: "main", files: ["x"], diff: "+x" });
+    expect(fullBrief(kind, 1, small, "t", "r", undefined, CLOUD_BRIEF_LIMIT)).toBe(fullBrief(kind, 1, small, "t", "r"));
+  });
+
+  it("quote the person's asks, not what a CLI injects as a user turn", () => {
+    expect(personAsk("Fix the parser")).toBe("Fix the parser");
+    expect(personAsk("<system-reminder>\nbe brief\n</system-reminder>\nFix the parser")).toBe("Fix the parser");
+    expect(personAsk("<system-reminder>only a reminder</system-reminder>")).toBeNull();
+    expect(personAsk("<task-notification>\n<task-id>x</task-id>\n</task-notification>")).toBeNull();
+    expect(personAsk("[SYSTEM NOTIFICATION - NOT USER INPUT] done")).toBeNull();
+    expect(personAsk("Another session sent:\n[Subagent hand-back] The report follows: all good")).toBeNull();
+    expect(personAsk("<somnio-result>\n[1] ready (failed)\n</somnio-result>")).toBeNull();
+    expect(personAsk("   ")).toBeNull();
+  });
+
+  it("take the task from the session's brief, skipping injected turns", async () => {
+    const { m } = await setup();
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd, prompt: "Make the review tool nest its reviewers" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    const rec = (m as any).sessions.get(a.id);
+    rec.items.push({ type: "user", id: "u_inj", text: "<system-reminder>x</system-reminder>\n[Subagent hand-back] The report follows: Verdict: FAIL" });
+    rec.items.push({ type: "user", id: "u_note", text: "<task-notification>done</task-notification>" });
+    const task = m.taskText(a.id);
+    expect(task).toContain("Make the review tool nest its reviewers");
+    expect(task).not.toContain("hand-back");
+    expect(task).not.toContain("task-notification");
+  });
 });
 
 describe("review helpers", () => {

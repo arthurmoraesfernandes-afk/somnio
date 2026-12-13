@@ -4008,7 +4008,8 @@ export class SessionManager extends EventEmitter {
   taskText(id: string, max = 4000): string {
     const s = this.sessions.get(id);
     if (!s) return "";
-    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => it.text.trim()).filter(Boolean);
+    // The person's own asks: not messages from other sessions, nor what a CLI injects as a user turn (reminders, subagent hand-backs, tool results, Somnio's relay results).
+    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => personAsk(it.text)).filter((t): t is string => !!t);
     const first = asks[0] ?? "";
     const rest = asks.slice(1).slice(-3);
     return clip([first, ...rest].join("\n\n---\n\n"), max);
@@ -4429,4 +4430,17 @@ const RELAY_STOPPED = "Not run: the user stopped this session. Wait for their ne
 function cloudIndex(id: string): number {
   const m = /^cl-(\d+)(?:-q\d+)?$/.exec(id);
   return m ? Number(m[1]) : -1;
+}
+
+/**
+ * A user turn as the person's ask, or null when a CLI or Somnio injected it: leading reminders go
+ * (the prompt after them stays), and hand-backs, notifications, command output and relay results
+ * are not asks.
+ */
+export function personAsk(text: string): string | null {
+  const t = text.replace(/^(\s*<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>)+\s*/, "").trim();
+  if (!t) return null;
+  if (/^<(system-reminder|task-notification|local-command-stdout|local-command-stderr|command-message|tool-use-id|somnio-result|somnio-message|somnio-review|tools-used-before-summary)\b/.test(t)) return null;
+  if (/^\[(SYSTEM NOTIFICATION|Subagent hand-back)\b/.test(t) || t.includes("[Subagent hand-back]")) return null;
+  return t;
 }
