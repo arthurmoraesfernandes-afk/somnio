@@ -651,6 +651,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
+    "sessions.handback": ({ id, turn, text }) => manager.handback(String(id), String(turn ?? ""), String(text ?? "")),
     "sessions.context": async ({ id }) => {
       const usage = await manager.context(id);
       if (!usage) return usage;

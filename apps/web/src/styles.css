@@ -8251,3 +8251,8 @@ select.choice:focus {
   text-decoration: line-through;
   border-bottom: 0;
 }
+
+/* Focus: a turn's answer shown as its handback, plain prose. */
+.msg.final.handback {
+  line-height: 1.55;
+}

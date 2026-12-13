@@ -70,6 +70,17 @@ export function focusOn(s: SessionSummary): boolean {
   return s.kind === "subagent" || (!!s.nestedUnder && !s.side && !s.role);
 }
 
+/**
+ * The answer Focus shows for a finished turn (as the web's focusRows picks it): its Final Message
+ * unless the turn outgrew it by more than a closing line, else its last message.
+ */
+export function focusAnswer(items: TranscriptItem[], turn: Turn): string {
+  const messages = turnMessages(turn);
+  const stored = turn.id ? finalOf(items, turn.id) : undefined;
+  const usable = stored && messages.filter((m) => !stored.sources.includes(m.id)).length <= 1 ? stored : undefined;
+  return usable?.text ?? messages[messages.length - 1]?.text ?? "";
+}
+
 /** A Final Message made from `sources` is out of date: messages were added to its turn since. */
 export function stale(f: FinalItem, messages: Assistant[]): boolean {
   const have = new Set(f.sources);

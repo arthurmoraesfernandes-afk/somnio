@@ -37,6 +37,7 @@ import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type Artif
 
 import { ago, useNow } from "../ago";
 import { focusRows, focusStart, type FocusTurn } from "../focus";
+import { useHandback } from "../handback";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
@@ -999,18 +1000,29 @@ function ToolGroupView({ items, cwd, sessionId, closed = false }: { items: Trans
  * A finished turn in Focus: every call it made folded into one group, then its Final Message, which
  * can show the messages it was made from.
  */
+const askHandback = (p: { id: string; turn: string; text: string }) => rpc.call("sessions.handback", p);
+
 const FocusTurnView = memo(function FocusTurnView({ turn, cwd, sessionId }: { turn: FocusTurn; cwd?: string; sessionId: string }) {
   const [originals, setOriginals] = useState(false);
+  const [full, setFull] = useState(false);
+  // The answer as a handback (goal, what was done, what is pending) once a helper model wrote it.
+  const handback = useHandback(askHandback, sessionId, turn.id || undefined, turn.text);
+  const shown = handback && !full ? handback.text : turn.text;
   // The stored Final Message was made from several messages; a fallback is the last one, the rest are earlier.
   const others = turn.final ? turn.sources : turn.sources.slice(0, -1);
   return (
     <div className="focus-turn">
       {turn.folded.length > 0 && <ToolGroup items={turn.folded} cwd={cwd} sessionId={sessionId} closed />}
       {turn.text && (
-        <div className={`msg assistant final ${turn.final ? "made" : ""}`}>
-          <Markdown text={turn.text} />
+        <div className={`msg assistant final ${turn.final ? "made" : ""} ${handback && !full ? "handback" : ""}`}>
+          <Markdown text={shown} />
           <div className="msg-actions">
-            <CopyButton text={turn.text} />
+            <CopyButton text={shown} />
+            {handback && (
+              <button className="text-action" aria-pressed={full} onClick={() => setFull(!full)}>
+                {full ? "Short" : "Full"}
+              </button>
+            )}
             {others.length > 0 && (
               <button className="text-action" aria-expanded={originals} onClick={() => setOriginals(!originals)}>
                 {originals ? "Hide originals" : `Originals (${turn.sources.length})`}
