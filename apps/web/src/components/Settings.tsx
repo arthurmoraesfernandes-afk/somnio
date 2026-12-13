@@ -57,14 +57,15 @@ import { SwarmSettingsPanel } from "./Swarm";
 import { TOPIC_ICONS } from "./HomeExtras";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { DEFAULT_NEWS_TOPICS, DISK_DEFAULTS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
-import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, RegistryAgent } from "@somnio/protocol";
+import { DEFAULT_NEWS_TOPICS, DISK_DEFAULTS, HELPER_AUTOMATIONS, HELPER_PROMPT_OF, HELPER_PROMPTS, NEWS_TOPICS, NOTIFY_DEFAULTS, NOTIFY_EVENTS, NOTIFY_SOUNDS, helperAutomationOn, vendorSettingsFor } from "@somnio/protocol";
+import type { AgentProbe, AgentProfile, AppSettings, ChoiceOption, DriverKind, HelperAutomation, HelperSettings, HelperStatus, HistoryFormat, NotifyChannels, NotifyEvent, NotifySound, RegistryAgent } from "@somnio/protocol";
 
 import { desktop, useAppUpdate } from "../desktop";
 import { agentLogo } from "../vendors";
 import { rpc } from "../rpc";
 import { act, toast, toggleSidebar, useStore } from "../store";
 import { startLogin } from "../profile";
+import { playSound } from "../sound";
 import { DRIVER_EFFORTS, DRIVER_MODES, EnvEditor } from "./Composer";
 import { CouncilSettingsPanel } from "./CouncilSettings";
 import { MemoryPanel } from "./Memory";
@@ -369,6 +370,59 @@ const DICTATION: ChoiceOption[] = [
   { id: "whisper", label: "Local Whisper" },
 ];
 
+const NOTIFY_LABELS: Record<NotifyEvent, string> = {
+  done: "Turn finished",
+  permission: "Permission prompt",
+  question: "Question asked",
+  error: "Error",
+  team: "Team thread report",
+  unread: "Unread reply",
+};
+const SOUND_LABELS: Record<NotifySound, string> = { chime: "Chime", ping: "Ping", soft: "Soft", system: "System", none: "None" };
+
+function NotifyFields({ settings, save }: { settings: AppSettings; save: (p: Partial<AppSettings>) => void }) {
+  const n = settings.notify ?? {};
+  const muted = settings.notifications === false || !!n.mute;
+  const sound = n.sound ?? "chime";
+  const setEvent = (e: NotifyEvent, ch: NotifyChannels) => save({ notify: { events: { [e]: ch } } });
+  return (
+    <Section title="Notifications">
+      <Field label="Mute all">
+        <Toggle on={muted} onChange={(v) => save({ notify: { mute: v }, ...(v ? {} : { notifications: true }) })} label="Mute all" />
+      </Field>
+      <Field label="Only when Somnio is not focused">
+        <Toggle on={!!n.unfocusedOnly} onChange={(v) => save({ notify: { unfocusedOnly: v } })} label="Only when Somnio is not focused" />
+      </Field>
+      <Field label="Sound">
+        <div className="cmdline">
+          <Choice value={sound} options={NOTIFY_SOUNDS.map((id) => ({ id, label: SOUND_LABELS[id] }))} onChange={(v) => v && save({ notify: { sound: v as NotifySound } })} label="Sound" />
+          {sound !== "none" && <TextButton onClick={() => playSound(sound === "system" ? "chime" : sound)}>Play</TextButton>}
+        </div>
+      </Field>
+      {NOTIFY_EVENTS.map((e) => {
+        const ch = { ...NOTIFY_DEFAULTS[e], ...n.events?.[e] };
+        return (
+          <div key={e} className="field">
+            <span className="field-label" title={NOTIFY_LABELS[e]}>
+              {NOTIFY_LABELS[e]}
+            </span>
+            <div className="field-body notify-channels">
+              <label>
+                <span>Desktop</span>
+                <Toggle on={!!ch.desktop} disabled={muted} onChange={(v) => setEvent(e, { desktop: v })} label={`${NOTIFY_LABELS[e]}: desktop`} />
+              </label>
+              <label>
+                <span>Sound</span>
+                <Toggle on={!!ch.sound} disabled={muted || sound === "none"} onChange={(v) => setEvent(e, { sound: v })} label={`${NOTIFY_LABELS[e]}: sound`} />
+              </label>
+            </div>
+          </div>
+        );
+      })}
+    </Section>
+  );
+}
+
 function General({ settings }: { settings: AppSettings }) {
   const save = (p: Partial<AppSettings>) => act(rpc.call("settings.save", p));
   const folders = [...new Set([settings.defaultCwd, ...settings.recentCwds].filter(Boolean))];
@@ -416,13 +470,11 @@ function General({ settings }: { settings: AppSettings }) {
         <Field label="Read CLI, desktop and IDE history" hint="Imports past conversations from each vendor's own history files so you can read and resume them here.">
           <Toggle on={settings.scanHistory} onChange={(v) => save({ scanHistory: v })} label="History" />
         </Field>
-        <Field label="Notifications" hint="A system notification when a session finishes or needs you while Somnio isn't focused.">
-          <Toggle on={settings.notifications !== false} onChange={(v) => save({ notifications: v })} label="Notifications" />
-        </Field>
         <Field label="Somnio's system prompt" hint="On: sessions get Somnio's system prompt (edit it in Harness). Off: each CLI uses its own.">
           <Toggle on={settings.systemPrompt !== "native"} onChange={(v) => save({ systemPrompt: v ? "somnio" : "native" })} label="Somnio system prompt" />
         </Field>
       </Section>
+      <NotifyFields settings={settings} save={save} />
       <Section title="Disk">
         <Field label="Local seats for cloud work" hint="Reviewers and council seats of a cloud session run in the cloud and read its pushed branch. On: an agent with no cloud mode may review it on this computer instead.">
           <Toggle on={!!settings.disk?.localSeats} onChange={(v) => save({ disk: { ...settings.disk, localSeats: v || undefined } })} label="Local seats" />
