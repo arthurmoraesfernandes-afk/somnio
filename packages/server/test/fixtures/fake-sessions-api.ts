@@ -2,7 +2,8 @@
 // the conversation fake-cloud.mjs keeps in <CLAUDE_CONFIG_DIR>/fake-cloud-state.json: one event per
 // content block, thinking included, a subagent's own events, and a result at the end of each turn.
 // As in the real cloud, a thinking block's text is empty unless a control request set the session's
-// thinking display to "summarized" (the state's display).
+// thinking display to "summarized" before the turn was taken: a display applies to the prompts that
+// came after it (the state's displays, each from a prompt index), never to turns that already ran.
 // Pages of `limit` events: no cursor gives the newest, before_id older ones, after_id newer ones.
 import fs from "node:fs";
 import http from "node:http";
@@ -24,7 +25,8 @@ function events(conf: string): { list: any[]; status?: number } {
     // A message POSTed with images: its words and image blocks, as the cloud keeps it.
     const blocks: any[] | undefined = st.blocks?.[i];
     ev("user", `u-${i}`, { role: "user", content: blocks ? [...(p ? [{ type: "text", text: p }] : []), ...blocks] : p });
-    ev("assistant", `a-${i}-t`, { id: `msg_${i}`, role: "assistant", content: [{ type: "thinking", thinking: st.display === "summarized" ? `thought:${p}` : "", signature: "sig" }], stop_reason: null });
+    const display = ((st.displays ?? []) as { from: number; display: string }[]).filter((d) => d.from <= i).at(-1)?.display;
+    ev("assistant", `a-${i}-t`, { id: `msg_${i}`, role: "assistant", content: [{ type: "thinking", thinking: display === "summarized" ? `thought:${p}` : "", signature: "sig" }], stop_reason: null });
     // A subagent's events belong to its own transcript.
     ev("assistant", `sub-${i}`, { id: `msg_sub_${i}`, role: "assistant", content: [{ type: "text", text: "subagent noise" }] }, { parent_tool_use_id: "toolu_task" });
     if ((p as string).includes("LONG")) for (let k = 0; k < 250; k++) ev("assistant", `a-${i}-p${k}`, { id: `msg_${i}`, role: "assistant", content: [{ type: "text", text: `part:${k}` }], stop_reason: null });
@@ -53,7 +55,7 @@ function post(conf: string, posts: Posted[], controls: Posted[], req: http.Incom
       controls.push({ url: req.url ?? "", headers: req.headers, body });
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { type: "authentication_error" } });
       if (st.controlStatus) return send(st.controlStatus, { error: { type: "invalid_request_error" } });
-      for (const ev of body.events) if (ev.request?.subtype === "set_max_thinking_tokens" && "thinking_display" in ev.request) st.display = ev.request.thinking_display;
+      for (const ev of body.events) if (ev.request?.subtype === "set_max_thinking_tokens" && "thinking_display" in ev.request) (st.displays ??= []).push({ from: st.prompts.length, display: ev.request.thinking_display });
       fs.writeFileSync(file, JSON.stringify(st));
       return send(200, { events: body.events });
     }

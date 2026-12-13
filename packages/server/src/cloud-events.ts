@@ -295,7 +295,7 @@ export async function postCloudMessage(account: ClaudeAccount, sessionId: string
  */
 export async function postCloudControl(account: ClaudeAccount, sessionId: string, request: Record<string, unknown> & { subtype: string }): Promise<void> {
   if (!/^[A-Za-z0-9_]+$/.test(sessionId)) throw new CloudEventsError(400, "not a cloud session id");
-  await postEvent(account, sessionId, { uuid: randomUUID(), session_id: sessionId, type: "control_request", request_id: randomUUID(), request }, 30_000);
+  await postEvent(account, sessionId, { uuid: randomUUID(), session_id: sessionId, type: "control_request", request_id: randomUUID(), request }, 10_000);
 }
 
 async function postEvent(account: ClaudeAccount, sessionId: string, event: Record<string, unknown>, timeout: number): Promise<void> {

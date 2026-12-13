@@ -1103,7 +1103,8 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
-    await this.applyThinkingDisplay();
+    // Not waited for: the first turn is followed at once.
+    void this.applyThinkingDisplay();
     this.follow();
   }
 
@@ -1114,21 +1115,29 @@ class CloudSession implements DriverSession {
    * thinking to show live or on reload. `--cloud` takes no display flag; the display goes to the session
    * as the SDK control request that sets it (`set_max_thinking_tokens` with `thinking_display` alone,
    * which leaves the thinking budget as it is), before each message, since a session that slept and
-   * resumed may have dropped it. Only the display changes: whether and how much the model thinks stays
-   * the session's own. Best effort: without the events endpoint, or when it refuses, the message still goes.
+   * resumed may have dropped it. A new session's first message is queued by `--cloud` itself, before
+   * Somnio knows the session, so the start of the first turn keeps the cloud's own display; the display
+   * applies from the next model request on. Only the display changes: whether and how much the model
+   * thinks stays the session's own. Best effort: without the events endpoint, or when it refuses (then
+   * left alone for a while) or doesn't answer, the message still goes.
    */
   private async applyThinkingDisplay(): Promise<void> {
-    if (this.kind !== "claude" || !this.nativeId || this.closed) return;
+    if (this.kind !== "claude" || !this.nativeId || this.closed || Date.now() < this.displayOffUntil) return;
     const display = claudeExtraArgs(this.ctx.profile.args)["thinking-display"];
     const account = this.account();
     if (!display || !account) return;
     try {
       await postCloudControl(account, this.nativeId, { subtype: "set_max_thinking_tokens", thinking_display: display });
     } catch (e) {
+      const status = e instanceof CloudEventsError ? e.status : 0;
+      if (status >= 400 && status < 500) this.displayOffUntil = Date.now() + 10 * 60_000;
       // The error holds the status and error type only, never the answer's text.
       this.ctx.log(`cloud thinking display: ${(e as Error).message}`);
     }
   }
+
+  /** Until when the thinking display isn't sent again after the cloud refused it (ms). */
+  private displayOffUntil = 0;
 
   private async claudeMessage(text: string): Promise<void> {
     await this.claudeQueue(text);
