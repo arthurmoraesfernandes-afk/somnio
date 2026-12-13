@@ -83,14 +83,16 @@ async function cloudApi(conf: string) {
  * Whether a cloud screen shows `text`, with escape sequences out. On Windows the output comes through
  * ConPTY, which repaints the screen in frames: a frame wraps its paint in cursor hide/show sequences,
  * may position the cursor, and breaks a long line where it wraps, so a line printed at once can arrive
- * cut by sequences and a line break at any point (where depends on timing). A break inside a word is
- * read as nothing, one where a space was dropped as that space; spaces themselves still count, so
- * "nextstep" never passes for "next step".
+ * cut by sequences and line breaks at any point (where depends on timing). Each line break on its own
+ * may stand for nothing (a wrap inside a word) or for a space (a wrap that dropped it); spaces
+ * themselves still count, so "nextstep" never passes for "next step".
  */
-const onScreen = (tid: string, text: string) => {
-  const s = screenText(terms!.attach(tid).buffer);
-  return [s.replace(/\r?\n|\r/g, "").replace(/[ \t]+/g, " "), s.replace(/\s+/g, " ")].some((v) => v.includes(text));
-};
+const BREAK = "(?:\\r\\n|\\n|\\r)";
+const screenPattern = (text: string): RegExp =>
+  new RegExp(
+    [...text.replace(/\s+/g, " ")].map((c) => (c === " " ? `(?: |${BREAK})+` : `${c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${BREAK}*`)).join(""),
+  );
+const onScreen = (tid: string, text: string) => screenPattern(text).test(screenText(terms!.attach(tid).buffer).replace(/[ \t]+/g, " "));
 
 /**
  * A session folder cloned from octo/repo on GitHub: a bare repository on disk stands in for it. Git
@@ -130,6 +132,17 @@ function withHelpers(m: SessionManager): { asks: string[] } {
 }
 
 const firstTool = async (id: string) => (await items(id)).find((i) => i.type === "tool") as Extract<TranscriptItem, { type: "tool" }> | undefined;
+
+describe("cloud screen matching", () => {
+  it("reads each line break as nothing or a space on its own, and never drops a space", () => {
+    const shows = (screen: string) => screenPattern("got:next step").test(screen);
+    expect(shows("got:next step")).toBe(true);
+    expect(shows("got:ne\r\nxt\r\nstep")).toBe(true);
+    expect(shows("got:next \r\nstep")).toBe(true);
+    expect(shows("got:nextstep")).toBe(false);
+    expect(shows("got:ne xt step")).toBe(false);
+  });
+});
 
 describe("cloud sessions", () => {
   it("reads the session a Claude Code screen names", () => {
