@@ -200,6 +200,12 @@ interface Session {
   noteTries?: number;
   /** Request answers whose send failed, waiting to be tried again (outside the inbox, so reports and messages aren't held behind them). */
   cloudRetry?: { msg: InboxMessage; timer: NodeJS.Timeout }[];
+  /** The replies whose answers haven't gone out yet (cloud.answering keeps the oldest, for a restart); in memory only. */
+  cloudOwed?: number[];
+  /** The replies the answers in cloudHeld are for. */
+  cloudHeldOwed?: number[];
+  /** An answer was given up on after its sends failed: the next round says so. */
+  cloudGaveUp?: boolean;
   /** Bumped with every new report, so a refused batch is held only when nothing newer arrived. */
   noteRev?: number;
   /** Why the last turn failed (a refused send), for the report to the parent. */
@@ -2176,14 +2182,17 @@ export class SessionManager extends EventEmitter {
     // A cloud session runs on the vendor's machines: Somnio's prompt layers and tools aren't there.
     // Request answers held back (the person stopped the session) go with the next message.
     const held = s.summary.cloud && s.cloudHeld?.length ? s.cloudHeld : undefined;
-    const owed = s.summary.cloud?.answering;
-    if (held) s.cloudHeld = undefined;
+    const heldFor = held ? (s.cloudHeldOwed ?? []) : [];
+    if (held) {
+      s.cloudHeld = undefined;
+      s.cloudHeldOwed = undefined;
+    }
     const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
     const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withBranchNote(s, body))) : this.harnessWire(s, body);
     const support = driver.media?.() ?? { image: true };
     // Answers this send carries (results, or ones held back): until it is accepted the reply they are
     // for stays owed, so an answer a refused send lost is reported as not answered.
-    const settled = extra.cloudAnswer ?? (held ? owed : undefined);
+    const settled = [...heldFor, ...(extra.cloudAnswer !== undefined ? [extra.cloudAnswer] : [])];
     let answers = extra.cloudAnswer !== undefined || !!held;
     if (answers) s.cloudSending = (s.cloudSending ?? 0) + 1;
     const sent = (ok: boolean) => {
@@ -2192,10 +2201,13 @@ export class SessionManager extends EventEmitter {
       s.cloudSending = (s.cloudSending ?? 1) - 1;
       if (!ok) {
         // Not delivered: held answers wait for the next message again.
-        if (held) s.cloudHeld = [...held, ...(s.cloudHeld ?? [])];
+        if (held) {
+          s.cloudHeld = [...held, ...(s.cloudHeld ?? [])];
+          s.cloudHeldOwed = [...heldFor, ...(s.cloudHeldOwed ?? [])];
+        }
         return;
       }
-      if (settled !== undefined && this.current(s) && s.summary.cloud?.answering === settled && !s.cloudHeld?.length) this.patch(s, { cloud: { ...s.summary.cloud, answering: undefined } }, false);
+      this.answered(s, settled);
     };
     const rollback = (e?: unknown) => {
       sent(false);
@@ -2414,6 +2426,7 @@ export class SessionManager extends EventEmitter {
     const answering = s.summary.cloud?.answering;
     // An answer that is neither waiting to go out nor held back was lost (Somnio stopped meanwhile).
     const lost = answering !== undefined && !s.cloudHeld?.length && !s.cloudSending && !s.cloudRetry?.length && !s.inbox?.some((m) => m.cloudAnswer !== undefined);
+    const gaveUp = lost && !!s.cloudGaveUp;
     if (!turn.length && !lost) return;
     const newest = turn.length ? Math.max(...turn.map((it) => cloudIndex(it.id))) : done;
     const record = (call: (typeof calls)[number], patch: { status: "running" | "done" | "error"; output?: string }) => {
@@ -2449,10 +2462,21 @@ export class SessionManager extends EventEmitter {
     // (it ends the exchange).
     const asks = tools.some(Boolean) && !tools.every((t) => t === "final_message");
     const results: string[] = [];
-    if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
+    if (lost)
+      results.push(
+        gaveUp
+          ? "Not answered: the results of your earlier requests could not be posted to this session (see the note that may have reached you). They ran: check before repeating them."
+          : "Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.",
+      );
     const took = calls.filter((call) => call.status === "pending").map((call) => keys.get(call.id)).filter((k): k is string => !!k);
     const ledger = took.length ? { ran: [...(s.summary.cloud?.ran ?? []), ...took].slice(-RAN_KEPT) } : {};
-    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger, ...(asks || lost ? { answering: newest } : {}) } }, false);
+    if (lost) {
+      // This answer reports the lost one: that one is no longer owed.
+      s.cloudOwed = [];
+      s.cloudGaveUp = undefined;
+    }
+    if (asks || lost) s.cloudOwed = [...(s.cloudOwed ?? []).filter((r) => r !== newest), newest];
+    this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger, ...(asks || lost ? { answering: Math.min(...s.cloudOwed!) } : {}) } }, false);
     // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {
       this.persistNow(s);
@@ -2520,6 +2544,7 @@ export class SessionManager extends EventEmitter {
     // can't start another turn themselves.
     if (s.cloudStopped) {
       (s.cloudHeld ??= []).push(...results);
+      (s.cloudHeldOwed ??= []).push(newest);
       return more ? this.runCloudRound(s) : undefined;
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
@@ -2538,20 +2563,27 @@ export class SessionManager extends EventEmitter {
    */
   private retryAnswer(s: Session, msg: InboxMessage, e?: unknown): void {
     if (!this.current(s)) return;
-    const hold = (m: InboxMessage) => (s.cloudHeld ??= []).push(...answerSections(m));
-    if (s.cloudStopped) return void hold(msg);
+    if (s.cloudStopped) return this.holdAnswer(s, msg);
     const tries = (msg.tries ?? 0) + 1;
     let next: InboxMessage = { ...msg, tries };
     console.warn(`[somnio] ${s.summary.id}: request results not delivered (try ${tries}): ${clip(errorText(e), 300)}`);
-    if (tries > SEND_TRIES) return void hold(next);
+    if (tries > SEND_TRIES) {
+      // Even the short note didn't go. It isn't carried by later messages (whatever refused it would
+      // refuse them too): the reply stays owed (cloud.answering), and the next round says its answer
+      // was given up on.
+      s.cloudGaveUp = true;
+      this.upsertItem(s, { type: "notice", id: `relay-${Date.now().toString(36)}`, level: "error", text: `Request results not delivered: ${clip(errorText(e) || "the send failed", 300)}`, at: Date.now() });
+      return;
+    }
     if (tries === SEND_TRIES) {
       let where = "";
       try {
-        where = ` The full results are saved at ${this.saveRelayFile(s, "results", msg.text)}.`;
+        const saved = this.saveRelayFile(s, "results", msg.text);
+        where = ` ${saved.cut ? "The first megabyte of the results is" : "The full results are"} saved at ${saved.path}.`;
       } catch (err) {
         console.warn(`[somnio] ${errorText(err)}`);
       }
-      const note = `Not delivered: the results of your last requests could not be posted to this session after ${tries} tries (${clip(errorText(e) || "the send failed", 300)}). They ran: check before repeating any, and ask with narrower arguments for less.${where}`;
+      const note = `Not confirmed: the results of your last requests could not be posted to this session after ${tries} tries (${clip(errorText(e) || "the send failed", 300)}); if they did reach you, ignore this. They ran: check before repeating any, and ask with narrower arguments for less.${where}`;
       const text = `<somnio-result>\n${note}\n</somnio-result>`;
       next = { ...next, text, wire: text, cloudResults: [note] };
     }
@@ -2562,13 +2594,28 @@ export class SessionManager extends EventEmitter {
         if (!list.includes(entry)) return;
         list.splice(list.indexOf(entry), 1);
         if (!this.current(s)) return;
-        if (s.cloudStopped) return void hold(next);
-        (s.inbox ??= []).unshift(next);
+        if (s.cloudStopped) return this.holdAnswer(s, next);
+        // In line after whatever is waiting already: an old answer doesn't hold up newer messages.
+        (s.inbox ??= []).push(next);
         this.drain(s);
       }, sendRetry.ms * 2 ** (tries - 1)),
     };
     entry.timer.unref?.();
     (s.cloudRetry ??= []).push(entry);
+  }
+
+  /** An answer that waits for the next message the session gets (the person stopped it). */
+  private holdAnswer(s: Session, m: InboxMessage): void {
+    (s.cloudHeld ??= []).push(...answerSections(m));
+    if (m.cloudAnswer !== undefined) (s.cloudHeldOwed ??= []).push(m.cloudAnswer);
+  }
+
+  /** Answers for these replies went out: cloud.answering moves to the oldest still owed, or clears. */
+  private answered(s: Session, rounds: readonly number[]): void {
+    if (!rounds.length || !this.current(s)) return;
+    s.cloudOwed = (s.cloudOwed ?? []).filter((r) => !rounds.includes(r));
+    const next = s.cloudOwed.length ? Math.min(...s.cloudOwed) : undefined;
+    if (s.summary.cloud && s.summary.cloud.answering !== next) this.patch(s, { cloud: { ...s.summary.cloud, answering: next } }, false);
   }
 
   /**
@@ -2581,7 +2628,8 @@ export class SessionManager extends EventEmitter {
     if (text.length <= cap) return text;
     let where = "";
     try {
-      where = `; the full result is saved at ${this.saveRelayFile(s, tool, text)}`;
+      const saved = this.saveRelayFile(s, tool, text);
+      where = `; the ${saved.cut ? "first megabyte of the" : "full"} result is saved at ${saved.path}`;
     } catch (e) {
       console.warn(`[somnio] ${errorText(e)}`);
     }
@@ -2589,11 +2637,12 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Save a relay result too large to send whole; returns its path. In the Team's output when the session is in a Team. */
-  private saveRelayFile(s: Session, name: string, text: string): string {
+  private saveRelayFile(s: Session, name: string, text: string): { path: string; cut: boolean } {
     const file = `${s.summary.id}-${Date.now().toString(36)}${randomUUID().slice(0, 4)}-${name.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 40)}.txt`;
     let body = Buffer.from(text, "utf8");
-    if (body.length > RELAY_FILE_MAX) body = body.subarray(0, RELAY_FILE_MAX);
-    if (s.summary.team && this.teams) return this.teams.write(s.summary.team, "outputs", `relay/${file}`, body.toString("utf8"));
+    const cut = body.length > RELAY_FILE_MAX;
+    if (cut) body = body.subarray(0, RELAY_FILE_MAX);
+    if (s.summary.team && this.teams) return { path: this.teams.write(s.summary.team, "outputs", `relay/${file}`, body.toString("utf8")), cut };
     const dir = path.join(this.store.dataDir, "relay-results");
     fs.mkdirSync(dir, { recursive: true });
     // Bounded: the oldest go once there are many.
@@ -2605,7 +2654,7 @@ export class SessionManager extends EventEmitter {
     }
     const out = path.join(dir, file);
     fs.writeFileSync(out, body);
-    return out;
+    return { path: out, cut };
   }
 
   /**
@@ -2641,12 +2690,12 @@ export class SessionManager extends EventEmitter {
     s.cloudStopped = true;
     for (const r of s.cloudRetry?.splice(0) ?? []) {
       clearTimeout(r.timer);
-      (s.cloudHeld ??= []).push(...answerSections(r.msg));
+      this.holdAnswer(s, r.msg);
     }
     const queued = s.inbox?.filter((m) => m.cloudAnswer !== undefined) ?? [];
     if (!queued.length) return;
     s.inbox = s.inbox!.filter((m) => m.cloudAnswer === undefined);
-    for (const m of queued) (s.cloudHeld ??= []).push(...answerSections(m));
+    for (const m of queued) this.holdAnswer(s, m);
   }
 
   send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {

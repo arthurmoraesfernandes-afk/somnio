@@ -1647,10 +1647,24 @@ class CloudSession implements DriverSession {
       let stderr = "";
       let pending = "";
       let timedOut = false;
+      let settled = false;
+      let grace: NodeJS.Timeout | undefined;
+      const finish = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(grace);
+        if (this.child === child) this.child = undefined;
+        if (this.copying === child) this.copying = undefined;
+        if (onLine && pending.trim()) onLine(pending);
+        resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
+      };
+      // Cut off when it takes too long; settled even if its pipes stay open (a descendant holding them).
       const timer = timeoutMs
         ? setTimeout(() => {
             timedOut = true;
             killTree(child);
+            grace = setTimeout(() => finish(null), 2_000);
           }, timeoutMs)
         : undefined;
       child.stdout!.setEncoding("utf8");
@@ -1668,18 +1682,15 @@ class CloudSession implements DriverSession {
         for (const l of d.split(/\r?\n/)) if (l.trim()) this.ctx.log(l);
       });
       child.on("error", (e) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        clearTimeout(grace);
         if (this.child === child) this.child = undefined;
         if (this.copying === child) this.copying = undefined;
         reject(e);
       });
-      child.on("close", (code) => {
-        if (this.child === child) this.child = undefined;
-        if (this.copying === child) this.copying = undefined;
-        clearTimeout(timer);
-        if (onLine && pending.trim()) onLine(pending);
-        resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
-      });
+      child.on("close", (code) => finish(code));
       child.stdin!.on("error", () => undefined);
       child.stdin!.end(input);
     });

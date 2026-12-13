@@ -64,7 +64,7 @@ describe("cloud request results that can't go out", () => {
   }, 30_000);
 
   it("keeps posting reports while a refused answer waits, then sends a short note in its place", async () => {
-    sendRetry.ms = 1_500;
+    sendRetry.ms = 2_000;
     // Every results message over 3000 characters is refused, as too large to post.
     const m = cloudManager({ FAKE_SEND_MAX: "3000" });
     const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Listing.\n${block("tools/list")}`, cloud: { repo: "octo/repo" } });
@@ -75,7 +75,7 @@ describe("cloud request results that can't go out", () => {
     (m as any).noteTurnEnd({ summary: { id: "thread-1", title: "Thread", agentId: "claude", nestedUnder: lead.id }, items: [{ type: "assistant", id: "a1", text: "thread done" }] });
     await waitFor(() => m.sentToCloud().some((p) => p.includes("<somnio-session-event>") && p.includes("thread done")), 20_000);
     const note = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 30_000);
-    expect(note).toContain("Not delivered: the results of your last requests could not be posted");
+    expect(note).toContain("Not confirmed: the results of your last requests could not be posted");
     expect(note).toContain("request too large");
     const saved = /The full results are saved at (.+?)\.\n/.exec(note)?.[1];
     expect(fs.readFileSync(saved!, "utf8")).toContain("[1] tools/list");
@@ -86,7 +86,8 @@ describe("cloud request results that can't go out", () => {
   }, 60_000);
 
   it("cuts off a send that never answers and delivers the answer on a later try", async () => {
-    sendRetry.ms = 200;
+    // The first retry waits long enough to be seen waiting, even on a slow machine.
+    sendRetry.ms = 3_000;
     cloudSend.ms = 1_000;
     const hang = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-hang-")), "hang");
     fs.writeFileSync(hang, "");
@@ -98,8 +99,34 @@ describe("cloud request results that can't go out", () => {
     fs.rmSync(hang);
     const result = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 20_000);
     expect(result).toContain("[1] list_agents");
-    expect(result).not.toContain("Not delivered");
+    expect(result).not.toContain("Not confirmed");
     await waitFor(async () => (await m.open(lead.id)).summary.cloud?.answering === undefined, 10_000);
+  }, 40_000);
+
+  it("keeps the oldest unanswered reply owed while a newer answer goes out", async () => {
+    const m = cloudManager();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:hi", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+    const live = (m as any).sessions.get(s.id);
+    live.cloudOwed = [3, 7];
+    (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: 3 } }, false);
+    (m as any).answered(live, [7]);
+    expect(live.summary.cloud.answering).toBe(3);
+    (m as any).answered(live, [3]);
+    expect(live.summary.cloud.answering).toBeUndefined();
+  }, 20_000);
+
+  it("gives up on an answer nothing can carry, says so, and leaves its reply owed", async () => {
+    sendRetry.ms = 300;
+    // Every results message is refused, the short note too.
+    const m = cloudManager({ FAKE_SEND_MAX: "10" });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Agents?\n${block("list_agents")}`, cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(lead.id)).items.some((i) => i.type === "notice" && i.text.startsWith("Request results not delivered")), 30_000);
+    const live = (m as any).sessions.get(lead.id);
+    expect(live.cloudGaveUp).toBe(true);
+    expect(live.cloudRetry ?? []).toHaveLength(0);
+    expect(live.summary.cloud.answering).toBeDefined();
+    expect(m.sentToCloud().some((p) => p.startsWith("<somnio-result>"))).toBe(false);
   }, 40_000);
 
   it("lists working sessions first and leaves closed ones out unless asked", async () => {
