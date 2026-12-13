@@ -35,6 +35,7 @@ import remarkMath from "remark-math";
 
 import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
+import { ago, useNow } from "../ago";
 import { focusRows, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
@@ -779,9 +780,10 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
         <div className="msg user">
           {item.images?.map((img, i) => (mediaKind(img.mediaType) === "image" && img.data && img.via !== "file" ? <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} /> : <SentAttachment key={i} att={img} />))}
           <UserBubble text={text} />
-          {(text || !!item.images?.length) && (
+          {(text || !!item.images?.length || item.at !== undefined) && (
             <div className="msg-actions">
-              <IconButtonSmall
+              {item.at !== undefined && <TurnTime at={item.at} />}
+              {(text || !!item.images?.length) && <IconButtonSmall
                 icon={Pencil}
                 label="Edit"
                 onClick={() => {
@@ -789,7 +791,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
                   setDraft(sessionId, { text, images: resendable(item.images) });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
-              />
+              />}
               {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, resendable(item.images)).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
               {text && <CopyButton text={text} />}
             </div>
@@ -850,6 +852,16 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       );
   }
 });
+
+/** When a turn began, relative to now and kept current; the exact time on hover. */
+function TurnTime({ at }: { at: number }) {
+  const now = useNow();
+  return (
+    <span className="msg-when" title={new Date(at).toLocaleString()}>
+      {ago(at, now)}
+    </span>
+  );
+}
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined; turn?: undefined } | { group?: undefined; it: TranscriptItem; i: number; turn?: undefined } | { group?: undefined; it?: undefined; i?: undefined; turn: FocusTurn; key: string };
@@ -1033,6 +1045,7 @@ export function Transcript({
   lead = 0,
   onOlder,
   view,
+  focusSince,
 }: {
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
@@ -1049,6 +1062,8 @@ export function Transcript({
   onOlder?: (auto: boolean) => void;
   /** The session's view; unset follows the app setting. */
   view?: TranscriptView;
+  /** When Focus was turned on: earlier turns keep their full view. */
+  focusSince?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1106,7 +1121,7 @@ export function Transcript({
   // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   const focus = view === "focus";
-  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy]);
+  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1, focusSince), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy, focusSince]);
   const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div

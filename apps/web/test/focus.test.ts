@@ -34,6 +34,18 @@ describe("Focus view", () => {
     expect(shape(focusRows(closing, -1))).toEqual(["u1", "turn(made||a1,a2)"]);
   });
 
+  it("leaves the turns opened before Focus was turned on as they were", () => {
+    const at = (id: string, t?: number): TranscriptItem => ({ type: "user", id, text: id, ...(t !== undefined ? { at: t } : {}) });
+    const items: TranscriptItem[] = [A("pre"), at("u0"), A("a0"), at("u1", 100), A("a1"), T("t1"), A("a2"), { type: "final", id: "f1", turn: "u1", text: "F1", sources: ["a1", "a2"], by: "helper" }, at("u2", 200), A("b1"), T("t2"), A("b2")];
+    expect(shape(focusRows(items, -1, 150))).toEqual(["pre", "u0", "a0", "u1", "a1", "t1", "a2", "f1", "u2", "turn(b2|t2|b1,b2)"]);
+    // Turned on at the very moment a prompt went: that turn is in Focus.
+    expect(shape(focusRows(items, -1, 200)).at(-1)).toBe("turn(b2|t2|b1,b2)");
+    // Turned on while a turn ran: the running turn keeps every row, the next one starts in Focus.
+    expect(shape(focusRows(items, 8, 250))).toEqual(["pre", "u0", "a0", "u1", "a1", "t1", "a2", "f1", "u2", "b1", "t2", "b2"]);
+    // Without a start (Focus by default), every turn is in Focus.
+    expect(shape(focusRows(items, -1))).toEqual(["turn(pre||pre)", "u0", "turn(a0||a0)", "u1", "turn(F1|t1|a1,a2)", "u2", "turn(b2|t2|b1,b2)"]);
+  });
+
   it("shows the running turn's calls as they come and none of its interim messages", () => {
     const items: TranscriptItem[] = [U("u1"), A("a1"), U("u2"), A("b1"), T("t1"), A("b2"), T("t2")];
     expect(shape(focusRows(items, 2))).toEqual(["u1", "turn(a1||a1)", "u2", "t1", "t2"]);

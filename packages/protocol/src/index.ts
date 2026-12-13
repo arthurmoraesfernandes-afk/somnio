@@ -523,6 +523,8 @@ export interface SessionSummary {
   progress?: string;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
   view?: TranscriptView;
+  /** When the person turned Focus on (ms): turns whose prompt came earlier keep their full view. Unset: every turn. */
+  focusSince?: number;
   /**
    * Team mode: the Team this session belongs to, named by its lead's id. The lead (team === id) is
    * always a top-level session started as a Team; its nested sessions (threads) and subagents are

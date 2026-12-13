@@ -100,7 +100,7 @@ import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolN
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
-import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusesTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
@@ -1108,10 +1108,10 @@ export class SessionManager extends EventEmitter {
    * consolidates its messages into the Final Message, or remakes one the turn outgrew. Without one,
    * the agent writes it (final_message), or Focus shows the turn's last message.
    */
-  private maybeFinal(s: Session, turns = 1): void {
+  private maybeFinal(s: Session): void {
     if (s.ephemeral || !focusOn(s.summary)) return;
-    const all = turnsOf(s.items);
-    for (const turn of all.slice(-turns)) this.finalFor(s, turn);
+    const turn = turnsOf(s.items).at(-1);
+    if (turn && focusesTurn(s.summary, turn)) this.finalFor(s, turn);
   }
 
   private finalFor(s: Session, turn: Turn): void {
@@ -2713,10 +2713,15 @@ export class SessionManager extends EventEmitter {
     }
     if ("pinned" in patch) allowed.pinned = patch.pinned;
     if ("archived" in patch) allowed.archived = patch.archived;
-    if ("view" in patch) allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+    if ("view" in patch) {
+      allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+      // Focus applies from when it is turned on: earlier turns keep their full view.
+      const was = focusOn(s.summary);
+      const now = focusOn({ ...s.summary, view: allowed.view });
+      if (now && !was) allowed.focusSince = Date.now();
+      else if (!now) allowed.focusSince = undefined;
+    }
     this.patch(s, allowed, false);
-    // Switched to Focus between turns: the last few turns get their Final Messages now.
-    if (allowed.view === "focus" && s.summary.status === "idle") this.maybeFinal(s, 3);
     return s.summary;
   }
 

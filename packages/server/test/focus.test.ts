@@ -137,10 +137,12 @@ describe("Final Messages in sessions", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect((await mgr.open(s.id)).items.some((i) => i.type === "final")).toBe(false);
 
-    // Picking Focus makes the last turns' Final Messages.
-    mgr.update(s.id, { view: "focus" });
-    const first = await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "final"));
-    expect(first).toMatchObject({ by: "helper", text: "Done: One more.", model: `openrouter:${FINAL_PASSED[0]!.replace(/^openrouter:/, "")}` });
+    // Picking Focus applies from then on: the turns before it get no Final Message.
+    const picked = Date.now();
+    const summary = mgr.update(s.id, { view: "focus" });
+    expect(summary.focusSince).toBeGreaterThanOrEqual(picked);
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await mgr.open(s.id)).items.some((i) => i.type === "final")).toBe(false);
 
     await mgr.send(s.id, steps(["Let me check src/app.ts.", "Found the bug in src/app.ts:42.", "Fixed it; 12 tests pass. Want me to open a PR?"]));
     const final = await waitFor(async () => {
@@ -153,6 +155,7 @@ describe("Final Messages in sessions", () => {
     expect(final.sources).toEqual(turnMessages(turn).map((m) => m.id));
     expect(final.text).toBe("Done: Found the bug in src/app.ts:42. Fixed it; 12 tests pass. Want me to open a PR?");
     expect(final.costUsd).toBeGreaterThan(0);
+    expect(final).toMatchObject({ by: "helper", model: `openrouter:${FINAL_PASSED[0]!.replace(/^openrouter:/, "")}` });
     // The originals are all still there.
     expect(turnMessages(turn)).toHaveLength(3);
 
@@ -160,8 +163,11 @@ describe("Final Messages in sessions", () => {
     await mgr.shutdown();
     mgr = new SessionManager(new Store(store.dataDir));
     const back = await mgr.open(s.id);
-    expect(back.items.filter((i) => i.type === "final")).toHaveLength(2);
+    expect(back.items.filter((i) => i.type === "final")).toHaveLength(1);
     expect(back.summary.view).toBe("focus");
+    expect(back.summary.focusSince).toBe(summary.focusSince);
+    // Leaving Focus forgets when it was turned on; a session in Focus by default has no start.
+    expect(mgr.update(s.id, { view: "normal" }).focusSince).toBeUndefined();
   });
 
   it("asks the agent for its own Final Message only when the person picked Focus and no helper model may write one, and records it from the final_message tool", async () => {
@@ -192,8 +198,8 @@ describe("Final Messages in sessions", () => {
     expect(quiet.summary.status).toBe("idle");
     expect(quiet.items.some((i) => i.type === "final" || i.type === "permission")).toBe(false);
 
-    // The person picks Focus: helpers are off, so now the agent is asked.
-    m.update(child.id, { view: "focus" });
+    // The person picks Focus: helpers are off, so now the agent is asked. It was already in Focus, so every turn stays in it.
+    expect(m.update(child.id, { view: "focus" }).focusSince).toBeUndefined();
     await m.send(child.id, "hello again");
     await waitFor(async () => (await m.open(child.id)).items.some((i) => i.type === "assistant" && i.text.includes(AGENT_FINAL_ASK)));
     await waitFor(async () => (await m.open(child.id)).summary.status === "idle");
