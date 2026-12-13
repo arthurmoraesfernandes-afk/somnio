@@ -933,7 +933,20 @@ class CloudSession implements DriverSession {
 
   async send(text: string, attachments?: ImageAttachment[]): Promise<void> {
     this.paused = false;
-    if (this.kind === "claude" && text.startsWith("<somnio-result>\n")) this.relayed.push(relayResult(text)?.message ?? text);
+    // A results message counts as sent (and waited for in the transcript) only while its send hasn't failed.
+    const relayedText = this.kind === "claude" && text.startsWith("<somnio-result>\n") ? (relayResult(text)?.message ?? text) : undefined;
+    if (relayedText === undefined) return this.sendNow(text, attachments);
+    this.relayed.push(relayedText);
+    try {
+      await this.sendNow(text, attachments);
+    } catch (e) {
+      const at = this.relayed.lastIndexOf(relayedText);
+      if (at >= 0) this.relayed.splice(at, 1);
+      throw e;
+    }
+  }
+
+  private async sendNow(text: string, attachments?: ImageAttachment[]): Promise<void> {
     // Images take each cloud's own route; every other file goes through the repository first, and so
     // do the images of a relayed agent (the relay hook in the container fetches them, cloud-relay-script.ts),
     // of a typed-into screen (it takes words only) and one too large for a Claude image block.
