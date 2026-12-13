@@ -1828,6 +1828,11 @@ export interface TeamConfig {
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
   /**
+   * An absolute folder holding the Team's memory instead of <dataDir>/teams/<id>/memory, such as the
+   * team/ folder of a workspace repository's checkout, so the notes are versioned with it.
+   */
+  memoryDir?: string;
+  /**
    * This Team's own Team prompts (see TeamPromptId), in place of the ones Harness keeps for every
    * Team. Absent ones follow Harness, so several Teams in one repository can each brief differently.
    */
@@ -1862,6 +1867,47 @@ export interface TeamSummary {
 }
 
 export type TeamArea = "memory" | "outputs";
+
+/**
+ * Move a session to a new place, keeping its id (so its nesting, subagents and Team links stay) and
+ * its transcript: the session named and every session nested under it (and their subagents).
+ * cwd: a new folder for its local sessions working in the session's folder or inside it (the same
+ * relative place under the new one). repo: the GitHub repository (owner/name) its Team's cloud
+ * threads start on from now on. memoryDir: a folder to keep its Team's memory in (files are copied,
+ * never overwritten; the old folder is left as it was). dryRun: only say what would happen.
+ */
+export interface MigrateParams {
+  id: string;
+  cwd?: string;
+  repo?: string;
+  memoryDir?: string;
+  dryRun?: boolean;
+}
+
+/**
+ * One session's part of a migration. history: "copied" (its CLI keeps transcripts by folder, and
+ * Somnio copied them to the new folder's place, leaving the old ones), "resumes" (its CLI finds the
+ * conversation by id from any folder), "none" (moved; it has no conversation yet), "stays" (not
+ * moved; reason says why).
+ */
+export interface MigrateStep {
+  id: string;
+  title: string;
+  agentId: string;
+  from: string;
+  to?: string;
+  history: "copied" | "resumes" | "none" | "stays";
+  reason?: string;
+}
+
+export interface MigrateResult {
+  applied: boolean;
+  sessions: MigrateStep[];
+  /** The Team memory move: files copied, and the ones left out because the new folder already has them. */
+  memory?: { team: string; from: string; to: string; copied: string[]; skipped: string[] };
+  /** The Team's repositories, the new one first. */
+  repos?: { team: string; from: string[]; to: string[] };
+}
 
 /**
  * The texts a Team member starts with (see packages/server/src/team-prompts.ts): the lead's brief,
@@ -2394,6 +2440,8 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
+  /** Move a session (and what is nested under it) to a new folder, cloud repository or Team memory folder; see MigrateParams. */
+  "sessions.migrate": { params: MigrateParams; result: MigrateResult };
   /**
    * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
    * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
@@ -2616,8 +2664,9 @@ export interface RpcMethods {
   /** The pull requests of the Team's open threads, by thread id (see teamPrTargets); cached, read through `gh`. */
   "team.prs": { params: { id: string }; result: Record<string, GitPullRequest> };
   "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
-  "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
-  "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
+  /** dir: the area's folder the file was opened from (TeamView.dirs); refused when the Team's folder moved since (a migration). */
+  "team.write": { params: { id: string; area: TeamArea; path: string; text: string; dir?: string }; result: TeamView };
+  "team.remove": { params: { id: string; area: TeamArea; path: string; dir?: string }; result: TeamView };
   /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
   "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
   /** The Team prompts as Harness edits them. They reach each member's next agent process. */
