@@ -2067,7 +2067,8 @@ export class SessionManager extends EventEmitter {
     let memory: MigrateResult["memory"];
     if (team && memoryDir) {
       const from = this.teams!.dirs(team).memory;
-      const { copied, skipped } = copyMemory(from, memoryDir, dryRun);
+      // Planned only: the files are copied once the group is known to move (below).
+      const { copied, skipped } = copyMemory(from, memoryDir, true);
       memory = { team, from, to: memoryDir, copied, skipped };
     }
     let repos: MigrateResult["repos"];
@@ -2083,6 +2084,7 @@ export class SessionManager extends EventEmitter {
       throw Object.assign(new Error(`${[...new Set(names)].join(", ")} ${names.length > 1 ? "are" : "is"} working: migrate when ${names.length > 1 ? "their turns end" : "its turn ends"}`), { bare: true });
     }
     if (dryRun) return { applied: false, sessions: steps, memory, repos };
+    if (memory) Object.assign(memory, copyMemory(memory.from, memory.to, false));
     // From the check above to the drivers' stops nothing awaits: no turn can start between the
     // group's check, a transcript copy and a move, and a message sent after the move starts the CLI
     // in the new folder.

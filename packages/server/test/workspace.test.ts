@@ -129,6 +129,19 @@ describe("sessions.migrate", () => {
     const blocked = tmp("blocked");
     expect((await m.migrate({ id: s.id, cwd: blocked, dryRun: true })).sessions.find((x) => x.id === kid.id)?.reason).toMatch(/working/);
     await expect(m.migrate({ id: s.id, cwd: blocked })).rejects.toThrow(/is working/);
+    // Nothing else happened either: no Team memory was copied.
+    const lead = await m.create({ agentId: "other", cwd: oldDir, team: true });
+    await idle(m, lead.id);
+    m.teams!.write(lead.id, "memory", "notes.md", "n");
+    const busyKid = await m.create({ agentId: "other", cwd: oldDir, nestedUnder: lead.id });
+    await idle(m, busyKid.id);
+    await m.send(busyKid.id, "/hang");
+    await waitFor(async () => (await m.open(busyKid.id)).summary.status === "running");
+    const mem = path.join(tmp("ws"), "team");
+    await expect(m.migrate({ id: lead.id, cwd: blocked, memoryDir: mem })).rejects.toThrow(/is working/);
+    expect(fs.existsSync(mem)).toBe(false);
+    expect(m.teams!.get(lead.id).memoryDir).toBeUndefined();
+    await m.close(busyKid.id);
     expect((await m.open(s.id)).summary.cwd).toBe(oldDir);
     await m.close(kid.id);
     // A session with no conversation yet just moves.
