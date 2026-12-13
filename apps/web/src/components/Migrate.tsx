@@ -20,11 +20,18 @@ export function MigratePopover({ s, anchor, open, onClose }: { s: SessionSummary
   const team = !!s.team;
   const params = (dryRun: boolean): MigrateParams => ({ id: s.id, cwd: cwd.trim() || undefined, repo: (team && repo.trim()) || undefined, memoryDir: (team && memoryDir.trim()) || undefined, dryRun });
   const empty = !cwd.trim() && !(team && (repo.trim() || memoryDir.trim()));
+  // A plan answers the inputs it was asked for: Migrate applies only what was previewed.
+  const key = JSON.stringify(params(false));
+  const [planKey, setPlanKey] = useState("");
   const run = async (dryRun: boolean) => {
     setBusy(true);
-    const r = await act(rpc.call("sessions.migrate", params(dryRun)));
+    const asked = key;
+    const r = await act(rpc.call("sessions.migrate", { ...(JSON.parse(asked) as MigrateParams), dryRun }));
     setBusy(false);
-    if (r) setPlan(r);
+    if (r) {
+      setPlan(r);
+      setPlanKey(asked);
+    }
     // Applied with nothing left behind: done. Otherwise what stayed (and why, on hover) stays in view.
     if (r?.applied && !r.sessions.some((x) => x.history === "stays") && !r.memory?.skipped.length) onClose();
   };
@@ -38,7 +45,7 @@ export function MigratePopover({ s, anchor, open, onClose }: { s: SessionSummary
         <input className="choice mono" aria-label="Folder" placeholder="Folder" value={cwd} onChange={edit(setCwd)} />
         {team && <input className="choice mono" aria-label="Repository" placeholder="owner/name" value={repo} onChange={edit(setRepo)} />}
         {team && <input className="choice mono" aria-label="Memory folder" placeholder="Memory folder" value={memoryDir} onChange={edit(setMemoryDir)} />}
-        {plan && (
+        {plan && planKey === key && (
           <ul className="migrate-plan">
             {plan.sessions.map((x) => (
               <li key={x.id} className={x.history === "stays" ? "muted" : ""} title={x.reason ?? x.to}>
@@ -67,7 +74,7 @@ export function MigratePopover({ s, anchor, open, onClose }: { s: SessionSummary
           <button className="btn sm" disabled={busy || empty} onClick={() => void run(true)}>
             Preview
           </button>
-          <button className="btn sm primary" disabled={busy || empty || !plan || plan.applied} onClick={() => void run(false)}>
+          <button className="btn sm primary" disabled={busy || empty || !plan || plan.applied || planKey !== key} onClick={() => void run(false)}>
             Migrate
           </button>
         </div>

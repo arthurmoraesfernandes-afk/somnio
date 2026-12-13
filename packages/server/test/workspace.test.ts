@@ -121,6 +121,16 @@ describe("sessions.migrate", () => {
     await expect(m.migrate({ id: s.id, cwd: path.join(oldDir, "missing") })).rejects.toThrow(/Not a folder/);
     await expect(m.migrate({ id: s.id, repo: "not a repo" })).rejects.toThrow(/owner\/name/);
     await expect(m.migrate({ id: plain.id, memoryDir: tmp("mem") })).rejects.toThrow(/Team/);
+    // A group moves together: while one of its sessions works, nothing moves.
+    const kid = await m.create({ agentId: "other", cwd: oldDir, nestedUnder: s.id });
+    await idle(m, kid.id);
+    await m.send(kid.id, "/hang");
+    await waitFor(async () => (await m.open(kid.id)).summary.status === "running");
+    const blocked = tmp("blocked");
+    expect((await m.migrate({ id: s.id, cwd: blocked, dryRun: true })).sessions.find((x) => x.id === kid.id)?.reason).toMatch(/working/);
+    await expect(m.migrate({ id: s.id, cwd: blocked })).rejects.toThrow(/is working/);
+    expect((await m.open(s.id)).summary.cwd).toBe(oldDir);
+    await m.close(kid.id);
     // A session with no conversation yet just moves.
     const to = tmp("new");
     const r = await m.migrate({ id: s.id, cwd: to });

@@ -2049,7 +2049,7 @@ export class SessionManager extends EventEmitter {
       else if (sum.worktree) step.reason = "It works in its own worktree";
       else if (!dest) step.reason = "It works in another folder";
       else if (path.resolve(dest) === path.resolve(sum.cwd)) step.reason = "Already there";
-      else if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting") step.reason = "It is working: migrate it when its turn ends";
+      else if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting" || s.starting || s.outbox) step.reason = "It is working: migrate it when its turn ends";
       else if (!fs.statSync(dest, { throwIfNoEntry: false })?.isDirectory()) step.reason = `The new folder has no ${path.relative(to!, dest) || "."}`;
       else if (!sum.nativeId || (s.loaded && !s.items.some((i) => i.type === "user"))) {
         // Never asked anything: there is no conversation to carry yet.
@@ -2075,10 +2075,17 @@ export class SessionManager extends EventEmitter {
       const cur = this.teams!.get(team).repos;
       repos = { team, from: cur, to: [repo, ...cur.filter((r) => r.toLowerCase() !== repo.toLowerCase())] };
     }
+    // A group moves together or not at all: one of its sessions left behind mid-turn would lose its place under the old folder.
+    const busy = (x: Session) => x.summary.status === "starting" || x.summary.status === "running" || x.summary.status === "awaiting" || !!x.starting || !!x.outbox;
+    const working = steps.filter((x) => x.history === "stays" && x.reason?.startsWith("It is working"));
+    if (!dryRun && (working.length || moves.some((m) => busy(m.s)))) {
+      const names = [...working.map((x) => x.title), ...moves.filter((m) => busy(m.s)).map((m) => m.s.summary.title)];
+      throw Object.assign(new Error(`${[...new Set(names)].join(", ")} ${names.length > 1 ? "are" : "is"} working: migrate when ${names.length > 1 ? "their turns end" : "its turn ends"}`), { bare: true });
+    }
     if (dryRun) return { applied: false, sessions: steps, memory, repos };
-    // From here to the drivers' stops nothing awaits: no turn can start between a session's last
-    // check, its transcript copy and its move, and a message sent after the move starts the CLI in
-    // the new folder.
+    // From the check above to the drivers' stops nothing awaits: no turn can start between the
+    // group's check, a transcript copy and a move, and a message sent after the move starts the CLI
+    // in the new folder.
     const stops: Promise<void>[] = [];
     for (const m of moves) {
       const sum = m.s.summary;
@@ -2091,10 +2098,6 @@ export class SessionManager extends EventEmitter {
       };
       if (!this.current(m.s)) {
         stay("It was removed");
-        continue;
-      }
-      if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting" || m.s.starting || m.s.outbox) {
-        stay("It is working: migrate it when its turn ends");
         continue;
       }
       if (step.history === "copied" && agent && sum.nativeId) {
