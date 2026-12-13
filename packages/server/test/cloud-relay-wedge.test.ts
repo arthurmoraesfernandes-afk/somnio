@@ -114,6 +114,13 @@ describe("cloud request results that can't go out", () => {
     expect(live.summary.cloud.answering).toBe(3);
     (m as any).answered(live, [3]);
     expect(live.summary.cloud.answering).toBeUndefined();
+    // Two answers owed for one position: each answer settles one of them.
+    live.cloudOwed = [5, 5];
+    (m as any).patch(live, { cloud: { ...live.summary.cloud, answering: 5 } }, false);
+    (m as any).answered(live, [5]);
+    expect(live.summary.cloud.answering).toBe(5);
+    (m as any).answered(live, [5]);
+    expect(live.summary.cloud.answering).toBeUndefined();
   }, 20_000);
 
   it("gives up on an answer nothing can carry, says so, and leaves its reply owed", async () => {

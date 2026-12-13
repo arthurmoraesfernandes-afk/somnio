@@ -2588,7 +2588,9 @@ export class SessionManager extends EventEmitter {
       s.cloudOwed = [];
       s.cloudGaveUp = undefined;
     }
-    if (asks || lost) s.cloudOwed = [...(s.cloudOwed ?? []).filter((r) => r !== newest), newest];
+    // One entry per answer owed: two rounds can share a reply position (a round found below
+    // cloud.handled is answered as that position), and each is settled by its own answer.
+    if (asks || lost) s.cloudOwed = [...(s.cloudOwed ?? []), newest];
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger, ...(asks || lost ? { answering: Math.min(...s.cloudOwed!) } : {}) } }, false);
     // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {
@@ -2737,7 +2739,12 @@ export class SessionManager extends EventEmitter {
   /** Answers for these replies went out: cloud.answering moves to the oldest still owed, or clears. */
   private answered(s: Session, rounds: readonly number[]): void {
     if (!rounds.length || !this.current(s)) return;
-    s.cloudOwed = (s.cloudOwed ?? []).filter((r) => !rounds.includes(r));
+    const owed = [...(s.cloudOwed ?? [])];
+    for (const r of rounds) {
+      const at = owed.indexOf(r);
+      if (at >= 0) owed.splice(at, 1);
+    }
+    s.cloudOwed = owed;
     const next = s.cloudOwed.length ? Math.min(...s.cloudOwed) : undefined;
     if (s.summary.cloud && s.summary.cloud.answering !== next) this.patch(s, { cloud: { ...s.summary.cloud, answering: next } }, false);
   }
