@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { claudeHistory, claudeOrigin } from "../src/history/claude.js";
 import { codexHistory, codexOrigin } from "../src/history/codex.js";
 import { geminiHistory } from "../src/history/gemini.js";
-import { scanHistory } from "../src/history/common.js";
+import { pool, scanHistory } from "../src/history/common.js";
 
 const fx = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 
@@ -89,13 +89,14 @@ describe("large histories", () => {
     const fs = await import("node:fs");
     const os = await import("node:os");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-big-"));
+    // Written in parallel: one file after another, Windows (and its scanner) takes seconds over 3000 of them.
+    const files: [string, string][] = [];
     for (let p = 0; p < 20; p++) {
       const dir = path.join(root, `proj-${p}`);
       fs.mkdirSync(dir);
-      for (let i = 0; i < 150; i++) {
-        fs.writeFileSync(path.join(dir, `s-${p}-${i}.jsonl`), JSON.stringify({ type: "user", sessionId: `s-${p}-${i}`, entrypoint: "cli", cwd: "/x", timestamp: "2026-11-01T10:00:00.000Z", message: { role: "user", content: `hello ${i}` } }) + "\n");
-      }
+      for (let i = 0; i < 150; i++) files.push([path.join(dir, `s-${p}-${i}.jsonl`), JSON.stringify({ type: "user", sessionId: `s-${p}-${i}`, entrypoint: "cli", cwd: "/x", timestamp: "2026-11-01T10:00:00.000Z", message: { role: "user", content: `hello ${i}` } }) + "\n"]);
     }
+    await pool(files, 32, ([file, text]) => fs.promises.writeFile(file, text));
     const cache = new Map();
     const first = await scanHistory(claudeHistory, root, "claude", cache, 32);
     expect(first).toHaveLength(3000);
@@ -104,5 +105,7 @@ describe("large histories", () => {
     const second = await scanHistory(counting, root, "claude", cache, 32);
     expect(second).toHaveLength(3000);
     expect(reads).toBe(0);
+    // Not awaited: removing 3000 files is no part of the scan.
+    fs.rm(root, { recursive: true, force: true }, () => undefined);
   });
 });

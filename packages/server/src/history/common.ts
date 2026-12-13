@@ -39,8 +39,8 @@ export interface HistoryFile {
 export interface HistoryReader {
   /** List candidate transcript files (cheap: directory reads only). */
   files(root: string): Promise<HistoryFile[]>;
-  /** Read just enough of one file to describe it. */
-  summarize(file: HistoryFile, agentId: string): Promise<HistoryEntry | null>;
+  /** Read just enough of one file to describe it; `st` is the scan's own stat of it, when it has one. */
+  summarize(file: HistoryFile, agentId: string, st?: fs.Stats): Promise<HistoryEntry | null>;
   /** For a file holding many sessions (a database): describe all of them. Takes precedence over summarize. */
   summarizeAll?(file: HistoryFile, agentId: string): Promise<HistoryEntry[]>;
   load(entry: HistoryEntry): Promise<TranscriptItem[]>;
@@ -128,7 +128,7 @@ export async function scanHistory(
     let entries: HistoryEntry[] | undefined;
     try {
       if (reader.summarizeAll) entries = await reader.summarizeAll(f, agentId);
-      else entry = await reader.summarize(f, agentId);
+      else entry = await reader.summarize(f, agentId, st);
     } catch {
       entry = null;
       entries = undefined;
@@ -141,15 +141,20 @@ export async function scanHistory(
   }
 }
 
-/** Read the first `bytes` of a file as UTF-8 lines (drops a partial last line). */
-export async function readHeadLines(file: string, bytes = 128 * 1024): Promise<string[]> {
+/**
+ * Read the first `bytes` of a file as UTF-8 lines (drops a partial last line). With the file's size
+ * known, a small file gets a buffer its own size: a scan reads thousands of them.
+ */
+export async function readHeadLines(file: string, bytes = 128 * 1024, size?: number): Promise<string[]> {
+  const len = size !== undefined && size >= 0 ? Math.min(bytes, size + 1) : bytes;
   const fh = await fsp.open(file, "r");
   try {
-    const buf = Buffer.alloc(bytes);
-    const { bytesRead } = await fh.read(buf, 0, bytes, 0);
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await fh.read(buf, 0, len, 0);
     const text = buf.subarray(0, bytesRead).toString("utf8");
     const lines = text.split(/\r?\n/);
-    if (bytesRead === bytes) lines.pop();
+    // A full buffer ends mid-line (or the file grew past the size it was given).
+    if (bytesRead === len) lines.pop();
     return lines.filter(Boolean);
   } finally {
     await fh.close();
@@ -183,7 +188,7 @@ export async function readTailLines(file: string, size: number, bytes = 32 * 102
   if (size <= bytes) return [];
   const fh = await fsp.open(file, "r");
   try {
-    const buf = Buffer.alloc(bytes);
+    const buf = Buffer.allocUnsafe(bytes);
     const { bytesRead } = await fh.read(buf, 0, bytes, size - bytes);
     const lines = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/);
     lines.shift();

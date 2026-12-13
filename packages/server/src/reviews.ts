@@ -51,6 +51,8 @@ export function saysNoChanges(text: string): boolean {
 }
 
 /** The change in `cwd` against `base` (HEAD when absent or unknown): tracked edits, commits since base, new files. null outside git. */
+const T0 = Date.now();
+const DBG = (m: string) => process.env.REVIEW_DBG && console.log(`[rv ${Date.now() - T0}] ${m}`);
 export async function readChange(cwd: string, base?: string): Promise<Change | null> {
   let root: string;
   try {
@@ -180,6 +182,7 @@ export class Reviews {
 
   private onSummary(s: SessionSummary): void {
     const before = this.status.get(s.id);
+    if (before !== s.status && !s.role) DBG(`status ${s.id.slice(-6)} ${before}->${s.status} review=${s.review?.state}`);
     this.status.set(s.id, s.status);
     if (before === s.status || s.role || s.kind !== "top") return;
     const working = s.status === "running" || s.status === "awaiting";
@@ -310,6 +313,12 @@ export class Reviews {
    * the agent called ready). Resolves once the review is started or skipped, not when it ends.
    */
   async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | null | undefined>; notify?: boolean; reseat?: boolean }): Promise<{ started: boolean; why?: string }> {
+    DBG(`request ${id.slice(-6)} force=${opts.force} since=${!!opts.since} notify=${opts.notify} active=${this.active.has(id)}`);
+    const res = await this.request0(id, opts);
+    DBG(`request ${id.slice(-6)} -> ${JSON.stringify(res)}`);
+    return res;
+  }
+  async request0(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | null | undefined>; notify?: boolean; reseat?: boolean }): Promise<{ started: boolean; why?: string }> {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
@@ -373,6 +382,7 @@ export class Reviews {
           if (!act.notify || act.told || act.stop || this.active.has(id)) return;
           const r = this.sessions.summaryOf(id)?.review;
           const text = `Somnio's review: ${r?.state ?? "none"}${r?.verdict ? `, verdict ${r.verdict}` : ""}${r?.round ? ` (round ${r.round})` : ""}.${why ? ` ${why}.` : ""} review_status shows each reviewer's findings.`;
+          DBG(`tellSkipped ${id.slice(-6)} ${why}`);
           void this.sessions.sendFrom(id, text, { sessionId: id, agentId: "", title: "Review", kind: "event" }, `<somnio-review-verdict verdict="${r?.verdict ?? r?.state ?? "none"}">\n${text}\n</somnio-review-verdict>`).catch(() => {});
         };
         if (act.again && !act.stop && this.sessions.summaryOf(id)?.review?.state !== "stopped")
@@ -483,6 +493,7 @@ export class Reviews {
       const now = this.sessions.summaryOf(id);
       if (now) this.sessions.setReview(id, { ...now.review, ...patch });
     };
+    DBG(`run ${id.slice(-6)} round=${round} fp=${ch?.fingerprint.slice(0,6)}`);
     publish({ state: "reviewing", round, runs: runs.map((x) => ({ ...x })), at: Date.now(), verdict: undefined });
 
     // The author waits on a review it asked for (read when the verdict is in: a call to ready meanwhile counts), and on the re-review of findings it was sent.
@@ -566,6 +577,7 @@ export class Reviews {
     const lines = () => runs.map((run, i) => `- ${kinds[i]!.name} (${this.agentName(run.agentId)}${run.model ? `, ${run.model}` : ""}): ${run.state === "error" ? `could not run (${run.error})` : run.verdict}${run.seatId ? ` · reviewer session ${run.seatId}` : ""}`).join("\n");
     // The verdict goes back to an author that waits on it: as a message from the reviewer seat, which wakes it.
     const tell = async (v: string, text: string) => {
+      DBG(`tell ${id.slice(-6)} ${v} notify=${notify()} stop=${act.stop}`);
       if (!notify() || act.stop) return;
       act.told = true;
       const wire = `<somnio-review-verdict round="${round}" verdict="${v}">\n${text}\n</somnio-review-verdict>`;
