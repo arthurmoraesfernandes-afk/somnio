@@ -333,4 +333,33 @@ describe("review fixes", () => {
     expect(fresh.models.map((m) => m.key)).toEqual(["new-model"]);
     expect((await svc.hub("all")).models.map((m) => m.key)).toEqual(["new-model"]);
   });
+
+  it("opens the agent's own model before a hub key with the same name", () => {
+    const hub = buildHub({
+      agents: [{ agent: "opencode", models: [{ id: "shared", label: "bare" }] }],
+      openrouter: { at: AT, models: [raw("a/shared", "0.000001"), raw("b/shared", "0.000002")] },
+      curated: empty,
+      scope: "all",
+      today: "2026-12-13",
+    });
+    const own = findModel(hub.models, "shared", "opencode")!;
+    expect(own.runners).toEqual([{ agent: "opencode", model: "shared" }]);
+    expect(own.openrouterId).toBeUndefined();
+  });
+
+  it("trusts an explicit maker over the model's name", () => {
+    const hub = buildHub({ agents: [], openrouter: { at: AT, models: [raw("openai/gpt-4o", "0.000001"), raw("independent/gpt-4o", "0.000005")] }, curated: empty, scope: "all", today: "2026-12-13" });
+    const indie = hub.models.find((m) => m.openrouterId === "independent/gpt-4o")!;
+    expect(indie.vendor).toBe("independent");
+    expect(indie.pricing?.value.input).toBe(5);
+    expect(hub.models.find((m) => m.openrouterId === "openai/gpt-4o")!.vendor).toBe("openai");
+    expect(findModel(hub.models, "independent/gpt-4o")).toBe(indie);
+  });
+
+  it("never lets a generated key take another model's place", () => {
+    const hub = buildHub({ agents: [], openrouter: { at: AT, models: [raw("a/shared", "0.000001"), raw("x/b-shared", "0.000002"), raw("b/shared", "0.000003")] }, curated: empty, scope: "all", today: "2026-12-13" });
+    expect(hub.models.map((m) => m.openrouterId).sort()).toEqual(["a/shared", "b/shared", "x/b-shared"]);
+    expect(new Set(hub.models.map((m) => m.key)).size).toBe(3);
+    expect(hub.models.find((m) => m.openrouterId === "b/shared")!.pricing?.value.input).toBe(3);
+  });
 });

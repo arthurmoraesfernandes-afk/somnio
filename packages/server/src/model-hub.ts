@@ -63,11 +63,11 @@ const orName = (name: unknown, id: string): string => (typeof name === "string" 
 
 /** Maker id for an OpenRouter id: the known vendor, else OpenRouter's own maker prefix. */
 function orVendor(id: string): string {
-  const v = modelVendor(id);
-  if (v !== "other") return v;
-  const maker = id.replace(/^~/, "").split("/")[0]!.toLowerCase();
-  return PREFIX[maker] ?? maker;
+  return idVendor(id) ?? "other";
 }
+
+/** Prefixes that route to other makers' models rather than name a maker. */
+const ROUTERS = new Set(["openrouter", "opencode", "copilot", "github", "models", "cursor", "kiro"]);
 
 const AA_INDEX: Record<string, string> = {
   intelligence_index: "Intelligence Index",
@@ -163,12 +163,18 @@ const pushUnique = (list: string[], ...items: (string | undefined)[]) => {
 /** "claude-opus-5-5-20261001" or "gpt-6-2026-11-01" -> without the date; "x-latest" -> "x". */
 const undated = (k: string): string => k.replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
 
-/** Who an id says makes the model: a known maker prefix or name, else its innermost maker segment ("b/shared" -> "b"); undefined for a bare id. */
+/**
+ * Who an id says makes the model: its explicit maker prefix first ("independent/gpt-4o" is
+ * "independent", not OpenAI), looking through routers ("openrouter/x-ai/grok" is xAI); a bare or
+ * router-only id falls back to the name ("opencode/claude-x" is Anthropic). Undefined when nothing says.
+ */
 function idVendor(id: string, label?: string): string | undefined {
-  const v = modelVendor(id, label);
-  if (v !== "other" && v !== "openrouter") return v;
   const parts = id.trim().toLowerCase().replace(/^~/, "").split("/").filter(Boolean);
-  return parts.length > 1 ? (PREFIX[parts[parts.length - 2]!] ?? parts[parts.length - 2]!) : v === "openrouter" ? v : undefined;
+  const maker = parts.length > 1 ? parts[parts.length - 2]!.replace(/^~/, "") : undefined;
+  if (maker && !ROUTERS.has(maker)) return PREFIX[maker] ?? maker;
+  const v = modelVendor(parts[parts.length - 1] ?? "", label);
+  if (v !== "other") return v;
+  return maker ? (PREFIX[maker] ?? maker) : undefined;
 }
 
 /** "openrouter/x-ai/grok-4" -> ["x-ai/grok-4"]: every "maker/model" pair an id carries, innermost first. */
@@ -204,6 +210,12 @@ export function buildHub(input: HubInput): ModelHub {
       byKey.set(key, e);
     }
     return e;
+  };
+  /** `base`, or `base-2`, `base-3`... when another model holds it (an OpenRouter entry for `orId` may keep its own). */
+  const freeKey = (base: string, orId?: string): string => {
+    let key = base;
+    for (let n = 2; byKey.has(key) && !(orId && byKey.get(key)!.openrouterId === orId); n++) key = `${base}-${n}`;
+    return key;
   };
   /** A bare match for a maker-qualified id only counts when that entry is the same maker's ("b/shared" is not "a/shared"). */
   const sameMaker = (key: string | undefined, id: string): string | undefined => {
@@ -252,7 +264,7 @@ export function buildHub(input: HubInput): ModelHub {
     const k = modelKey(id);
     const maker = id.split("/").length > 1 ? id.split("/")[0]!.toLowerCase() : "";
     const vendor = orVendor(id);
-    const qualifiedKey = (): string => modelKey(`${maker}-${k}`);
+    const qualifiedKey = (): string => freeKey(modelKey(`${maker}-${k}`), id);
     let key = qualified.get(`${maker}/${k}`);
     if (!key) {
       const hit = bare(k);
@@ -322,10 +334,8 @@ export function buildHub(input: HubInput): ModelHub {
         if (!k || (GENERIC.has(k) && !raw.includes("/"))) continue;
         // A short name another entry already holds (or two makers share): keyed by its maker, else by this agent.
         const maker = raw.includes("/") ? idVendor(raw, m.label) : undefined;
-        key = byKey.has(k) || ambiguous.has(k) ? modelKey(`${maker ?? a.agent}-${k}`) : k;
-        if (byKey.has(key)) key = modelKey(`${a.agent}-${key}`);
-        const vendor = modelVendor(raw, m.label);
-        const e = entry(key, m.label || raw, vendor === "other" ? AGENT_VENDOR[a.agent] ?? "other" : vendor);
+        key = byKey.has(k) || ambiguous.has(k) ? freeKey(modelKey(`${maker ?? a.agent}-${k}`)) : k;
+        const e = entry(key, m.label || raw, idVendor(raw, m.label) ?? AGENT_VENDOR[a.agent] ?? "other");
         if (key === k) index.set(k, key);
         for (const q of qualifiedKeys(raw)) qualified.set(q, key);
         pushUnique(e.ids, raw);
@@ -357,13 +367,14 @@ export function buildHub(input: HubInput): ModelHub {
  * CLI's "auto" opens what Gemini CLI runs, not OpenRouter's router), or by any id or alias.
  */
 export function findModel(models: ModelInfo[], id: string, agent?: string): ModelInfo | undefined {
-  // A hub key as the hub list sends it.
-  const exact = models.find((m) => m.key === id);
-  if (exact) return exact;
+  // A picker row: what that agent runs under this id.
   if (agent) {
     const hit = models.find((m) => m.runners.some((r) => r.agent === agent && r.model === id));
     if (hit) return hit;
   }
+  // A hub key as the hub list sends it.
+  const exact = models.find((m) => m.key === id);
+  if (exact) return exact;
   const k = modelKey(id);
   // A bare setting name ("auto", "default") means something else in every CLI: only its agent says what.
   if (GENERIC.has(k) && !id.includes("/")) return undefined;
