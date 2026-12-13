@@ -148,7 +148,11 @@ if (args.includes("--teleport") && args.includes("-p")) {
 } else if (args.includes("--cloud") && args.includes("-p")) {
   const input = await readAll();
   const id = args[args.indexOf("--cloud") + 1];
-  if (input.includes("FAIL")) out({ ok: false, session_id: id, error: "session archived" });
+  // FAKE_SEND_HANG file: a results message never gets an answer while it exists (Somnio cuts the send off).
+  if (process.env.FAKE_SEND_HANG && input.startsWith("<somnio-result>") && fs.existsSync(process.env.FAKE_SEND_HANG)) await new Promise(() => setInterval(() => undefined, 1000));
+  // FAKE_SEND_MAX: a results message longer than this is refused, as too large.
+  if (process.env.FAKE_SEND_MAX && input.startsWith("<somnio-result>") && input.length > Number(process.env.FAKE_SEND_MAX)) out({ ok: false, session_id: id, error: "request too large" });
+  else if (input.includes("FAIL")) out({ ok: false, session_id: id, error: "session archived" });
   else if (/^\/(model|effort) /.test(input.trim())) {
     // A built-in command the cloud session runs itself: kept apart from the conversation's prompts.
     const st = state();

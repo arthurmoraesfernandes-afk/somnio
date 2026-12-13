@@ -669,6 +669,9 @@ function norm(text: string): string {
 
 const TAIL = 64 * 1024;
 
+/** How long one `claude -p --cloud <id>` send may take before it is cut off (tests shorten it). */
+export const cloudSend = { ms: 120_000 };
+
 /** Scales the cloud transcript polling delays (tests shrink them). */
 export const cloudPolling = { scale: 1 };
 
@@ -1222,7 +1225,13 @@ class CloudSession implements DriverSession {
 
   /** Queue one message into the Claude cloud session (`claude -p --cloud <id>`). */
   private async claudeQueue(text: string): Promise<void> {
-    const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text);
+    // A send that never returns would hold every later message (results, reports) behind it: it is
+    // cut off, and the failure goes to whoever sent it.
+    const out = await this.run([...this.cli.args, "-p", "--cloud", this.nativeId!, "--output-format", "json"], text, undefined, undefined, cloudSend.ms);
+    if (out.timedOut) {
+      this.ctx.patchSummary({ status: "idle" });
+      throw new Error(`The cloud session didn't take the message within ${Math.round(cloudSend.ms / 1000)} seconds; it may or may not have arrived`);
+    }
     let res: { ok?: boolean; url?: string; error?: string } | undefined;
     for (const line of out.stdout.split(/\r?\n/).reverse()) {
       try {
@@ -1626,7 +1635,7 @@ class CloudSession implements DriverSession {
   }
 
   /** Run the CLI to completion with text on stdin. */
-  private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  private run(args: string[], input: string, onLine?: (line: string) => void, extraEnv?: Record<string, string>, timeoutMs?: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut?: boolean }> {
     return new Promise((resolve, reject) => {
       const cli = this.cli;
       const child = spawnAgent(cli.command, args, { cwd: this.ctx.cwd, env: extraEnv ? { ...cli.env, ...extraEnv } : cli.env });
@@ -1637,6 +1646,13 @@ class CloudSession implements DriverSession {
       let stdout = "";
       let stderr = "";
       let pending = "";
+      let timedOut = false;
+      const timer = timeoutMs
+        ? setTimeout(() => {
+            timedOut = true;
+            killTree(child);
+          }, timeoutMs)
+        : undefined;
       child.stdout!.setEncoding("utf8");
       child.stderr!.setEncoding("utf8");
       child.stdout!.on("data", (d: string) => {
@@ -1652,6 +1668,7 @@ class CloudSession implements DriverSession {
         for (const l of d.split(/\r?\n/)) if (l.trim()) this.ctx.log(l);
       });
       child.on("error", (e) => {
+        clearTimeout(timer);
         if (this.child === child) this.child = undefined;
         if (this.copying === child) this.copying = undefined;
         reject(e);
@@ -1659,8 +1676,9 @@ class CloudSession implements DriverSession {
       child.on("close", (code) => {
         if (this.child === child) this.child = undefined;
         if (this.copying === child) this.copying = undefined;
+        clearTimeout(timer);
         if (onLine && pending.trim()) onLine(pending);
-        resolve({ code, stdout, stderr });
+        resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
       });
       child.stdin!.on("error", () => undefined);
       child.stdin!.end(input);
