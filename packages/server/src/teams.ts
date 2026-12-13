@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
+import { SESSION_LINK_FORM, teamPrOwned, teamPrTargets, type GitPullRequest, type SessionSummary, type TeamAgentModel, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPrTarget, type TeamView } from "@somnio/protocol";
 
 import type { McpTool } from "./mcp.js";
 import { fillTeamPrompt, TEAM_PROMPT_DEFAULTS, type TeamPromptVars } from "./team-prompts.js";
@@ -38,6 +38,32 @@ function envMap(v: unknown): Record<string, string> {
   return out;
 }
 
+const AGENT_ID = /^[\w.-]{1,120}$/;
+
+/** Per-agent models: agent ids with a model or an effort; empty entries dropped. */
+export function cleanModels(v: unknown): Record<string, TeamAgentModel> {
+  const out: Record<string, TeamAgentModel> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, raw] of Object.entries(v as Record<string, unknown>)) {
+    if (!AGENT_ID.test(k) || !raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    const e: TeamAgentModel = {};
+    const model = str(r.model);
+    const effort = str(r.effort, 60);
+    if (model) e.model = model;
+    if (effort) e.effort = effort;
+    if (e.model || e.effort) out[k] = e;
+  }
+  return out;
+}
+
+/** The Team's per-agent models as one line for briefs ("claude: model opus; codex: model gpt-5, effort high"). */
+export function modelsLine(models: Record<string, TeamAgentModel>, name: (agentId: string) => string = (id) => id): string {
+  return Object.entries(models)
+    .map(([id, m]) => `${name(id)}: ${[m.model && `model ${m.model}`, m.effort && `effort ${m.effort}`].filter(Boolean).join(", ")}`)
+    .join("; ");
+}
+
 /** A config with unknown or malformed fields dropped. */
 export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -51,6 +77,7 @@ export function cleanConfig(raw: unknown, id: string, now = Date.now()): TeamCon
     instructions: typeof r.instructions === "string" ? r.instructions.slice(0, MAX_INSTRUCTIONS) : "",
     context: strList(r.context),
     threads,
+    models: cleanModels(r.models),
     env: envMap(r.env),
     repos: strList(r.repos).filter((x) => /^[\w.-]+\/[\w.-]+$/.test(x)),
     cloudEnv: str(r.cloudEnv, 200),
@@ -373,6 +400,8 @@ export interface BriefContext {
   passiveMemory?: boolean;
   /** How the CLI names a Somnio tool. */
   tool: (name: string) => string;
+  /** An agent's display name, for the per-agent models line (its id when absent). */
+  agentName?: (agentId: string) => string;
   /** The Team prompt templates in effect (TeamPromptStore.texts); the defaults when absent. */
   prompts?: Record<TeamPromptId, string>;
 }
@@ -404,6 +433,7 @@ export function teamBrief(b: BriefContext): string {
       instructions: config.instructions.trim(),
       memoryIndex: b.index.trim(),
       sessionLink: SESSION_LINK_FORM,
+      models: modelsLine(config.models, b.agentName),
     },
     flags: { cloud, local: !cloud, passiveMemory: !!b.passiveMemory },
     // In a request block a tool goes by its plain name.
@@ -451,7 +481,7 @@ export const TEAM_TOOLS: McpTool[] = [
   },
   {
     name: "team_update",
-    description: "Lead only: change the Team's standing instructions, name or thread defaults when the person asks to. Thread defaults are what new threads start with; an empty string clears one. Mode \"auto\" means each CLI's own auto-approve mode where it has one.",
+    description: "Lead only: change the Team's standing instructions, name, thread defaults or per-agent models when the person asks to. Thread defaults are what new threads start with; an empty string clears one. Mode \"auto\" means each CLI's own auto-approve mode where it has one.",
     inputSchema: {
       type: "object",
       properties: {
@@ -462,6 +492,11 @@ export const TEAM_TOOLS: McpTool[] = [
         effort: { type: "string" },
         mode: { type: "string", description: "Default permission mode, e.g. auto" },
         cloud: { type: "boolean", description: "Start threads on the vendor's cloud" },
+        models: {
+          type: "object",
+          description: "Per agent id: the model and effort its sessions in this Team start with when none is named, e.g. {\"claude\": {\"model\": \"opus\"}}. Merged into the current ones; an empty string clears a field, null clears the agent.",
+          additionalProperties: { type: ["object", "null"], properties: { model: { type: "string" }, effort: { type: "string" } } },
+        },
       },
     },
   },

@@ -1694,6 +1694,12 @@ export interface TeamThreadDefaults {
   cloud?: boolean;
 }
 
+/** The model (and effort) a Team runs one agent with when a session of that agent names none. */
+export interface TeamAgentModel {
+  model?: string;
+  effort?: string;
+}
+
 /**
  * A Team's standing context, shared by its lead and every thread (Somnio's take on a Claude
  * project): instructions, added context, thread defaults, environment. Memory and output files
@@ -1708,6 +1714,11 @@ export interface TeamConfig {
   /** Folders and files the person added for the Team to read. */
   context: string[];
   threads: TeamThreadDefaults;
+  /**
+   * Per agent (by agent id): the model and effort its sessions in this Team start with when none is
+   * named (threads, reviewers, council seats). An agent left out runs with its CLI's own default.
+   */
+  models: Record<string, TeamAgentModel>;
   /** Environment variables every session of the Team gets (a session's own win). */
   env: Record<string, string>;
   /** GitHub repositories (owner/name) cloud threads work on, first one by default. */
@@ -1732,7 +1743,7 @@ export const TEAM_PROMPT_IDS: readonly TeamPromptId[] = ["lead", "thread", "shar
  * {{if:local}} and {{if:passiveMemory}} are empty unless true. A line with an empty variable is
  * dropped, and so is a [[...]] part (which may span lines) holding one.
  */
-export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink"] as const;
+export const TEAM_PROMPT_VARS = ["name", "lead", "defaults", "relay", "index", "memoryDir", "outputsDir", "context", "instructions", "memoryIndex", "sessionLink", "models"] as const;
 
 export interface TeamPromptView {
   id: TeamPromptId;

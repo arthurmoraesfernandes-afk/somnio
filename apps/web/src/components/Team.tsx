@@ -1,7 +1,7 @@
 import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, FolderPlus, Loader2, Plus, Trash2, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamThreadState, type TeamView } from "@somnio/protocol";
+import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamAgentModel, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamThreadState, type TeamView } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
@@ -410,6 +410,11 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
   const t = config.threads;
   const agent = agents.find((a) => a.id === t.agentId);
   const setThreads = (patch: Partial<TeamConfig["threads"]>) => onSave({ threads: { ...t, ...patch } });
+  const setModel = (agentId: string, patch: TeamAgentModel) => {
+    const next = { ...config.models, [agentId]: { ...config.models[agentId], ...patch } };
+    if (!next[agentId].model && !next[agentId].effort) delete next[agentId];
+    onSave({ models: next });
+  };
   return (
     <div className="team-form">
       <Section title="Team">
@@ -433,6 +438,18 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
         <Field label="Cloud" hint="New threads run on the vendor's cloud, on the Team's first repository">
           <Toggle on={!!t.cloud} label="Cloud" onChange={(cloud) => setThreads({ cloud: cloud || undefined })} />
         </Field>
+      </Section>
+      <Section title="Models">
+        {agents
+          .filter((a) => a.enabled || config.models[a.id])
+          .map((a) => (
+            <Field key={a.id} label={a.name}>
+              <div className="team-agent-model">
+                <ModelSelect agentId={a.id} value={config.models[a.id]?.model} label={`${a.name} model`} onChange={(model) => setModel(a.id, { model })} />
+                <EffortChoice driver={a.driver} value={config.models[a.id]?.effort} onChange={(effort) => setModel(a.id, { effort })} />
+              </div>
+            </Field>
+          ))}
       </Section>
     </div>
   );

@@ -7987,6 +7987,15 @@ select.choice:focus {
 .team-form .field {
   grid-template-columns: minmax(90px, 120px) 1fr;
 }
+.team-agent-model {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.team-agent-model > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
 .team-text {
   width: 100%;
   min-height: 120px;

@@ -139,6 +139,45 @@ describe("Team mode", () => {
     expect(JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "Fix the login page\nDetails follow.", agent: "alpha" }))).toMatchObject({ agent: "alpha", title: "Fix the login page" });
   });
 
+  it("runs each agent with the Team's model for it when a session names none", async () => {
+    const { m } = await setup();
+    const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true, title: "Launch" });
+    await waitFor(async () => (await m.open(lead.id)).summary.status === "idle");
+    // Set by the lead through team_update: merged per agent, free text, unknown agents refused.
+    await m.mcpHost.call(lead.id, "team_update", { models: { alpha: { model: "a-opus" }, beta: { model: "b-gpt", effort: "high" } } });
+    await m.mcpHost.call(lead.id, "team_update", { models: { alpha: { effort: "max" } } });
+    await expect(m.mcpHost.call(lead.id, "team_update", { models: { nobody: { model: "x" } } })).rejects.toThrow();
+    expect(m.teams!.get(lead.id).models).toEqual({ alpha: { model: "a-opus", effort: "max" }, beta: { model: "b-gpt", effort: "high" } });
+    expect(JSON.parse(await m.mcpHost.call(lead.id, "team_info", {})).team.models).toMatchObject({ beta: { model: "b-gpt" } });
+
+    // start_session without a model: the Team's model for that agent; a named one wins.
+    const a = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "one", agent: "alpha", title: "A" }));
+    const b = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "two", agent: "beta", title: "B" }));
+    const c = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "three", agent: "beta", model: "b-mini", title: "C" }));
+    expect((await m.open(a.session_id)).summary).toMatchObject({ model: "a-opus", effort: "max" });
+    expect((await m.open(b.session_id)).summary).toMatchObject({ model: "b-gpt", effort: "high" });
+    expect((await m.open(c.session_id)).summary).toMatchObject({ model: "b-mini", effort: "high" });
+    // Threads the person starts from the pane, and seats (reviewers) under a member, too.
+    expect(await m.startTeamThread(lead.id, { prompt: "four", agentId: "beta" })).toMatchObject({ model: "b-gpt" });
+    expect(await m.startSeat({ parentId: a.session_id, agentId: "beta", prompt: "review", title: "Review", role: "reviewer" })).toMatchObject({ model: "b-gpt", effort: "high" });
+
+    // The lead's and a thread's briefs name the mapping.
+    await m.send(lead.id, "hello");
+    const brief = await waitFor(async () => lastAssistant((await m.open(lead.id)).items)?.text);
+    expect(brief).toContain("Alpha: model a-opus, effort max; Beta: model b-gpt, effort high");
+    const thread = await waitFor(async () => lastAssistant((await m.open(b.session_id)).items)?.text);
+    expect(thread).toContain("Beta: model b-gpt, effort high");
+
+    // Cleared: unset passes nothing, and outside a Team nothing applies.
+    await m.mcpHost.call(lead.id, "team_update", { models: { alpha: null, beta: { model: "", effort: "" } } });
+    expect(m.teams!.get(lead.id).models).toEqual({});
+    const d = JSON.parse(await m.mcpHost.call(lead.id, "start_session", { prompt: "five", agent: "beta", title: "D" }));
+    // (the fake agent then reports its own default model)
+    expect((await m.open(d.session_id)).summary.model).not.toBe("b-gpt");
+    const outsider = await m.create({ agentId: "alpha", cwd: process.cwd() });
+    expect((await m.startSeat({ parentId: outsider.id, agentId: "beta", prompt: "r", title: "R", role: "reviewer" })).model).not.toBe("b-gpt");
+  });
+
   it("leaves the Team when a thread detaches and drops the Team with its lead", async () => {
     const { m } = await setup();
     const lead = await m.create({ agentId: "alpha", cwd: process.cwd(), team: true });
@@ -208,6 +247,7 @@ describe("TeamStore", () => {
   it("cleans configs", () => {
     const c = cleanConfig({ name: "  X ", env: { OK: "1", "bad key": "2", N: 3 }, repos: ["a/b", "nope"], threads: { agentId: "codex", cloud: "yes" } }, "s_1");
     expect(c).toMatchObject({ name: "X", env: { OK: "1" }, repos: ["a/b"], threads: { agentId: "codex" } });
+    expect(cleanConfig({ models: { claude: { model: " opus " }, codex: { model: "gpt-5", effort: "high" }, "bad id": { model: "x" }, gemini: {}, qwen: "nope" } }, "s_1").models).toEqual({ claude: { model: "opus" }, codex: { model: "gpt-5", effort: "high" } });
   });
 
   it("tells a cloud member to reach Team memory and output through the relay", () => {
