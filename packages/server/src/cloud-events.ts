@@ -197,6 +197,11 @@ export function eventRecords(events: readonly any[]): any[] {
   const out: any[] = [];
   for (const ev of events) {
     const b = eventBody(ev);
+    // A message that reached the session mid-turn: cloudRecords counts the person's sends among them.
+    if (b?.kind === "attachment" && b.attachment?.type === "queued_command") {
+      out.push({ type: "attachment", uuid: b.uuid ?? eventId(ev), timestamp: b.timestamp ?? b.created_at, attachment: b.attachment });
+      continue;
+    }
     if (!b || !(KINDS as readonly string[]).includes(b.kind!)) continue;
     if (b.parent_tool_use_id) continue;
     const rec: any = { type: b.kind, uuid: b.uuid ?? eventId(ev), timestamp: b.timestamp ?? b.created_at };

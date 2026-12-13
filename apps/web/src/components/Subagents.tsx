@@ -1,10 +1,10 @@
 import { Loader2, Circle, CircleCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { batchSummary, type SessionStatus, type SessionSummary, type SubagentInfo } from "@somnio/protocol";
+import { batchSummary, type SessionStatus, type SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { treeOrder, type SubagentRow } from "../subagentTree";
+import { isAgentRow, isSubagentOf, nestedOf, nestedSignature, treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
@@ -39,29 +39,12 @@ export function workedMs(a: Pick<SubagentInfo, "status" | "startedAt" | "lastAt"
   return (isWorking(a.status) ? Math.max(now, a.lastAt) : a.lastAt) - a.startedAt;
 }
 
-/** Hosts -> their nested sessions and reviewers (side chats and other seats aside), built once per sessions map and shared by every caller. */
-const nestedIndex = new WeakMap<object, Map<string, string[]>>();
-function nestedOf(sessions: Record<string, SessionSummary>, id: string): string[] {
-  let idx = nestedIndex.get(sessions);
-  if (!idx) {
-    idx = new Map();
-    for (const v of Object.values(sessions)) {
-      if (!v.nestedUnder || v.side || v.parentId || (v.role && v.role !== "reviewer")) continue;
-      const l = idx.get(v.nestedUnder);
-      if (l) l.push(v.id);
-      else idx.set(v.nestedUnder, [v.id]);
-    }
-    nestedIndex.set(sessions, idx);
-  }
-  return idx.get(id) ?? [];
-}
-
-/** The ids of a session's subagents and nested sessions, as the store knows them. */
+/** The ids of a session's own subagents, teammates and reviewers, as the store knows them (nested sessions live in the session tree). */
 function useChildIds(id: string): string[] {
   const sig = useStore((s) => {
     const out: string[] = [];
-    for (const c of s.children[id] ?? []) if (s.sessions[c]?.parentId === id) out.push(c);
-    out.push(...nestedOf(s.sessions, id));
+    for (const c of s.children[id] ?? []) if (isSubagentOf(s.sessions[c], id)) out.push(c);
+    for (const v of nestedOf(s.sessions, id)) if (isSubagentOf(v, id)) out.push(v.id);
     return out.join("\n");
   });
   return useMemo(() => (sig ? sig.split("\n") : []), [sig]);
@@ -76,24 +59,27 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
   const connected = useStore((s) => s.connected);
   // Changes whenever a child's summary does (status, model, activity, batch phrases).
   const sig = useStore((s) => ids.map((c) => { const v = s.sessions[c]; return v ? `${v.id}:${v.status}:${v.updatedAt}:${v.model ?? ""}:${v.batches?.calls ?? ""}` : c; }).join("|"));
+  // Changes whenever a nested session (or a subagent of one the store knows) does: their subagents come from the server only.
+  const nest = useStore((s) => nestedSignature(s, id));
   const sessions = useStore((s) => s.sessions);
   const fallback = useMemo(
     () =>
       ids
         .map((c) => sessions[c])
         .filter((v): v is NonNullable<typeof v> => !!v)
-        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context, ...(v.batches?.phrases.length ? { summary: batchSummary(v.batches) } : {}) })),
+        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, ...(v.kind === "subagent" ? { kind: "subagent" } : { kind: "nested", role: v.role }), ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context, ...(v.batches?.phrases.length ? { summary: batchSummary(v.batches) } : {}) })),
     [ids, sessions],
   );
-  const [infos, setInfos] = useState<{ id: string; list: SubagentInfo[] } | null>(null);
+  const [infos, setInfos] = useState<{ id: string; nest: string; list: SubagentInfo[] } | null>(null);
   useEffect(() => {
-    // Asked once per session even while closed, so the button shows for children the list never loaded.
-    if (!connected || (!active && infos?.id === id)) return;
+    // Asked once per session even while closed, so the button shows for children the list never loaded,
+    // and again while closed when a nested session changes (the button shows for its subagents too).
+    if (!connected || (!active && infos?.id === id && infos.nest === nest)) return;
     let live = true;
     // Bursts of updates (a subagent streaming) are fetched at most every 800 ms.
     const t = setTimeout(() => {
       rpc.call("sessions.subagents", { id }).then(
-        (list) => live && setInfos({ id, list }),
+        (list) => live && setInfos({ id, nest, list }),
         () => undefined,
       );
     }, infos?.id === id ? 800 : 0);
@@ -102,8 +88,8 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, active, connected, active ? sig : ""]);
-  // Every kind is listed: the vendor's subagents and teammates, and nested sessions of any vendor.
+  }, [id, active, connected, active ? sig : "", nest]);
+  // The vendor's own subagents and teammates, and nested sessions as groups of theirs (from the server only).
   if (!infos || infos.id !== id) return treeOrder(fallback);
   // Summaries the store has since updated keep their newer status.
   const byId = new Map(fallback.map((f) => [f.id, f]));
@@ -118,7 +104,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
   ]);
 }
 
-/** The words a row carries for what it is: teammate, or the agent (and "cloud") for a nested session. */
+/** The words a row carries for what it is: teammate, the agent for a nested session's group, and cloud. */
 function KindWords({ a }: { a: SubagentInfo }) {
   const agent = useStore((s) => s.agents.find((x) => x.id === a.agentId)?.name ?? a.agentId);
   return (
@@ -199,15 +185,16 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const list = useSubagents(id, open);
+  const agentRows = list.filter(isAgentRow);
   const runs = useCouncilRuns(id);
-  const working = list.filter((s) => isWorking(s.status)).length;
+  const working = agentRows.filter((s) => isWorking(s.status)).length;
   const deliberating = runs.filter((r) => r.status === "running").length;
   const swarmOn = useStore((s) => s.settings?.swarm?.enabled !== false);
   // Swarm seats nest under the session: only top-level Somnio sessions host them.
   const canSwarm = useStore((s) => { const v = s.sessions[id]; return !!v && !v.role && v.kind !== "subagent" && (v.origin === "somnio" || v.live); });
   const swarms = useSwarmRuns(id);
   const swarming = swarms.filter(swarmLive).length;
-  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? list.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && canSwarm) || swarms.length > 0));
+  const shown = BRANCHES.filter((b) => (b.key === "subagents" ? agentRows.length > 0 : b.key === "council" ? (councilOn && !isSeat) || runs.length > 0 : (swarmOn && canSwarm) || swarms.length > 0));
   const [branch, setBranch] = useState<SidePane | null>(null);
   const active = shown.find((b) => b.key === branch) ?? shown[0];
 
@@ -219,8 +206,8 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
   const busy = working + deliberating + swarming;
   const busyOf = (k: SidePane) => (k === "subagents" ? working : k === "council" ? deliberating : swarming);
   // The chip names one branch, like the pickers name their value: the open pane's, else a busy one, else subagents once any ran.
-  const lead = shown.find((b) => b.key === pane) ?? shown.find((b) => busyOf(b.key) > 0) ?? shown.find((b) => b.key === "subagents" && list.length > 0) ?? shown[0]!;
-  const count = busy || list.length;
+  const lead = shown.find((b) => b.key === pane) ?? shown.find((b) => busyOf(b.key) > 0) ?? shown.find((b) => b.key === "subagents" && agentRows.length > 0) ?? shown[0]!;
+  const count = busy || agentRows.length;
   const names = shown.map((b) => b.label).join(" · ");
   return (
     <>
@@ -249,12 +236,19 @@ export function SubagentsButton({ id, pane, onPane, placement = "top" }: { id: s
 
 function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list: SubagentRow[]; close: () => void }) {
   const home = useStore((s) => s.home);
-  const working = list.filter((s) => isWorking(s.status)).length;
+  const agentRows = list.filter(isAgentRow);
+  const working = agentRows.filter((s) => isWorking(s.status)).length;
   const now = useTick(working > 0);
   return (
     <div className="subagents" role="list">
-      <PopHead text={countText(working, list.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
-      {list.map((s) => (
+      <PopHead text={countText(working, agentRows.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
+      {list.map((s) =>
+        !isAgentRow(s) ? (
+          <button key={s.id} role="listitem" className="sub-row sub-nest" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
+            <span className="sub-title">{displayTitle(s.title, "", home) || "…"}</span>
+            <KindWords a={s} />
+          </button>
+        ) : (
         <button key={s.id} role="listitem" className="sub-row" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
           <span className="sub-text">
             <span className="sub-line">
@@ -265,7 +259,8 @@ function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list
             <Meta a={s} now={now} />
           </span>
         </button>
-      ))}
+        ),
+      )}
     </div>
   );
 }
@@ -275,13 +270,14 @@ const GROUP_OF = (s: SessionStatus): Group => (isWorking(s) ? "working" : s === 
 const GROUP_LABEL: Record<Group, string> = { working: "Running", done: "Done", failed: "Failed" };
 
 /**
- * Everything under the session in detail, beside the transcript: each row nested under the one that
+ * The session's subagents and teammates in detail, beside the transcript: each row nested under the one that
  * started it, filtered by state, each a card that opens to its brief and plan.
  */
 export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void }) {
   const home = useStore((s) => s.home);
   const list = useSubagents(id, true);
-  const now = useTick(list.some((s) => isWorking(s.status)));
+  const agentRows = list.filter(isAgentRow);
+  const now = useTick(agentRows.some((s) => isWorking(s.status)));
   const [filter, setFilter] = useState<Group | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const toggle = (v: string) => {
@@ -290,14 +286,14 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
     else next.add(v);
     setExpanded(next);
   };
-  const counts = (["working", "done", "failed"] as Group[]).map((g) => [g, list.filter((s) => GROUP_OF(s.status) === g).length] as const).filter(([, n]) => n);
+  const counts = (["working", "done", "failed"] as Group[]).map((g) => [g, agentRows.filter((s) => GROUP_OF(s.status) === g).length] as const).filter(([, n]) => n);
   // A filtered row keeps the rows it nests under, so the tree reads the same.
   const shown = useMemo(() => {
     if (!filter) return list;
     const byId = new Map(list.map((s) => [s.id, s]));
     const keep = new Set<string>();
     for (const s of list) {
-      if (GROUP_OF(s.status) !== filter) continue;
+      if (!isAgentRow(s) || GROUP_OF(s.status) !== filter) continue;
       for (let cur: SubagentRow | undefined = s, d = 0; cur && !keep.has(cur.id) && d < 32; cur = cur.under ? byId.get(cur.under) : undefined, d++) keep.add(cur.id);
     }
     return list.filter((s) => keep.has(s.id));
@@ -307,7 +303,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
     <aside className="file-view sa-pane" aria-label="Subagents">
       <header className="file-head">
         <span className="sa-pane-title">Subagents</span>
-        <span className="sa-count">{list.length}</span>
+        <span className="sa-count">{agentRows.length}</span>
         <div className="grow" />
         <button className="txt-btn" onClick={onClose}>
           Close
@@ -317,7 +313,7 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
         <div className="seg sa-filter" role="tablist">
           <button role="tab" aria-selected={!filter} className={!filter ? "on" : ""} onClick={() => setFilter(null)}>
             <span>All</span>
-            <span className="chip-n">{list.length}</span>
+            <span className="chip-n">{agentRows.length}</span>
           </button>
           {counts.map(([g, n]) => (
             <button key={g} role="tab" aria-selected={filter === g} className={filter === g ? "on" : ""} onClick={() => setFilter(filter === g ? null : g)}>
@@ -329,6 +325,15 @@ export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void
       )}
       <div className="sa-body">
         {shown.map((s) => {
+          if (!isAgentRow(s))
+            return (
+              <div key={s.id} className="sa-nest" style={s.depth ? { marginLeft: s.depth * 16 } : undefined}>
+                <button className="txt-btn sa-nest-title" title={s.title} onClick={() => void openSession(s.id)}>
+                  {displayTitle(s.title, "", home) || "…"}
+                </button>
+                <KindWords a={s} />
+              </div>
+            );
           const open = expanded.has(s.id);
           const done = s.plan?.filter((p) => p.status === "completed").length ?? 0;
           return (
