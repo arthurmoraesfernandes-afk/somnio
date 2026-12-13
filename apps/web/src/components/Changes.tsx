@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { helperAutomationOn, sameFolder, type GitBranches, type GitCheck, type GitFile, type GitPullRequest, type GitStatus } from "@somnio/protocol";
+import { helperAutomationOn, sameFolder, type CloudChanges, type CloudFile, type GitBranches, type GitCheck, type GitFile, type GitPullRequest, type GitStatus } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
 import { act, useStore } from "../store";
@@ -62,6 +62,36 @@ export function useGitStatus(cwd: string | undefined, rev: number, poll = false)
     };
   }, [load, poll]);
   return [st, load];
+}
+
+/** A cloud session's changes (its pushed branch on GitHub, else the files its edits name), read again like useGitStatus. */
+export function useCloudChanges(sessionId: string | undefined, rev: number, poll = false): [CloudChanges | null, () => void] {
+  const [got, setGot] = useState<{ id: string; ch: CloudChanges | null } | null>(null);
+  const connected = useStore((s) => s.connected);
+  const seq = useRef(0);
+  const load = useCallback(() => {
+    if (!sessionId || !connected) return;
+    const n = ++seq.current;
+    rpc.call("sessions.cloudChanges", { id: sessionId }).then(
+      (ch) => n === seq.current && setGot({ id: sessionId, ch }),
+      () => n === seq.current && setGot({ id: sessionId, ch: null }),
+    );
+  }, [sessionId, connected]);
+  const ch = got && got.id === sessionId ? got.ch : null;
+  useEffect(() => {
+    const t = setTimeout(load, 600);
+    return () => clearTimeout(t);
+  }, [load, rev]);
+  useEffect(() => {
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    const t = poll ? setInterval(() => document.visibilityState === "visible" && load(), 15_000) : undefined;
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      if (t) clearInterval(t);
+    };
+  }, [load, poll]);
+  return [ch, load];
 }
 
 /** The branch's pull request through gh: undefined while unknown, null when gh can't tell. Re-read every 30 s while visible. */
@@ -231,12 +261,7 @@ export function Changes({ cwd: sessionCwd, sessionId, rev, onOpenFile, onClose }
                   <span className="chg-name">{f.path.slice(slash + 1)}</span>
                   {slash > 0 && <span className="chg-dir">{f.path.slice(0, slash)}</span>}
                 </button>
-                {(f.add !== undefined || f.del !== undefined) && (
-                  <span className="chg-stat">
-                    {!!f.add && <span className="add">+{f.add}</span>}
-                    {!!f.del && <span className="del">−{f.del}</span>}
-                  </span>
-                )}
+                <FileStat file={f} />
                 <span className="chg-actions">
                   {f.worktree !== "D" && <IconButton icon={FileText} label="Open" size={13} onClick={() => onOpenFile(abs(f.path))} />}
                   {unstaged(f) && (
@@ -308,6 +333,68 @@ export function Changes({ cwd: sessionCwd, sessionId, rev, onOpenFile, onClose }
   );
 }
 
+/** A cloud session's changes: its pushed branch against its base on GitHub (read-only: the work lives in the cloud). */
+export function CloudChangesPane({ sessionId, rev, onClose }: { sessionId: string; rev: number; onClose: () => void }) {
+  const [ch, reload] = useCloudChanges(sessionId, rev, true);
+  const [open, setOpen] = useState<string | null>(null);
+  const files = ch?.files ?? [];
+  const web = ch?.repo ? `https://github.com/${ch.repo}` : undefined;
+  const branchUrl = web && ch?.branch ? `${web}/${ch.base ? `compare/${ch.base}...${ch.branch}` : `tree/${ch.branch}`}` : undefined;
+  return (
+    <aside className="file-view changes">
+      <header className="file-head">
+        <a className="branch-btn" href={branchUrl} target="_blank" rel="noreferrer" aria-label="Branch" title={[ch?.repo, ch?.base && ch.branch ? `${ch.base}...${ch.branch}` : undefined].filter(Boolean).join("\n")}>
+          <GitBranch size={14} />
+          <span className="file-name">{ch?.branch ?? ""}</span>
+        </a>
+        {ch?.pr && web && (
+          <a className="pr-chip pr-open" href={`${web}/pull/${ch.pr}`} target="_blank" rel="noreferrer">
+            <PrOpenIcon size={13} />#{ch.pr}
+          </a>
+        )}
+        <div className="grow" />
+        <IconButton icon={RotateCw} label="Refresh" size={14} onClick={reload} />
+        <IconButton icon={X} label="Close" size={14} onClick={onClose} />
+      </header>
+      <div className="file-body changes-body">
+        {files.map((f) => {
+          const isOpen = open === f.path;
+          const slash = f.path.lastIndexOf("/");
+          return (
+            <div key={f.path} className={`chg ${isOpen ? "open" : ""}`}>
+              <div className="chg-row">
+                <button className="chg-path" title={f.orig ? `${f.orig} → ${f.path}` : f.path} disabled={f.patch === undefined} onClick={() => setOpen(isOpen ? null : f.path)}>
+                  <ChevronRight size={12} className={`tool-caret ${isOpen ? "open" : ""}`} />
+                  <span className={`chg-letter s-${f.index}`}>{f.index}</span>
+                  <span className="chg-name">{f.path.slice(slash + 1)}</span>
+                  {slash > 0 && <span className="chg-dir">{f.path.slice(0, slash)}</span>}
+                </button>
+                <FileStat file={f} />
+              </div>
+              {isOpen && f.patch !== undefined && <PatchView patch={f.patch} />}
+            </div>
+          );
+        })}
+        {ch && !files.length && (
+          <div className="chg-clean">
+            <Check size={22} strokeWidth={1.4} />
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function FileStat({ file: f }: { file: GitFile | CloudFile }) {
+  if (f.add === undefined && f.del === undefined) return null;
+  return (
+    <span className="chg-stat">
+      {!!f.add && <span className="add">+{f.add}</span>}
+      {!!f.del && <span className="del">−{f.del}</span>}
+    </span>
+  );
+}
+
 /** Checkouts of the repository to look at, and branches to switch this checkout to. */
 function BranchMenu({ cwd, sessionCwd, onView, onSwitch }: { cwd: string; sessionCwd: string; onView: (path: string) => void; onSwitch: (branch: string) => void }) {
   const [b, setB] = useState<GitBranches | null | undefined>(undefined);
@@ -373,6 +460,11 @@ function FilePatch({ cwd, file, rev }: { cwd: string; file: GitFile; rev: string
     };
   }, [cwd, file.path, rev]);
   if (patch === null) return null;
+  return <PatchView patch={patch} />;
+}
+
+/** A unified diff as rows, clipped at MAX_ROWS. */
+function PatchView({ patch }: { patch: string }) {
   const rows = parsePatch(patch);
   const shown = rows.slice(0, MAX_ROWS);
   return (

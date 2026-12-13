@@ -351,7 +351,8 @@ Passive Memory keeps what sessions of every agent learn, per folder.
     when: { features: ["review"], role: ["none"] },
     body: `## Reviews
 Somnio can have other models review your changes before you call the work done.
-- When a change is complete and verified, call \`{{tool:ready}}\`: reviewers from other vendors look at it and their findings come back to you. Fix real problems, and say why when you decline a finding.
+- When a change is complete and verified, call \`{{tool:ready}}\`: reviewers from other vendors look at it as subagents of this session, and their verdict comes back to you as a message (findings to fix, or the pass). Fix real problems, and say why when you decline a finding.
+- For a particular reviewer, name its agent and model (and effort) in \`{{tool:ready}}\`. Reviews go through it, not through reviewer sessions you start yourself.
 - \`{{tool:review_status}}\` shows the latest round and its findings; \`{{tool:review_kinds}}\` lists the kinds of reviewer (correctness, security, tests, UI, performance and more).`,
   },
   {
