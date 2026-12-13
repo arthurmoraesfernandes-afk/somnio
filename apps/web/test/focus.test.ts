@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TranscriptItem } from "@somnio/protocol";
 
-import { focusRows, sessionView, type FocusRow } from "../src/focus";
+import { focusRows, focusStart, sessionView, type FocusRow } from "../src/focus";
 
 const U = (id: string, text = id): TranscriptItem => ({ type: "user", id, text });
 const A = (id: string, text = id): TranscriptItem => ({ type: "assistant", id, text });
@@ -32,6 +32,24 @@ describe("Focus view", () => {
     expect(shape(focusRows(outgrown, -1))).toEqual(["u1", "turn(a3|t|a1,a2,a3)"]);
     const closing: TranscriptItem[] = [U("u1"), A("a1"), { type: "final", id: "f", turn: "u1", text: "made", sources: ["a1"], by: "agent" }, A("a2")];
     expect(shape(focusRows(closing, -1))).toEqual(["u1", "turn(made||a1,a2)"]);
+  });
+
+  it("leaves the turns opened before Focus was turned on as they were", () => {
+    const at = (id: string, t?: number): TranscriptItem => ({ type: "user", id, text: id, ...(t !== undefined ? { at: t } : {}) });
+    const items: TranscriptItem[] = [A("pre"), at("u0"), A("a0"), at("u1", 100), A("a1"), T("t1"), A("a2"), { type: "final", id: "f1", turn: "u1", text: "F1", sources: ["a1", "a2"], by: "helper" }, at("u2", 200), A("b1"), T("t2"), A("b2")];
+    expect(shape(focusRows(items, -1, 150))).toEqual(["pre", "u0", "a0", "u1", "a1", "t1", "a2", "f1", "u2", "turn(b2|t2|b1,b2)"]);
+    // Turned on at the very moment a prompt went: that turn is in Focus.
+    expect(shape(focusRows(items, -1, 200)).at(-1)).toBe("turn(b2|t2|b1,b2)");
+    // Turned on while a turn ran: the running turn keeps every row, the next one starts in Focus.
+    expect(shape(focusRows(items, 8, 250))).toEqual(["pre", "u0", "a0", "u1", "a1", "t1", "a2", "f1", "u2", "b1", "t2", "b2"]);
+    // Once a turn is in Focus, later ones are too, even without a time (or with a clock behind).
+    const later: TranscriptItem[] = [...items, at("u3"), A("c1"), A("c2"), at("u4", 190), A("d1")];
+    expect(shape(focusRows(later, -1, 150)).slice(-4)).toEqual(["u3", "turn(c2||c1,c2)", "u4", "turn(d1||d1)"]);
+    expect(focusStart(later, 150)).toBe(8);
+    expect(focusStart(later, 999)).toBe(later.length);
+    expect(focusStart(later)).toBe(0);
+    // Without a start (Focus by default), every turn is in Focus.
+    expect(shape(focusRows(items, -1))).toEqual(["turn(pre||pre)", "u0", "turn(a0||a0)", "u1", "turn(F1|t1|a1,a2)", "u2", "turn(b2|t2|b1,b2)"]);
   });
 
   it("shows the running turn's calls as they come and none of its interim messages", () => {

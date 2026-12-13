@@ -80,6 +80,13 @@ export function fakeGithub(opts: { token?: string; login?: string; pendingPolls?
       }
       return json(200, state.comments.filter((c) => c.number === Number(m![1])).map((c) => ({ user: { login: "octo" }, body: c.body })));
     }
+    if ((m = sub.match(/^\/issues\/(\d+)$/)) && method === "GET") {
+      const n = Number(m[1]);
+      const pr = state.pulls.find((x) => x.number === n);
+      if (pr) return json(200, { number: n, title: pr.title, state: pr.state, draft: pr.draft, pull_request: { merged_at: state.merged.includes(n) ? "2026-01-01T00:00:00Z" : null } });
+      const issue = state.issues.find((x) => x.number === n);
+      return issue ? json(200, issue) : json(404, { message: "Not Found" });
+    }
     if (sub === "/issues" && method === "POST") {
       const i = { number: 100 + state.issues.length, title: body.title, body: body.body, state: "open", labels: [], html_url: "https://github.com/o/r/issues/100" };
       state.issues.push(i);

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Delivery, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -79,8 +79,6 @@ export interface State {
   home: string;
   /** Instance id of the backend that supplied the sessions shown. */
   backend: string | null;
-  /** Sessions whose turn ended while another view was showing: marked in the sidebar until opened. */
-  unseen: Record<string, true>;
 }
 
 /** Below this width the sidebar starts hidden, so the session keeps the room; the saved preference returns on a wider window. */
@@ -107,7 +105,6 @@ let state: State = {
   toast: null,
   pendingDelete: {},
   home: "",
-  unseen: {},
   backend: null,
 };
 
@@ -243,12 +240,12 @@ export function releaseSubmit(key: string, token: number): void {
  * Send a chat message. A retry after a dropped connection (or a reload) reuses the same client id,
  * so the server acknowledges it instead of running it twice.
  */
-export async function sendMessage(id: string, text: string, images?: ImageAttachment[], onQueued?: () => ComposerDraft | void): Promise<void> {
+export async function sendMessage(id: string, text: string, images?: ImageAttachment[], onQueued?: () => ComposerDraft | void, delivery?: Delivery): Promise<void> {
   // Queued for the backend that supplied this session, never whichever one answers next.
   const backend = state.backend;
   if (!backend) throw new Error("Not connected");
   const clientId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const entry: OutboxEntry = { backend, seq: nextSeq(), sessionId: id, clientId, text, images: images?.length ? images : undefined };
+  const entry: OutboxEntry = { backend, seq: nextSeq(), sessionId: id, clientId, text, images: images?.length ? images : undefined, ...(delivery ? { delivery } : {}) };
   if (tooLarge(entry)) throw new Error("Attachments are too large to send");
   delivering.add(deliveryKey(entry));
   try {
@@ -280,7 +277,7 @@ async function deliver(e: OutboxEntry, ambiguous: boolean): Promise<void> {
     let failure: unknown;
     for (;;) {
       try {
-        await rpc.call("sessions.send", { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend });
+        await rpc.call("sessions.send", { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend, delivery: e.delivery });
         break;
       } catch (err) {
         if (err instanceof RpcError && err.code === "wrong_backend") throw new ElsewhereError("Waiting for its server");
@@ -391,7 +388,7 @@ function applyDelta(sessionId: string, itemId: string, kind: string, text: strin
 rpc.on((event, data: any) => {
   switch (event) {
     case "session.summary": {
-      const s = data as SessionSummary;
+      let s = data as SessionSummary;
       if (state.gone[s.id]) {
         const { [s.id]: _g, ...gone } = state.gone;
         set({ gone });
@@ -411,16 +408,16 @@ rpc.on((event, data: any) => {
         break;
       }
       if (listed && !list.ids.has(s.id)) list = { ...list, ids: new Set(list.ids).add(s.id) };
-      const prev = state.sessions[s.id];
       const shown = (state.view.kind === "session" && state.view.id === s.id) || state.split === s.id;
-      const busy = (st?: string) => st === "running" || st === "starting";
-      const finished = busy(prev?.status) && !busy(s.status) && s.kind !== "subagent" && !shown;
+      // A reply that lands while the session is on screen is read at once: never shown as unread.
+      const unread = shown && s.unread;
+      if (unread) s = { ...s, unread: undefined };
       set({
-        unseen: finished && !state.unseen[s.id] ? { ...state.unseen, [s.id]: true } : state.unseen,
         sessions: { ...state.sessions, [s.id]: s },
         list,
         children: siblings && !siblings.includes(s.id) ? { ...state.children, [s.parentId!]: [s.id, ...siblings] } : state.children,
       });
+      if (unread) markRead(s.id, true);
       break;
     }
     case "session.removed":
@@ -621,15 +618,18 @@ rpc.onStatus((connected) => {
   }
 });
 
-function seen(id: string): Record<string, true> {
-  if (!state.unseen[id]) return state.unseen;
-  const { [id]: _, ...rest } = state.unseen;
-  return rest;
+/** The person is viewing the session: its unread reply is read (kept by the server, so it survives reloads). */
+function markRead(id: string, force = false): void {
+  // A session not known yet (opened from the address on load) is asked anyway: the server ignores a read one.
+  const known = state.sessions[id];
+  if (!force && known && !known.unread) return;
+  void rpc.call("sessions.read", { id }).catch(() => undefined);
 }
 
 export async function openSession(id: string, force = false): Promise<void> {
   // The session moves out of the split pane when it becomes the main view.
-  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split, unseen: seen(id) });
+  set({ view: { kind: "session", id }, split: state.split === id ? null : state.split });
+  markRead(id);
   // A reload (reconnect, refresh) must not hide a sidebar the user opened on a narrow window.
   if (!force) leaveNarrowSidebar();
   history.replaceState(null, "", `#${encodeURIComponent(id)}`);
@@ -661,7 +661,8 @@ export async function resolveLink(id: string): Promise<void> {
 export function openSplit(id: string | null): void {
   const v = state.view;
   if (id && v.kind === "session" && v.id === id) return;
-  set({ split: id, unseen: id ? seen(id) : state.unseen });
+  set({ split: id });
+  if (id) markRead(id);
   if (id) void loadSession(id);
 }
 

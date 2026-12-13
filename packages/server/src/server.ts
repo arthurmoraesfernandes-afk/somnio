@@ -40,6 +40,7 @@ import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
 import type { SecretProtector } from "./github-auth.js";
 import { GIT_PATH } from "./github-git.js";
+import { GithubRefs } from "./github-refs.js";
 import { GithubService } from "./github-service.js";
 import { GithubTools } from "./github-tools.js";
 import { setGhToken } from "./pr.js";
@@ -272,6 +273,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.github = github;
   setGhToken(() => github.auth.token(), (repo) => github.policy(repo).access !== "none");
   mcp.addHost(new GithubTools(github));
+  const githubRefs = new GithubRefs(github);
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
   // Two folders of one checkout (/repo and /repo/src) answer with the same pull request.
@@ -650,11 +652,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
-    "sessions.send": ({ id, text, images, clientId, backend }) => {
+    "sessions.send": ({ id, text, images, clientId, backend, delivery }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
-      return manager.send(id, text, images, clientId);
+      return manager.send(id, text, images, clientId, delivery);
     },
+    "sessions.queue.edit": ({ id, itemId, text }) => manager.queueEdit(id, itemId, text),
+    "sessions.queue.remove": ({ id, itemId }) => manager.queueRemove(id, itemId),
+    "sessions.queue.send": ({ id, itemId }) => manager.queueSend(id, itemId),
     "sessions.interrupt": ({ id }) => manager.interrupt(id),
     "sessions.setModel": ({ id, model }) => manager.setModel(id, model),
     "sessions.setMode": ({ id, mode }) => manager.setMode(id, mode),
@@ -664,6 +669,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.respond": ({ id, requestId, response }) => manager.respond(id, requestId, response),
     "sessions.signInInput": ({ id, attemptId, text }) => manager.signInInput(id, attemptId, text),
     "sessions.update": ({ id, ...patch }) => manager.update(id, patch),
+    "sessions.read": ({ id }) => manager.markRead(id),
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),
@@ -787,6 +793,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "github.audit": ({ limit, sessionId } = {}) => github.auditLog(Math.min(Math.max(Number(limit) || 200, 1), 2000), typeof sessionId === "string" && sessionId ? sessionId : undefined),
     "github.repos": () => githubRepos(buildEnv(store.settings().env)),
+    "github.repoOf": ({ cwd }) => githubRefs.repoOf(typeof cwd === "string" ? cwd : ""),
+    "github.refs": ({ refs }) => githubRefs.lookup(Array.isArray(refs) ? refs : []),
     "cloud.need": async ({ agentId, repo }) => {
       const agent = store.agent(String(agentId ?? ""));
       if (!agent) throw new Error("Unknown agent");
