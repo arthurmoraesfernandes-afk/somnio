@@ -589,6 +589,12 @@ export interface SessionSummary {
   progress?: string;
   /** While awaiting: the permission prompt or question waiting on the person, as text (the newest when several wait). */
   attention?: string;
+  /** While awaiting: whether what waits is a permission prompt or a question. */
+  attentionKind?: "permission" | "question";
+  /** While awaiting: the waiting request's id, new for every prompt or question. */
+  attentionId?: string;
+  /** The latest turn failed though the session went back to idle (a vendor error, a refused send); cleared when the next turn starts. */
+  turnFailed?: string;
   /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
   unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
@@ -1098,6 +1104,11 @@ export type TranscriptItem =
        * Every call one label covers carries it.
        */
       summary?: string;
+      /**
+       * A cloud relay call's identity across reads (its position can change): what it asks, the words
+       * of the reply it came in, and how many identical ones came before it.
+       */
+      relayKey?: string;
       at?: number;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
@@ -1186,6 +1197,63 @@ export type UserResponse =
 // Settings
 // ---------------------------------------------------------------------------
 
+/** What Somnio can tell the person about, each with its own desktop notification and sound. */
+export type NotifyEvent = "done" | "permission" | "question" | "error" | "team" | "unread";
+export const NOTIFY_EVENTS: NotifyEvent[] = ["done", "permission", "question", "error", "team", "unread"];
+
+/** A sound Somnio plays itself ("system": the OS notification's own sound; "none": silent). */
+export type NotifySound = "chime" | "ping" | "soft" | "system" | "none";
+export const NOTIFY_SOUNDS: NotifySound[] = ["chime", "ping", "soft", "system", "none"];
+
+export interface NotifyChannels {
+  desktop?: boolean;
+  sound?: boolean;
+}
+
+export interface NotifySettings {
+  /** Master mute: no desktop notification and no sound at all. */
+  mute?: boolean;
+  /** Only while Somnio's window is not focused (otherwise: while the session is not in view). */
+  unfocusedOnly?: boolean;
+  /** Which sound plays. Default "chime". */
+  sound?: NotifySound;
+  /** Per event; unset fields take NOTIFY_DEFAULTS. */
+  events?: Partial<Record<NotifyEvent, NotifyChannels>>;
+}
+
+/** What each event does until the person changes it. */
+export const NOTIFY_DEFAULTS: Record<NotifyEvent, Required<NotifyChannels>> = {
+  done: { desktop: true, sound: false },
+  permission: { desktop: true, sound: true },
+  question: { desktop: true, sound: true },
+  error: { desktop: true, sound: true },
+  team: { desktop: true, sound: false },
+  unread: { desktop: false, sound: false },
+};
+
+/** Whether an event shows a desktop notification and plays a sound under these settings. */
+export function notifyChannels(settings: Pick<AppSettings, "notifications" | "notify"> | null | undefined, event: NotifyEvent): Required<NotifyChannels> {
+  const n = settings?.notify;
+  if (settings?.notifications === false || n?.mute) return { desktop: false, sound: false };
+  const e = { ...NOTIFY_DEFAULTS[event], ...stripUndefined(n?.events?.[event]) };
+  return { desktop: e.desktop, sound: e.sound && (n?.sound ?? "chime") !== "none" };
+}
+
+/** A saved NotifySettings with a patch applied: top-level fields replace, events merge per event and channel. */
+export function mergeNotify(prev: NotifySettings | undefined, patch: NotifySettings): NotifySettings {
+  const events: Partial<Record<NotifyEvent, NotifyChannels>> = { ...prev?.events };
+  for (const [k, v] of Object.entries(patch.events ?? {}) as [NotifyEvent, NotifyChannels | undefined][]) {
+    if (NOTIFY_EVENTS.includes(k) && v && typeof v === "object") events[k] = { ...events[k], ...stripUndefined(v) };
+  }
+  return { ...prev, ...patch, events };
+}
+
+function stripUndefined<T extends object>(o: T | undefined): Partial<T> {
+  const r: Partial<T> = {};
+  if (o) for (const [k, v] of Object.entries(o)) if (v !== undefined) (r as Record<string, unknown>)[k] = v;
+  return r;
+}
+
 export interface AppSettings {
   /** Environment variables applied to every agent process. */
   env: Record<string, string>;
@@ -1204,8 +1272,10 @@ export interface AppSettings {
   showSubagents: boolean;
   /** Show every session in the sidebar, not only Somnio's own (desktop app, CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
-  /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
+  /** Legacy master switch: false mutes every notification and sound (as `notify.mute`). Default on. */
   notifications?: boolean;
+  /** Desktop notifications and sounds, per event. */
+  notify?: NotifySettings;
   /** Last app used to open a folder or file (an Opener id or a command). */
   opener?: string;
   /** Desktop: global shortcut (Electron accelerator) that opens quick entry; "" turns it off. Default CommandOrControl+Shift+Space. */
