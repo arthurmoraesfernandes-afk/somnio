@@ -350,6 +350,53 @@ describe("the review tool runs reviewers as subagents", () => {
     expect(guard.runs!.map((r) => r.kind)).toEqual(["correctness", "security"]);
   }, 60000);
 
+  it("retries a review that could not run once, then only with another reviewer", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    const store = (m as any).store as Store;
+    for (const x of store.agents()) if (!["alpha", "beta"].includes(x.id)) store.saveAgent({ ...x, enabled: false });
+    fs.writeFileSync(verdictFile, "NO CHANGES");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    const failedTimes = async (n: number) => {
+      await waitFor(async () => (await m.open(a.id)).summary.review?.failures === n, 20000);
+      await waitFor(async () => users((await m.open(a.id)).items).filter((u) => u.text.includes("could not run")).length >= n, 15000);
+      await waitFor(async () => (await m.open(a.id)).summary.status === "idle", 15000);
+    };
+    expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/A review started/);
+    await failedTimes(1);
+    expect(users((await m.open(a.id)).items).at(-1)!.text).toContain("retry once");
+    expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/A review started/);
+    await failedTimes(2);
+    expect(users((await m.open(a.id)).items).filter((u) => u.text.includes("could not run")).at(-1)!.text).toContain("twice in a row");
+    // The same reviewers again: refused, nothing starts.
+    expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/The last 2 reviews could not run.*Name another reviewer/);
+    expect((await m.open(a.id)).summary.review?.state).toBe("failed");
+    // Another reviewer setting is a new try.
+    fs.writeFileSync(verdictFile, "PASS");
+    expect(await m.mcpHost.call(a.id, "ready", { effort: "high" })).toMatch(/A review started/);
+    const passed = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary.review : undefined), 20000);
+    expect(passed.failures).toBeUndefined();
+  }, 60000);
+
+  it("keeps the session's reviewer settings that ready does not name", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    fs.writeFileSync(verdictFile, "PASS");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    await m.mcpHost.call(a.id, "ready", { agent: "beta", effort: "high" });
+    expect((await m.open(a.id)).summary.review?.seat).toEqual({ agentId: "beta", effort: "high" });
+    // Only a model: same agent, its effort kept.
+    await m.mcpHost.call(a.id, "ready", { model: "fake-large" });
+    expect((await m.open(a.id)).summary.review?.seat).toEqual({ agentId: "beta", effort: "high", model: "fake-large" });
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "passed", 20000);
+  }, 40000);
+
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
     // A reviewer that found nothing to read: never a pass, so no verdict.

@@ -9,6 +9,7 @@ import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 import { CLONE_FLAGS, cloudCheckout, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
+import { setGhToken } from "../src/pr.js";
 import { remoteToChange, Reviews, saysNoChanges } from "../src/reviews.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -404,6 +405,34 @@ describe("reviews of cloud work", () => {
       expect((await reviews.request(s.id, { force: false })).started).toBe(true);
     } finally {
       if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
+  it("read cloud work with Somnio's GitHub sign-in, except where its rules hide the repository", async () => {
+    const prev = { r: process.env.SOMNIO_REVIEWS, gh: process.env.GH_TOKEN, gt: process.env.GITHUB_TOKEN };
+    delete process.env.SOMNIO_REVIEWS;
+    delete process.env.GH_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    setGhToken(() => "somnio-token", (repo) => repo !== "octo/hidden");
+    try {
+      const { m, store } = setup([cloudCodex()]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      const seen: Record<string, string | undefined> = {};
+      reviews.remoteChange = async (repo, ref, env) => {
+        seen[repo] = env.GH_TOKEN;
+        return { repo, branch: ref.branch ?? "", base: "main", files: [], diff: "" };
+      };
+      const open = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo", branch: "feat" } });
+      const hidden = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/hidden", branch: "feat" } });
+      await reviews.changeOf(m.summaryOf(open.id)!);
+      await reviews.changeOf(m.summaryOf(hidden.id)!);
+      expect(seen["octo/repo"]).toBe("somnio-token");
+      expect(seen["octo/hidden"]).toBeUndefined();
+    } finally {
+      setGhToken(() => undefined);
+      for (const [k, v] of [["SOMNIO_REVIEWS", prev.r], ["GH_TOKEN", prev.gh], ["GITHUB_TOKEN", prev.gt]] as const) if (v !== undefined) process.env[k] = v;
     }
   });
 

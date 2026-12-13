@@ -648,6 +648,8 @@ export interface SessionReview {
   reviewed?: string;
   /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
   tried?: string;
+  /** Rounds in a row that could not run: after two, ready retries only with another reviewer. */
+  failures?: number;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */

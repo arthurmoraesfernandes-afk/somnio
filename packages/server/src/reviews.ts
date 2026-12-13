@@ -569,19 +569,22 @@ export class Reviews {
       const wire = `<somnio-review-verdict round="${round}" verdict="${v}">\n${text}\n</somnio-review-verdict>`;
       await this.sessions.sendFrom(id, text, seatFrom(), wire).catch((e) => console.warn(`[somnio] review verdict for ${id} not delivered: ${(e as Error).message}`));
     };
+    // Rounds in a row that could not run: one retry with the same reviewers, then only with another.
+    const failures = (prev.state === "failed" ? (prev.failures ?? 1) : 0) + 1;
+    const retry = failures >= 2 ? "It could not run twice in a row: to try again, call ready naming another reviewer agent, model or effort." : "Call ready again to retry once, or name another reviewer agent or model.";
     if (!verdict) {
-      publish({ state: "failed", runs, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint });
-      await tell("FAILED", `Somnio's review could not run (round ${round}):\n${lines()}\n\nNo verdict: the change is not reviewed. Call ready again to retry, naming another reviewer agent or model if one could not run.`);
+      publish({ state: "failed", runs, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint, failures });
+      await tell("FAILED", `Somnio's review could not run (round ${round}):\n${lines()}\n\nNo verdict: the change is not reviewed. ${retry}`);
       return;
     }
     // A pass needs every reviewer: one that could not run leaves the review failed.
     if (verdict === "PASS" && runs.some((x) => x.state === "error")) {
-      publish({ state: "failed", verdict, runs, round, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint });
-      await tell("FAILED", `Somnio's review is incomplete (round ${round}): a reviewer could not run, so it is not a pass.\n${lines()}\n\nCall ready again to retry, naming another reviewer agent or model if one could not run.`);
+      publish({ state: "failed", verdict, runs, round, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint, failures });
+      await tell("FAILED", `Somnio's review is incomplete (round ${round}): a reviewer could not run, so it is not a pass.\n${lines()}\n\n${retry}`);
       return;
     }
     if (verdict === "PASS") {
-      publish({ state: "passed", verdict, runs, round, streak: 0, reviewed: fingerprint, at: Date.now() });
+      publish({ state: "passed", verdict, runs, round, streak: 0, failures: undefined, reviewed: fingerprint, at: Date.now() });
       await tell("PASS", `Somnio's review passed your change (round ${round}): verdict PASS.\n${lines()}`);
       return;
     }
@@ -596,12 +599,12 @@ export class Reviews {
       })
       .join("\n\n");
     if (streak >= max) {
-      publish({ state: "stopped", verdict, runs, round, streak, reviewed: fingerprint, at: Date.now() });
+      publish({ state: "stopped", verdict, runs, round, streak, failures: undefined, reviewed: fingerprint, at: Date.now() });
       this.sessions.emit("event", "review.tension", { sessionId: id, rounds: streak, findings });
       await tell(verdict, `Somnio's review ended without a pass after ${streak} round${streak === 1 ? "" : "s"} (the limit): verdict ${verdict}. The tension is handed on; call ready to start over once you have addressed it.\n\n${findings}`);
       return;
     }
-    publish({ state: "changes", verdict, runs, round, streak, reviewed: fingerprint, at: Date.now() });
+    publish({ state: "changes", verdict, runs, round, streak, failures: undefined, reviewed: fingerprint, at: Date.now() });
     if (r.autoFix === false) {
       await tell(verdict, `Somnio's review found issues (round ${round}): verdict ${verdict}. Automatic fix rounds are off, so it does not review again by itself.\n\n${findings}`);
       return;
@@ -670,8 +673,9 @@ export class Reviews {
       if (!hit) throw new Error(`Unknown agent "${agentRef}". Known agents: ${agents.map((x) => x.id).join(", ")}`);
       agentId = hit.id;
     } else {
-      // A model or effort alone: for the reviewer this session would get anyway.
-      agentId = this.seatsFor(s, {})[0]?.agentId;
+      // A model or effort alone: for the session's reviewer, else the one it would get anyway.
+      const own = s.review?.seat?.agentId;
+      agentId = own && this.runnable(own) ? own : this.seatsFor(s, {})[0]?.agentId;
       if (!agentId) throw new Error("No agent here can review: install or sign in to one");
     }
     if (!this.runnable(agentId)) throw new Error(`${this.agentName(agentId)} can't review here: it is turned off, not installed or signed out`);
@@ -679,7 +683,9 @@ export class Reviews {
       const route = this.sessions.seatRoute(agentId, s, "reviewer");
       if (route.where === "none") throw new Error(route.why);
     }
-    return { agentId, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    // Fields not named keep the session's reviewer settings for the same agent.
+    const keep = s.review?.seat?.agentId === agentId ? s.review.seat : undefined;
+    return { ...keep, agentId, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
   }
 
   private async callTool(callerId: string, name: string, a: Record<string, unknown>): Promise<string> {
@@ -739,6 +745,11 @@ export class Reviews {
         if (seat) patch.seat = seat;
         const changedSeat = !!seat && (seat.agentId !== s.review?.seat?.agentId || (seat.model ?? "") !== (s.review?.seat?.model ?? "") || (seat.effort ?? "") !== (s.review?.seat?.effort ?? ""));
         if (patch.on !== s.review?.on || changedSeat) this.sessions.setReview(callerId, patch);
+        // Two rounds in a row that could not run: another try with the same reviewers would fail the same way.
+        if (s.review?.state === "failed" && (s.review.failures ?? 0) >= 2 && !changedSeat) {
+          const why = (s.review.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
+          return `The last ${s.review.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
+        }
         const ch = await this.changeOf(s).catch(() => null);
         if (!kinds?.length && !changedSeat && ch && ch.fingerprint === s.review?.reviewed && s.review?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
         const res = await this.request(callerId, { force: true, kinds, notify: true, reseat: changedSeat });
