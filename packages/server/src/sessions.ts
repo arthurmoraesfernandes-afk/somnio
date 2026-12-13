@@ -9,6 +9,9 @@ import {
   cloudSessionId,
   harnessFamily,
   type CloudNeed,
+  type MigrateParams,
+  type MigrateResult,
+  type MigrateStep,
   EMPTY_OPTIONS,
   sameFolder,
   HARNESS_TAG,
@@ -65,10 +68,11 @@ import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catal
 import { vendorTotals, transcriptTotals, type TokenTotals } from "./tokens.js";
 import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
+import { copyClaudeHistory, copyMemory } from "./migrate.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
-import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
+import { branchNote, cloudCheckout, workspaceNote, workspaceRepos, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { claudeAccount, listCloudSessions } from "./cloud-events.js";
@@ -454,6 +458,8 @@ export class SessionManager extends EventEmitter {
       }
       // Requests die with the server that showed them.
       delete summary.attention;
+      delete summary.attentionKind;
+      delete summary.attentionId;
       const raw = s.items ?? [];
       // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
       const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
@@ -1035,13 +1041,24 @@ export class SessionManager extends EventEmitter {
     s.summary = { ...before, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) };
     if (s.summary.status === "running" && this.hasPendingFor(s.summary.id)) s.summary.status = "awaiting";
     // What waits on the person, while something does; the newest request is the one named.
-    const attention = s.summary.status === "awaiting" ? this.pendingText(s.summary.id) : undefined;
-    if (attention !== s.summary.attention) {
-      if (attention) s.summary.attention = attention;
-      else delete s.summary.attention;
+    const waiting = s.summary.status === "awaiting" ? this.newestPending(s.summary.id) : undefined;
+    if (waiting?.text !== s.summary.attention || waiting?.kind !== s.summary.attentionKind || waiting?.id !== s.summary.attentionId) {
+      if (waiting) Object.assign(s.summary, { attention: waiting.text, attentionKind: waiting.kind, attentionId: waiting.id });
+      else {
+        delete s.summary.attention;
+        delete s.summary.attentionKind;
+        delete s.summary.attentionId;
+      }
     }
     // A turn ended with a reply: unread until the person views the session (sessions.read).
-    if (s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting") && s.summary.kind !== "subagent") s.summary.unread = true;
+    const turnEnded = s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting");
+    if (turnEnded && s.summary.kind !== "subagent") s.summary.unread = true;
+    // The latest turn failed though the session is back to idle (a vendor error, a refused send): said until the next turn.
+    if (s.summary.status === "running" || s.summary.status === "starting") delete s.summary.turnFailed;
+    else if (s.summary.status === "idle" && (turnEnded || s.turnError)) {
+      const failure = turnEnded ? this.turnFailure(s) : s.turnError;
+      if (failure) s.summary.turnFailed = failure.length > 300 ? `${failure.slice(0, 300)}…` : failure;
+    }
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";
@@ -1076,10 +1093,10 @@ export class SessionManager extends EventEmitter {
   }
 
   /** The newest request shown in, or asked by, a session, as text. */
-  private pendingText(sessionId: string): string | undefined {
-    let best: Pending | undefined;
-    for (const p of this.pending.values()) if ((p.sessionId === sessionId || p.ownerId === sessionId) && (!best || p.at >= best.at)) best = p;
-    return best?.text;
+  private newestPending(sessionId: string): (Pending & { id: string }) | undefined {
+    let best: (Pending & { id: string }) | undefined;
+    for (const [id, p] of this.pending) if ((p.sessionId === sessionId || p.ownerId === sessionId) && (!best || p.at >= best.at)) best = { ...p, id };
+    return best;
   }
 
   /** The person viewed the session: its last reply is read. */
@@ -2141,6 +2158,126 @@ export class SessionManager extends EventEmitter {
     return s.summary;
   }
 
+  /**
+   * Move a session, the sessions nested under it and their subagents to a new folder, and its Team's
+   * cloud threads and memory to a new repository and memory folder (see MigrateParams). Ids stay, so
+   * nesting, subagents and Team links stay. A local session in the session's folder (or inside it)
+   * moves to the same place under the new folder when its CLI's history can follow: Claude's
+   * transcripts are copied to the new folder's place, Codex finds its conversation by id. Sessions
+   * that are working, run on the vendor's cloud, have their own worktree or work elsewhere stay.
+   * Nothing is deleted: transcripts and memory files are copied, the old ones left as they were.
+   */
+  async migrate(params: MigrateParams): Promise<MigrateResult> {
+    const root = this.sessions.get(params.id);
+    if (!root || root.removed || root.ephemeral) throw new Error(`Unknown session ${params.id}`);
+    if (root.summary.kind === "subagent") throw new Error("Migrate the session it belongs to");
+    const dryRun = !!params.dryRun;
+    const to = params.cwd?.trim() ? path.resolve(params.cwd.trim()) : undefined;
+    if (to && !fs.statSync(to, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`Not a folder: ${to}`), { bare: true });
+    const repo = params.repo?.trim() || undefined;
+    if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw Object.assign(new Error(`Not a GitHub repository (owner/name): ${repo}`), { bare: true });
+    const memoryDir = params.memoryDir?.trim() ? path.resolve(params.memoryDir.trim()) : undefined;
+    if (memoryDir && !path.isAbsolute(params.memoryDir!.trim())) throw Object.assign(new Error("The memory folder must be an absolute path"), { bare: true });
+    const team = root.summary.team && this.teams ? root.summary.team : undefined;
+    if ((repo || memoryDir) && !team) throw Object.assign(new Error("Only a Team's sessions have a cloud repository and memory folder to move"), { bare: true });
+    // The session and everything nested under it, at any depth; subagents follow their parent.
+    const tops: Session[] = [root];
+    for (let i = 0; i < tops.length && tops.length < 2000; i++) {
+      for (const x of this.sessions.values()) if (!x.removed && !x.ephemeral && x.summary.nestedUnder === tops[i]!.summary.id && !tops.includes(x)) tops.push(x);
+    }
+    const fromRoot = root.summary.cwd;
+    const steps: MigrateStep[] = [];
+    const moves: { s: Session; to: string }[] = [];
+    for (const s of to ? tops : []) {
+      const sum = s.summary;
+      const step: MigrateStep = { id: sum.id, title: sum.title, agentId: sum.agentId, from: sum.cwd, history: "stays" };
+      steps.push(step);
+      const dest = within(fromRoot, sum.cwd) ? path.join(to!, path.relative(path.resolve(fromRoot), path.resolve(sum.cwd))) : undefined;
+      const agent = this.store.agent(sum.agentId);
+      const format = agent ? (agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none")) : "none";
+      if (sum.cloud) step.reason = "It runs on the vendor's cloud, on its repository";
+      else if (sum.worktree) step.reason = "It works in its own worktree";
+      else if (!dest) step.reason = "It works in another folder";
+      else if (path.resolve(dest) === path.resolve(sum.cwd)) step.reason = "Already there";
+      else if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting" || s.starting || s.outbox) step.reason = "It is working: migrate it when its turn ends";
+      else if (!fs.statSync(dest, { throwIfNoEntry: false })?.isDirectory()) step.reason = `The new folder has no ${path.relative(to!, dest) || "."}`;
+      else if (!sum.nativeId || (s.loaded && !s.items.some((i) => i.type === "user"))) {
+        // Never asked anything: there is no conversation to carry yet.
+        step.history = "none";
+        step.to = dest;
+      } else if (format === "claude") {
+        step.history = "copied";
+        step.to = dest;
+      } else if (format === "codex") {
+        step.history = "resumes";
+        step.to = dest;
+      } else step.reason = "Its CLI keeps conversations by folder, and Somnio can't carry them to another folder";
+      if (step.to) moves.push({ s, to: step.to });
+    }
+    let memory: MigrateResult["memory"];
+    if (team && memoryDir) {
+      const from = this.teams!.dirs(team).memory;
+      // Planned only: the files are copied once the group is known to move (below).
+      const { copied, skipped } = copyMemory(from, memoryDir, true);
+      memory = { team, from, to: memoryDir, copied, skipped };
+    }
+    let repos: MigrateResult["repos"];
+    if (team && repo) {
+      const cur = this.teams!.get(team).repos;
+      repos = { team, from: cur, to: [repo, ...cur.filter((r) => r.toLowerCase() !== repo.toLowerCase())] };
+    }
+    // A group moves together or not at all: one of its sessions left behind mid-turn would lose its place under the old folder.
+    const busy = (x: Session) => x.summary.status === "starting" || x.summary.status === "running" || x.summary.status === "awaiting" || !!x.starting || !!x.outbox;
+    const working = steps.filter((x) => x.history === "stays" && x.reason?.startsWith("It is working"));
+    if (!dryRun && (working.length || moves.some((m) => busy(m.s)))) {
+      const names = [...working.map((x) => x.title), ...moves.filter((m) => busy(m.s)).map((m) => m.s.summary.title)];
+      throw Object.assign(new Error(`${[...new Set(names)].join(", ")} ${names.length > 1 ? "are" : "is"} working: migrate when ${names.length > 1 ? "their turns end" : "its turn ends"}`), { bare: true });
+    }
+    if (dryRun) return { applied: false, sessions: steps, memory, repos };
+    if (memory) Object.assign(memory, copyMemory(memory.from, memory.to, false));
+    // From the check above to the drivers' stops nothing awaits: no turn can start between the
+    // group's check, a transcript copy and a move, and a message sent after the move starts the CLI
+    // in the new folder.
+    const stops: Promise<void>[] = [];
+    for (const m of moves) {
+      const sum = m.s.summary;
+      const agent = this.store.agent(sum.agentId);
+      const step = steps.find((x) => x.id === sum.id)!;
+      const stay = (reason: string) => {
+        step.history = "stays";
+        step.reason = reason;
+        step.to = undefined;
+      };
+      if (!this.current(m.s)) {
+        stay("It was removed");
+        continue;
+      }
+      if (step.history === "copied" && agent && sum.nativeId) {
+        // Claude resumes a conversation from the folder's own project: the transcript goes there, in the home the CLI runs from.
+        const destRoot = agent.historyDir ? path.resolve(agent.historyDir) : path.resolve(historyRoot("claude", this.store.profile.env(agent)));
+        let copied: string | undefined;
+        try {
+          copied = copyClaudeHistory(this.historyRoots(agent, "claude"), destRoot, sum.nativeId, sum.cwd, m.to, sum.historyPath);
+        } catch (e) {
+          stay(`Couldn't copy its transcript: ${errorText(e)}`);
+          continue;
+        }
+        if (!copied) {
+          stay("Its transcript wasn't found");
+          continue;
+        }
+      }
+      this.patch(m.s, { cwd: m.to, ...(sum.live ? { live: false, status: sum.status === "history" ? "history" : "closed" } : {}) }, false);
+      for (const sub of this.descendants(m.s)) if (within(sum.cwd, sub.summary.cwd)) this.patch(sub, { cwd: path.join(m.to, path.relative(path.resolve(sum.cwd), path.resolve(sub.summary.cwd))) }, false);
+      // A live process runs in the old folder: it is detached now (a later message starts the CLI in the new folder) and stops below.
+      if (m.s.driver) stops.push(this.stopDriver(m.s));
+    }
+    if (memory) this.teams!.update(memory.team, { memoryDir: path.resolve(memory.to) === path.resolve(this.teams!.defaultMemoryDir(memory.team)) ? undefined : memory.to });
+    if (repos) this.teams!.update(repos.team, { repos: repos.to });
+    await Promise.all(stops);
+    return { applied: true, sessions: steps, memory, repos };
+  }
+
   /** Drop a record that never became usable (a failed fork). */
   private async discard(s: Session): Promise<void> {
     if (!this.current(s)) return;
@@ -2310,7 +2447,7 @@ export class SessionManager extends EventEmitter {
     const owed = s.summary.cloud?.answering;
     if (held) s.cloudHeld = undefined;
     const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
-    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withBranchNote(s, body))) : this.harnessWire(s, body);
+    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withWorkspaceNote(s, this.withBranchNote(s, body)))) : this.harnessWire(s, body);
     const support = driver.media?.() ?? { image: true };
     // Answers this send carries (results, or ones held back): until it is accepted the reply they are
     // for stays owed, so an answer a refused send lost is reported as not answered.
@@ -2470,6 +2607,16 @@ export class SessionManager extends EventEmitter {
     if (s.summary.nativeId || !b) return text;
     // A reviewer or judge reads the branch: it commits and pushes nothing.
     return `${text}\n\n${branchNote(b, !!s.summary.role)}`;
+  }
+
+  /**
+   * A cloud session started on a workspace repository (its checkout's .gitmodules names other GitHub
+   * repositories) is told in its first prompt which repositories it references and where.
+   */
+  private withWorkspaceNote(s: Session, text: string): string {
+    if (s.summary.nativeId || !s.summary.cloud?.repo) return text;
+    const subs = workspaceRepos(s.summary.cwd);
+    return subs.length ? `${text}\n\n${workspaceNote(subs)}` : text;
   }
 
   /**

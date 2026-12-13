@@ -589,6 +589,12 @@ export interface SessionSummary {
   progress?: string;
   /** While awaiting: the permission prompt or question waiting on the person, as text (the newest when several wait). */
   attention?: string;
+  /** While awaiting: whether what waits is a permission prompt or a question. */
+  attentionKind?: "permission" | "question";
+  /** While awaiting: the waiting request's id, new for every prompt or question. */
+  attentionId?: string;
+  /** The latest turn failed though the session went back to idle (a vendor error, a refused send); cleared when the next turn starts. */
+  turnFailed?: string;
   /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
   unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
@@ -1191,6 +1197,63 @@ export type UserResponse =
 // Settings
 // ---------------------------------------------------------------------------
 
+/** What Somnio can tell the person about, each with its own desktop notification and sound. */
+export type NotifyEvent = "done" | "permission" | "question" | "error" | "team" | "unread";
+export const NOTIFY_EVENTS: NotifyEvent[] = ["done", "permission", "question", "error", "team", "unread"];
+
+/** A sound Somnio plays itself ("system": the OS notification's own sound; "none": silent). */
+export type NotifySound = "chime" | "ping" | "soft" | "system" | "none";
+export const NOTIFY_SOUNDS: NotifySound[] = ["chime", "ping", "soft", "system", "none"];
+
+export interface NotifyChannels {
+  desktop?: boolean;
+  sound?: boolean;
+}
+
+export interface NotifySettings {
+  /** Master mute: no desktop notification and no sound at all. */
+  mute?: boolean;
+  /** Only while Somnio's window is not focused (otherwise: while the session is not in view). */
+  unfocusedOnly?: boolean;
+  /** Which sound plays. Default "chime". */
+  sound?: NotifySound;
+  /** Per event; unset fields take NOTIFY_DEFAULTS. */
+  events?: Partial<Record<NotifyEvent, NotifyChannels>>;
+}
+
+/** What each event does until the person changes it. */
+export const NOTIFY_DEFAULTS: Record<NotifyEvent, Required<NotifyChannels>> = {
+  done: { desktop: true, sound: false },
+  permission: { desktop: true, sound: true },
+  question: { desktop: true, sound: true },
+  error: { desktop: true, sound: true },
+  team: { desktop: true, sound: false },
+  unread: { desktop: false, sound: false },
+};
+
+/** Whether an event shows a desktop notification and plays a sound under these settings. */
+export function notifyChannels(settings: Pick<AppSettings, "notifications" | "notify"> | null | undefined, event: NotifyEvent): Required<NotifyChannels> {
+  const n = settings?.notify;
+  if (settings?.notifications === false || n?.mute) return { desktop: false, sound: false };
+  const e = { ...NOTIFY_DEFAULTS[event], ...stripUndefined(n?.events?.[event]) };
+  return { desktop: e.desktop, sound: e.sound && (n?.sound ?? "chime") !== "none" };
+}
+
+/** A saved NotifySettings with a patch applied: top-level fields replace, events merge per event and channel. */
+export function mergeNotify(prev: NotifySettings | undefined, patch: NotifySettings): NotifySettings {
+  const events: Partial<Record<NotifyEvent, NotifyChannels>> = { ...prev?.events };
+  for (const [k, v] of Object.entries(patch.events ?? {}) as [NotifyEvent, NotifyChannels | undefined][]) {
+    if (NOTIFY_EVENTS.includes(k) && v && typeof v === "object") events[k] = { ...events[k], ...stripUndefined(v) };
+  }
+  return { ...prev, ...patch, events };
+}
+
+function stripUndefined<T extends object>(o: T | undefined): Partial<T> {
+  const r: Partial<T> = {};
+  if (o) for (const [k, v] of Object.entries(o)) if (v !== undefined) (r as Record<string, unknown>)[k] = v;
+  return r;
+}
+
 export interface AppSettings {
   /** Environment variables applied to every agent process. */
   env: Record<string, string>;
@@ -1209,8 +1272,10 @@ export interface AppSettings {
   showSubagents: boolean;
   /** Show every session in the sidebar, not only Somnio's own (desktop app, CLI, IDE, cloud, automated runs). */
   showAll?: boolean;
-  /** OS notifications when a live session finishes a turn, needs an answer or fails while out of view. Default on. */
+  /** Legacy master switch: false mutes every notification and sound (as `notify.mute`). Default on. */
   notifications?: boolean;
+  /** Desktop notifications and sounds, per event. */
+  notify?: NotifySettings;
   /** Last app used to open a folder or file (an Opener id or a command). */
   opener?: string;
   /** Desktop: global shortcut (Electron accelerator) that opens quick entry; "" turns it off. Default CommandOrControl+Shift+Space. */
@@ -1763,6 +1828,11 @@ export interface TeamConfig {
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
   /**
+   * An absolute folder holding the Team's memory instead of <dataDir>/teams/<id>/memory, such as the
+   * team/ folder of a workspace repository's checkout, so the notes are versioned with it.
+   */
+  memoryDir?: string;
+  /**
    * This Team's own Team prompts (see TeamPromptId), in place of the ones Harness keeps for every
    * Team. Absent ones follow Harness, so several Teams in one repository can each brief differently.
    */
@@ -1797,6 +1867,47 @@ export interface TeamSummary {
 }
 
 export type TeamArea = "memory" | "outputs";
+
+/**
+ * Move a session to a new place, keeping its id (so its nesting, subagents and Team links stay) and
+ * its transcript: the session named and every session nested under it (and their subagents).
+ * cwd: a new folder for its local sessions working in the session's folder or inside it (the same
+ * relative place under the new one). repo: the GitHub repository (owner/name) its Team's cloud
+ * threads start on from now on. memoryDir: a folder to keep its Team's memory in (files are copied,
+ * never overwritten; the old folder is left as it was). dryRun: only say what would happen.
+ */
+export interface MigrateParams {
+  id: string;
+  cwd?: string;
+  repo?: string;
+  memoryDir?: string;
+  dryRun?: boolean;
+}
+
+/**
+ * One session's part of a migration. history: "copied" (its CLI keeps transcripts by folder, and
+ * Somnio copied them to the new folder's place, leaving the old ones), "resumes" (its CLI finds the
+ * conversation by id from any folder), "none" (moved; it has no conversation yet), "stays" (not
+ * moved; reason says why).
+ */
+export interface MigrateStep {
+  id: string;
+  title: string;
+  agentId: string;
+  from: string;
+  to?: string;
+  history: "copied" | "resumes" | "none" | "stays";
+  reason?: string;
+}
+
+export interface MigrateResult {
+  applied: boolean;
+  sessions: MigrateStep[];
+  /** The Team memory move: files copied, and the ones left out because the new folder already has them. */
+  memory?: { team: string; from: string; to: string; copied: string[]; skipped: string[] };
+  /** The Team's repositories, the new one first. */
+  repos?: { team: string; from: string[]; to: string[] };
+}
 
 /**
  * The texts a Team member starts with (see packages/server/src/team-prompts.ts): the lead's brief,
@@ -2329,6 +2440,8 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
+  /** Move a session (and what is nested under it) to a new folder, cloud repository or Team memory folder; see MigrateParams. */
+  "sessions.migrate": { params: MigrateParams; result: MigrateResult };
   /**
    * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
    * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
@@ -2558,8 +2671,9 @@ export interface RpcMethods {
   /** The pull requests of the Team's open threads, by thread id (see teamPrTargets); cached, read through `gh`. */
   "team.prs": { params: { id: string }; result: Record<string, GitPullRequest> };
   "team.read": { params: { id: string; area: TeamArea; path: string }; result: { text: string; truncated?: boolean; binary?: boolean } };
-  "team.write": { params: { id: string; area: TeamArea; path: string; text: string }; result: TeamView };
-  "team.remove": { params: { id: string; area: TeamArea; path: string }; result: TeamView };
+  /** dir: the area's folder the file was opened from (TeamView.dirs); refused when the Team's folder moved since (a migration). */
+  "team.write": { params: { id: string; area: TeamArea; path: string; text: string; dir?: string }; result: TeamView };
+  "team.remove": { params: { id: string; area: TeamArea; path: string; dir?: string }; result: TeamView };
   /** Start a thread under the lead (it reports back to the lead), with the Team's defaults for anything not given. */
   "team.thread": { params: { id: string; prompt: string; agentId?: string; model?: string; effort?: string; mode?: string; cloud?: boolean }; result: SessionSummary };
   /** The Team prompts as Harness edits them. They reach each member's next agent process. */
