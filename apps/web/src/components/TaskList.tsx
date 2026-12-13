@@ -23,11 +23,12 @@ function Mark({ status }: { status: TaskEntry["status"] }) {
   return <Circle size={15} className="tl-mark" aria-label="To do" />;
 }
 
-/** A top-level session's goal and task list, pinned above its transcript; folded to a few rows. */
+/** A top-level session's task list (headed by its /goal when one is set), pinned above its transcript; folded to a few rows. */
 export function TaskList({ tasks }: { tasks: SessionTasks }) {
   const [open, setOpen] = useState(false);
   const { entries, goal } = tasks;
-  if (!entries.length && !goal) return null;
+  // No plan, no banner: a goal alone isn't a task list.
+  if (!entries.length) return null;
   const done = entries.filter((e) => e.status === "completed").length;
   const [from, to] = open ? [0, entries.length] : foldedWindow(entries);
   const folds = entries.length > FOLDED_ROWS;
@@ -39,28 +40,24 @@ export function TaskList({ tasks }: { tasks: SessionTasks }) {
           <span>{goal}</span>
         </div>
       )}
-      {entries.length > 0 && (
-        <ol className="tl-rows">
-          {entries.slice(from, to).map((e, i) => (
-            <li key={e.id ?? `${from + i}:${e.content}`} className={`tl-row ${e.status}`}>
-              <Mark status={e.status} />
-              <span className="tl-text">{e.content}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-      {entries.length > 0 && (
-        <div className="tl-foot">
-          <span className="tl-count" title={`${done}/${entries.length}`}>
-            {done}/{entries.length}
-          </span>
-          {folds && (
-            <button className="tl-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {open ? "Show less" : "Show more"}
-            </button>
-          )}
-        </div>
-      )}
+      <ol className="tl-rows">
+        {entries.slice(from, to).map((e, i) => (
+          <li key={e.id ?? `${from + i}:${e.content}`} className={`tl-row ${e.status}`}>
+            <Mark status={e.status} />
+            <span className="tl-text">{e.content}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="tl-foot">
+        <span className="tl-count" title={`${done}/${entries.length}`}>
+          {done}/{entries.length}
+        </span>
+        {folds && (
+          <button className="tl-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Show less" : "Show more"}
+          </button>
+        )}
+      </div>
     </section>
   );
 }

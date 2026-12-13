@@ -344,7 +344,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                 }}
               />
             )}
-            {tasks && <TaskList key={id} tasks={tasks} />}
+            {!!tasks?.entries.length && <TaskList key={id} tasks={tasks} />}
             <Transcript sessionId={id} view={sessionView(summary, settings)} cwd={summary.cwd || undefined} canRetry={!isSub && !running} items={shown} running={running && !pending} active={running} more={!!transcript?.more} lead={transcript?.lead ?? 0} onOlder={(auto) => void loadOlder(id, auto)} />
             {!isSub && (
               <div className="composer-dock">
