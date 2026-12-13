@@ -54,6 +54,11 @@ import { type Driver, type DriverContext, type DriverSession, type TerminalHandl
  * never left out quietly.
  */
 
+/** How long after a cloud screen first shows something a message too long for its command line is typed in (ms). */
+const TYPE_DELAY_MS = 500;
+/** How long a cloud screen that shows nothing is waited for before the message is typed in anyway (ms). */
+const TYPE_WAIT_MS = 10_000;
+
 /** The largest image a Claude image block holds (Messages API). */
 const CLAUDE_IMAGE_MAX = 5 * 1024 * 1024;
 
@@ -73,6 +78,31 @@ export function claudeCloudSession(text: string): { id: string; url?: string } |
   const id = /\b((?:session|cse)_[A-Za-z0-9]{8,})(?=[^A-Za-z0-9])/.exec(text);
   return id ? { id: id[1]! } : undefined;
 }
+
+/**
+ * The most a message may weigh to go on a CLI's command line. Windows caps a command line at 32,767
+ * characters (CreateProcess, exit 206) and cmd.exe, which runs an npm .cmd shim, at 8,191; a shim's
+ * quoting writes each % as 10 characters and each quote as 2. A message over it never goes on the
+ * command line, on any system: each CLI takes it another way (stdin, or typed into its screen).
+ */
+export const COMMAND_LINE_TEXT_MAX = 4000;
+
+/** Whether a message is short enough for a CLI's command line (COMMAND_LINE_TEXT_MAX). */
+export function fitsCommandLine(text: string): boolean {
+  let n = 0;
+  for (const ch of text) {
+    n += ch === "%" ? 10 : ch === '"' ? 2 : 1;
+    if (n > COMMAND_LINE_TEXT_MAX) return false;
+  }
+  return true;
+}
+
+/**
+ * What `claude --cloud=<task>` creates a session with when the first message is too long for the
+ * command line: the message itself follows at once through `claude -p --cloud <id>`, which reads it
+ * from stdin. The cloud's answer to this note alone isn't shown (claudeCloudItems).
+ */
+export const MESSAGE_FOLLOWS_NOTE = "<somnio-note>This session's first message arrives as the next message. Reply only with the word Waiting and end your turn.</somnio-note>";
 
 /**
  * A profile's cloud arguments with the message, environment and conversation id filled in; a flag
@@ -293,13 +323,34 @@ function syncSettingsFile(): string {
 /** The conversation records of a teleported copy: everything before Claude Code's "continued from another machine" note. */
 function cloudRecords(records: any[]): any[] {
   const out: any[] = [];
+  // Queued sends taken as user turns below, by text: should the cloud also record one as a user turn
+  // once it takes it up, within the same turn, that record is the same message, not another. A turn
+  // that ended forgets them: the same words sent after it are a send of their own.
+  const queued = new Map<string, number>();
   for (const r of records) {
     if (r?.type === "user" && r.isMeta && /continued from another machine/i.test(contentText(r.message?.content))) break;
     // Claude Code's own fillers (model "<synthetic>", e.g. "No response requested." when a copy ends on a
     // user turn) aren't the cloud's answers: one would read as a finished turn.
     // (A real API error from the cloud stays: it ends that turn and says why.)
     if (r?.type === "assistant" && !r.isApiErrorMessage && /^No response requested\.?$/.test(contentText(r.message?.content).trim())) continue;
+    if (r?.type === "user" && !r.isMeta && queued.get(contentText(r.message?.content))) {
+      const text = contentText(r.message?.content);
+      queued.set(text, queued.get(text)! - 1);
+      continue;
+    }
+    // A turn ends with a stop reason in a copy, with a result record in the events.
+    if (r?.type === "result" || (r?.type === "assistant" && r.message?.stop_reason && r.message.stop_reason !== "tool_use")) queued.clear();
     if (r?.type === "user" || r?.type === "assistant" || r?.type === "system") out.push(r);
+    // A message that reached the cloud mid-turn is recorded as a queued command, not a user turn: one of
+    // the person's sends counts as a user turn where it arrived (results are matched to their rounds
+    // apart, see relayResult). Somnio queues a long first message right behind MESSAGE_FOLLOWS_NOTE.
+    else if (r?.type === "attachment" && r.attachment?.type === "queued_command") {
+      const prompt = r.attachment.prompt;
+      const text = contentText(prompt);
+      if (!text.trim() || text.startsWith("<somnio-result>")) continue;
+      queued.set(text, (queued.get(text) ?? 0) + 1);
+      out.push({ type: "user", uuid: r.uuid, sessionId: r.sessionId, timestamp: r.timestamp, message: { role: "user", content: prompt } });
+    }
   }
   return out;
 }
@@ -372,6 +423,24 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     if (text || key) sent.push({ text, key });
   }
   const known = new Map(local.map((it) => [it.id, it]));
+  // Relay call ids are positions ("cl-4-q0"), and a read can place items differently from an earlier
+  // one (a restart, another source of the conversation): Somnio's own record of a call is found by the
+  // call's relayKey, so a new request at an old one's position (even an identical one) never passes
+  // for answered. (A record from before relay keys counts at the call's position when it is the same
+  // request in the same words.)
+  const byKey = new Map<string, ToolItem>();
+  for (const it of local) if (it.type === "tool" && it.relayKey && (it.status !== "pending" || !byKey.has(it.relayKey))) byKey.set(it.relayKey, it);
+  const record = (call: ToolItem, reply?: string): ToolItem | undefined => {
+    const keyed = call.relayKey ? byKey.get(call.relayKey) : undefined;
+    if (keyed) return keyed;
+    const mine = known.get(call.id);
+    if (mine?.type !== "tool" || mine.relayKey || mine.name !== call.name || JSON.stringify(mine.input ?? null) !== JSON.stringify(call.input ?? null)) return undefined;
+    if (reply === undefined) return mine;
+    const at = known.get(call.id.replace(/-q\d+$/, ""));
+    return (at?.type === "assistant" ? at.text : "") === reply ? mine : undefined;
+  };
+  // How many identical calls came before, by what they ask (see relayKey).
+  const seen = new Map<string, number>();
   // The images a message without words has: its own, or those of the ref Somnio's note in it names.
   const keyOf = (it: Extract<TranscriptItem, { type: "user" }>): string | undefined => {
     if (it.images?.length) return imagesKey(it.images);
@@ -402,11 +471,30 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
     const calls = relayCalls(out, replies);
     replies = [];
     if (!calls.length) return;
+    for (const call of calls) {
+      const replyId = call.id.replace(/-q\d+$/, "");
+      let r = out.length - 1;
+      while (r >= 0 && out[r]!.id !== replyId) r--;
+      const reply = out[r];
+      const what = relayWhat(call, reply?.type === "assistant" ? reply.text : "");
+      const n = seen.get(what) ?? 0;
+      seen.set(what, n + 1);
+      call.relayKey = `${what}#${n}`;
+    }
     for (const round of open) for (const call of round) passed.add(call.id);
     open.push(calls);
     rounds.push(calls.map((call) => call.id));
   };
+  // The cloud's answer to MESSAGE_FOLLOWS_NOTE alone: not shown. Only its thinking and first reply go;
+  // anything after (a tool call, a second reply, the next user turn) shows.
+  let quiet = false;
   for (const it of parsed) {
+    if (quiet && it.type === "thinking") continue;
+    if (quiet && it.type === "assistant" && !it.parentToolId) {
+      quiet = false;
+      continue;
+    }
+    quiet = false;
     // Thinking is numbered on its own: a read that has it (the events) and one that may not (a copy)
     // give the rest the same positions.
     const id = it.type === "tool" ? it.id : it.type === "thinking" ? `cl-th-${t++}` : `cl-${n++}`;
@@ -416,7 +504,7 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
       // The result message, alone or merged with a send that was waiting behind it.
       const result = relayResult(it.text);
       if (result) {
-        open = answerRound(open, result.message, (call) => known.get(call.id));
+        open = answerRound(open, result.message, (call) => record(call));
         const key = norm(result.message);
         shown.set(key, (shown.get(key) ?? 0) + 1);
         if (!norm(result.rest)) continue;
@@ -439,6 +527,7 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
           k = j + 1;
           continue;
         }
+        if (it.text.includes(MESSAGE_FOLLOWS_NOTE)) quiet = true;
         if (it.text.includes("<somnio-note>")) continue;
       }
       // The first of the remaining sends this turn holds (a send that never arrived is skipped),
@@ -479,10 +568,12 @@ export async function claudeCloudItems(records: any[], local: readonly Transcrip
   // itself. A passed round's call it never took up didn't run once Somnio has handled its reply (it
   // runs every reply since the last one handled), or when it handles none of this session's replies.
   const handled = opts.handled ?? -1;
+  const replyText = new Map<string, string>();
+  for (const it of out) if (it.type === "assistant" && /^cl-\d+$/.test(it.id)) replyText.set(it.id, it.text);
   for (const it of out) {
     if (it.type !== "tool" || it.status !== "pending" || !RELAY_ID.test(it.id)) continue;
-    const mine = known.get(it.id);
-    if (mine?.type === "tool" && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
+    const mine = record(it, replyText.get(it.id.replace(/-q\d+$/, "")) ?? "");
+    if (mine && mine.status !== "pending") Object.assign(it, { status: mine.status, output: mine.output });
     else if (passed.has(it.id) && (handled < 0 || Number(RELAY_ID.exec(it.id)![1]) <= handled)) notRun(it, RELAY_NOT_RUN);
   }
   let missing = 0;
@@ -649,6 +740,11 @@ export const RELAY_MAX = 50;
 
 /** A relay call's item id: its reply's id and the block's position in it ("cl-4-q0"). */
 export const RELAY_ID = /^cl-(\d+)-q\d+$/;
+
+/** What a relay call asks, in the words of the reply it came in: its relayKey without the count. */
+export function relayWhat(call: Pick<ToolItem, "name" | "input">, reply: string): string {
+  return createHash("sha256").update(`${call.name}\n${JSON.stringify(call.input ?? null)}\n${reply}`).digest("hex").slice(0, 16);
+}
 
 /** The Somnio tool a relay call asked for ("" for a block that couldn't be read). */
 export function relayTool(item: Pick<ToolItem, "name">): string {
@@ -845,7 +941,7 @@ class CloudSession implements DriverSession {
   }
 
   /** Run the CLI in a terminal. show: open it in the session's terminal panel now. */
-  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void, show = true): Promise<void> {
+  private async openTerminal(args: string[], onData?: (text: string) => void, onExit?: (code: number) => void, show = true): Promise<TerminalHandle | undefined> {
     if (!this.ctx.terminal) throw new Error("Terminals are unavailable here");
     this.screen = "";
     let mine: TerminalHandle | undefined;
@@ -869,9 +965,10 @@ class CloudSession implements DriverSession {
       },
     );
     mine = term;
-    if (exited) return;
+    if (exited) return undefined;
     this.term = term;
     if (show) this.setCloud({ terminal: term.id });
+    return term;
   }
 
   /** Result messages sent to a Claude cloud session this run (see inbox.ts): sends the transcript has no message for. */
@@ -1105,6 +1202,17 @@ class CloudSession implements DriverSession {
   }
 
   private async claudeCreate(text: string): Promise<void> {
+    // A message too long for the command line goes through stdin once the session exists (`claude
+    // --cloud` reads no stdin; `claude -p --cloud <id>` does).
+    const long = !fitsCommandLine(text);
+    await this.claudeStart(long ? MESSAGE_FOLLOWS_NOTE : text);
+    if (long) await this.claudeQueue(text);
+    // Not waited for: the first turn is followed at once.
+    void this.applyThinkingDisplay();
+    this.follow();
+  }
+
+  private async claudeStart(text: string): Promise<void> {
     // --cloud's value may also name an existing session; the = form keeps a task that starts with "-" a task.
     // It prints the new session's id and page, then exits; it needs a terminal, so it runs in a hidden one.
     const args = [...this.claudeLaunchArgs(), `--cloud=${text}`];
@@ -1157,9 +1265,6 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
-    // Not waited for: the first turn is followed at once.
-    void this.applyThinkingDisplay();
-    this.follow();
   }
 
   /**
@@ -1776,7 +1881,19 @@ class CloudSession implements DriverSession {
     return out;
   }
 
-  private async terminalSend(text: string): Promise<void> {
+  /** Messages to a CLI's own cloud screen go one at a time, in order (a first one opens the screen). */
+  private terminalChain: Promise<void> = Promise.resolve();
+
+  private terminalSend(text: string): Promise<void> {
+    const run = () => this.terminalDeliver(text);
+    const p = this.terminalChain.then(run, run);
+    this.terminalChain = p.catch(() => undefined);
+    return p;
+  }
+
+  private async terminalDeliver(text: string): Promise<void> {
+    // A message still waiting behind another when the session closed opens no screen.
+    if (this.closed) throw new Error("The session was closed");
     if (this.term) {
       // The CLI's own screen takes the message as if typed.
       this.term.write(text.replace(/\r?\n/g, " ") + "\r");
@@ -1786,23 +1903,46 @@ class CloudSession implements DriverSession {
     // Once the screen has shown its conversation id, a message after it closed reopens that conversation.
     const template = this.ctx.profile.cloud ?? [];
     const resumable = template.some((a) => a.includes("{id}"));
-    await this.openTerminal(
-      cloudArgs(template, text, this.cloud.env, resumable ? this.nativeId : undefined),
-      resumable
-        ? (screen) => {
-            const id = screenConversationId(screen);
-            if (id && id !== this.nativeId) {
-              this.nativeId = id;
-              this.ctx.patchSummary({ nativeId: id });
-            }
-          }
-        : undefined,
+    // A message too long for the command line opens the screen without it and is typed in, as later
+    // messages are, once the screen has shown something; the send ends only once it is typed in, so a
+    // later message can't overtake it.
+    const long = !fitsCommandLine(text);
+    let shown: () => void = () => undefined;
+    const firstOutput = new Promise<void>((resolve) => (shown = resolve));
+    const opened = await this.openTerminal(
+      cloudArgs(template, long ? "" : text, this.cloud.env, resumable ? this.nativeId : undefined),
+      (screen) => {
+        shown();
+        if (!resumable) return;
+        const id = screenConversationId(screen);
+        if (id && id !== this.nativeId) {
+          this.nativeId = id;
+          this.ctx.patchSummary({ nativeId: id });
+        }
+      },
       () => {
+        shown();
         // Somnio can't tell when a typed-into screen has fetched its images: they go when the screen does.
         void this.dropImages();
         if (!this.closed) this.ctx.patchSummary({ status: "idle" });
       },
     );
+    // Closed while the screen was starting: the screen goes too.
+    if (this.closed) {
+      opened?.close();
+      throw new Error("The session was closed");
+    }
+    if (long) {
+      // Typed only into the screen it opened for: one that closed or was replaced meanwhile gets nothing.
+      const term = opened;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([firstOutput, new Promise((r) => (timer = setTimeout(r, TYPE_WAIT_MS)))]);
+      clearTimeout(timer);
+      await new Promise((r) => setTimeout(r, TYPE_DELAY_MS));
+      // (this.term may have changed while waiting: TypeScript still holds it as undefined from above.)
+      if (!term || (this.term as TerminalHandle | undefined) !== term) throw new Error("The cloud screen closed before the message could be typed in");
+      term.write(text.replace(/\r?\n/g, " ") + "\r");
+    }
     this.ctx.patchSummary({ status: "idle" });
   }
 
