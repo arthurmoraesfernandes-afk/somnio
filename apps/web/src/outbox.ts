@@ -1,4 +1,4 @@
-import type { ImageAttachment } from "@somnio/protocol";
+import type { Delivery, ImageAttachment } from "@somnio/protocol";
 
 import { backendId } from "./rpc";
 
@@ -12,6 +12,8 @@ export interface OutboxEntry {
   clientId: string;
   text: string;
   images?: ImageAttachment[];
+  /** Sent while a turn ran: queued for after it, or steering it. */
+  delivery?: Delivery;
 }
 
 interface Row extends OutboxEntry {
@@ -77,7 +79,7 @@ export async function outboxRemove(e: OutboxEntry): Promise<boolean> {
 export async function outboxList(backend: string): Promise<OutboxEntry[]> {
   const rows = (await tx("readonly", (s) => s.index("backend").getAll(backend))) as Row[];
   return rows
-    .map(({ backend, seq, sessionId, clientId, text, images }) => ({ backend, seq: Number(seq) || 0, sessionId, clientId, text, images }))
+    .map(({ backend, seq, sessionId, clientId, text, images, delivery }) => ({ backend, seq: Number(seq) || 0, sessionId, clientId, text, images, ...(delivery ? { delivery } : {}) }))
     .sort((a, b) => a.seq - b.seq || a.clientId.localeCompare(b.clientId));
 }
 
@@ -85,6 +87,6 @@ export async function outboxList(backend: string): Promise<OutboxEntry[]> {
 const MAX_FRAME_BYTES = 48 * 1024 * 1024;
 /** Measured as the sessions.send frame's UTF-8 bytes on the wire, the unit the server limits. */
 export function tooLarge(e: OutboxEntry): boolean {
-  const frame = JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "sessions.send", params: { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend } });
+  const frame = JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "sessions.send", params: { id: e.sessionId, text: e.text, images: e.images, clientId: e.clientId, backend: e.backend, delivery: e.delivery } });
   return new Blob([frame]).size > MAX_FRAME_BYTES;
 }

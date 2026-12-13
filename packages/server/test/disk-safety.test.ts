@@ -9,7 +9,8 @@ import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 import { CLONE_FLAGS, cloudCheckout, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
-import { Reviews, saysNoChanges } from "../src/reviews.js";
+import { setGhToken } from "../src/pr.js";
+import { remoteToChange, Reviews, saysNoChanges } from "../src/reviews.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -86,6 +87,48 @@ describe("paths and pushes", () => {
     // A refspec pushes to its destination; "open the existing PR" names a PR the session did not make.
     expect(pushedIn("git push origin local:remote-b", "octo/repo").branch).toBe("remote-b");
     expect(pushedIn("I'll open the existing PR at https://github.com/octo/repo/pull/3", "octo/repo").pr).toBeUndefined();
+    // A pull request opened through the REST API (cloud sessions can't run gh pr create), as Claude Code's records hold it.
+    // Claude Code's key order: the message first, then the record's metadata and its type.
+    const meta = { requestId: "req_x", wireToolInputs: { note: "m".repeat(3000) }, uuid: "u1", timestamp: "2026-12-13T00:00:00Z" };
+    const viaApi = JSON.stringify([
+      { parentUuid: null, isSidechain: false, message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: 'gh api repos/octo/repo/pulls -f title="Fix it" -f head=claude/fix-x -f base=main -F draft=true --jq \'.number,.html_url\'' } }] }, ...meta, type: "assistant" },
+      { parentUuid: "u1", isSidechain: false, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "217\nhttps://github.com/octo/repo/pull/217" }] }, ...meta, type: "user" },
+    ]);
+    expect(pushedIn(viaApi, "octo/repo").pr).toBe(217);
+    expect(pushedIn('$ gh api -X POST repos/octo/repo/pulls -f head=b\n{"url":"https://api.github.com/repos/octo/repo/pulls/221","number": 221}', "octo/repo").pr).toBe(221);
+    // --input sends a POST too.
+    expect(pushedIn("gh api repos/octo/repo/pulls --input body.json --jq .html_url\nhttps://github.com/octo/repo/pull/43", "octo/repo").pr).toBe(43);
+    // Reading a pull request through the API is not opening one.
+    expect(pushedIn("gh api repos/octo/repo/pulls/40 --jq .html_url\nhttps://github.com/octo/repo/pull/40", "octo/repo").pr).toBeUndefined();
+    expect(pushedIn("gh api repos/octo/repo/pulls?head=octo:b\nhttps://github.com/octo/repo/pull/41", "octo/repo").pr).toBeUndefined();
+    expect(pushedIn("gh api repos/other/repo/pulls -f head=b\nhttps://github.com/octo/repo/pull/42", "octo/repo").pr).toBeUndefined();
+    // Somnio's own github_pr_create, its result relayed back into the cloud session.
+    expect(pushedIn('<somnio-result>\n[1] github_pr_create\n{\n "number": 219,\n "head": "claude/x",\n "url": "https://github.com/octo/repo/pull/219"\n}\n</somnio-result>', "octo/repo").pr).toBe(219);
+    expect(pushedIn(JSON.stringify({ text: '[1] github_pr_create\n{"number":219,"url":"https://github.com/octo/repo/pull/219"}' }), "octo/repo").pr).toBe(219);
+    // A creation that fails another way, followed by the agent naming an existing PR, claims nothing.
+    const refused = JSON.stringify([
+      { message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_01abc", name: "Bash", input: { command: "gh api repos/octo/repo/pulls -f head=b -f title=x" } }] }, type: "assistant" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_01abc", is_error: true, content: "gh: Resource not accessible by integration (HTTP 403)" }] }, type: "user" },
+      { message: { role: "assistant", content: [{ type: "text", text: "The existing PR is https://github.com/octo/repo/pull/3" }] }, type: "assistant" },
+    ]);
+    expect(pushedIn(refused, "octo/repo").pr).toBeUndefined();
+    // Parallel calls: the gh api POST's own result, not the first one after it.
+    const parallel = JSON.stringify([
+      { message: { role: "assistant", content: [
+        { type: "tool_use", id: "toolu_list", name: "Bash", input: { command: "gh pr list --json number,url" } },
+        { type: "tool_use", id: "toolu_make", name: "Bash", input: { command: "gh api repos/octo/repo/pulls -f head=b -f title=x --jq .html_url" } },
+      ] }, type: "assistant" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_list", content: '[{"number":60,"url":"https://github.com/octo/repo/pull/60"}]' }] }, type: "user" },
+      { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_make", content: "https://github.com/octo/repo/pull/61" }] }, type: "user" },
+    ]);
+    expect(pushedIn(parallel, "octo/repo").pr).toBe(61);
+    // A listing by head, a refused creation, or a failed or merely named github_pr_create claims nothing.
+    expect(pushedIn('gh api -X GET repos/octo/repo/pulls -f head=octo:other\n[{"number": 50}]', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('gh api repos/octo/repo/pulls -f head=b -f title=x\n{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}],"status":"422"}\nlater: https://github.com/octo/repo/pull/51', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('<somnio-result>\n[1] github_pr_create (failed)\nhead exists\n\n[2] github_pr\n{"number": 52, "url": "https://github.com/octo/repo/pull/52"}\n</somnio-result>', "octo/repo").pr).toBeUndefined();
+    expect(pushedIn('I will call github_pr_create next.\n[1] github_pr\n{"url": "https://github.com/octo/repo/pull/53"}', "octo/repo").pr).toBeUndefined();
+    // The latest pull request the session made wins.
+    expect(pushedIn('Created https://github.com/octo/repo/pull/5\ngh api repos/octo/repo/pulls -f head=c\nhttps://github.com/octo/repo/pull/6', "octo/repo").pr).toBe(6);
   });
 });
 
@@ -311,6 +354,87 @@ describe("reviews of cloud work", () => {
       expect(brief.text).toContain("NO CHANGES");
     } finally {
       if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
+  it("nest a cloud caller's reviewer under it, on the agent and model it names", async () => {
+    const prev = process.env.SOMNIO_REVIEWS;
+    delete process.env.SOMNIO_REVIEWS;
+    try {
+      const { m, store } = setup([cloudCodex(), acp("lead")]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      (reviews as unknown as { refreshSignIn: () => Promise<void> }).refreshSignIn = async () => undefined;
+      reviews.remoteChange = async (repo, ref) => ({ repo, branch: ref.branch ?? "", base: "main", head: "abc", files: ["src/a.ts"], diff: "diff --git a/src/a.ts b/src/a.ts\n+x" });
+      const lead = await m.create({ agentId: "lead", cwd: process.cwd() });
+      // A cloud thread nested under a local lead, with its branch pushed.
+      const s = await m.create({ agentId: "cx", cwd: process.cwd(), nestedUnder: lead.id, cloud: { repo: "octo/repo", branch: "feat" } });
+      const call = (reviews as unknown as { callTool: (id: string, name: string, a: Record<string, unknown>) => Promise<string> }).callTool.bind(reviews);
+      expect(await call(s.id, "ready", { agent: "cx", model: "gpt-big" })).toMatch(/subagents of this session/);
+      const seat = await waitFor(() => m.list().find((x) => x.role === "reviewer"));
+      expect(seat).toMatchObject({ nestedUnder: s.id, agentId: "cx", cloud: { repo: "octo/repo" } });
+      expect(m.summaryOf(s.id)!.review!.runs![0]).toMatchObject({ agentId: "cx", model: "gpt-big" });
+      expect((await m.subagents(s.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", cloud: true });
+      expect((await m.subagents(lead.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", under: s.id });
+      expect(m.page({ all: true }).sessions.map((x) => x.id)).not.toContain(seat.id);
+    } finally {
+      if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
+  it("do not retry a cloud change whose round could not run on their own", async () => {
+    const prev = process.env.SOMNIO_REVIEWS;
+    delete process.env.SOMNIO_REVIEWS;
+    try {
+      const { m, store } = setup([cloudCodex()]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      (reviews as unknown as { refreshSignIn: () => Promise<void> }).refreshSignIn = async () => undefined;
+      const remote: RemoteChange = { repo: "octo/repo", branch: "feat", base: "main", head: "abc", files: ["src/a.ts"], diff: "+x" };
+      reviews.remoteChange = async () => remote;
+      const s = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo", branch: "feat" } });
+      const fp = remoteToChange(s.cwd, "octo/repo", remote).fingerprint;
+      // Findings were open and the fix round on this pushed change could not run.
+      m.setReview(s.id, { state: "failed", streak: 1, round: 2, reviewed: "older", tried: fp });
+      // The author's woken turn ends with nothing new pushed: no round starts (cloud turns record no start).
+      expect(await reviews.request(s.id, { force: false })).toEqual({ started: false, why: "This turn changed nothing" });
+      expect(m.list().some((x) => x.role === "reviewer")).toBe(false);
+      // A new push is reviewed again.
+      remote.head = "def";
+      remote.diff = "+y";
+      expect((await reviews.request(s.id, { force: false })).started).toBe(true);
+    } finally {
+      if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
+  it("read cloud work with Somnio's GitHub sign-in, except where its rules hide the repository", async () => {
+    const prev = { r: process.env.SOMNIO_REVIEWS, gh: process.env.GH_TOKEN, gt: process.env.GITHUB_TOKEN };
+    delete process.env.SOMNIO_REVIEWS;
+    delete process.env.GH_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    setGhToken(() => "somnio-token", (repo) => repo !== "octo/hidden");
+    try {
+      const { m, store } = setup([cloudCodex()]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      const seen: Record<string, string | undefined> = {};
+      reviews.remoteChange = async (repo, ref, env) => {
+        seen[repo] = env.GH_TOKEN;
+        return { repo, branch: ref.branch ?? "", base: "main", files: [], diff: "" };
+      };
+      const open = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo", branch: "feat" } });
+      const hidden = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/hidden", branch: "feat" } });
+      await reviews.changeOf(m.summaryOf(open.id)!);
+      await reviews.changeOf(m.summaryOf(hidden.id)!);
+      expect(seen["octo/repo"]).toBe("somnio-token");
+      expect(seen["octo/hidden"]).toBeUndefined();
+    } finally {
+      setGhToken(() => undefined);
+      for (const [k, v] of [["SOMNIO_REVIEWS", prev.r], ["GH_TOKEN", prev.gh], ["GITHUB_TOKEN", prev.gt]] as const) if (v !== undefined) process.env[k] = v;
     }
   });
 

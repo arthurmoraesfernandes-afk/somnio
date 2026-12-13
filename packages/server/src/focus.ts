@@ -19,6 +19,8 @@ export interface Turn {
   id: string;
   prompt: string;
   items: TranscriptItem[];
+  /** When the opening prompt was sent (ms), if known. */
+  at?: number;
 }
 
 /** Every turn of a transcript, oldest first. */
@@ -28,7 +30,7 @@ export function turnsOf(items: TranscriptItem[]): Turn[] {
   for (const it of items) {
     if (it.type === "user") {
       if (cur.id || cur.items.length) out.push(cur);
-      cur = { id: it.id, prompt: it.text, items: [] };
+      cur = { id: it.id, prompt: it.text, items: [], ...(it.at !== undefined ? { at: it.at } : {}) };
     } else cur.items.push(it);
   }
   if (cur.id || cur.items.length) out.push(cur);
@@ -49,6 +51,17 @@ export function finalOf(items: TranscriptItem[], turnId: string): FinalItem | un
     if (it.type === "final" && it.turn === turnId) return it;
   }
   return undefined;
+}
+
+/**
+ * The index of the first turn Focus shows: Focus never applies to turns that began before the person
+ * turned it on. Once one turn is in Focus, every later one is (a prompt without a time, say).
+ */
+export function firstFocusTurn(s: Pick<SessionSummary, "focusSince">, turns: Pick<Turn, "at">[]): number {
+  const since = s.focusSince;
+  if (since === undefined) return 0;
+  const i = turns.findIndex((t) => t.at !== undefined && t.at >= since);
+  return i < 0 ? turns.length : i;
 }
 
 /** Whether a session's transcript defaults to Focus: nested sessions and subagents, unless the person picked a view. */

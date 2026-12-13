@@ -35,7 +35,8 @@ import remarkMath from "remark-math";
 
 import { mediaKind, parsePeerMessage, parseSessionHref, stripHarness, type ArtifactKind, type Attachment, type MessageSender, type TranscriptItem, type TranscriptView } from "@somnio/protocol";
 
-import { focusRows, type FocusTurn } from "../focus";
+import { ago, useNow } from "../ago";
+import { focusRows, focusStart, type FocusTurn } from "../focus";
 import { rpc } from "../rpc";
 import { act, openSession, sendMessage, setDraft, toast, useCodingView, useStore } from "../store";
 import { looksLikeFile, useFileLinks } from "../fileLinks";
@@ -44,6 +45,8 @@ import { callLabel, groupLabel, groupSummary, inputView, isSomnioTool, mcpTitle,
 import { AgentMark } from "./ui";
 import { AttachmentFace } from "./Composer";
 import { SessionRef } from "./SessionRef";
+import { RefLink, RefText, SessionRepo } from "./GithubRef";
+import { remarkGithubRefs } from "../githubRefs";
 import { openDiff } from "./DiffDetail";
 import { Readable, SpawnCard } from "./ToolView";
 import { ArtifactCard, artifactRef } from "./ArtifactPreview";
@@ -121,13 +124,28 @@ function prepareMath(text: string): string {
     .map((part, i) => (i % 2 ? part : part.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex: string) => `\n$$\n${tex.trim()}\n$$\n`).replace(/\\\(([\s\S]+?)\\\)/g, (_m, tex: string) => `$$${tex.trim()}$$`)))
     .join("");
 }
-const REMARK = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+type RemarkPlugins = NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+// One plugin list per repository, so a transcript's messages share it (react-markdown compares by identity).
+const remarkSets = new Map<string, RemarkPlugins>();
+function remarkFor(repo: string | undefined): RemarkPlugins {
+  const key = repo ?? "";
+  let set = remarkSets.get(key);
+  if (!set) {
+    set = [remarkGfm, [remarkMath, { singleDollarTextMath: false }], [remarkGithubRefs, { repo }]] as RemarkPlugins;
+    if (remarkSets.size > 50) remarkSets.clear();
+    remarkSets.set(key, set);
+  }
+  return set;
+}
 
 const MD_COMPONENTS = {
-  a: ({ href, children }: React.ComponentProps<"a">) => {
+  a: ({ href, children, ...rest }: React.ComponentProps<"a"> & { "data-ref"?: string }) => {
     // somnio://session/<id>: another Somnio session, opened in the app.
     const session = parseSessionHref(href);
     if (session) return <SessionRef id={session}>{children}</SessionRef>;
+    // #123: a pull request or issue on GitHub.
+    const ref = rest["data-ref"];
+    if (ref && href) return <RefLink href={href} gref={ref}>{children}</RefLink>;
     return (
       <a href={href} target="_blank" rel="noreferrer">
         {children}
@@ -156,12 +174,13 @@ function isLocalImage(src: string): boolean {
 
 export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const set = useSyncExternalStore(subscribePlugins, () => plugins);
+  const repo = useContext(SessionRepo);
   const md = useMemo(() => prepareMath(text), [text]);
   return (
     <div className="md">
       <Streaming.Provider value={streaming}>
         <MdSource.Provider value={md}>
-          <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={streaming ? set.streaming : set.done} components={MD_COMPONENTS} urlTransform={urlTransform}>
+          <ReactMarkdown remarkPlugins={remarkFor(repo)} rehypePlugins={streaming ? set.streaming : set.done} components={MD_COMPONENTS} urlTransform={urlTransform}>
             {md}
           </ReactMarkdown>
         </MdSource.Provider>
@@ -396,7 +415,7 @@ function RowLabel({ label, title }: { label: Label; title?: string }) {
   return (
     <span className="row-label" title={title}>
       <span className="row-verb">{label.verb}</span>
-      {label.target && <span className="row-target">{label.target}</span>}
+      {label.target && <span className="row-target"><RefText text={label.target} inButton /></span>}
     </span>
   );
 }
@@ -739,7 +758,7 @@ function UserBubble({ text }: { text: string }) {
   const long = text.length > 1200 || text.split("\n", FOLD_LINES + 2).length > FOLD_LINES + 1;
   return (
     <>
-      <div className={`bubble ${long && !open ? "folded" : ""}`}>{text}</div>
+      <div className={`bubble ${long && !open ? "folded" : ""}`}><RefText text={text} /></div>
       {long && (
         <button type="button" className="bubble-fold" aria-expanded={open} aria-label={open ? "Show less" : "Show more"} title={open ? "Show less" : "Show more"} onClick={() => setOpen(!open)}>
           {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -779,9 +798,10 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
         <div className="msg user">
           {item.images?.map((img, i) => (mediaKind(img.mediaType) === "image" && img.data && img.via !== "file" ? <ZoomImage key={i} src={`data:${img.mediaType};base64,${img.data}`} /> : <SentAttachment key={i} att={img} />))}
           <UserBubble text={text} />
-          {(text || !!item.images?.length) && (
+          {(text || !!item.images?.length || item.at !== undefined) && (
             <div className="msg-actions">
-              <IconButtonSmall
+              {item.at !== undefined && <TurnTime at={item.at} />}
+              {(text || !!item.images?.length) && <IconButtonSmall
                 icon={Pencil}
                 label="Edit"
                 onClick={() => {
@@ -789,7 +809,7 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
                   setDraft(sessionId, { text, images: resendable(item.images) });
                   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
                 }}
-              />
+              />}
               {retry && <IconButtonSmall icon={RotateCcw} label="Retry" onClick={() => void sendMessage(sessionId, text, resendable(item.images)).catch((e) => toast(e instanceof Error ? e.message : String(e)))} />}
               {text && <CopyButton text={text} />}
             </div>
@@ -850,6 +870,16 @@ const Item = memo(function Item({ item, sessionId, cwd, live, streaming, last, r
       );
   }
 });
+
+/** When a turn began, relative to now and kept current; the exact time on hover. */
+function TurnTime({ at }: { at: number }) {
+  const now = useNow();
+  return (
+    <span className="msg-when" title={new Date(at).toLocaleString()}>
+      {ago(at, now)}
+    </span>
+  );
+}
 
 type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
 type Unit = { group: TranscriptItem[]; it?: undefined; i?: undefined; turn?: undefined } | { group?: undefined; it: TranscriptItem; i: number; turn?: undefined } | { group?: undefined; it?: undefined; i?: undefined; turn: FocusTurn; key: string };
@@ -1033,6 +1063,8 @@ export function Transcript({
   lead = 0,
   onOlder,
   view,
+  focusSince,
+  preFocusView,
 }: {
   sessionId: string;
   /** The session's folder: paths inside it are shown relative to it. */
@@ -1049,6 +1081,10 @@ export function Transcript({
   onOlder?: (auto: boolean) => void;
   /** The session's view; unset follows the app setting. */
   view?: TranscriptView;
+  /** When Focus was turned on: earlier turns keep their full view. */
+  focusSince?: number;
+  /** The view turns from before Focus are shown in (unset: the app setting). */
+  preFocusView?: TranscriptView;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1106,7 +1142,11 @@ export function Transcript({
   // From where the running turn began: a message sent to steer it doesn't stop the tools before it.
   const liveTools = useMemo(() => (active ? new Set(items.slice(Math.max(startIndex, 0)).map((it) => it.id)) : null), [active, items, startIndex]);
   const focus = view === "focus";
-  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy]);
+  const units = useMemo(() => (focus ? foldRuns(focusRows(items, active ? Math.max(startIndex, 0) : -1, focusSince), items.length - 1, lastPlan, busy) : renderUnits(items, lastPlan, busy)), [focus, items, active, startIndex, lastPlan, busy, focusSince]);
+  // Turns from before Focus was turned on keep the view they were read in.
+  const from = useMemo(() => (focus ? focusStart(items, focusSince) : 0), [focus, items, focusSince]);
+  const indexOf = useMemo(() => (from > 0 ? new Map(items.slice(0, from).map((it, i) => [it.id, i])) : null), [items, from]);
+  const preFocus = (u: Unit) => !!indexOf && (u.it ? u.i < from : !!u.group && indexOf.has(u.group[0]!.id));
   const onWidgetPrompt = useMemo(() => (text: string) => void sendMessage(sessionId, text).catch((e) => toast(e instanceof Error ? e.message : String(e))), [sessionId]);
   return (
     <div
@@ -1126,11 +1166,25 @@ export function Transcript({
         <WidgetPrompt.Provider value={onWidgetPrompt}>
         <LiveTools.Provider value={liveTools}>
         {units.map((u) => {
-          if (u.group) return <ToolGroup key={u.group[0]!.id} items={u.group} cwd={cwd} sessionId={sessionId} />;
           if (u.turn) return <FocusTurnView key={u.key} turn={u.turn} cwd={cwd} sessionId={sessionId} />;
-          const { it, i } = u;
-          const streaming = active && i > startIndex;
-          return <Item key={it.id} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          let key: string;
+          let row: ReactNode;
+          if (u.group) {
+            key = u.group[0]!.id;
+            row = <ToolGroup key={key} items={u.group} cwd={cwd} sessionId={sessionId} />;
+          } else {
+            const { it, i } = u;
+            const streaming = active && i > startIndex;
+            key = it.id;
+            row = <Item key={key} item={it} sessionId={sessionId} cwd={cwd} live={running && i === items.length - 1} streaming={streaming} last={!streaming && endsTurn(items, i)} retry={canRetry && i === lastUser && it.type === "user" && !isPeer(it)} />;
+          }
+          return preFocus(u) ? (
+            <ViewMode.Provider key={key} value={preFocusView}>
+              {row}
+            </ViewMode.Provider>
+          ) : (
+            row
+          );
         })}
         </LiveTools.Provider>
         </WidgetPrompt.Provider>
@@ -1163,11 +1217,11 @@ export function Transcript({
   );
 }
 
-/** Turns bare URLs in plain text into links (sign-in prompts print device-code URLs). */
+/** Turns bare URLs (sign-in prompts print device-code URLs) and #123 refs in plain text into links. */
 function linkify(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   text.split(/(https?:\/\/[^\s<>"]+)/g).forEach((part, i) => {
-    if (i % 2 === 0) return void out.push(part);
+    if (i % 2 === 0) return void out.push(<RefText key={i} text={part} />);
     // Trailing punctuation, then at most the unbalanced closing brackets of a wrapper, stay outside
     // the link (one pass, counts kept as we go). Characters inside a wrapper are kept.
     const counts: Record<string, number> = { "(": 0, ")": 0, "[": 0, "]": 0 };

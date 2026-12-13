@@ -29,6 +29,7 @@ import {
   type ContextUsage,
   type HistoryFormat,
   type CreateSessionParams,
+  type Delivery,
   type Draft,
   type GitPullRequest,
   type ImageAttachment,
@@ -40,6 +41,7 @@ import {
   type PromptPreview,
   type PromptSection,
   type QuestionRequest,
+  type QueuedMessage,
   type ServerEvent,
   type ServerEvents,
   type SessionOptions,
@@ -55,7 +57,9 @@ import {
   type TranscriptItem,
   type TranscriptView,
   type UserResponse,
+  type TeamConfig,
   TeamPatch,
+  type TeamSummary,
   peerAttr,
 } from "@somnio/protocol";
 
@@ -97,12 +101,12 @@ import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
-import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
+import { folderTrust, gitRootSync, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
 import type { PassiveMemory } from "./memory.js";
-import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
+import { AGENT_FINAL_ASK, CLOUD_FINAL_ASK, consolidate, finalId, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf, type Turn } from "./focus.js";
 import { promptTitle, stripWrappers } from "./toolinfo.js";
 import { TeamPromptStore } from "./team-prompts.js";
 import { INDEX_FILE, TEAM_TOOLS, teamBrief, unindexedNote, type TeamStore, type ThreadPrs } from "./teams.js";
@@ -135,7 +139,21 @@ interface Pending {
   itemId: string;
   kind: "permission" | "question";
   optionIds?: string[];
+  /** What it asks, as text: SessionSummary.attention while it waits. */
+  text: string;
+  /** Asked at, so the newest waiting request is the one shown. */
+  at: number;
   resolve: (r: UserResponse) => void;
+}
+
+/** A permission prompt or question as one line of text for SessionSummary.attention. */
+export function attentionText(req: { kind: "permission"; request: PermissionRequest } | { kind: "question"; request: QuestionRequest }): string {
+  const parts =
+    req.kind === "permission"
+      ? [req.request.title, req.request.detail, req.request.reason]
+      : [req.request.title, ...req.request.questions.map((q) => q.question)];
+  const t = parts.map((x) => x?.trim()).filter((x, i, a) => x && a.indexOf(x) === i).join("\n");
+  return t.length > 500 ? `${t.slice(0, 500)}…` : t || (req.kind === "permission" ? "Permission" : "Question");
 }
 
 interface Session {
@@ -186,6 +204,13 @@ interface Session {
   draft?: Draft & { returned?: boolean; wire?: string; from?: MessageSender };
   /** Messages from other sessions waiting for the current turn to end (in memory only). */
   inbox?: InboxMessage[];
+  /**
+   * The person's messages waiting for the current turn to end, with their attachments; summary.queued
+   * shows them without. After a restart they come back from the summary, attachments left out.
+   */
+  queue?: QueuedSend[];
+  /** Ids the person removed from the queue (the latest QUEUE_GONE_KEPT): a retried send of one is acknowledged, not queued again. */
+  queueGone?: string[];
   /** Reports the vendor refused: held until something new happens (a child report, a user message). */
   holdNotes?: boolean;
   /** Cloud request answers held back since the person stopped the session: they go with the next message it gets. */
@@ -226,6 +251,14 @@ interface Session {
   setSeq: Record<string, number>;
 }
 
+interface QueuedSend {
+  id: string;
+  text: string;
+  images?: ImageAttachment[];
+  steer?: boolean;
+  at: number;
+}
+
 interface InboxMessage {
   id: string;
   text: string;
@@ -256,6 +289,12 @@ export function decodeKey(enc: string): string {
 }
 
 function record(summary: SessionSummary, items: TranscriptItem[] = [], extra: Partial<Session> = {}): Session {
+  // A saved queue comes back without its attachments (they are kept in memory only): a message that was
+  // only attachments is gone, and the others no longer show any.
+  if (summary.queued?.length) {
+    const kept = summary.queued.filter((q) => q.text.trim()).map(({ images: _images, ...q }) => q);
+    summary = { ...summary, queued: kept.length ? kept : undefined, queueHeld: kept.length ? summary.queueHeld : undefined };
+  }
   return {
     summary,
     items,
@@ -268,6 +307,8 @@ function record(summary: SessionSummary, items: TranscriptItem[] = [], extra: Pa
     life: 0,
     inflight: new Map(),
     setSeq: {},
+    // A queue saved with the session comes back as it was shown (attachments are kept in memory only).
+    ...(summary.queued?.length ? { queue: summary.queued.map((q) => ({ id: q.id, text: q.text, at: q.at })) } : {}),
     ...extra,
   };
 }
@@ -328,6 +369,10 @@ class TrackedMap<K, V> extends Map<K, V> {
 const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 /** Most children the side pane describes (the latest ones). */
 const SUBAGENT_CAP = 200;
+/** A row the Subagents pane lists for itself: a vendor's subagent or teammate, or a reviewer Somnio ran as one. */
+const isSubagentRow = (c: Pick<SessionSummary, "kind" | "role">) => c.kind === "subagent" || c.role === "reviewer";
+/** Most nested sessions the Subagents pane looks into for subagents of theirs. */
+const SUBAGENT_VISITS = 800;
 /** How many levels of subagents and nested sessions the Subagents pane follows. */
 const SUBAGENT_DEPTH = 8;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
@@ -408,6 +453,8 @@ export class SessionManager extends EventEmitter {
         summary.live = false;
         summary.status = "closed";
       }
+      // Requests die with the server that showed them.
+      delete summary.attention;
       const raw = s.items ?? [];
       // (A cloud session recorded before its relay showed as tool calls is brought to that shape.)
       const items = (summary.cloud ? relayRecorded(raw, summary.cloud.handled === IMPORTED ? Infinity : (summary.cloud.handled ?? -1)) : raw).map(retireSignIn);
@@ -988,6 +1035,14 @@ export class SessionManager extends EventEmitter {
     const before = s.summary;
     s.summary = { ...before, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) };
     if (s.summary.status === "running" && this.hasPendingFor(s.summary.id)) s.summary.status = "awaiting";
+    // What waits on the person, while something does; the newest request is the one named.
+    const attention = s.summary.status === "awaiting" ? this.pendingText(s.summary.id) : undefined;
+    if (attention !== s.summary.attention) {
+      if (attention) s.summary.attention = attention;
+      else delete s.summary.attention;
+    }
+    // A turn ended with a reply: unread until the person views the session (sessions.read).
+    if (s.summary.status === "idle" && (before.status === "running" || before.status === "awaiting") && s.summary.kind !== "subagent") s.summary.unread = true;
     this.emitEvent("session.summary", s.summary);
     this.persist(s);
     const working = (st: string) => st === "starting" || st === "running" || st === "awaiting";
@@ -1015,10 +1070,23 @@ export class SessionManager extends EventEmitter {
       if (s.summary.cloud && this.mcp) queueMicrotask(() => void this.runCloudRequests(s));
       // A turn ended: hand over the next message another session sent meanwhile, or the waiting reports.
       if (s.summary.live) {
-        if (s.inbox?.length) queueMicrotask(() => this.drain(s));
+        if (s.inbox?.length || s.queue?.length) queueMicrotask(() => this.drain(s));
         if (s.notes?.length) queueMicrotask(() => this.wake(s));
       }
     }
+  }
+
+  /** The newest request shown in, or asked by, a session, as text. */
+  private pendingText(sessionId: string): string | undefined {
+    let best: Pending | undefined;
+    for (const p of this.pending.values()) if ((p.sessionId === sessionId || p.ownerId === sessionId) && (!best || p.at >= best.at)) best = p;
+    return best?.text;
+  }
+
+  /** The person viewed the session: its last reply is read. */
+  markRead(id: string): void {
+    const s = this.sessions.get(id);
+    if (s?.summary.unread) this.patch(s, { unread: undefined }, false);
   }
 
   private hasPendingFor(sessionId: string): boolean {
@@ -1112,10 +1180,10 @@ export class SessionManager extends EventEmitter {
    * consolidates its messages into the Final Message, or remakes one the turn outgrew. Without one,
    * the agent writes it (final_message), or Focus shows the turn's last message.
    */
-  private maybeFinal(s: Session, turns = 1): void {
+  private maybeFinal(s: Session): void {
     if (s.ephemeral || !focusOn(s.summary)) return;
-    const all = turnsOf(s.items);
-    for (const turn of all.slice(-turns)) this.finalFor(s, turn);
+    const turns = turnsOf(s.items);
+    if (turns.length && firstFocusTurn(s.summary, turns) < turns.length) this.finalFor(s, turns[turns.length - 1]!);
   }
 
   private finalFor(s: Session, turn: Turn): void {
@@ -1661,6 +1729,8 @@ export class SessionManager extends EventEmitter {
         itemId,
         kind: req.kind,
         optionIds: req.kind === "permission" ? req.request.options.map((o) => o.id) : undefined,
+        text: attentionText(req),
+        at: Date.now(),
         resolve,
       });
       this.upsertItem(target, item);
@@ -2020,7 +2090,7 @@ export class SessionManager extends EventEmitter {
     const id = `s_${now.toString(36)}${randomUUID().slice(0, 6)}`;
     const copy = items.map((it) => ({ ...it })) as TranscriptItem[];
     const s = record(
-      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, team: undefined, ...extra },
+      { ...from, id, nativeId: undefined, origin: "somnio", title: `${from.title} (fork)`, createdAt: now, updatedAt: now, status: "starting", live: false, parentId: undefined, nestedUnder: undefined, wakeParent: undefined, council: undefined, role: undefined, kind: "top", historyPath: undefined, pinned: false, side: undefined, team: undefined, queued: undefined, queueHeld: undefined, ...extra },
       copy
     );
     this.sessions.set(id, s);
@@ -2130,7 +2200,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Record the user item and hand it to the live driver. Synchronous: the check and the dispatch can't interleave. */
-  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; cloudAnswer?: number; onReject?: () => void } = {}): void {
+  private dispatch(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, durable = false, extra: { wire?: string; from?: MessageSender; peer?: boolean; unseen?: boolean; cloudAnswer?: number; onReject?: () => void; steer?: boolean; later?: boolean } = {}): void {
     const driver = s.driver;
     const gen = s.gen;
     if (!driver || !s.summary.live || !this.current(s)) throw new Error("Session closed");
@@ -2205,8 +2275,9 @@ export class SessionManager extends EventEmitter {
       if (s.sysPrompt === sysPrompt && sysPrompt) sysPrompt.told = told;
       extra.onReject?.();
     };
+    // Steering goes the CLI's own way into the running turn (the caller checked the driver has one).
     const hand = (atts: ImageAttachment[] | undefined, note: string) =>
-      driver.send(withNote(wire.text, note), atts, wire.context).then(
+      (extra.steer && driver.steer ? driver.steer(withNote(wire.text, note), atts, wire.context) : driver.send(withNote(wire.text, note), atts, wire.context, extra.later ? { later: true } : undefined)).then(
         () => {
           sent(true);
           this.trimSent(s, item.id);
@@ -2562,24 +2633,43 @@ export class SessionManager extends EventEmitter {
     for (const m of queued) (s.cloudHeld ??= []).push(...(m.cloudResults ?? [m.text.replace(/^<somnio-result>\n|\n<\/somnio-result>$/g, "")]));
   }
 
-  send(id: string, text: string, images?: ImageAttachment[], clientId?: string): Promise<void> {
+  send(id: string, text: string, images?: ImageAttachment[], clientId?: string, delivery?: Delivery): Promise<void> {
     const s = this.get(id);
     const itemId = clientId ? `u_c${clientId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}` : `u_${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
-    // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded.
+    // A retried frame (same clientId) shares the original's outcome, or is acknowledged once it was recorded (or queued).
     if (clientId) {
-      if (s.index.has(itemId)) return Promise.resolve();
+      if (s.index.has(itemId) || s.queue?.some((q) => q.id === itemId) || s.queueGone?.includes(itemId)) return Promise.resolve();
       const running = s.inflight.get(itemId);
       if (running) return running;
     }
-    const p = this.sendNow(s, text, images, itemId).finally(() => s.inflight.delete(itemId));
+    const p = this.sendNow(s, text, images, itemId, delivery).finally(() => s.inflight.delete(itemId));
     s.inflight.set(itemId, p);
     return p;
   }
 
-  private async sendNow(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string): Promise<void> {
+  private async sendNow(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, delivery?: Delivery): Promise<void> {
     if (s.summary.kind === "subagent") throw new Error("Subagent sessions are read-only; resume the parent session instead");
     // Chat never feeds a sign-in (its input has its own RPC); refuse so the composer keeps the draft.
     if (s.driver?.signingIn?.()) throw new Error("Signing in");
+    // The person sends again: a queue held since Stop goes on after this.
+    if (s.summary.queueHeld) this.holdQueue(s, false);
+    if (delivery && this.turnRunning(s)) return this.whileRunning(s, text, images, itemId, delivery);
+    // Queued behind messages already waiting (the turn just ended): it keeps its place in line.
+    if (delivery === "queue" && s.queue?.length) {
+      this.enqueue(s, { id: itemId, text, images: images?.length ? images : undefined, at: Date.now() });
+      // Not running (restored after a restart, closed): started, and the queue goes once it is idle.
+      // The message is queued either way, so a failed start leaves it there, shown, instead of refusing it.
+      if (!s.driver || !s.summary.live || s.startGen !== undefined) {
+        try {
+          if (s.ephemeral) await this.resume(s.summary.id);
+          else await this.ensureStarted(s);
+        } catch (e) {
+          console.warn(`[somnio] queued message waits: ${errorText(e)}`);
+        }
+      }
+      this.drain(s);
+      return;
+    }
     if (!s.driver || !s.summary.live || s.startGen !== undefined) {
       if (s.ephemeral) await this.resume(s.summary.id);
       else if (!(await this.ensureStarted(s))) throw new Error("Session closed");
@@ -2590,6 +2680,97 @@ export class SessionManager extends EventEmitter {
     // A send the client may replay (it carries a client id) is on disk before the vendor sees it, so a
     // replay after a crash finds it recorded instead of running it twice.
     this.dispatch(s, text, images, itemId, itemId.startsWith("u_c"));
+  }
+
+  /** A live session whose turn is under way (not starting: a message then waits for the start as it always did). */
+  private turnRunning(s: Session): boolean {
+    return !!s.driver && s.summary.live && s.startGen === undefined && (s.summary.status === "running" || s.summary.status === "awaiting");
+  }
+
+  /**
+   * A message the person sent while a turn runs. queue: it waits for the turn to end. steer: into the
+   * turn now where the CLI has its own way; otherwise the turn is stopped and the message goes first.
+   */
+  private async whileRunning(s: Session, text: string, images: ImageAttachment[] | undefined, itemId: string, delivery: Delivery): Promise<void> {
+    s.holdNotes = false;
+    s.cloudStopped = undefined;
+    const imgs = images?.length ? images : undefined;
+    if (delivery === "queue") return this.enqueue(s, { id: itemId, text, images: imgs, at: Date.now() });
+    const driver = s.driver!;
+    if (driver.steer && !driver.refuseSend?.()) return this.dispatch(s, text, imgs, itemId, itemId.startsWith("u_c"), { steer: true });
+    this.enqueue(s, { id: itemId, text, images: imgs, steer: true, at: Date.now() });
+    // Requests the stopped turn asked are void, as with Stop; messages being prepared still go.
+    this.cancelPending(s.summary.id);
+    await driver.interrupt();
+  }
+
+  /** Add to the queue: steering ahead of ordinary messages, each kind in the order sent. On disk before it is acknowledged. */
+  private enqueue(s: Session, q: QueuedSend): void {
+    const list = s.queue ?? [];
+    if (list.length >= INBOX_LIMIT) throw new Error(`${INBOX_LIMIT} messages are already queued`);
+    const at = q.steer ? list.filter((x) => x.steer).length : list.length;
+    s.queue = [...list.slice(0, at), q, ...list.slice(at)];
+    try {
+      this.syncQueue(s);
+      this.persistNow(s);
+    } catch (e) {
+      s.queue = s.queue.filter((x) => x !== q);
+      this.syncQueue(s);
+      throw e;
+    }
+  }
+
+  /** Publish the queue (without attachments) in the summary. */
+  private syncQueue(s: Session): void {
+    if (s.queue && !s.queue.length) s.queue = undefined;
+    const queued = s.queue?.map((q): QueuedMessage => ({ id: q.id, text: q.text, at: q.at, ...(q.images?.length ? { images: q.images.length } : {}), ...(q.steer ? { steer: true } : {}) }));
+    this.patch(s, { queued, queueHeld: queued && s.summary.queueHeld ? true : undefined }, false);
+  }
+
+  private holdQueue(s: Session, held: boolean): void {
+    if (held && s.queue) for (const q of s.queue) q.steer = undefined;
+    s.summary = { ...s.summary, queueHeld: held && !!s.queue?.length ? true : undefined };
+    this.syncQueue(s);
+  }
+
+  private queued(id: string, itemId: string): { s: Session; q: QueuedSend } {
+    const s = this.get(id);
+    const q = s.queue?.find((x) => x.id === itemId);
+    if (!q) throw new Error("That message is no longer queued");
+    return { s, q };
+  }
+
+  queueEdit(id: string, itemId: string, text: string): void {
+    const { s, q } = this.queued(id, itemId);
+    if (!text.trim() && !q.images?.length) throw new Error("The message is empty");
+    s.queue = s.queue!.map((x) => (x === q ? { ...x, text } : x));
+    this.syncQueue(s);
+  }
+
+  queueRemove(id: string, itemId: string): void {
+    const { s, q } = this.queued(id, itemId);
+    s.queue = s.queue!.filter((x) => x !== q);
+    s.queueGone = [...(s.queueGone ?? []), q.id].slice(-QUEUE_GONE_KEPT);
+    this.syncQueue(s);
+  }
+
+  /** Send a queued message now: it steers a running turn, or goes as the next turn when idle. */
+  async queueSend(id: string, itemId: string): Promise<void> {
+    const { s, q } = this.queued(id, itemId);
+    const was = s.queue!.indexOf(q);
+    s.queue = s.queue!.filter((x) => x !== q);
+    this.syncQueue(s);
+    try {
+      await this.sendNow(s, q.text, q.images, q.id, "steer");
+    } catch (e) {
+      // Not sent: back in its place, unless it went in some other way meanwhile.
+      if (this.current(s) && !s.index.has(q.id) && !s.queue?.some((x) => x.id === q.id)) {
+        const list = s.queue ?? [];
+        s.queue = [...list.slice(0, was), q, ...list.slice(was)];
+        this.syncQueue(s);
+      }
+      throw e;
+    }
   }
 
   async signInInput(id: string, attemptId: string, text: string): Promise<void> {
@@ -2605,11 +2786,14 @@ export class SessionManager extends EventEmitter {
     this.cancelPending(id);
     this.cancelOutbox(s);
     if (s.summary.cloud) this.stopCloudRequests(s);
+    // Stop means stop: queued messages wait until the person sends again.
+    if (s.queue?.length) this.holdQueue(s, true);
     await s.driver?.interrupt();
   }
 
   /** Cancel requests owned by (or shown in) a session, optionally only those of one driver generation. */
   private cancelPending(sessionId: string, gen?: number): void {
+    const touched = new Set<string>();
     for (const [rid, p] of this.pending) {
       if (p.ownerId !== sessionId && p.sessionId !== sessionId) continue;
       if (gen !== undefined && p.gen !== gen) continue;
@@ -2617,6 +2801,12 @@ export class SessionManager extends EventEmitter {
       const target = this.sessions.get(p.sessionId);
       if (target) this.resolveItem(target, p.itemId, { kind: "cancel" });
       p.resolve({ kind: "cancel" });
+      touched.add(p.sessionId).add(p.ownerId);
+    }
+    // The cancelled requests no longer name what waits.
+    for (const sid of touched) {
+      const x = this.sessions.get(sid);
+      if (x?.summary.attention) this.patch(x, {}, false);
     }
   }
 
@@ -2645,6 +2835,8 @@ export class SessionManager extends EventEmitter {
     for (const sid of new Set([p.sessionId, p.ownerId])) {
       const x = this.sessions.get(sid);
       if (x && !this.hasPendingFor(sid) && x.summary.status === "awaiting") this.patch(x, { status: "running" });
+      // Another request still waits: the summary names it now.
+      else if (x && x.summary.status === "awaiting") this.patch(x, {}, false);
     }
   }
 
@@ -2728,10 +2920,17 @@ export class SessionManager extends EventEmitter {
     }
     if ("pinned" in patch) allowed.pinned = patch.pinned;
     if ("archived" in patch) allowed.archived = patch.archived;
-    if ("view" in patch) allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+    if ("view" in patch) {
+      allowed.view = patch.view && VIEWS.includes(patch.view) ? patch.view : undefined;
+      // Focus applies from when it is turned on: earlier turns keep their full view.
+      const was = focusOn(s.summary);
+      const now = focusOn({ ...s.summary, view: allowed.view });
+      if (now && !was) {
+        allowed.focusSince = Date.now();
+        allowed.preFocusView = s.summary.view;
+      } else if (!now) allowed.focusSince = allowed.preFocusView = undefined;
+    }
     this.patch(s, allowed, false);
-    // Switched to Focus between turns: the last few turns get their Final Messages now.
-    if (allowed.view === "focus" && s.summary.status === "idle") this.maybeFinal(s, 3);
     return s.summary;
   }
 
@@ -2990,7 +3189,10 @@ export class SessionManager extends EventEmitter {
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
-  /** Catalog -> each session's subagents and nested sessions (side chats and seats aside), built once per catalog. */
+  /**
+   * Catalog -> each session's subagents and teammates, its reviewers, and its nested sessions
+   * (Somnio's and cloud child sessions; side chats and other seats aside), built once per catalog.
+   */
   private childIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
   private childrenOf(id: string): SessionSummary[] {
     const all = this.catalog();
@@ -2998,7 +3200,7 @@ export class SessionManager extends EventEmitter {
     if (!idx) {
       idx = new Map();
       for (const c of all) {
-        const up = c.parentId ?? (c.nestedUnder && !c.side && !c.role ? c.nestedUnder : undefined);
+        const up = c.side ? undefined : c.kind === "subagent" ? c.parentId : !c.role || c.role === "reviewer" ? c.nestedUnder : undefined;
         if (!up) continue;
         const l = idx.get(up);
         if (l) l.push(c);
@@ -3010,33 +3212,48 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Everything under the session: its subagents and agent-team teammates (any vendor's), and the
-   * nested sessions started from it (Somnio's own and cloud child sessions), with theirs in turn.
-   * Bounded: SUBAGENT_CAP rows (the newest at each level win) and SUBAGENT_DEPTH levels.
+   * The session's subagents and agent-team teammates (any vendor's), with theirs in turn, and those of
+   * its nested sessions grouped under them: a nested session is listed only as the group of the
+   * subagents found under it, never on its own. Reviewers Somnio ran as subagents count as subagents.
+   * Bounded: SUBAGENT_CAP subagent rows and SUBAGENT_VISITS nested sessions (the newest at each level
+   * win), SUBAGENT_DEPTH levels.
    */
   async subagents(id: string): Promise<SubagentInfo[]> {
     const host = this.sessions.get(id) ?? (await this.load(id));
     const hostId = host.summary.id;
     // Breadth first, so a busy session's direct children are never crowded out by deeper ones.
-    const rows: { c: SessionSummary; under?: string }[] = [];
+    let rows: { c: SessionSummary; under?: string }[] = [];
     const seen = new Set<string>([hostId]);
     let level: { id: string; under?: string }[] = [{ id: hostId }];
-    for (let depth = 0; depth < SUBAGENT_DEPTH && level.length && rows.length < SUBAGENT_CAP; depth++) {
+    // Subagents and nested sessions have budgets of their own, so many empty nested sessions never
+    // crowd out the subagents.
+    let subs = 0;
+    let nests = 0;
+    for (let depth = 0; depth < SUBAGENT_DEPTH && level.length && subs < SUBAGENT_CAP; depth++) {
       const next: typeof level = [];
       for (const p of level) {
-        const kids = this.childrenOf(p.id)
-          .filter((c) => !seen.has(c.id))
-          .sort((a, b) => a.createdAt - b.createdAt)
-          .slice(-(SUBAGENT_CAP - rows.length));
-        for (const c of kids) {
+        const fresh = this.childrenOf(p.id).filter((c) => !seen.has(c.id));
+        const newest = (l: SessionSummary[], n: number) => (n > 0 ? l.sort((a, b) => a.createdAt - b.createdAt).slice(-n) : []);
+        const s = newest(fresh.filter(isSubagentRow), SUBAGENT_CAP - subs);
+        const n = newest(fresh.filter((c) => !isSubagentRow(c)), SUBAGENT_VISITS - nests);
+        subs += s.length;
+        nests += n.length;
+        for (const c of [...s, ...n]) {
           seen.add(c.id);
           rows.push({ c, under: p.id === hostId ? undefined : p.id });
           next.push({ id: c.id });
         }
-        if (rows.length >= SUBAGENT_CAP) break;
+        if (subs >= SUBAGENT_CAP) break;
       }
       level = next;
     }
+    // Nested sessions stay only as groups of the subagents under them.
+    const hasSub = new Set<string>();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const { c, under } = rows[i]!;
+      if (isSubagentRow(c) || hasSub.has(c.id)) if (under) hasSub.add(under);
+    }
+    rows = rows.filter((r) => isSubagentRow(r.c) || hasSub.has(r.c.id));
     // What each child's tool call said: its report (for children whose own last reply never streamed),
     // and whether the vendor started it as a named teammate of its agent team.
     const reports = new Map<string, string>();
@@ -3079,6 +3296,7 @@ export class SessionManager extends EventEmitter {
       agentId: c.agentId,
       title: c.title,
       kind: c.kind === "subagent" ? "subagent" : "nested",
+      ...(c.role ? { role: c.role } : {}),
       ...(c.cloud ? { cloud: true } : {}),
       status: c.status,
       model: c.model,
@@ -3181,7 +3399,7 @@ export class SessionManager extends EventEmitter {
   private wake(parent: Session): void {
     if (!parent.notes?.length || parent.holdNotes || parent.noteTimer || !this.current(parent) || !parent.driver || !parent.summary.live || parent.summary.status !== "idle" || parent.startGen !== undefined) return;
     // Messages go first; the reports wait in `notes` (never dropped with the inbox) for the next idle turn.
-    if (parent.inbox?.length || (parent.draft && !parent.draft.returned)) return;
+    if (parent.inbox?.length || (parent.queue?.length && !parent.summary.queueHeld) || (parent.draft && !parent.draft.returned)) return;
     if (parent.driver.signingIn?.() || parent.driver.refuseSend?.()) return;
     const notes = parent.notes.splice(0);
     const rev = parent.noteRev;
@@ -3240,13 +3458,30 @@ export class SessionManager extends EventEmitter {
     return { delivered: to.inbox?.includes(msg) ? "queued" : "sent", to: to.summary.id };
   }
 
-  /** Hand the next waiting message to an idle session. True when `inbox` went out now. */
+  /** Hand the next waiting message (the person's queue first, then other sessions') to an idle session. True when one went out now. */
   private drain(s: Session): boolean {
+    // The person's own queue goes before other sessions' messages; while held (Stop), only steering goes.
+    const mine = s.summary.queueHeld ? s.queue?.find((q) => q.steer) : s.queue?.[0];
     const next = s.inbox?.[0];
-    if (!next || !this.current(s) || !s.driver || !s.summary.live || s.summary.status !== "idle" || s.startGen !== undefined) return false;
+    // A turn that ended in an error leaves the session able to take the person's next message, as a send would.
+    const ready = s.summary.status === "idle" || (!!mine && s.summary.status === "error");
+    if ((!mine && !next) || !this.current(s) || !s.driver || !s.summary.live || !ready || s.startGen !== undefined) return false;
     // A first prompt still waiting for its dispatch goes first.
     if (s.draft && !s.draft.returned) return false;
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
+    if (mine) {
+      s.queue = s.queue!.filter((q) => q !== mine);
+      try {
+        this.dispatch(s, mine.text, mine.images, mine.id, true, { later: true });
+      } catch {
+        s.queue = [mine, ...(s.queue ?? [])];
+        return false;
+      } finally {
+        this.syncQueue(s);
+      }
+      return true;
+    }
+    if (!next) return false;
     s.inbox!.shift();
     try {
       this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, unseen: next.unseen, cloudAnswer: next.cloudAnswer });
@@ -3459,15 +3694,61 @@ export class SessionManager extends EventEmitter {
     this.autoName(x, first!.text!);
   }
 
+  /** The threads of every Team other than `team` (several Teams can share a repository and its checkouts). */
+  private otherTeamsThreads(team: string): SessionSummary[] {
+    return [...this.sessions.values()].filter((x) => !x.removed && !x.ephemeral && !!x.summary.team && x.summary.team !== team && x.summary.id !== x.summary.team && x.summary.kind !== "subagent").map((x) => x.summary);
+  }
+
   /** The pull requests of a Team's open threads, by thread id. */
   async teamPrs(id: string): Promise<Record<string, GitPullRequest>> {
-    return (await this.threadPrs?.get(this.teamThreads(id))) ?? {};
+    return (await this.threadPrs?.get(this.teamThreads(id), this.otherTeamsThreads(this.teamOf(id)))) ?? {};
+  }
+
+  /**
+   * The Teams, newest first; with cwd or repo, the ones of that repository (see "team.list"). A
+   * Team is its lead: every live lead is listed, each with its own threads counted.
+   */
+  teamList(p: { cwd?: string; repo?: string } = {}): TeamSummary[] {
+    const roots = new Map<string, string | undefined>();
+    const rootOf = (cwd: string) => {
+      if (!cwd) return undefined;
+      if (!roots.has(cwd)) roots.set(cwd, gitRootSync(cwd));
+      return roots.get(cwd);
+    };
+    const want = p.cwd?.trim() ? (rootOf(p.cwd.trim()) ?? path.resolve(p.cwd.trim())) : undefined;
+    const repo = p.repo?.trim().toLowerCase();
+    const counts = new Map<string, number>();
+    for (const x of this.sessions.values()) {
+      const t = x.summary.team;
+      if (t && t !== x.summary.id && !x.removed && !x.ephemeral && !x.summary.archived && x.summary.kind !== "subagent") counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    const out: TeamSummary[] = [];
+    for (const x of this.sessions.values()) {
+      const s = x.summary;
+      if (x.removed || x.ephemeral || s.team !== s.id) continue;
+      let config: TeamConfig | undefined;
+      try {
+        config = this.teams?.get(s.id);
+      } catch {
+        /* unreadable files: listed by its lead alone */
+      }
+      const cloudRepo = s.cloud?.repo;
+      const repos = [...new Set([cloudRepo, ...(config?.repos ?? [])].filter((r): r is string => !!r))];
+      const root = s.cloud ? undefined : rootOf(s.cwd);
+      if (want || repo) {
+        const byFolder = !!want && !!s.cwd && !s.cloud && sameFolder(root ?? path.resolve(s.cwd), want);
+        const byRepo = !!repo && repos.some((r) => r.toLowerCase() === repo);
+        if (!byFolder && !byRepo) continue;
+      }
+      out.push({ id: s.id, name: config?.name ?? "", leadTitle: s.title, agentId: s.agentId, cwd: s.cwd, ...(cloudRepo ? { cloudRepo } : {}), ...(root ? { root } : {}), repos, status: s.status, ...(s.archived ? { archived: true } : {}), threads: counts.get(s.id) ?? 0, updatedAt: s.updatedAt });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   /** The threads as the lead reads them: each with where it stands and its pull request. */
   private async teamThreadsInfo(team: string) {
     const threads = this.teamThreads(team);
-    const prs = (await this.threadPrs?.get(threads)) ?? {};
+    const prs = (await this.threadPrs?.get(threads, this.otherTeamsThreads(team))) ?? {};
     return threads.map((t) => {
       const pr = prs[t.id];
       return { ...briefSummary(t, this.agentName(t.agentId)), state: teamThreadState(t, pr), ...(pr ? { pr: { number: pr.number, url: pr.url, state: pr.state, draft: pr.draft, review: pr.review, checks: pr.summary } } : {}) };
@@ -4015,7 +4296,13 @@ export class SessionManager extends EventEmitter {
   taskText(id: string, max = 4000): string {
     const s = this.sessions.get(id);
     if (!s) return "";
-    const asks = s.items.filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && !it.from).map((it) => it.text.trim()).filter(Boolean);
+    // The person's own asks: not messages from other sessions, nor what a CLI injects as a user turn (reminders, subagent hand-backs, tool results, Somnio's relay results).
+    // A nested session's brief and follow-ups come from the session it is nested under (a Team's lead): they are its task too.
+    const host = s.summary.nestedUnder;
+    const asks = s.items
+      .filter((it): it is Extract<TranscriptItem, { type: "user" }> => it.type === "user" && (!it.from || (!!host && it.from.sessionId === host && it.from.kind !== "event")))
+      .map((it) => personAsk(it.text))
+      .filter((t): t is string => !!t);
     const first = asks[0] ?? "";
     const rest = asks.slice(1).slice(-3);
     return clip([first, ...rest].join("\n\n---\n\n"), max);
@@ -4207,6 +4494,7 @@ export class SessionManager extends EventEmitter {
 
 /** Messages one session may hold waiting for its turn to end. */
 const INBOX_LIMIT = 100;
+const QUEUE_GONE_KEPT = 200;
 
 /** How long turn-end reports of nested sessions are gathered before they wake the session that started them. */
 export const reportBatch = { ms: Number(process.env.SOMNIO_REPORT_BATCH_MS) || 3000 };
@@ -4436,4 +4724,17 @@ const RELAY_STOPPED = "Not run: the user stopped this session. Wait for their ne
 function cloudIndex(id: string): number {
   const m = /^cl-(\d+)(?:-q\d+)?$/.exec(id);
   return m ? Number(m[1]) : -1;
+}
+
+/**
+ * A user turn as the person's ask, or null when a CLI or Somnio injected it: leading reminders go
+ * (the prompt after them stays), and hand-backs, notifications, command output and relay results
+ * are not asks.
+ */
+export function personAsk(text: string): string | null {
+  const t = text.replace(/^(\s*<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>)+\s*/, "").trim();
+  if (!t) return null;
+  if (/^<(system-reminder|task-notification|local-command-stdout|local-command-stderr|command-message|tool-use-id|somnio-result|somnio-message|somnio-review|tools-used-before-summary)\b/.test(t)) return null;
+  if (/^\[(SYSTEM NOTIFICATION|Subagent hand-back)\b/.test(t) || /(^|\n)\s*\[Subagent hand-back\]/.test(t.slice(0, 400))) return null;
+  return t;
 }
