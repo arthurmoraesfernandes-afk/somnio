@@ -715,6 +715,8 @@ export class SessionManager extends EventEmitter {
       updatedAt: h.updatedAt,
       status: "history",
       model: h.model,
+      // What the conversation ran with, read from its file: shown, never passed as a pick.
+      ...(h.mode ? { mode: h.mode, modeSet: false } : {}),
       live: false,
       historyPath: h.path,
     };
@@ -1493,7 +1495,8 @@ export class SessionManager extends EventEmitter {
         cwd: s.summary.cwd,
         env,
         model: s.summary.model,
-        mode: s.summary.mode,
+        // Only a mode someone picked: one the CLI reported is its own config's, which it applies itself.
+        mode: s.summary.modeSet === false ? undefined : s.summary.mode,
         effort: s.summary.effort,
         resumeNativeId: opts.resume,
         fork: opts.fork,
@@ -1611,7 +1614,7 @@ export class SessionManager extends EventEmitter {
       if (s.life !== life) return false;
       // Overrides apply only to a start that actually happens, never to a live process.
       if (overrides.model !== undefined) s.summary.model = overrides.model || undefined;
-      if (overrides.mode !== undefined) s.summary.mode = overrides.mode || undefined;
+      if (overrides.mode !== undefined) s.summary = { ...s.summary, mode: overrides.mode || undefined, modeSet: !!overrides.mode };
       if (overrides.env !== undefined) s.summary.env = overrides.env;
       // Reopening a session in a Somnio worktree (a resume, a fork) counts against the cap too.
       if (s.summary.worktree && !s.summary.live) {
@@ -1771,6 +1774,7 @@ export class SessionManager extends EventEmitter {
       status: "starting",
       model: params.model || profile.defaultModel || undefined,
       mode: params.mode || profile.defaultMode || undefined,
+      modeSet: !!(params.mode || profile.defaultMode),
       effort: params.effort || profile.defaultEffort || undefined,
       env: params.env && Object.keys(params.env).length ? params.env : undefined,
       nestedUnder: host?.summary.id,
@@ -2331,16 +2335,17 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * A Claude Code cloud session's first prompt carries a short note on reaching Somnio from the cloud:
-   * the cloud side can attach this computer's folders (request_computer_folder), and Somnio takes
-   * requests dropped into <dataDir>/inbox (see inbox.ts), so a cloud session can start local or cloud
-   * sessions through Somnio like any local session does with its tools.
+   * A cloud session's first prompt carries a short note on reaching Somnio from the cloud, where its
+   * MCP server doesn't reach: <somnio-request> blocks in its replies run Somnio's tools, as a local
+   * session's tool calls do. A Claude Code cloud session can also attach this computer's folders
+   * (request_computer_folder) and drop requests into <dataDir>/inbox (see inbox.ts).
    */
   private withCloudNote(s: Session, text: string): string {
     if (s.summary.nativeId || !this.mcp) return text;
     const profile = this.store.agents().find((p) => p.id === s.summary.agentId);
-    if (!profile || cloudKind(profile) !== "claude") return text;
-    return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id)}`;
+    const kind = profile && cloudKind(profile);
+    if (kind !== "claude" && kind !== "codex") return text;
+    return `${text}\n\n${cloudNote(this.store.dataDir, s.summary.id, kind === "claude")}`;
   }
 
   /**
@@ -2672,6 +2677,8 @@ export class SessionManager extends EventEmitter {
     const seq = (s.setSeq[key] = (s.setSeq[key] ?? 0) + 1);
     const gen = s.gen;
     const published = s.driver && s.summary.live ? await apply(s.driver) : undefined;
+    // A mode picked here is passed again whenever the session restarts; cleared, the CLI's own applies.
+    if (key === "mode" && this.owns(s, gen) && s.setSeq[key] === seq) this.patch(s, { modeSet: !!value }, false);
     if (published === "published" || !this.owns(s, gen) || s.setSeq[key] !== seq) return;
     this.patch(s, { [key]: value || undefined });
   }
@@ -2694,7 +2701,10 @@ export class SessionManager extends EventEmitter {
     const gen = s.gen;
     const key = `config:${configId}`;
     const seq = (s.setSeq[key] = (s.setSeq[key] ?? 0) + 1);
+    const mode = s.summary.mode;
     const published = await s.driver.setConfig(configId, value);
+    // A setting that changed the permission mode (Codex's approval policy or sandbox) is a pick of it.
+    if (this.owns(s, gen) && s.summary.mode !== mode) this.patch(s, { modeSet: !!s.summary.mode }, false);
     if (published === "published" || !this.owns(s, gen) || s.setSeq[key] !== seq) return;
     s.options = { ...s.options, config: s.options.config.map((c) => (c.id === configId ? { ...c, value } : c)) };
     this.emitEvent("session.options", { sessionId: id, options: s.options });
@@ -2972,6 +2982,9 @@ export class SessionManager extends EventEmitter {
     const s = this.sessions.get(id) ?? (await this.load(id));
     const sum = s.summary;
     const agent = this.store.agent(sum.agentId);
+    // A cloud session's own events carry its usage; no transcript of it is on this machine.
+    const cloudUsage = sum.cloud?.usage;
+    if (cloudUsage && sum.kind !== "subagent") return { ...cloudUsage, model: cloudUsage.model ?? sum.model };
     const format = agent?.historyFormat ?? (agent?.driver === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : undefined);
     if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
       // A resumed import writes to its copy in Somnio's home: the most recently written file holds the totals.
@@ -3381,8 +3394,9 @@ export class SessionManager extends EventEmitter {
     const brief = this.teamWire(s);
     if (brief) parts.push(brief);
     const profile = this.store.agent(s.summary.agentId);
-    // Only Claude's cloud sessions reach Somnio, through <somnio-request> blocks (see inbox.ts).
-    if (profile && cloudKind(profile) === "claude" && this.agentWritesFinal(s)) parts.push(CLOUD_FINAL_ASK);
+    // Claude's and Codex's cloud sessions reach Somnio through <somnio-request> blocks (see inbox.ts).
+    const kind = profile && cloudKind(profile);
+    if ((kind === "claude" || kind === "codex") && this.agentWritesFinal(s)) parts.push(CLOUD_FINAL_ASK);
     if (this.memory && s.memoryGen !== s.gen && s.summary.kind !== "subagent") {
       s.memoryGen = s.gen;
       try {
