@@ -6,14 +6,17 @@ import type { GitCheck, GitPullRequest } from "@somnio/protocol";
 import { push, rootOf } from "./git.js";
 
 let ghToken: () => string | undefined = () => undefined;
-/** Somnio's own GitHub sign-in, when it holds one, for Somnio's gh calls. */
-export function setGhToken(get: () => string | undefined): void {
+let ghReadable: (repo: string) => boolean = () => true;
+/** Somnio's own GitHub sign-in, when it holds one, for Somnio's gh calls; `readable` applies Somnio's repository rules. */
+export function setGhToken(get: () => string | undefined, readable?: (repo: string) => boolean): void {
   ghToken = get;
+  ghReadable = readable ?? (() => true);
 }
 
-/** `env` with Somnio's own GitHub sign-in for gh, unless it names a token of its own. */
-export function withGhToken(env: Record<string, string>): Record<string, string> {
+/** `env` with Somnio's own GitHub sign-in for gh reading `repo`, unless it names a token of its own or Somnio's rules hide the repository. */
+export function withGhToken(env: Record<string, string>, repo?: string): Record<string, string> {
   const token = ghToken();
+  if (repo && !ghReadable(repo)) return env;
   return token && !env.GH_TOKEN && !env.GITHUB_TOKEN ? { ...env, GH_TOKEN: token } : env;
 }
 

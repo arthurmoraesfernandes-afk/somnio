@@ -191,6 +191,48 @@ describe("the review tool runs reviewers as subagents", () => {
     expect((await m.open(lead.id)).summary.review?.state).toBeUndefined();
   }, 40000);
 
+  it("stops after one failed fix round instead of waking the author into another", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    const cwd = repo();
+    fs.writeFileSync(verdictFile, "FAIL\n- a.txt:1 · critical · x · y · z");
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    await m.mcpHost.call(a.id, "ready", {});
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "changes", 15000);
+    // The fix round's reviewer has nothing to say: the round fails, and the author hears it once.
+    fs.writeFileSync(verdictFile, "NO CHANGES");
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "three\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "failed", 15000);
+    await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("could not run")), 15000);
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await new Promise((r) => setTimeout(r, 1500));
+    const after = await m.open(a.id);
+    expect(users(after.items).filter((u) => u.text.includes("could not run"))).toHaveLength(1);
+    expect(after.summary.review).toMatchObject({ state: "failed", round: 2 });
+  }, 40000);
+
+  it("sends the verdict to an agent that calls ready while an automatic review runs", async () => {
+    const { m, verdictFile } = await setup({ trigger: "changes" });
+    const store = (m as any).store as Store;
+    const beta = store.agent("beta")!;
+    store.saveAgent({ ...beta, env: { ...beta.env, FAKE_ACP_SLOW_PROMPT: "1500" } });
+    fs.writeFileSync(verdictFile, "PASS");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "reviewing", 15000);
+    // An automatic first round sends nothing by itself; asking meanwhile does.
+    expect(await m.mcpHost.call(a.id, "ready", {})).toMatch(/its verdict comes back here/);
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "passed", 15000);
+    await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("verdict PASS")), 15000);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(users((await m.open(a.id)).items).filter((u) => u.text.includes("verdict PASS"))).toHaveLength(1);
+  }, 40000);
+
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
     // A reviewer that found nothing to read: never a pass, so no verdict.

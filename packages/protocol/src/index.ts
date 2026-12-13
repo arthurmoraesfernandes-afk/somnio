@@ -587,6 +587,8 @@ export interface ReviewRun {
   seatId?: string;
   agentId: string;
   model?: string;
+  /** Reasoning effort the seat was asked for, when named. */
+  effort?: string;
   state: "running" | "done" | "error";
   verdict?: Verdict;
   /** Counts by severity, from the reviewer's findings. */

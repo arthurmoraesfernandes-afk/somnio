@@ -269,7 +269,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   github.sessionOf = (id) => manager.summaryOf(id);
   github.base = () => (mcp.url ? mcp.url.replace(/\/mcp$/, "") : undefined);
   manager.github = github;
-  setGhToken(() => github.auth.token());
+  setGhToken(() => github.auth.token(), (repo) => github.policy(repo).access !== "none");
   mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;

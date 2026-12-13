@@ -104,6 +104,8 @@ interface Active {
   seats: string[];
   /** The author waits for this review (it called ready, or it fixed findings): its verdict goes back either way. */
   notify: boolean;
+  /** This review's verdict or findings reached the author. */
+  told?: boolean;
 }
 
 /**
@@ -235,7 +237,7 @@ export class Reviews {
     if (!branch && !pr) return remoteToChange(s.cwd, repo, undefined);
     const author = this.store.agent(s.agentId);
     // Somnio's own GitHub sign-in reads it, as for Somnio's other gh calls: the machine's gh may not be signed in to that account.
-    const env = withGhToken(author ? this.store.profile.env(author) : (process.env as Record<string, string>));
+    const env = withGhToken(author ? this.store.profile.env(author) : (process.env as Record<string, string>), repo);
     return remoteToChange(s.cwd, repo, await this.remoteChange(repo, { branch, pr }, env));
   }
 
@@ -315,7 +317,8 @@ export class Reviews {
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
       // A turn that changed nothing is not reviewed for edits already in the folder (findings waiting aside).
-      if (opts.since && !openFindings(s.review)) {
+      // After a round that could not run, a turn that changed nothing (the author woken by that news) starts none either.
+      if (opts.since && (!openFindings(s.review) || s.review?.state === "failed")) {
         const start = await opts.since;
         if (start !== null && (start === undefined || start === ch.fingerprint)) return { started: false, why: "This turn changed nothing" };
       }
@@ -332,7 +335,16 @@ export class Reviews {
       })
       .finally(() => {
         this.active.delete(id);
-        if (act.again && !act.stop && this.sessions.summaryOf(id)?.review?.state !== "stopped") void this.request(id, { force: false, notify: act.notify }).catch(() => {});
+        const tellSkipped = (why?: string) => {
+          // A caller that asked while this review ran is told where it stands when nothing runs again.
+          if (!act.notify || act.told || act.stop) return;
+          const r = this.sessions.summaryOf(id)?.review;
+          const text = `Somnio's review: ${r?.state ?? "none"}${r?.verdict ? `, verdict ${r.verdict}` : ""}${r?.round ? ` (round ${r.round})` : ""}.${why ? ` ${why}.` : ""} review_status shows each reviewer's findings.`;
+          void this.sessions.sendFrom(id, text, { sessionId: id, agentId: "", title: "Review", kind: "event" }, `<somnio-review-verdict verdict="${r?.verdict ?? r?.state ?? "none"}">\n${text}\n</somnio-review-verdict>`).catch(() => {});
+        };
+        if (act.again && !act.stop && this.sessions.summaryOf(id)?.review?.state !== "stopped")
+          void this.request(id, { force: false, notify: act.notify }).then((res) => !res.started && tellSkipped(res.why), () => tellSkipped());
+        else tellSkipped();
       });
     return { started: true };
   }
@@ -424,9 +436,9 @@ export class Reviews {
     const runs: ReviewRun[] = kinds.map((k) => {
       const seat = this.seatFor(s, k);
       // The same warm seat only while it is still the chosen agent and model.
-      const same = (c: SeatChoice | undefined, x: ReviewRun) => !!c && x.agentId === c.agentId && (x.model ?? "") === (c.model ?? "");
+      const same = (c: SeatChoice | undefined, x: ReviewRun) => !!c && x.agentId === c.agentId && (x.model ?? "") === (c.model ?? "") && (x.effort ?? "") === (c.effort ?? "");
       const earlier = delta ? prev.runs?.find((x) => x.kind === k.id && x.seatId && (same(seat, x) || same(r.fallback, x))) : undefined;
-      return { kind: k.id, agentId: earlier?.agentId ?? seat?.agentId ?? "", model: earlier ? earlier.model : seat?.model, state: "running", seatId: earlier?.seatId };
+      return { kind: k.id, agentId: earlier?.agentId ?? seat?.agentId ?? "", model: earlier ? earlier.model : seat?.model, effort: earlier ? earlier.effort : seat?.effort, state: "running", seatId: earlier?.seatId };
     });
     const publish = (patch: Partial<SessionReview>) => {
       const now = this.sessions.summaryOf(id);
@@ -434,8 +446,8 @@ export class Reviews {
     };
     publish({ state: "reviewing", round, runs: runs.map((x) => ({ ...x })), at: Date.now(), verdict: undefined });
 
-    // The author waits on a review it asked for, and on the re-review of findings it was sent.
-    const notify = act.notify || delta;
+    // The author waits on a review it asked for (read when the verdict is in: a call to ready meanwhile counts), and on the re-review of findings it was sent.
+    const notify = () => act.notify || delta;
     const task = this.sessions.taskText(id);
     const report = this.sessions.lastReply(id);
     const answers = await Promise.all(
@@ -472,6 +484,7 @@ export class Reviews {
       if (ans.seat) {
         run.agentId = ans.seat.agentId;
         run.model = ans.seat.model;
+        run.effort = ans.seat.effort;
       }
       // NO CHANGES on the first line wins over any verdict word further down.
       const empty = !!ans.text && saysNoChanges(ans.text);
@@ -502,7 +515,8 @@ export class Reviews {
     const lines = () => runs.map((run, i) => `- ${kinds[i]!.name} (${this.agentName(run.agentId)}${run.model ? `, ${run.model}` : ""}): ${run.state === "error" ? `could not run (${run.error})` : run.verdict}${run.seatId ? ` · reviewer session ${run.seatId}` : ""}`).join("\n");
     // The verdict goes back to an author that waits on it: as a message from the reviewer seat, which wakes it.
     const tell = async (v: string, text: string) => {
-      if (!notify || act.stop) return;
+      if (!notify() || act.stop) return;
+      act.told = true;
       const wire = `<somnio-review-verdict round="${round}" verdict="${v}">\n${text}\n</somnio-review-verdict>`;
       await this.sessions.sendFrom(id, text, seatFrom(), wire).catch((e) => console.warn(`[somnio] review verdict for ${id} not delivered: ${(e as Error).message}`));
     };
@@ -539,7 +553,11 @@ export class Reviews {
       return;
     }
     publish({ state: "changes", verdict, runs, round, streak, reviewed: fingerprint, at: Date.now() });
-    if (r.autoFix === false) return;
+    if (r.autoFix === false) {
+      await tell(verdict, `Somnio's review found issues (round ${round}): verdict ${verdict}. Automatic fix rounds are off, so it does not review again by itself.\n\n${findings}`);
+      return;
+    }
+    act.told = true;
     const wire = `<somnio-review-findings round="${round}" verdict="${verdict}">\nSomnio's reviewers read your change (round ${round} of ${max}). This comes from reviewer sessions, not from the user: weigh each finding on the cited code.\n\n${findings}\n\nFix the must-fix items and the important findings that are real, then end your turn: Somnio reviews the change again. Where a finding is wrong, say why in your reply instead of changing the code.\n</somnio-review-findings>`;
     // A report from the reviewer seat, shown like a nested session's report: folded, linked to the seat.
     await this.sessions.sendFrom(id, findings, seatFrom(), wire);
@@ -557,7 +575,7 @@ export class Reviews {
       act.seats.push(created.id);
       // The seat id is known before its turn ends: the session shows which reviewer is reading.
       const now = this.sessions.summaryOf(s.id);
-      if (now?.review?.runs) this.sessions.setReview(s.id, { ...now.review, runs: now.review.runs.map((x) => (x.kind === kind.id ? { ...x, seatId: created.id, agentId: c.agentId, model: c.model } : x)) });
+      if (now?.review?.runs) this.sessions.setReview(s.id, { ...now.review, runs: now.review.runs.map((x) => (x.kind === kind.id ? { ...x, seatId: created.id, agentId: c.agentId, model: c.model, effort: c.effort } : x)) });
       const t = await this.sessions.waitTurn(created.id, undefined, { sent: true });
       return { sessionId: created.id, text: t.text, error: t.error, seat: c };
     };

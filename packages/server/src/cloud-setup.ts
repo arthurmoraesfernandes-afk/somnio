@@ -318,6 +318,7 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
   const unreadable = async (e: unknown): Promise<Error> => {
     if (!notFound(e)) return e as Error;
     const repoOk = await api(`repos/${repo}`).then(() => true, () => false);
+    if (repoOk && !branch && ref.pr) return new Error(`Pull request #${ref.pr} is not on ${repo}`);
     return repoOk ? (e as Error) : new Error(`GitHub can't show ${repo} to the account gh uses here (not found, or no access): sign in to GitHub in Somnio's settings or with gh auth login`);
   };
   const [owner] = repo.split("/");
@@ -342,8 +343,7 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
     const open = await openFrom(branch);
     if (open?.number) p = await pullOf(open.number);
     else if (await branchExists(branch)) p = undefined;
-  }
-  if (!p && branch) {
+  } else if (!p && branch) {
     const open = await openFrom(branch);
     if (open?.number) p = await pullOf(open.number);
   }

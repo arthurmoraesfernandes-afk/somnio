@@ -56,6 +56,8 @@ describe("reading cloud work from GitHub", () => {
     const hidden = fakeApi({});
     await expect(githubChange(repo, { branch: "feat" }, {}, hidden)).rejects.toThrow(/can't show octo\/repo to the account gh uses here/);
     await expect(githubChange(repo, { pr: 9 }, {}, hidden)).rejects.toThrow(/can't show octo\/repo/);
+    // A pull request number GitHub doesn't have, on a readable repository.
+    await expect(githubChange(repo, { pr: 9 }, {}, noBranch)).rejects.toThrow(/Pull request #9 is not on octo\/repo/);
   });
 
   it("reads with Somnio's own GitHub sign-in unless the environment names a token", () => {
@@ -64,6 +66,14 @@ describe("reading cloud work from GitHub", () => {
       expect(withGhToken({ PATH: "x" })).toEqual({ PATH: "x", GH_TOKEN: "somnio-token" });
       expect(withGhToken({ GH_TOKEN: "mine" })).toEqual({ GH_TOKEN: "mine" });
       expect(withGhToken({ GITHUB_TOKEN: "mine" })).toEqual({ GITHUB_TOKEN: "mine" });
+    } finally {
+      setGhToken(() => undefined);
+    }
+    // A repository Somnio's rules hide gets no token.
+    setGhToken(() => "somnio-token", (r) => r !== "octo/hidden");
+    try {
+      expect(withGhToken({}, "octo/hidden")).toEqual({});
+      expect(withGhToken({}, "octo/repo")).toEqual({ GH_TOKEN: "somnio-token" });
     } finally {
       setGhToken(() => undefined);
     }
