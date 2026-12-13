@@ -704,11 +704,24 @@ function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem)
   };
   // A message without sections (only a note of Somnio's) answers no round.
   if (!fits.length && !/(^|\n\n)\[1\] /.test(cloudBody(message))) return open;
-  // Answers go out round by round, in order: the oldest round Somnio ran is the one answered first.
-  const round = fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!;
+  // An answer that may go out of order (one sent again after a failed post, or one sent while that
+  // waits) names a request of its round; otherwise answers go out round by round, in order: the oldest
+  // round Somnio ran is the one answered first.
+  const marked = relayMarked(message);
+  const round = (marked && fits.find((r) => r.some((c) => c.id === marked))) || (fits.find((r) => r.some(ran)) ?? fits[fits.length - 1] ?? open[open.length - 1]!);
   const results = cloudResults(message, round.map(relayTool)) ?? [];
   for (const [x, call] of round.entries()) Object.assign(call, { status: results[x]?.ok ? "done" : "error", output: results[x]?.text ?? "" });
   return open.filter((r) => r !== round);
+}
+
+/** The line an answer that may go out of order carries, naming a request of its round. */
+export function relayMarker(callId: string): string {
+  return `[answers ${callId}]`;
+}
+
+/** The request an answer's marker names, if it has one. */
+function relayMarked(message: string): string | undefined {
+  return /(?:^|\n)\[answers (cl-\d+-q\d+)\](?:\n|$)/.exec(cloudBody(message))?.[1];
 }
 
 /** The sections of a result message (its text between the tags), or "". */

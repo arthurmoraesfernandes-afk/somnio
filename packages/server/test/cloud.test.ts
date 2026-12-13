@@ -869,6 +869,10 @@ describe("cloud sessions", () => {
     const two = cloudResult([{ tool: "list_agents", ok: true, text: "TWO" }]);
     const both = [...mine, { ...running, status: "done", output: "ONE" }, { ...running, id: "cl-3-q0", status: "done", output: "TWO" }] as TranscriptItem[];
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", one), user("u4", two)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
+    // Out of order (the older answer was sent again after a failed post): each names its round, and lands on it.
+    const twoFirst = `<somnio-result>\n[answers cl-3-q0]\n\n[1] list_agents\nTWO\n</somnio-result>`;
+    const oneLate = `<somnio-result>\nLate: these answer requests you sent earlier (sent again after a failed post), not your latest ones.\n[answers cl-1-q0]\n\n[1] list_agents\nONE\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", twoFirst), user("u4", oneLate)], both)).items).map((t) => t[2])).toEqual(["ONE", "TWO"]);
     // A round a later turn passed stays to run while Somnio hasn't handled its reply (it runs every
     // reply since the last one handled), and is settled once it has.
     const passedRecs = [user("u1", "go"), reply("a1", ask("list_agents")), user("u2", "meanwhile"), reply("a3", ask("list_sessions"))];

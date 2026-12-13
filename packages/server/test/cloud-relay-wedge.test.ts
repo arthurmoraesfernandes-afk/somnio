@@ -102,6 +102,7 @@ describe("cloud request results that can't go out", () => {
     expect(result).not.toContain("Not confirmed");
     // It says it answers earlier requests, and only the send that went counts as sent.
     expect(result).toContain("Late: these answer requests you sent earlier");
+    expect(result).toMatch(/\n\[answers cl-\d+-q0\]\n\n\[1\] list_agents/);
     expect(live.driver.relayed).toHaveLength(1);
     await waitFor(async () => (await m.open(lead.id)).summary.cloud?.answering === undefined, 10_000);
   }, 40_000);

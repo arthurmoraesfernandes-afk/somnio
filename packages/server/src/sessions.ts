@@ -67,7 +67,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayMarker, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
@@ -280,6 +280,8 @@ interface InboxMessage {
   cloudAnswer?: number;
   /** Those results' sections, held back instead if the person stops the session before they go. */
   cloudResults?: string[];
+  /** A request of the round these results answer (its transcript id), named when they may go out of order. */
+  round?: string;
   /** Failed sends of these results so far, and why the last one failed. */
   tries?: number;
   error?: string;
@@ -2667,8 +2669,11 @@ export class SessionManager extends EventEmitter {
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.
-    const text = `<somnio-result>\n${results.join("\n\n")}\n</somnio-result>`;
-    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results });
+    // While an earlier answer waits to be sent again, this one may go before it: it names its round.
+    const round = calls[0]?.id;
+    const mark = round && (s.cloudRetry?.length || s.inbox?.some((m) => m.tries)) ? `${relayMarker(round)}\n\n` : "";
+    const text = `<somnio-result>\n${mark}${results.join("\n\n")}\n</somnio-result>`;
+    (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results, round });
     this.drain(s);
   }
 
@@ -2695,8 +2700,9 @@ export class SessionManager extends EventEmitter {
     }
     if (tries === SEND_TRIES) next = this.answerNote(s, next);
     else if (tries === 1) {
-      // Newer answers may go first: this one says it answers earlier requests.
-      const text = next.text.replace(/^<somnio-result>\n/, `<somnio-result>\n${LATE_NOTE}\n\n`);
+      // Newer answers may go first: this one says it answers earlier requests, and names which.
+      const mark = next.round && !next.text.includes(relayMarker(next.round)) ? `\n${relayMarker(next.round)}` : "";
+      const text = next.text.replace(/^<somnio-result>\n/, `<somnio-result>\n${LATE_NOTE}${mark}\n\n`);
       next = { ...next, text, wire: text };
     }
     const entry = {
