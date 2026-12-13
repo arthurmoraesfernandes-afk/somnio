@@ -200,7 +200,7 @@ export function eventRecords(events: readonly any[]): any[] {
     if (!b || !(KINDS as readonly string[]).includes(b.kind!)) continue;
     if (b.parent_tool_use_id) continue;
     const rec: any = { type: b.kind, uuid: b.uuid ?? eventId(ev), timestamp: b.timestamp ?? b.created_at };
-    for (const k of ["message", "subtype", "isMeta", "isCompactSummary", "isApiErrorMessage", "gitBranch", "content", "level", "is_error", "result"]) if (b[k] !== undefined) rec[k] = b[k];
+    for (const k of ["message", "subtype", "isMeta", "isCompactSummary", "isApiErrorMessage", "gitBranch", "content", "level", "is_error", "result", "modelUsage"]) if (b[k] !== undefined) rec[k] = b[k];
     if (b.tool_use_result !== undefined || b.toolUseResult !== undefined) rec.toolUseResult = b.toolUseResult ?? b.tool_use_result;
     if (b.isCompactSummary === undefined && b.is_compact_summary) rec.isCompactSummary = true;
     if (b.kind === "assistant" && b.error && !rec.isApiErrorMessage) rec.isApiErrorMessage = true;

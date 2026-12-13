@@ -269,6 +269,19 @@ export interface RemoteChange {
   files: string[];
   /** The patches GitHub returns, as one unified diff (GitHub leaves out very large files). */
   diff: string;
+  /** Each file as GitHub lists it: status, lines added and removed, and its patch when GitHub gives one. */
+  entries?: RemoteFile[];
+}
+
+/** One file of a RemoteChange. */
+export interface RemoteFile {
+  path: string;
+  orig?: string;
+  /** GitHub's status: added, removed, modified, renamed, copied, changed, unchanged. */
+  status?: string;
+  add?: number;
+  del?: number;
+  patch?: string;
 }
 
 const BRANCH = /^[A-Za-z0-9._/-]+$/;
@@ -306,7 +319,11 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
   // A detached checkout reports HEAD: no branch at all.
   if (branch === "HEAD") branch = undefined;
   if (!branch && !ref.pr) throw new Error("No branch or pull request to read");
-  type File = { filename?: string; previous_filename?: string; status?: string; patch?: string };
+  type File = { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number };
+  const entries = (list: File[]): RemoteFile[] =>
+    list
+      .filter((f) => f.filename)
+      .map((f) => ({ path: f.filename!, orig: f.previous_filename || undefined, status: f.status, add: typeof f.additions === "number" ? f.additions : undefined, del: typeof f.deletions === "number" ? f.deletions : undefined, patch: f.patch }));
   type Pull = { number?: number; head?: { ref?: string; sha?: string }; base?: { ref?: string } };
   const asDiff = (list: File[]) =>
     list
@@ -356,7 +373,7 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
       list.push(...got);
       if (got.length < 100) break;
     }
-    return { repo, branch: p.head?.ref || branch || `pull/${pr}`, base: p.base?.ref || "main", head: p.head?.sha, pr, files: list.map((f) => f.filename).filter((f): f is string => !!f), diff: asDiff(list) };
+    return { repo, branch: p.head?.ref || branch || `pull/${pr}`, base: p.base?.ref || "main", head: p.head?.sha, pr, files: list.map((f) => f.filename).filter((f): f is string => !!f), diff: asDiff(list), entries: entries(list) };
   }
   if (!branch) throw new Error(`Pull request #${ref.pr} is not open on ${repo}`);
   let info: { default_branch?: string };
@@ -374,7 +391,7 @@ export async function githubChange(repo: string, ref: { branch?: string; pr?: nu
     throw e;
   }
   const files = (cmp.files ?? []).map((f) => f.filename).filter((f): f is string => !!f);
-  return { repo, branch, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []) };
+  return { repo, branch, base, head: cmp.commits?.at(-1)?.sha, files, diff: asDiff(cmp.files ?? []), entries: entries(cmp.files ?? []) };
 }
 
 /**
