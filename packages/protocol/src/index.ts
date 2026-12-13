@@ -621,6 +621,8 @@ export interface ReviewRun {
   seatId?: string;
   agentId: string;
   model?: string;
+  /** Reasoning effort the seat was asked for, when named. */
+  effort?: string;
   state: "running" | "done" | "error";
   verdict?: Verdict;
   /** Counts by severity, from the reviewer's findings. */
@@ -644,6 +646,10 @@ export interface SessionReview {
   base?: string;
   /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
   reviewed?: string;
+  /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
+  tried?: string;
+  /** Rounds in a row that could not run: after two, ready retries only with another reviewer. */
+  failures?: number;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */
@@ -804,6 +810,8 @@ export interface SubagentInfo {
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
+  /** A seat Somnio started for the session: its reviewer (the ready tool). */
+  role?: SeatRole;
   /** Runs on the vendor's cloud. */
   cloud?: boolean;
   status: SessionStatus;
