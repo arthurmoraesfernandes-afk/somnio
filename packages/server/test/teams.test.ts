@@ -162,11 +162,11 @@ describe("Team mode", () => {
     expect(await m.startSeat({ parentId: a.session_id, agentId: "beta", prompt: "review", title: "Review", role: "reviewer" })).toMatchObject({ model: "b-gpt", effort: "high" });
 
     // The lead's and a thread's briefs name the mapping.
+    // (threads' turn-end reports also wake the lead, so any reply may carry the brief)
+    const replyWith = (id: string, text: string) => waitFor(async () => (await m.open(id)).items.some((i) => i.type === "assistant" && i.text.includes(text)) || undefined);
     await m.send(lead.id, "hello");
-    const brief = await waitFor(async () => lastAssistant((await m.open(lead.id)).items)?.text);
-    expect(brief).toContain("Alpha: model a-opus, effort max; Beta: model b-gpt, effort high");
-    const thread = await waitFor(async () => lastAssistant((await m.open(b.session_id)).items)?.text);
-    expect(thread).toContain("Beta: model b-gpt, effort high");
+    expect(await replyWith(lead.id, "Alpha: model a-opus, effort max; Beta: model b-gpt, effort high")).toBe(true);
+    expect(await replyWith(b.session_id, "Beta: model b-gpt, effort high")).toBe(true);
 
     // Cleared: unset passes nothing, and outside a Team nothing applies.
     await m.mcpHost.call(lead.id, "team_update", { models: { alpha: null, beta: { model: "", effort: "" } } });
