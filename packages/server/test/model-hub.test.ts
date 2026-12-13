@@ -356,10 +356,19 @@ describe("review fixes", () => {
     expect(findModel(hub.models, "independent/gpt-4o")).toBe(indie);
   });
 
-  it("never lets a generated key take another model's place", () => {
-    const hub = buildHub({ agents: [], openrouter: { at: AT, models: [raw("a/shared", "0.000001"), raw("x/b-shared", "0.000002"), raw("b/shared", "0.000003")] }, curated: empty, scope: "all", today: "2026-12-13" });
-    expect(hub.models.map((m) => m.openrouterId).sort()).toEqual(["a/shared", "b/shared", "x/b-shared"]);
-    expect(new Set(hub.models.map((m) => m.key)).size).toBe(3);
-    expect(hub.models.find((m) => m.openrouterId === "b/shared")!.pricing?.value.input).toBe(3);
+  it("never lets a generated key take another model's place, in any order", () => {
+    const sets = [
+      ["a/shared", "x/b-shared", "b/shared"],
+      ["a/shared", "b/shared", "x/b-shared"],
+      ["a/shared", "b/shared", "b/b-shared"],
+      ["a/shared", "b/b-shared", "b/shared"],
+      ["b/b-shared", "a/shared", "b/shared"],
+    ];
+    for (const ids of sets) {
+      const hub = buildHub({ agents: [], openrouter: { at: AT, models: ids.map((id, i) => raw(id, String((i + 1) / 1e6))) }, curated: empty, scope: "all", today: "2026-12-13" });
+      expect(hub.models.map((m) => m.openrouterId).sort(), ids.join(" ")).toEqual([...ids].sort());
+      expect(new Set(hub.models.map((m) => m.key)).size, ids.join(" ")).toBe(3);
+      ids.forEach((id, i) => expect(hub.models.find((m) => m.openrouterId === id)!.pricing?.value.input, id).toBe(i + 1));
+    }
   });
 });

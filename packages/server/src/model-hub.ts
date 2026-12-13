@@ -277,6 +277,10 @@ export function buildHub(input: HubInput): ModelHub {
         key = qualifiedKey();
       } else key = hit ?? k;
     }
+    // Whatever the catalog order, a key another OpenRouter model holds (a generated "b-shared" when
+    // "b/b-shared" arrives) is never shared: this one takes the next free key.
+    const holder = byKey.get(key)?.openrouterId;
+    if (holder && holder !== id) key = freeKey(key, id);
     const e = entry(key, orName(m.name, id), vendor);
     if (e.openrouterId) return;
     e.openrouterId = id;
