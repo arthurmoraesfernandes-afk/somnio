@@ -247,8 +247,9 @@ interface InboxMessage {
   cloudAnswer?: number;
   /** Those results' sections, held back instead if the person stops the session before they go. */
   cloudResults?: string[];
-  /** Failed sends of these results so far. */
+  /** Failed sends of these results so far, and why the last one failed. */
   tries?: number;
+  error?: string;
 }
 
 /** Reversible, filename-safe encoding of a driver's child key (per UTF-16 unit, so nothing collapses). */
@@ -2563,30 +2564,19 @@ export class SessionManager extends EventEmitter {
    */
   private retryAnswer(s: Session, msg: InboxMessage, e?: unknown): void {
     if (!this.current(s)) return;
-    if (s.cloudStopped) return this.holdAnswer(s, msg);
     const tries = (msg.tries ?? 0) + 1;
-    let next: InboxMessage = { ...msg, tries };
-    console.warn(`[somnio] ${s.summary.id}: request results not delivered (try ${tries}): ${clip(errorText(e), 300)}`);
+    let next: InboxMessage = { ...msg, tries, error: clip(errorText(e) || "the send failed", 300) };
+    console.warn(`[somnio] ${s.summary.id}: request results not delivered (try ${tries}): ${next.error}`);
+    if (s.cloudStopped) return this.holdAnswer(s, next);
     if (tries > SEND_TRIES) {
       // Even the short note didn't go. It isn't carried by later messages (whatever refused it would
       // refuse them too): the reply stays owed (cloud.answering), and the next round says its answer
       // was given up on.
       s.cloudGaveUp = true;
-      this.upsertItem(s, { type: "notice", id: `relay-${Date.now().toString(36)}`, level: "error", text: `Request results not delivered: ${clip(errorText(e) || "the send failed", 300)}`, at: Date.now() });
+      this.upsertItem(s, { type: "notice", id: `relay-${Date.now().toString(36)}`, level: "error", text: `Request results not delivered: ${next.error}`, at: Date.now() });
       return;
     }
-    if (tries === SEND_TRIES) {
-      let where = "";
-      try {
-        const saved = this.saveRelayFile(s, "results", msg.text);
-        where = ` ${saved.cut ? "The first megabyte of the results is" : "The full results are"} saved at ${saved.path}.`;
-      } catch (err) {
-        console.warn(`[somnio] ${errorText(err)}`);
-      }
-      const note = `Not confirmed: the results of your last requests could not be posted to this session after ${tries} tries (${clip(errorText(e) || "the send failed", 300)}); if they did reach you, ignore this. They ran: check before repeating any, and ask with narrower arguments for less.${where}`;
-      const text = `<somnio-result>\n${note}\n</somnio-result>`;
-      next = { ...next, text, wire: text, cloudResults: [note] };
-    }
+    if (tries === SEND_TRIES) next = this.answerNote(s, next);
     const entry = {
       msg: next,
       timer: setTimeout(() => {
@@ -2595,7 +2585,8 @@ export class SessionManager extends EventEmitter {
         list.splice(list.indexOf(entry), 1);
         if (!this.current(s)) return;
         if (s.cloudStopped) return this.holdAnswer(s, next);
-        // In line after whatever is waiting already: an old answer doesn't hold up newer messages.
+        // In line after whatever is waiting already: an old answer doesn't hold up newer messages
+        // (and waiting reports go before it, see drain).
         (s.inbox ??= []).push(next);
         this.drain(s);
       }, sendRetry.ms * 2 ** (tries - 1)),
@@ -2604,9 +2595,30 @@ export class SessionManager extends EventEmitter {
     (s.cloudRetry ??= []).push(entry);
   }
 
-  /** An answer that waits for the next message the session gets (the person stopped it). */
+  /**
+   * A failed answer's short stand-in: which requests it answered, why it didn't go, and where its
+   * full results are saved. What a refused answer becomes before it is tried a last time or held back.
+   */
+  private answerNote(s: Session, msg: InboxMessage): InboxMessage {
+    if (msg.cloudResults?.length === 1 && msg.cloudResults[0]!.startsWith("Not confirmed:")) return msg;
+    const heads = answerSections(msg).map((r) => r.split("\n", 1)[0]!.replace(/ \(failed\)$/, "")).filter((h) => /^\[\d+\] /.test(h));
+    const which = heads.length ? ` (${clip(heads.join(", "), 300)})` : "";
+    let where = "";
+    try {
+      const saved = this.saveRelayFile(s, "results", msg.text);
+      where = ` ${saved.cut ? "The first megabyte of the results is" : "The full results are"} saved at ${saved.path}.`;
+    } catch (err) {
+      console.warn(`[somnio] ${errorText(err)}`);
+    }
+    const note = `Not confirmed: the results of your requests${which} could not be posted to this session after ${msg.tries ?? 1} tries (${msg.error ?? "the send failed"}); if they did reach you, ignore this. They ran: check before repeating any, and ask with narrower arguments for less.${where}`;
+    const text = `<somnio-result>\n${note}\n</somnio-result>`;
+    return { ...msg, text, wire: text, cloudResults: [note] };
+  }
+
+  /** An answer that waits for the next message the session gets (the person stopped it). One whose send already failed waits as its short note. */
   private holdAnswer(s: Session, m: InboxMessage): void {
-    (s.cloudHeld ??= []).push(...answerSections(m));
+    const held = m.tries ? this.answerNote(s, m) : m;
+    (s.cloudHeld ??= []).push(...answerSections(held));
     if (m.cloudAnswer !== undefined) (s.cloudHeldOwed ??= []).push(m.cloudAnswer);
   }
 
@@ -3319,7 +3331,7 @@ export class SessionManager extends EventEmitter {
   private wake(parent: Session): void {
     if (!parent.notes?.length || parent.holdNotes || parent.noteTimer || !this.current(parent) || !parent.driver || !parent.summary.live || parent.summary.status !== "idle" || parent.startGen !== undefined) return;
     // Messages go first; the reports wait in `notes` (never dropped with the inbox) for the next idle turn.
-    if (parent.inbox?.length || (parent.draft && !parent.draft.returned)) return;
+    if (parent.inbox?.some((m) => !m.tries) || (parent.draft && !parent.draft.returned)) return;
     if (parent.driver.signingIn?.() || parent.driver.refuseSend?.()) return;
     const notes = parent.notes.splice(0);
     const rev = parent.noteRev;
@@ -3337,13 +3349,18 @@ export class SessionManager extends EventEmitter {
       // A turn the vendor refuses hands the reports back for the next idle turn.
       this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onAccept: () => {
           parent.noteTries = 0;
-        }, onReject: () => {
-          (parent.notes ??= []).unshift(...notes);
-          if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
+        }, onReject: (e?: unknown) => {
           // Not retried on the idle this failure causes: tried again a little later (longer each time),
-          // and after a few refusals held until the next report or user message.
+          // and after a few refusals held until the next report or user message, as one short line
+          // in place of the batch (whatever made it refused doesn't ride along with newer reports).
           const tries = (parent.noteTries = (parent.noteTries ?? 0) + 1);
-          if (tries > SEND_TRIES) {
+          const gaveUp = tries > SEND_TRIES;
+          const ids = [...new Set(notes.map((n) => n.sessionId))];
+          const back = gaveUp ? [{ sessionId: notes[0]!.sessionId, text: `${notes.length} earlier report${notes.length === 1 ? "" : "s"} could not be posted to you (${clip(errorText(e) || "the send failed", 200)}), from: ${clip(ids.join(", "), 600)}. read_session shows each.` }] : notes;
+          (parent.notes ??= []).unshift(...back);
+          if (parent.notes.length > 32) parent.notes.splice(0, parent.notes.length - 32);
+          if (gaveUp) {
+            parent.noteTries = 0;
             parent.holdNotes = parent.noteRev === rev;
             return;
           }
@@ -3400,6 +3417,12 @@ export class SessionManager extends EventEmitter {
     // A first prompt still waiting for its dispatch goes first.
     if (s.draft && !s.draft.returned) return false;
     if (s.driver.signingIn?.() || s.driver.refuseSend?.()) return false;
+    // An answer being tried again goes after the reports already waiting.
+    if (next.tries && s.notes?.length && !s.holdNotes && !s.noteTimer) {
+      const waiting = s.notes.length;
+      this.wake(s);
+      if ((s.notes?.length ?? 0) < waiting) return true;
+    }
     s.inbox!.shift();
     try {
       this.dispatch(s, next.text, undefined, next.id, false, { wire: next.wire, from: next.from, peer: true, unseen: next.unseen, cloudAnswer: next.cloudAnswer, ...(next.cloudAnswer !== undefined ? { onReject: (e?: unknown) => this.retryAnswer(s, next, e) } : {}) });

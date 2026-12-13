@@ -75,7 +75,7 @@ describe("cloud request results that can't go out", () => {
     (m as any).noteTurnEnd({ summary: { id: "thread-1", title: "Thread", agentId: "claude", nestedUnder: lead.id }, items: [{ type: "assistant", id: "a1", text: "thread done" }] });
     await waitFor(() => m.sentToCloud().some((p) => p.includes("<somnio-session-event>") && p.includes("thread done")), 20_000);
     const note = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 30_000);
-    expect(note).toContain("Not confirmed: the results of your last requests could not be posted");
+    expect(note).toContain("Not confirmed: the results of your requests ([1] tools/list) could not be posted");
     expect(note).toContain("request too large");
     const saved = /The full results are saved at (.+?)\.\n/.exec(note)?.[1];
     expect(fs.readFileSync(saved!, "utf8")).toContain("[1] tools/list");
@@ -128,6 +128,20 @@ describe("cloud request results that can't go out", () => {
     expect(live.summary.cloud.answering).toBeDefined();
     expect(m.sentToCloud().some((p) => p.startsWith("<somnio-result>"))).toBe(false);
   }, 40_000);
+
+  it("holds a refused answer as its short note when the person stops the session", async () => {
+    sendRetry.ms = 5_000;
+    const m = cloudManager({ FAKE_SEND_MAX: "3000" });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Listing.\n${block("tools/list")}`, cloud: { repo: "octo/repo" } });
+    const live = (m as any).sessions.get(lead.id);
+    await waitFor(() => live.cloudRetry?.length > 0, 20_000);
+    (m as any).stopCloudRequests(live);
+    expect(live.cloudRetry).toHaveLength(0);
+    expect(live.cloudHeld).toHaveLength(1);
+    expect(live.cloudHeld[0]).toMatch(/^Not confirmed: the results of your requests \(\[1\] tools\/list\)/);
+    expect(live.cloudHeld[0].length).toBeLessThan(1_500);
+    expect(live.cloudHeldOwed).toEqual([live.summary.cloud.answering]);
+  }, 30_000);
 
   it("lists working sessions first and leaves closed ones out unless asked", async () => {
     const m = cloudManager();

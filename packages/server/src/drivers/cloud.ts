@@ -1657,6 +1657,8 @@ class CloudSession implements DriverSession {
         if (this.child === child) this.child = undefined;
         if (this.copying === child) this.copying = undefined;
         if (onLine && pending.trim()) onLine(pending);
+        // Cut off: pipes a descendant may still hold are let go, and their output no longer read.
+        if (timedOut) for (const st of [child.stdin, child.stdout, child.stderr]) st?.removeAllListeners("data").destroy();
         resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
       };
       // Cut off when it takes too long; settled even if its pipes stay open (a descendant holding them).
