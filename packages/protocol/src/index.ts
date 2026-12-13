@@ -612,6 +612,8 @@ export interface SessionReview {
   base?: string;
   /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
   reviewed?: string;
+  /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
+  tried?: string;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */

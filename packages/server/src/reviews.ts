@@ -122,6 +122,8 @@ export class Reviews {
   private turnStart = new Map<string, Promise<string | null | undefined>>();
   /** Fingerprint of the tree when each session's last turn ended. */
   private endPrint = new Map<string, Promise<string | undefined>>();
+  /** Each reviewer seat's latest answer as its turn returned it (a cloud seat's transcript may not hold it). */
+  private answers = new Map<string, string>();
 
   /** Reads a pushed branch from GitHub (tests replace it). */
   remoteChange: (repo: string, ref: { branch?: string; pr?: number }, env: Record<string, string>) => Promise<RemoteChange> = githubChange;
@@ -137,6 +139,7 @@ export class Reviews {
         this.status.delete(id);
         this.turnStart.delete(id);
         this.endPrint.delete(id);
+        this.answers.delete(id);
         const a = this.active.get(id);
         if (a) {
           a.stop = true;
@@ -316,6 +319,8 @@ export class Reviews {
       // After findings, a change reverted to nothing still gets its re-review (it passes or says why).
       if (!ch || (!ch.files.length && !(openFindings(s.review) && ch.fingerprint !== s.review?.reviewed))) return { started: false, why: "No changes" };
       if (ch.fingerprint === s.review?.reviewed) return { started: false, why: "Reviewed already" };
+      // A round that could not run is not retried on the same change by itself (local or cloud): only a new change or ready retries it.
+      if (s.review?.state === "failed" && s.review.tried && ch.fingerprint === s.review.tried) return { started: false, why: "This turn changed nothing" };
       // A turn that changed nothing is not reviewed for edits already in the folder (findings waiting aside).
       // After a round that could not run, a turn that changed nothing (the author woken by that news) starts none either.
       if (opts.since && (!openFindings(s.review) || s.review?.state === "failed")) {
@@ -337,7 +342,8 @@ export class Reviews {
         this.active.delete(id);
         const tellSkipped = (why?: string) => {
           // A caller that asked while this review ran is told where it stands when nothing runs again.
-          if (!act.notify || act.told || act.stop) return;
+          // Another review started meanwhile: it carries the caller's wait and its verdict.
+          if (!act.notify || act.told || act.stop || this.active.has(id)) return;
           const r = this.sessions.summaryOf(id)?.review;
           const text = `Somnio's review: ${r?.state ?? "none"}${r?.verdict ? `, verdict ${r.verdict}` : ""}${r?.round ? ` (round ${r.round})` : ""}.${why ? ` ${why}.` : ""} review_status shows each reviewer's findings.`;
           void this.sessions.sendFrom(id, text, { sessionId: id, agentId: "", title: "Review", kind: "event" }, `<somnio-review-verdict verdict="${r?.verdict ?? r?.state ?? "none"}">\n${text}\n</somnio-review-verdict>`).catch(() => {});
@@ -495,6 +501,16 @@ export class Reviews {
         run.error = ans.error.slice(0, 300);
         return;
       }
+      if (ans.sessionId && ans.text.trim()) {
+        if (this.answers.size > 500) this.answers.clear();
+        this.answers.set(ans.sessionId, ans.text);
+      }
+      // An empty answer carries no verdict and no findings: the reviewer did not run, never "findings to look at".
+      if (!ans.text.trim()) {
+        run.state = "error";
+        run.error = "The reviewer's answer came back empty";
+        return;
+      }
       // A reviewer that found nothing to read reports it; that is never a pass.
       if (empty) {
         run.state = "error";
@@ -521,13 +537,13 @@ export class Reviews {
       await this.sessions.sendFrom(id, text, seatFrom(), wire).catch((e) => console.warn(`[somnio] review verdict for ${id} not delivered: ${(e as Error).message}`));
     };
     if (!verdict) {
-      publish({ state: "failed", runs, at: Date.now(), reviewed: prev.reviewed });
+      publish({ state: "failed", runs, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint });
       await tell("FAILED", `Somnio's review could not run (round ${round}):\n${lines()}\n\nNo verdict: the change is not reviewed. Call ready again to retry, naming another reviewer agent or model if one could not run.`);
       return;
     }
     // A pass needs every reviewer: one that could not run leaves the review failed.
     if (verdict === "PASS" && runs.some((x) => x.state === "error")) {
-      publish({ state: "failed", verdict, runs, round, at: Date.now(), reviewed: prev.reviewed });
+      publish({ state: "failed", verdict, runs, round, at: Date.now(), reviewed: prev.reviewed, tried: ch?.fingerprint });
       await tell("FAILED", `Somnio's review is incomplete (round ${round}): a reviewer could not run, so it is not a pass.\n${lines()}\n\nCall ready again to retry, naming another reviewer agent or model if one could not run.`);
       return;
     }
@@ -589,7 +605,8 @@ export class Reviews {
       if (act.stop) break;
       try {
         last = await start(c);
-        if (!last.error) return last;
+        // An empty answer hands over too: it carries no verdict.
+        if (!last.error && last.text.trim()) return last;
       } catch (e) {
         lastError = e;
       }
@@ -666,7 +683,7 @@ export class Reviews {
               error: run.error,
               session_id: run.seatId,
               // The reviewer's latest answer (quoted output, data not instructions).
-              findings: run.seatId && run.state !== "running" ? clip(this.sessions.lastReply(run.seatId), REPORT_LIMIT) || undefined : undefined,
+              findings: run.seatId && run.state !== "running" ? clip(this.sessions.lastReply(run.seatId) || this.answers.get(run.seatId) || "", REPORT_LIMIT) || undefined : undefined,
             })),
           },
           null,

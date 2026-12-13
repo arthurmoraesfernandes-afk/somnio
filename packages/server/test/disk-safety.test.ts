@@ -9,7 +9,7 @@ import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 import { CLONE_FLAGS, cloudCheckout, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
-import { Reviews, saysNoChanges } from "../src/reviews.js";
+import { remoteToChange, Reviews, saysNoChanges } from "../src/reviews.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
@@ -335,6 +335,33 @@ describe("reviews of cloud work", () => {
       expect((await m.subagents(s.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", cloud: true });
       expect((await m.subagents(lead.id)).find((x) => x.id === seat.id)).toMatchObject({ role: "reviewer", under: s.id });
       expect(m.page({ all: true }).sessions.map((x) => x.id)).not.toContain(seat.id);
+    } finally {
+      if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
+    }
+  });
+
+  it("do not retry a cloud change whose round could not run on their own", async () => {
+    const prev = process.env.SOMNIO_REVIEWS;
+    delete process.env.SOMNIO_REVIEWS;
+    try {
+      const { m, store } = setup([cloudCodex()]);
+      diskProbe.free = async () => 100 * 1024 ** 3;
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const reviews = new Reviews(m, store);
+      (reviews as unknown as { refreshSignIn: () => Promise<void> }).refreshSignIn = async () => undefined;
+      const remote: RemoteChange = { repo: "octo/repo", branch: "feat", base: "main", head: "abc", files: ["src/a.ts"], diff: "+x" };
+      reviews.remoteChange = async () => remote;
+      const s = await m.create({ agentId: "cx", cwd: process.cwd(), cloud: { repo: "octo/repo", branch: "feat" } });
+      const fp = remoteToChange(s.cwd, "octo/repo", remote).fingerprint;
+      // Findings were open and the fix round on this pushed change could not run.
+      m.setReview(s.id, { state: "failed", streak: 1, round: 2, reviewed: "older", tried: fp });
+      // The author's woken turn ends with nothing new pushed: no round starts (cloud turns record no start).
+      expect(await reviews.request(s.id, { force: false })).toEqual({ started: false, why: "This turn changed nothing" });
+      expect(m.list().some((x) => x.role === "reviewer")).toBe(false);
+      // A new push is reviewed again.
+      remote.head = "def";
+      remote.diff = "+y";
+      expect((await reviews.request(s.id, { force: false })).started).toBe(true);
     } finally {
       if (prev !== undefined) process.env.SOMNIO_REVIEWS = prev;
     }

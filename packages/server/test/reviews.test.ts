@@ -233,6 +233,36 @@ describe("the review tool runs reviewers as subagents", () => {
     expect(users((await m.open(a.id)).items).filter((u) => u.text.includes("verdict PASS"))).toHaveLength(1);
   }, 40000);
 
+  it("carries the findings in the verdict, and never reads an empty answer as findings", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    const store = (m as any).store as Store;
+    // Only the fakes review: an empty answer may not hand over to a real CLI.
+    for (const x of store.agents()) if (!["alpha", "beta"].includes(x.id)) store.saveAgent({ ...x, enabled: false });
+    const cwd = repo();
+    fs.writeFileSync(verdictFile, "PASS-WITH-FIXES\n- a.txt:1 · important · drops the newline · any edit · keep it");
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    await m.mcpHost.call(a.id, "ready", {});
+    const msg = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("PASS-WITH-FIXES")), 15000);
+    expect(msg.text).toContain("drops the newline");
+    const status = JSON.parse(await m.mcpHost.call(a.id, "review_status", {}));
+    expect(status).toMatchObject({ state: "changes", verdict: "PASS-WITH-FIXES" });
+    expect(status.reviewers[0].findings).toContain("drops the newline");
+
+    // A reviewer whose answer comes back empty: no verdict, the review could not run.
+    fs.writeFileSync(verdictFile, "(silent)");
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "three\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.review?.state === "failed", 20000);
+    const run = (await m.open(a.id)).summary.review!.runs![0]!;
+    expect(run).toMatchObject({ state: "error", error: "The reviewer's answer came back empty" });
+    expect(run.verdict).toBeUndefined();
+    const told = await waitFor(async () => users((await m.open(a.id)).items).find((u) => u.text.includes("came back empty")), 15000);
+    expect(told.text).toContain("could not run");
+  }, 40000);
+
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
     // A reviewer that found nothing to read: never a pass, so no verdict.
