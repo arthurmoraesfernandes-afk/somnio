@@ -579,6 +579,18 @@ class ClaudeSession implements DriverSession {
   }
 
   async send(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
+    this.push(text, images, context);
+  }
+
+  /**
+   * Priority "now" from the person: Claude Code moves work that can go on in the background there and
+   * Claude reads the message in this turn; otherwise it stops the turn and Claude reads it next.
+   */
+  async steer(text: string, images?: ImageAttachment[], context?: string): Promise<void> {
+    this.push(text, images, context, { priority: "now", origin: { kind: "human" } });
+  }
+
+  private push(text: string, images: ImageAttachment[] | undefined, context: string | undefined, extra: Record<string, unknown> = {}): void {
     // Taken by the prompt hook, which sees the prompt's text.
     if (context) {
       this.reminders.set(text, context);
@@ -589,7 +601,7 @@ class ClaudeSession implements DriverSession {
     content.push({ type: "text", text });
     this.mapper.turnOpen = true;
     this.ctx.patchSummary({ status: "running" });
-    this.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.ctx.resumeNativeId ?? "" });
+    this.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.ctx.resumeNativeId ?? "", ...extra });
   }
 
   async interrupt(): Promise<void> {

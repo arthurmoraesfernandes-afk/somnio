@@ -75,6 +75,17 @@ rl.on("line", async (line) => {
       notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
       return;
     }
+    case "turn/steer": {
+      // Adds the input to the running turn, like the real app-server: refused when the turn id is stale.
+      const tid = params.expectedTurnId;
+      if (tid !== `turn-${turn}`) return send({ id, error: { code: -32600, message: "no active turn" } });
+      send({ id, result: { turnId: tid } });
+      const um = { type: "userMessage", id: `u-steer-${Date.now()}`, content: params.input.filter((i) => i.type === "text") };
+      notify("item/started", { threadId: params.threadId, turnId: tid, item: um });
+      notify("item/completed", { threadId: params.threadId, turnId: tid, item: um });
+      notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "steered", delta: `steered: ${params.input.find((i) => i.type === "text")?.text ?? ""}` });
+      return;
+    }
     case "turn/interrupt": return send({ id, result: {} });
     default: if (id !== undefined) send({ id, error: { code: -32601, message: "nope" } });
   }
