@@ -4441,6 +4441,6 @@ export function personAsk(text: string): string | null {
   const t = text.replace(/^(\s*<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>)+\s*/, "").trim();
   if (!t) return null;
   if (/^<(system-reminder|task-notification|local-command-stdout|local-command-stderr|command-message|tool-use-id|somnio-result|somnio-message|somnio-review|tools-used-before-summary)\b/.test(t)) return null;
-  if (/^\[(SYSTEM NOTIFICATION|Subagent hand-back)\b/.test(t) || t.includes("[Subagent hand-back]")) return null;
+  if (/^\[(SYSTEM NOTIFICATION|Subagent hand-back)\b/.test(t) || /(^|\n)\s*\[Subagent hand-back\]/.test(t.slice(0, 400))) return null;
   return t;
 }

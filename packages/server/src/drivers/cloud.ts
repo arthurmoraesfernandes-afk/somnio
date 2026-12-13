@@ -140,9 +140,27 @@ export function pushedIn(text: string, repo: string): { pr?: number; branch?: st
   const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const link = `https://github\\.com/${esc}/pull/(\\d+)`;
   let pr: number | undefined;
+  let prAt = -1;
+  const notePr = (n: number, at: number) => {
+    if (n > 0 && at >= prAt) [pr, prAt] = [n, at];
+  };
   // Only a pull request the session made: a creation command's output or a PR field, never a link cited as context.
   // "Created"/"opened" (not "open the existing PR"), gh pr create's output, or a field naming the PR made.
-  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) pr = Number(m[1]);
+  for (const m of text.matchAll(new RegExp(`(?:\\b(?:created|opened)\\b[^\\n]{0,120}?|gh pr create[^\\n]{0,400}?|"(?:pr_url|pull_request_url)"\\s*:\\s*")${link}`, "gi"))) notePr(Number(m[1]), m.index!);
+  // A pull request opened through the REST API (cloud sessions can't run gh pr create): a gh api POST to
+  // repos/<repo>/pulls, then the number or link it printed.
+  for (const m of text.matchAll(/\bgh api\b[^\n]{0,800}/g)) {
+    const cmd = m[0];
+    const target = new RegExp(`(?:^|[\\s'"/])repos/${esc}/pulls(?![/\\w?])`).exec(cmd);
+    if (!target || !/(?:\s-[fF]\s+\\?["']?(?:head|title)=|\s(?:-X|--method)\s+POST\b)/i.test(cmd)) continue;
+    // The record holds the command and then its output, on one line once escaped: read on from the target.
+    const from = m.index! + target.index + target[0].length;
+    const after = text.slice(from, from + 6000);
+    const got = new RegExp(`${link}|\\\\?"number\\\\?"\\s*:\\s*(\\d+)`).exec(after);
+    if (got) notePr(Number(got[1] ?? got[2]), m.index!);
+  }
+  // Somnio's own github_pr_create tool, whose result names the pull request it opened.
+  for (const m of text.matchAll(new RegExp(`github_pr_create[\\s\\S]{0,3000}?\\\\?"url\\\\?"\\s*:\\s*\\\\?"${link}`, "g"))) notePr(Number(m[1]), m.index!);
   let branch: string | undefined;
   const name = "([A-Za-z0-9._][A-Za-z0-9._/-]*[A-Za-z0-9_-])";
   const pats = [

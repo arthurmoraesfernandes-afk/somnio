@@ -285,6 +285,39 @@ describe("the review tool runs reviewers as subagents", () => {
     expect(told.text).not.toMatch(/verdict PASS/);
   }, 60000);
 
+  it("adds correctness on top of the kinds asked for, never in their place", async () => {
+    const { m, verdictFile } = await setup({ trigger: "ready" });
+    fs.writeFileSync(verdictFile, "PASS");
+    const cwd = repo();
+    const a = await m.create({ agentId: "alpha", cwd });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle");
+    await editTurn(m, a.id, { "a.txt": "two\n" });
+    await waitFor(async () => (await m.open(a.id)).summary.status === "idle" && (await m.open(a.id)).items.some((i) => i.type === "tool"));
+    await m.mcpHost.call(a.id, "ready", { kinds: ["security", "tests", "ui"] });
+    const done = await waitFor(async () => ((await m.open(a.id)).summary.review?.state === "passed" ? (await m.open(a.id)).summary : undefined), 20000);
+    expect(done.review!.runs!.map((r) => r.kind)).toEqual(["correctness", "security", "tests", "ui"]);
+    // A guard kind alone: correctness is its second lens, no third seat.
+    // (The pass woke the author: its turn ends first.)
+    await waitFor(async () => users((await m.open(a.id)).items).some((u) => u.text.includes("verdict PASS")), 15000);
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      const at = o.items.findIndex((i) => i.type === "user" && i.text.includes("verdict PASS"));
+      return o.summary.status === "idle" && o.items.slice(at + 1).some((i) => i.type === "assistant");
+    }, 15000);
+    await editTurn(m, a.id, { "a.txt": "three\n" });
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      const at = o.items.findIndex((i) => i.type === "user" && i.text.includes("three"));
+      return at >= 0 && o.summary.status === "idle" && o.items.slice(at + 1).some((i) => i.type === "assistant");
+    }, 15000);
+    await m.mcpHost.call(a.id, "ready", { kinds: ["security"] });
+    const guard = await waitFor(async () => {
+      const r = (await m.open(a.id)).summary.review;
+      return r?.state === "passed" && r.runs?.length === 2 ? r : undefined;
+    }, 20000);
+    expect(guard.runs!.map((r) => r.kind)).toEqual(["correctness", "security"]);
+  }, 60000);
+
   it("tells the caller when its review could not run", async () => {
     const { m, verdictFile } = await setup({ trigger: "ready" });
     // A reviewer that found nothing to read: never a pass, so no verdict.
@@ -332,6 +365,11 @@ describe("review briefs", () => {
     expect(brief).toContain("diff clipped to fit the brief; read the rest from GitHub");
     expect(brief).toContain("refs/pull/7/head");
     expect(brief).toContain("+line of code");
+    // A pull request with thousands of files and long instructions still fits.
+    const many = remoteToChange("/tmp", "octo/repo", { repo: "octo/repo", branch: "feat", base: "main", files: Array.from({ length: 3000 }, (_, i) => `src/dir/file-${i}.ts`), diff });
+    const huge = fullBrief(kind, 1, many, "t", "r", "x".repeat(20_000), CLOUD_BRIEF_LIMIT);
+    expect(huge.length).toBeLessThanOrEqual(CLOUD_BRIEF_LIMIT);
+    expect(huge).toContain("more files (read them from GitHub)");
     // A small brief is unchanged by the limit.
     const small = remoteToChange("/tmp", "octo/repo", { repo: "octo/repo", branch: "feat", base: "main", files: ["x"], diff: "+x" });
     expect(fullBrief(kind, 1, small, "t", "r", undefined, CLOUD_BRIEF_LIMIT)).toBe(fullBrief(kind, 1, small, "t", "r"));
@@ -346,6 +384,9 @@ describe("review briefs", () => {
     expect(personAsk("Another session sent:\n[Subagent hand-back] The report follows: all good")).toBeNull();
     expect(personAsk("<somnio-result>\n[1] ready (failed)\n</somnio-result>")).toBeNull();
     expect(personAsk("   ")).toBeNull();
+    // A report the person pastes after their own words is still their ask.
+    const pasted = `Please check this report from yesterday, it seems off.\n\n${"Context line.\n".repeat(40)}[Subagent hand-back] The report follows: all good`;
+    expect(personAsk(pasted)).toBe(pasted);
   });
 
   it("take the task from the session's brief, skipping injected turns", async () => {

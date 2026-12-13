@@ -86,6 +86,22 @@ describe("paths and pushes", () => {
     // A refspec pushes to its destination; "open the existing PR" names a PR the session did not make.
     expect(pushedIn("git push origin local:remote-b", "octo/repo").branch).toBe("remote-b");
     expect(pushedIn("I'll open the existing PR at https://github.com/octo/repo/pull/3", "octo/repo").pr).toBeUndefined();
+    // A pull request opened through the REST API (cloud sessions can't run gh pr create), as Claude Code's records hold it.
+    const viaApi = JSON.stringify([
+      { type: "assistant", message: { content: [{ type: "tool_use", input: { command: 'gh api repos/octo/repo/pulls -f title="Fix it" -f head=claude/fix-x -f base=main -F draft=true --jq \'.number,.html_url\'' } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", content: "217\nhttps://github.com/octo/repo/pull/217" }] } },
+    ]);
+    expect(pushedIn(viaApi, "octo/repo").pr).toBe(217);
+    expect(pushedIn('$ gh api -X POST repos/octo/repo/pulls -f head=b\n{"url":"https://api.github.com/repos/octo/repo/pulls/221","number": 221}', "octo/repo").pr).toBe(221);
+    // Reading a pull request through the API is not opening one.
+    expect(pushedIn("gh api repos/octo/repo/pulls/40 --jq .html_url\nhttps://github.com/octo/repo/pull/40", "octo/repo").pr).toBeUndefined();
+    expect(pushedIn("gh api repos/octo/repo/pulls?head=octo:b\nhttps://github.com/octo/repo/pull/41", "octo/repo").pr).toBeUndefined();
+    expect(pushedIn("gh api repos/other/repo/pulls -f head=b\nhttps://github.com/octo/repo/pull/42", "octo/repo").pr).toBeUndefined();
+    // Somnio's own github_pr_create, its result relayed back into the cloud session.
+    expect(pushedIn('<somnio-result>\n[1] github_pr_create\n{\n "number": 219,\n "head": "claude/x",\n "url": "https://github.com/octo/repo/pull/219"\n}\n</somnio-result>', "octo/repo").pr).toBe(219);
+    expect(pushedIn(JSON.stringify({ text: '[1] github_pr_create\n{"number":219,"url":"https://github.com/octo/repo/pull/219"}' }), "octo/repo").pr).toBe(219);
+    // The latest pull request the session made wins.
+    expect(pushedIn('Created https://github.com/octo/repo/pull/5\ngh api repos/octo/repo/pulls -f head=c\nhttps://github.com/octo/repo/pull/6', "octo/repo").pr).toBe(6);
   });
 });
 
