@@ -55,7 +55,9 @@ import {
   type TranscriptItem,
   type TranscriptView,
   type UserResponse,
+  type TeamConfig,
   TeamPatch,
+  type TeamSummary,
   peerAttr,
 } from "@somnio/protocol";
 
@@ -97,7 +99,7 @@ import { transcribe, vocabulary } from "./voice.js";
 import type { Store } from "./store.js";
 import type { TerminalManager } from "./terminals.js";
 import { harnessLaunch } from "./prompts.js";
-import { folderTrust, instructionsText, missingInstructions } from "./project-context.js";
+import { folderTrust, gitRootSync, instructionsText, missingInstructions } from "./project-context.js";
 import { inGit, localDate, osName, PromptStore, sessionHarness, shellName, toolName } from "./sysprompt.js";
 import type { Helpers } from "./helper-models.js";
 import { branchName, conversationText, lastTurn, progress, recap, retitle as newTopicTitle, suggestion, turnState } from "./helper-automations.js";
@@ -3665,15 +3667,61 @@ export class SessionManager extends EventEmitter {
     this.autoName(x, first!.text!);
   }
 
+  /** The threads of every Team other than `team` (several Teams can share a repository and its checkouts). */
+  private otherTeamsThreads(team: string): SessionSummary[] {
+    return [...this.sessions.values()].filter((x) => !x.removed && !x.ephemeral && !!x.summary.team && x.summary.team !== team && x.summary.id !== x.summary.team && x.summary.kind !== "subagent").map((x) => x.summary);
+  }
+
   /** The pull requests of a Team's open threads, by thread id. */
   async teamPrs(id: string): Promise<Record<string, GitPullRequest>> {
-    return (await this.threadPrs?.get(this.teamThreads(id))) ?? {};
+    return (await this.threadPrs?.get(this.teamThreads(id), this.otherTeamsThreads(this.teamOf(id)))) ?? {};
+  }
+
+  /**
+   * The Teams, newest first; with cwd or repo, the ones of that repository (see "team.list"). A
+   * Team is its lead: every live lead is listed, each with its own threads counted.
+   */
+  teamList(p: { cwd?: string; repo?: string } = {}): TeamSummary[] {
+    const roots = new Map<string, string | undefined>();
+    const rootOf = (cwd: string) => {
+      if (!cwd) return undefined;
+      if (!roots.has(cwd)) roots.set(cwd, gitRootSync(cwd));
+      return roots.get(cwd);
+    };
+    const want = p.cwd?.trim() ? (rootOf(p.cwd.trim()) ?? path.resolve(p.cwd.trim())) : undefined;
+    const repo = p.repo?.trim().toLowerCase();
+    const counts = new Map<string, number>();
+    for (const x of this.sessions.values()) {
+      const t = x.summary.team;
+      if (t && t !== x.summary.id && !x.removed && !x.ephemeral && !x.summary.archived && x.summary.kind !== "subagent") counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    const out: TeamSummary[] = [];
+    for (const x of this.sessions.values()) {
+      const s = x.summary;
+      if (x.removed || x.ephemeral || s.team !== s.id) continue;
+      let config: TeamConfig | undefined;
+      try {
+        config = this.teams?.get(s.id);
+      } catch {
+        /* unreadable files: listed by its lead alone */
+      }
+      const cloudRepo = s.cloud?.repo;
+      const repos = [...new Set([cloudRepo, ...(config?.repos ?? [])].filter((r): r is string => !!r))];
+      const root = s.cloud ? undefined : rootOf(s.cwd);
+      if (want || repo) {
+        const byFolder = !!want && !!s.cwd && !s.cloud && sameFolder(root ?? path.resolve(s.cwd), want);
+        const byRepo = !!repo && repos.some((r) => r.toLowerCase() === repo);
+        if (!byFolder && !byRepo) continue;
+      }
+      out.push({ id: s.id, name: config?.name ?? "", leadTitle: s.title, agentId: s.agentId, cwd: s.cwd, ...(cloudRepo ? { cloudRepo } : {}), ...(root ? { root } : {}), repos, status: s.status, ...(s.archived ? { archived: true } : {}), threads: counts.get(s.id) ?? 0, updatedAt: s.updatedAt });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   /** The threads as the lead reads them: each with where it stands and its pull request. */
   private async teamThreadsInfo(team: string) {
     const threads = this.teamThreads(team);
-    const prs = (await this.threadPrs?.get(threads)) ?? {};
+    const prs = (await this.threadPrs?.get(threads, this.otherTeamsThreads(team))) ?? {};
     return threads.map((t) => {
       const pr = prs[t.id];
       return { ...briefSummary(t, this.agentName(t.agentId)), state: teamThreadState(t, pr), ...(pr ? { pr: { number: pr.number, url: pr.url, state: pr.state, draft: pr.draft, review: pr.review, checks: pr.summary } } : {}) };
