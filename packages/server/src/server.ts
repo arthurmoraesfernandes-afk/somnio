@@ -8,7 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
-import { cloudKind, mergeNotify, vendorSettingsFor } from "@somnio/protocol";
+import { cloudKind, mergeNotify, sameFolder, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, CouncilModels, councilTools, sessionSeats } from "./council.js";
@@ -29,6 +29,7 @@ import { defaultMemctlPath, importMemctl } from "./memory-import.js";
 import { MAX_ARTIFACT_STORAGE } from "./artifact-runtime.js";
 import { ArtifactStore, ArtifactTools, artifactPage } from "./artifacts.js";
 import { readImage } from "./files.js";
+import { checkoutRootSync } from "./project-context.js";
 import { runPromptAgent } from "./prompt-agent.js";
 import { Helpers } from "./helper-models.js";
 import * as automations from "./helper-automations.js";
@@ -273,7 +274,22 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
-  manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))));
+  // Two folders of one checkout (/repo and /repo/src) answer with the same pull request.
+  // Roots are read from the file system, so they are kept for a while (lookups compare every pair).
+  const roots = new Map<string, { root: string | undefined; at: number }>();
+  const rootOf = (dir: string) => {
+    const hit = roots.get(dir);
+    if (hit && Date.now() - hit.at < 30_000) return hit.root;
+    if (roots.size > 2000) roots.clear();
+    const root = checkoutRootSync(dir);
+    roots.set(dir, { root, at: Date.now() });
+    return root;
+  };
+  const sameCheckout = (a: string, b: string) => {
+    const ra = rootOf(a);
+    return ra ? ra === rootOf(b) : sameFolder(a, b);
+  };
+  manager.threadPrs = new ThreadPrs(opts.prLookup ?? ((t) => ("cwd" in t ? prOps.prStatus(t.cwd) : prOps.prOfBranch(t.repo, t.branch))), Date.now, sameCheckout);
   const art = new ArtManager(dataDir, {
     env: () => buildEnv(store.settings().env),
     prices: () => (store.settings().prices?.media ? prices : undefined),
@@ -681,6 +697,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "swarm.list": (p) => swarm.list(typeof p?.sessionId === "string" ? p.sessionId : undefined),
     "swarm.start": (p) => swarm.start({ ...p, task: typeof p?.task === "string" ? p.task : "" }),
     "swarm.stop": ({ id }) => swarm.stop(id),
+    "team.list": (p) => manager.teamList(p ?? {}),
     "team.get": ({ id }) => teams.view(manager.teamOf(id)),
     "team.update": ({ id, patch }) => teams.update(manager.teamOf(id), patch ?? {}),
     "team.threads": ({ id }) => manager.teamThreads(id),

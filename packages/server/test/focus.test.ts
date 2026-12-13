@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HELPER_PROMPTS, type TranscriptItem } from "@somnio/protocol";
 
-import { AGENT_FINAL_ASK, consolidate, fidelity, finalOf, focusOn, stale, turnMessages, turnsOf } from "../src/focus.js";
+import { AGENT_FINAL_ASK, consolidate, fidelity, finalOf, firstFocusTurn, focusOn, stale, turnMessages, turnsOf } from "../src/focus.js";
 import { FINAL_PASSED, Helpers, passedOnly, type Fetch } from "../src/helper-models.js";
 import { startServer, type RunningServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
@@ -51,6 +51,20 @@ describe("Final Message pieces", () => {
     expect(focusOn({ ...base, kind: "top", nestedUnder: "p", side: true })).toBe(false);
     expect(focusOn({ ...base, kind: "top", nestedUnder: "p", view: "normal" })).toBe(false);
     expect(focusOn({ ...base, kind: "top", view: "focus" })).toBe(true);
+  });
+
+  it("starts Focus at the first turn opened after it was turned on, and keeps every later turn in it", () => {
+    const turns = turnsOf([
+      { type: "user", id: "u0", text: "" },
+      { type: "user", id: "u1", text: "", at: 100 },
+      { type: "user", id: "u2", text: "", at: 200 },
+      { type: "user", id: "u3", text: "" },
+    ]);
+    expect(turns.map((t) => t.at)).toEqual([undefined, 100, 200, undefined]);
+    expect(firstFocusTurn({}, turns)).toBe(0);
+    expect(firstFocusTurn({ focusSince: 150 }, turns)).toBe(2);
+    expect(firstFocusTurn({ focusSince: 200 }, turns)).toBe(2);
+    expect(firstFocusTurn({ focusSince: 300 }, turns)).toBe(4);
   });
 
   it("finds a Final Message by its turn and knows when the turn outgrew it", () => {
@@ -137,10 +151,13 @@ describe("Final Messages in sessions", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect((await mgr.open(s.id)).items.some((i) => i.type === "final")).toBe(false);
 
-    // Picking Focus makes the last turns' Final Messages.
-    mgr.update(s.id, { view: "focus" });
-    const first = await waitFor(async () => (await mgr!.open(s.id)).items.find((i) => i.type === "final"));
-    expect(first).toMatchObject({ by: "helper", text: "Done: One more.", model: `openrouter:${FINAL_PASSED[0]!.replace(/^openrouter:/, "")}` });
+    // Picking Focus applies from then on: the turns before it get no Final Message.
+    const picked = Date.now();
+    const summary = mgr.update(s.id, { view: "focus" });
+    expect(summary.focusSince).toBeGreaterThanOrEqual(picked);
+    expect(summary.preFocusView).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await mgr.open(s.id)).items.some((i) => i.type === "final")).toBe(false);
 
     await mgr.send(s.id, steps(["Let me check src/app.ts.", "Found the bug in src/app.ts:42.", "Fixed it; 12 tests pass. Want me to open a PR?"]));
     const final = await waitFor(async () => {
@@ -153,6 +170,7 @@ describe("Final Messages in sessions", () => {
     expect(final.sources).toEqual(turnMessages(turn).map((m) => m.id));
     expect(final.text).toBe("Done: Found the bug in src/app.ts:42. Fixed it; 12 tests pass. Want me to open a PR?");
     expect(final.costUsd).toBeGreaterThan(0);
+    expect(final).toMatchObject({ by: "helper", model: `openrouter:${FINAL_PASSED[0]!.replace(/^openrouter:/, "")}` });
     // The originals are all still there.
     expect(turnMessages(turn)).toHaveLength(3);
 
@@ -160,8 +178,18 @@ describe("Final Messages in sessions", () => {
     await mgr.shutdown();
     mgr = new SessionManager(new Store(store.dataDir));
     const back = await mgr.open(s.id);
-    expect(back.items.filter((i) => i.type === "final")).toHaveLength(2);
+    expect(back.items.filter((i) => i.type === "final")).toHaveLength(1);
     expect(back.summary.view).toBe("focus");
+    expect(back.summary.focusSince).toBe(summary.focusSince);
+    // Leaving Focus forgets when it was turned on; a session in Focus by default has no start.
+    expect(mgr.update(s.id, { view: "normal" }).focusSince).toBeUndefined();
+    // Turned on from a view of its own: earlier turns are shown in that view.
+    const again = mgr.update(s.id, { view: "focus" });
+    expect(again.preFocusView).toBe("normal");
+    expect(again.focusSince).toBeGreaterThanOrEqual(summary.focusSince!);
+    const off = mgr.update(s.id, { view: null });
+    expect(off.focusSince).toBeUndefined();
+    expect(off.preFocusView).toBeUndefined();
   });
 
   it("asks the agent for its own Final Message only when the person picked Focus and no helper model may write one, and records it from the final_message tool", async () => {
@@ -192,8 +220,8 @@ describe("Final Messages in sessions", () => {
     expect(quiet.summary.status).toBe("idle");
     expect(quiet.items.some((i) => i.type === "final" || i.type === "permission")).toBe(false);
 
-    // The person picks Focus: helpers are off, so now the agent is asked.
-    m.update(child.id, { view: "focus" });
+    // The person picks Focus: helpers are off, so now the agent is asked. It was already in Focus, so every turn stays in it.
+    expect(m.update(child.id, { view: "focus" }).focusSince).toBeUndefined();
     await m.send(child.id, "hello again");
     await waitFor(async () => (await m.open(child.id)).items.some((i) => i.type === "assistant" && i.text.includes(AGENT_FINAL_ASK)));
     await waitFor(async () => (await m.open(child.id)).summary.status === "idle");
