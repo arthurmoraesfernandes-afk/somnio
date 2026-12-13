@@ -3368,7 +3368,7 @@ export class SessionManager extends EventEmitter {
     const from: MessageSender = { sessionId: notes[0]!.sessionId, agentId: first?.summary.agentId ?? "", title: first?.summary.title ?? "", kind: "event" };
     try {
       // A turn the vendor refuses hands the reports back for the next idle turn.
-      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, onReject: (e?: unknown) => {
+      this.dispatch(parent, body, undefined, `u_e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, false, { wire, from, peer: true, noHeld: notes.some((n) => n.tries), onReject: (e?: unknown) => {
           // Not retried on the idle this failure causes: tried again a little later (longer each time).
           // Each report counts its own tries, so one that arrived since isn't charged for the batch's
           // earlier refusals. Reports refused a few times become one short line (whatever made them
