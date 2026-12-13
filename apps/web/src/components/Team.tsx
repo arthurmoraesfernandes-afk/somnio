@@ -1,11 +1,11 @@
 import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, FolderPlus, Loader2, Plus, Trash2, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamThreadState, type TeamView } from "@somnio/protocol";
+import { TEAM_PROMPT_IDS, teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPromptView, type TeamSummary, type TeamThreadState, type TeamView } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
-import { act, deleteSession, openSession, sendMessage, toast, useStore } from "../store";
+import { act, deleteSession, openSession, sendMessage, setView as showView, toast, useStore } from "../store";
 import { useTeamPrs, threadSig } from "../teamPrs";
 import { groupThreads, threadName, type ThreadRow } from "../teamThreads";
 import { displayTitle } from "../tools";
@@ -22,10 +22,11 @@ import { AgentMark, IconButton, relTime, whileDialog } from "./ui";
  * thread defaults and environment. Every member of the Team opens the same pane.
  */
 
-type Tab = "context" | "settings" | "environment" | "threads" | "memory" | "output";
+type Tab = "context" | "settings" | "prompts" | "environment" | "threads" | "memory" | "output";
 const TABS: { key: Tab; label: string }[] = [
   { key: "context", label: "Context" },
   { key: "settings", label: "Settings" },
+  { key: "prompts", label: "Prompts" },
   { key: "environment", label: "Environment" },
   { key: "threads", label: "Threads" },
   { key: "memory", label: "Memory" },
@@ -85,6 +86,69 @@ function useThreads(team: string): SessionSummary[] {
   return useMemo(() => [...list].sort((a, b) => b.updatedAt - a.updatedAt), [list]);
 }
 
+/** The Teams working in the same repository as this one (several can run at once), kept current. */
+function useRepoTeams(team: string, config: TeamConfig | undefined): TeamSummary[] {
+  const lead = useStore((s) => s.sessions[team]);
+  const connected = useStore((s) => s.connected);
+  const cwd = lead && !lead.cloud ? lead.cwd : undefined;
+  const repo = lead?.cloud?.repo ?? config?.repos[0];
+  const [list, setList] = useState<TeamSummary[]>([]);
+  useEffect(() => {
+    if (!connected || (!cwd && !repo)) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => void rpc.call("team.list", { cwd, repo }).then((l) => live && setList(l), () => undefined);
+    load();
+    const off = rpc.on((event, data: unknown) => {
+      // Any member's change (a thread joining, resolved or reopened) can change a Team's count.
+      const member = event === "session.summary" && !!(data as SessionSummary).team;
+      if (event !== "team.changed" && event !== "session.removed" && !member) return;
+      // At most one read per half second, even while members stream.
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        load();
+      }, 500);
+    });
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      off?.();
+    };
+  }, [connected, cwd, repo]);
+  return list;
+}
+
+/** The Team's name, and a switch to another Team of the same repository or a new one there. */
+function TeamSwitch({ team, view, leadTitle }: { team: string; view: TeamView | null; leadTitle?: string }) {
+  const lead = useStore((s) => s.sessions[team]);
+  const teams = useRepoTeams(team, view?.config);
+  const name = view ? view.config.name || leadTitle || "" : "";
+  const others = teams.filter((t) => t.id !== team && !t.archived);
+  if (!lead || !view) return <span className="team-name">{name}</span>;
+  return (
+    <select
+      className="team-switch"
+      value={team}
+      aria-label="Team"
+      title={name}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (v === "+") showView({ kind: "new", team: lead.cloud ? { repo: lead.cloud.repo ?? view.config.repos[0] } : { cwd: lead.cwd } });
+        else if (v !== team) void openSession(v);
+      }}
+    >
+      <option value={team}>{name}</option>
+      {others.map((t) => (
+        <option key={t.id} value={t.id}>
+          {t.name || t.leadTitle || t.id}
+          {t.threads ? ` (${t.threads})` : ""}
+        </option>
+      ))}
+      <option value="+">New Team</option>
+    </select>
+  );
+}
+
 export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
   const team = useStore((s) => s.sessions[id]?.team) ?? id;
   const leadTitle = useStore((s) => s.sessions[team]?.title);
@@ -102,7 +166,7 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
     <aside className="file-view sa-pane team-pane" aria-label="Team">
       <header className="file-head team-head">
         <Users size={14} />
-        <span className="team-name" title={view?.config.name || leadTitle}>{view ? view.config.name || leadTitle || "" : ""}</span>
+        <TeamSwitch team={team} view={view} leadTitle={leadTitle} />
         <div className="grow" />
         <IconButton icon={X} label="Close" size={14} onClick={onClose} />
       </header>
@@ -123,6 +187,8 @@ export function TeamPane({ id, onClose }: { id: string; onClose: () => void }) {
           <ContextTab config={view.config} onSave={save} />
         ) : tab === "settings" ? (
           <SettingsTab config={view.config} leadTitle={leadTitle} onSave={save} />
+        ) : tab === "prompts" ? (
+          <PromptsTab config={view.config} onSave={save} />
         ) : tab === "environment" ? (
           <EnvironmentTab config={view.config} onSave={save} />
         ) : tab === "memory" ? (
@@ -439,6 +505,40 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
 }
 
 /** Any effort the CLI takes: the known levels, or another typed in. */
+const PROMPT_NAME: Record<TeamPromptId, string> = { lead: "Lead", thread: "Thread", shared: "Lead and threads", relay: "Cloud relay" };
+
+/** This Team's own prompts: each starts from the one Harness keeps for every Team; Reset follows Harness again. */
+function PromptsTab({ config, onSave }: { config: TeamConfig; onSave: (p: TeamPatch) => void }) {
+  const [id, setId] = useState<TeamPromptId>("lead");
+  const [shared, setShared] = useState<TeamPromptView[]>([]);
+  useEffect(() => {
+    void rpc.call("teamPrompts.get").then(setShared, () => undefined);
+  }, []);
+  const own = config.prompts?.[id];
+  const inherited = shared.find((v) => v.id === id)?.text ?? "";
+  // Only this prompt changes (the server merges it), so edits of other prompts elsewhere stay.
+  const set = (text: string | null) => onSave({ prompts: { [id]: text === null || !text.trim() || text === inherited ? null : text } });
+  return (
+    <div className="team-form">
+      <div className="team-new-row">
+        <select className="choice" value={id} aria-label="Team prompt" onChange={(e) => setId(e.target.value as TeamPromptId)}>
+          {TEAM_PROMPT_IDS.map((p) => (
+            <option key={p} value={p}>
+              {PROMPT_NAME[p]}
+              {config.prompts?.[p] ? " (this Team)" : ""}
+            </option>
+          ))}
+        </select>
+        <div className="grow" />
+        <button type="button" className="txt-btn" disabled={own === undefined} onClick={() => set(null)}>
+          Reset
+        </button>
+      </div>
+      {(own !== undefined || shared.length > 0) && <SavedText key={id} value={own ?? inherited} label={PROMPT_NAME[id]} rows={18} mono onSave={set} />}
+    </div>
+  );
+}
+
 function EffortChoice({ driver, value, onChange }: { driver: string | undefined; value: string | undefined; onChange: (v: string | undefined) => void }) {
   const known = driver === "claude" ? ["low", "medium", "high", "xhigh", "max"] : driver === "codex" ? ["minimal", "low", "medium", "high", "xhigh"] : ["low", "medium", "high"];
   return <Choice value={value} options={known.map((id) => ({ id, label: id }))} onChange={onChange} empty="Default effort" label="Effort" custom />;
