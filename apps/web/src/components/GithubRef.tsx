@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import type { GithubRef as RefInfo, SessionSummary } from "@somnio/protocol";
 
@@ -44,47 +44,74 @@ export function useSessionRepo(summary: Pick<SessionSummary, "cwd" | "cloud"> | 
   return cloud ?? (local?.cwd === cwd ? local.repo : undefined);
 }
 
-// Titles and states, asked when a ref is first hovered, a few at a time, and kept (bounded).
-const infos = new Map<string, RefInfo | null>();
-const waiting = new Map<string, Set<() => void>>();
+// Titles and states, asked when a ref is first hovered, a few at a time, and kept a while (bounded).
+// Forgotten when Somnio's GitHub account or rules change, so nothing outlives the access that read it.
+const TTL = 5 * 60_000;
+const MISS_TTL = 60_000;
+const infos = new Map<string, { info: RefInfo | null; until: number }>();
+const waiting = new Set<string>();
 let queued: string[] = [];
 let timer: ReturnType<typeof setTimeout> | undefined;
+let generation = 0;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((l) => l());
+
+function forget(): void {
+  generation++;
+  infos.clear();
+  waiting.clear();
+  queued = [];
+  notify();
+}
+let rules: string | undefined;
+rpc.on((event, data) => {
+  if (event === "github.changed") forget();
+  else if (event === "settings.changed") {
+    const now = JSON.stringify((data as { github?: { rules?: unknown } } | undefined)?.github?.rules ?? null);
+    if (now !== rules) forget();
+    rules = now;
+  }
+});
 
 function flush(): void {
   timer = undefined;
   const batch = queued.splice(0, 20);
   if (queued.length) timer = setTimeout(flush, 50);
-  const done = (got: RefInfo[]) => {
-    const by = new Map(got.map((g) => [g.ref.toLowerCase(), g]));
+  const gen = generation;
+  const settle = (got: RefInfo[] | null) => {
+    if (gen !== generation) return; // Asked under access that has since changed.
+    const by = new Map((got ?? []).map((g) => [g.ref.toLowerCase(), g]));
     for (const ref of batch) {
-      if (infos.size >= MAX) infos.delete(infos.keys().next().value!);
-      infos.set(ref, by.get(ref) ?? null);
-      for (const fn of waiting.get(ref) ?? []) fn();
       waiting.delete(ref);
+      // Not known now (offline, say): the next hover asks again.
+      if (!got) continue;
+      if (infos.size >= MAX) infos.delete(infos.keys().next().value!);
+      const info = by.get(ref) ?? null;
+      infos.set(ref, { info, until: Date.now() + (info ? TTL : MISS_TTL) });
     }
+    notify();
   };
-  rpc.call("github.refs", { refs: batch }).then(done, () => {
-    // Not known now (offline, say): the next hover asks again.
-    for (const ref of batch) waiting.delete(ref);
-  });
+  rpc.call("github.refs", { refs: batch }).then(settle, () => settle(null));
 }
 
-function ask(ref: string, then: () => void): void {
-  const set = waiting.get(ref);
-  if (set) return void set.add(then);
-  waiting.set(ref, new Set([then]));
+function ask(ref: string): void {
+  const hit = infos.get(ref);
+  if ((hit && hit.until > Date.now()) || waiting.has(ref)) return;
+  waiting.add(ref);
   queued.push(ref);
   timer ??= setTimeout(flush, 50);
+}
+
+function subscribe(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
 }
 
 /** A link to a pull request or issue; hovering it shows its title and state when Somnio's GitHub sign-in can read it. */
 export function RefLink({ href, gref, children, inButton }: { href: string; gref: string; children: ReactNode; inButton?: boolean }) {
   const key = gref.toLowerCase();
-  const [info, setInfo] = useState<RefInfo | null | undefined>(() => infos.get(key));
-  const hover = () => {
-    if (infos.has(key)) return setInfo(infos.get(key));
-    ask(key, () => setInfo(infos.get(key)));
-  };
+  const info = useSyncExternalStore(subscribe, () => infos.get(key)?.info);
+  const hover = () => ask(key);
   const tip = refTip(info ?? undefined, gref);
   // A link can't sit inside a button (a tool row's head): a span that opens it, without toggling the row.
   if (inButton)

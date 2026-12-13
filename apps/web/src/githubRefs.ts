@@ -12,7 +12,8 @@ export interface RefPart {
 
 // Not after a word, path, entity or another ref (abc#1, a/b/c#1, &#123;, ##1); not followed by more of a word.
 const REF = /(?<![\w/#&.@-])(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9]\d{0,6})(?![\w#-])/g;
-const URL_RE = /(?:https?|ftp|file):\/\/[^\s<>"]+|www\.[^\s<>"]+/g;
+// Left whole in plain text: fenced and inline code, Markdown links (label and target), URLs.
+const KEEP = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|(?:https?|ftp|file):\/\/[^\s<>"]+|www\.[^\s<>"]+/g;
 
 export const refUrl = (repo: string, n: string | number): string => `https://github.com/${repo}/pull/${n}`;
 
@@ -35,14 +36,14 @@ function refsIn(text: string, repo: string | undefined, out: (string | RefPart)[
 }
 
 /**
- * Plain text cut into text and refs. URLs are left whole (their #fragment is not a ref); a bare
- * #123 is only a ref when the repository is known.
+ * Plain text cut into text and refs. Code, Markdown links and URLs are left whole (a URL's
+ * #fragment is not a ref); a bare #123 is only a ref when the repository is known.
  */
 export function splitRefs(text: string, repo?: string): (string | RefPart)[] {
   const out: (string | RefPart)[] = [];
   if (!text.includes("#")) return text ? [text] : [];
   let last = 0;
-  for (const m of text.matchAll(URL_RE)) {
+  for (const m of text.matchAll(KEEP)) {
     refsIn(text.slice(last, m.index), repo, out);
     out.push(m[0]);
     last = m.index! + m[0].length;

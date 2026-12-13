@@ -30,6 +30,13 @@ describe("splitRefs", () => {
     for (const t of ["abc#12", "a/b/c#12", "&#123;", "##12", "#0", "#12abc", "#12-x", "C#", "#", "#abc", "color: #fff", "x.y#3", "foo@#3"]) expect(splitRefs(t, R)).toEqual([t]);
   });
 
+  it("leaves code and Markdown links in plain text alone", () => {
+    expect(splitRefs("run `git show #12` then #3", R)).toEqual(["run `git show #12` then ", link("acme/app#3")]);
+    expect(splitRefs("```\n#12\n```\n#3", R)).toEqual(["```\n#12\n```\n", link("acme/app#3")]);
+    expect(splitRefs("~~~\nunclosed #12", R)).toEqual(["~~~\nunclosed #12"]);
+    expect(splitRefs("[see #12](https://x.dev) #3", R)).toEqual(["[see #12](https://x.dev) ", link("acme/app#3")]);
+  });
+
   it("leaves URLs whole, their #fragment included", () => {
     expect(splitRefs("https://github.com/acme/app/pull/9#12 then #3", R)).toEqual(["https://github.com/acme/app/pull/9#12 then ", link("acme/app#3")]);
     expect(splitRefs("www.example.com/x#12", R)).toEqual(["www.example.com/x#12"]);

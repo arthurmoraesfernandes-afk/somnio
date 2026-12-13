@@ -68,11 +68,13 @@ export class GithubRefs {
 
   private one(ref: string): Promise<GithubRef | null> {
     const key = ref.toLowerCase();
+    const [, repo, n] = REF.exec(ref)!;
+    // The rules are asked every time: a cached title never outlives the access that read it.
+    if (this.gh.policy(repo!).access === "none") return Promise.resolve(null);
     const hit = this.refs.get(key);
     if (hit) return hit.v;
-    const [, repo, n] = REF.exec(ref)!;
-    if (this.gh.policy(repo!).access === "none") return Promise.resolve(null);
-    const p = this.gh.api(`GET`, `/repos/${repo}/issues/${n}`).then(
+    // No redirects: a renamed or moved repository could lead to one the rules hide.
+    const p = this.gh.api(`GET`, `/repos/${repo}/issues/${n}`, undefined, { noRedirect: true }).then(
       (j: any): GithubRef | null => {
         if (!j || typeof j.title !== "string") return null;
         const pr = !!j.pull_request;

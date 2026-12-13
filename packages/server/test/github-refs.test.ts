@@ -53,6 +53,31 @@ describe("GitHub refs", () => {
     expect(fake.calls.some((c) => c.path.startsWith("/repos/secret/"))).toBe(false);
   });
 
+  it("asks the rules on every lookup, cached or not", async () => {
+    const settings: GithubSettings = {};
+    const { gh, refs } = setup(settings);
+    await gh.auth.useToken("gho_test", "token");
+    expect(await refs.lookup(["o/r#1"])).toHaveLength(1);
+    settings.rules = [{ repo: "o/r", access: "none" }];
+    expect(await refs.lookup(["o/r#1"])).toEqual([]);
+  });
+
+  it("follows no redirect, which could lead to a repository the rules hide", async () => {
+    const { gh, refs, fake } = setup();
+    await gh.auth.useToken("gho_test", "token");
+    const inner = fake.fetch;
+    const seen: (RequestRedirect | undefined)[] = [];
+    (gh as unknown as { fetch: typeof fetch }).fetch = ((input: string, init: RequestInit = {}) => {
+      if (String(input).includes("/repos/old/name/")) {
+        seen.push(init.redirect);
+        return Promise.resolve(new Response("", { status: 301, headers: { location: "https://api.github.com/repos/hidden/x/issues/1" } }));
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    expect(await refs.lookup(["old/name#1"])).toEqual([]);
+    expect(seen).toEqual(["manual"]);
+  });
+
   it("finds a folder's github.com remote, origin first", async () => {
     const { refs } = setup();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-refs-git-"));
