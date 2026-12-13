@@ -33,7 +33,7 @@ async function setup() {
 
 /** A folder that looks like a git checkout, with a subfolder and a linked worktree elsewhere. */
 function fakeRepo() {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-repo-")));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-repo-")));
   const repo = path.join(base, "repo");
   fs.mkdirSync(path.join(repo, ".git", "worktrees", "feat"), { recursive: true });
   fs.mkdirSync(path.join(repo, "src"), { recursive: true });
