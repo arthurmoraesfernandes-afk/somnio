@@ -1,4 +1,4 @@
-import { Archive, Blocks, Cloud, Columns2, CornerDownRight, FolderInput, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
+import { Archive, Blocks, Cloud, Columns2, CornerDownRight, FolderInput, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, teamThreadState, type GitPullRequest, type SessionOrigin, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
@@ -420,7 +420,8 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const agent = agents.find((a) => a.id === s.agentId);
   const [renaming, setRenaming] = useState(false);
   const active = s.status === "running" || s.status === "awaiting" || s.status === "starting";
-  const unseen = useStore((st) => !!st.unseen[s.id]);
+  // What waits on the person: a permission prompt or question, or what a blocked turn needs. Shown on hover.
+  const attention = s.status === "awaiting" ? s.attention : s.status === "idle" && s.turnState?.state === "blocked" ? s.turnState.needs || s.turnState.detail : undefined;
   const pad = 8 + depth * INDENT;
   const rowRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);
@@ -431,8 +432,9 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   return (
     <>
       <div
-        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""} ${unseen ? "unseen" : ""}`}
+        className={`sb-row ${s.id === selectedId ? "selected" : ""} ${s.live ? "live" : ""}`}
         style={{ paddingLeft: pad }}
+        title={attention}
         data-session-row={s.id}
         ref={rowRef}
         onContextMenu={(e) => {
@@ -461,7 +463,8 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         )}
         <span className="sb-mark">
           <AgentMark agent={agent} id={s.agentId} size={16} />
-          <StatusDot status={s.status} />
+          {/* Awaiting: the row's attention dot says it. */}
+          {!(attention && s.status === "awaiting") && <StatusDot status={s.status} />}
         </span>
         {renaming ? (
           <input
@@ -486,11 +489,17 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
         {s.team === s.id && <Users size={11} className="sb-team" aria-label="Team" />}
         {node.thread ? (
           <ThreadWord s={s} state={node.thread.state} pr={node.thread.pr} />
-        ) : s.status === "idle" && (s.turnState?.state === "blocked" || s.turnState?.state === "failed") && (
-          <span className={`sb-turn ${s.turnState.state}`} title={s.turnState.needs || s.turnState.detail} aria-label={s.turnState.needs || s.turnState.detail}>
-            {s.turnState.state === "blocked" ? <CircleAlert size={12} /> : <CircleX size={12} />}
-          </span>
+        ) : attention ? (
+          <span className="sb-dot attention" role="img" aria-label={attention} />
+        ) : (
+          s.status === "idle" &&
+          s.turnState?.state === "failed" && (
+            <span className="sb-turn failed" title={s.turnState.detail} aria-label={s.turnState.detail}>
+              <CircleX size={12} />
+            </span>
+          )
         )}
+        {s.unread && !attention && <span className="sb-dot unread" role="img" aria-label="Unread" />}
         <span className="sb-meta">
           {s.origin !== "somnio" ? <OriginIcon origin={s.origin} detail={s.originDetail} size={12} /> : s.cloud && <OriginIcon origin="cloud" size={12} />}
           <span className="sb-time">{relTime(s.updatedAt)}</span>
