@@ -124,7 +124,24 @@ function numbersOf(text: string): string[] {
 
 /** The questions in a text: sentences that end with a question mark. */
 export function questionsOf(text: string): string[] {
-  return (text.replace(/```[\s\S]*?```/g, " ").match(/[^.!?\n]*\?(?=\s|$)/g) ?? []).map((q) => q.trim()).filter((q) => q.length > 3);
+  // One pass (a regex for this backtracks quadratically over long runs without punctuation): a
+  // question is the text since the last ".", "!", newline or "?" up to a "?" that ends a word.
+  const t = text.replace(/```[\s\S]*?```/g, " ");
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "." || c === "!" || c === "\n") start = i + 1;
+    else if (c === "?") {
+      const next = t[i + 1];
+      if (next === undefined || /\s/.test(next)) {
+        const q = t.slice(start, i + 1).trim();
+        if (q.length > 3) out.push(q);
+      }
+      start = i + 1;
+    }
+  }
+  return out;
 }
 
 export interface Fidelity {
@@ -143,16 +160,21 @@ export interface Fidelity {
  */
 export function fidelity(sources: string[], final: string, request = ""): Fidelity {
   const src = sources.join("\n\n");
-  // Naming what the person asked about (their file, their PR) is not making it up.
-  const inSrc = norm(`${src}\n\n${request}`);
   const inFinal = norm(final);
   const want = [...referencesOf(src), ...numbersOf(src)];
   const missing = want.filter((r) => !inFinal.includes(norm(r)));
+  return { missing: [...new Set(missing)], ...additions(sources, final, request) };
+}
+
+/** The part of the fidelity check for a text that leaves things out by design (a handback): nothing made up, no question dropped. */
+export function additions(sources: string[], final: string, request = ""): Omit<Fidelity, "missing"> {
+  // Naming what the person asked about (their file, their PR) is not making it up.
+  const inSrc = norm(`${sources.join("\n\n")}\n\n${request}`);
   const got = [...referencesOf(final), ...numbersOf(final)];
   const invented = got.filter((r) => !inSrc.includes(norm(r)));
   // The questions of the turn's last message are the ones still open when it ends.
   const asked = questionsOf(sources[sources.length - 1] ?? "").length > 0;
-  return { missing: [...new Set(missing)], invented: [...new Set(invented)], droppedQuestion: asked && questionsOf(final).length === 0 };
+  return { invented: [...new Set(invented)], droppedQuestion: asked && questionsOf(final).length === 0 };
 }
 
 export const faithful = (f: Fidelity) => !f.missing.length && !f.invented.length && !f.droppedQuestion;

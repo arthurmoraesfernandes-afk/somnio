@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { fidelity } from "./focus.js";
+import { additions } from "./focus.js";
 import type { Helpers } from "./helper-models.js";
 
 /**
@@ -64,7 +64,7 @@ export async function makeHandback(h: Helpers, prompt: string, answer: string, p
   if (!text) throw new Error(`${res.engine} wrote no handback`);
   if (words(text) > HANDBACK_REFUSE_WORDS) throw new Error(`${res.engine}'s handback ran ${words(text)} words`);
   // A handback leaves things out by design; it may not make any up, nor drop a question to the person.
-  const f = fidelity([answer], text, prompt);
+  const f = additions([answer], text, prompt);
   if (f.invented.length || f.droppedQuestion) throw new Error(`${res.engine}'s handback failed the check: ${[f.invented.length && `added ${f.invented.slice(0, 5).join(", ")}`, f.droppedQuestion && "dropped the question"].filter(Boolean).join("; ")}`);
   return { text, engine: res.engine };
 }

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HELPER_AUTOMATIONS, HELPER_PROMPTS, type TranscriptItem } from "@somnio/protocol";
 
-import { finalOf, focusAnswer, turnsOf } from "../src/focus.js";
+import { finalOf, focusAnswer, questionsOf, turnsOf } from "../src/focus.js";
 import { HANDBACK_MIN_WORDS, HandbackCache, handbackInput, makeHandback, plainHandback, words } from "../src/handback.js";
 import { Helpers, type Fetch } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
@@ -99,6 +99,21 @@ describe("handback pieces", () => {
     expect(net.inputs[0]).toContain("Start of the answer.");
     expect(net.inputs[0]).toContain("Still pending: the docs.");
     expect(net.inputs[0]!.length).toBeLessThan(17_000);
+  });
+
+  it("finds questions as before, in one pass", () => {
+    expect(questionsOf("Fixed it. Want a PR? Or (a)?\nmaybe?x is fine. ```is this? no``` Done!")).toEqual(["Want a PR?", "Or (a)?"]);
+    expect(questionsOf("why?")).toEqual(["why?"]);
+    expect(questionsOf("ok?")).toEqual([]);
+  });
+
+  it("checks a long answer without punctuation quickly", async () => {
+    const net = fakeRouter(() => "Fixed. The docs are pending.");
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    const long = `Start. ${"x".repeat(60_000)} Still pending: the docs.`;
+    const t = Date.now();
+    await makeHandback(h, "fix", long);
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 
   it("keeps a good handback and turns down one that makes things up, drops a question or runs long", async () => {
@@ -240,6 +255,39 @@ describe("handbacks in sessions", () => {
     const more = await turnOf(mgr, s.id, [`${LONG} (more)`]);
     await expect(mgr.handback(s.id, more.id, `${LONG} (more)`)).rejects.toThrow(/later/);
     m.handbackWaiting = keep;
+  });
+
+  it("makes no call for a queued handback once the automation is off or Somnio stops", async () => {
+    const net = fakeRouter(() => "You wanted the export fixed. It is fixed in src/export.ts with PR #42 open. The docs are pending.", 200);
+    let store: Store;
+    ({ mgr, store } = await setup(net));
+    const s = await mgr.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    const turns = [];
+    for (let i = 0; i < 6; i++) turns.push({ turn: await turnOf(mgr, s.id, [`${LONG} (${i})`]), text: `${LONG} (${i})` });
+    // Two run, one waits; the automation goes off meanwhile.
+    const asks = turns.slice(0, 3).map((t) => mgr!.handback(s.id, t.turn.id, t.text));
+    await waitFor(() => net.calls === 2);
+    store.saveSettings({ helpers: { ...store.settings().helpers!, automations: { ...store.settings().helpers!.automations, handback: false } } });
+    const got = await Promise.all(asks);
+    expect(got.filter(Boolean)).toHaveLength(2);
+    expect(got[2]).toBeNull();
+    expect(net.calls).toBe(2);
+    // Back on: two run, one waits, Somnio stops; the waiting one makes no call.
+    store.saveSettings({ helpers: { ...store.settings().helpers!, automations: { ...store.settings().helpers!.automations, handback: true } } });
+    const net2 = { before: net.calls };
+    const more = [turns[2]!, turns[3]!, turns[4]!].map((t) => mgr!.handback(s.id, t.turn.id, t.text));
+    await waitFor(() => net.calls === net2.before + 2);
+    const stopping = mgr.shutdown();
+    const after = await Promise.all(more);
+    await stopping;
+    expect(net.calls).toBe(net2.before + 2);
+    expect(after.filter(Boolean)).toHaveLength(2);
+    expect(after[2]).toBeNull();
+    // Stopped: no new call either.
+    expect(await mgr.handback(s.id, turns[5]!.turn.id, turns[5]!.text)).toBeNull();
+    expect(net.calls).toBe(net2.before + 2);
+    mgr = undefined;
   });
 
   it("does not retry a failed handback right away", async () => {

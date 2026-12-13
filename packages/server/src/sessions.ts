@@ -1220,7 +1220,8 @@ export class SessionManager extends EventEmitter {
   private handbacking = new Map<string, Promise<{ text: string; engine: string } | null>>();
   /** Helper calls for handbacks running now, and the ones waiting for a slot. */
   private handbackRunning = 0;
-  private handbackWaiting: (() => void)[] = [];
+  /** Calls waiting for a slot: told true when one is handed to them, false when Somnio stops. */
+  private handbackWaiting: ((granted: boolean) => void)[] = [];
 
   /**
    * Turn `turnId`'s answer `text` as a handback, or null when there is none to make (helpers or the
@@ -1231,7 +1232,7 @@ export class SessionManager extends EventEmitter {
   async handback(id: string, turnId: string, text: string): Promise<{ text: string; engine: string } | null> {
     const h = this.helpers;
     const answer = text.trim();
-    if (!h?.automation("handback") || !turnId || words(answer) < HANDBACK_MIN_WORDS) return null;
+    if (this.stopped || !h?.automation("handback") || !turnId || words(answer) < HANDBACK_MIN_WORDS) return null;
     const s = await this.load(id);
     // A Final Message being written for the turn will replace its answer: wait for it, then check.
     await this.finalizing.get(`${s.summary.id}:${turnId}`)?.catch(() => undefined);
@@ -1247,9 +1248,12 @@ export class SessionManager extends EventEmitter {
     const prefer = this.planOf(s.summary.agentId);
     const made = (async () => {
       // A slot is handed straight from a call that ends to the next in line, so no more than two run.
-      if (this.handbackRunning >= 2) await new Promise<void>((go) => this.handbackWaiting.push(go));
-      else this.handbackRunning++;
+      if (this.handbackRunning >= 2) {
+        if (!(await new Promise<boolean>((go) => this.handbackWaiting.push(go)))) return null;
+      } else this.handbackRunning++;
       try {
+        // Somnio stopping or the automation turned off while this waited: no call.
+        if (this.stopped || !h.automation("handback")) return null;
         const res = await makeHandback(h, turn.prompt, answer, prefer);
         this.handbacks.set(key, res.text, res.engine);
         return res;
@@ -1259,7 +1263,7 @@ export class SessionManager extends EventEmitter {
         return null;
       } finally {
         const next = this.handbackWaiting.shift();
-        if (next) next();
+        if (next) next(true);
         else this.handbackRunning--;
       }
     })().finally(() => this.handbacking.delete(key));
@@ -4507,6 +4511,8 @@ export class SessionManager extends EventEmitter {
 
   async shutdown(): Promise<void> {
     this.stopped = true;
+    // Handbacks waiting for a slot make no call now.
+    for (const go of this.handbackWaiting.splice(0)) go(false);
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     if (this.cloudChildrenTimer) clearInterval(this.cloudChildrenTimer);
     // Cloud sessions Somnio follows go on in the cloud: they are followed again at the next start.
