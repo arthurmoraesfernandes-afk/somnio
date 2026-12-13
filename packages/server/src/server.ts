@@ -634,6 +634,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
+    "sessions.migrate": (params) => manager.migrate(params),
     "sessions.send": ({ id, text, images, clientId, backend }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });

@@ -9,6 +9,9 @@ import {
   cloudSessionId,
   harnessFamily,
   type CloudNeed,
+  type MigrateParams,
+  type MigrateResult,
+  type MigrateStep,
   EMPTY_OPTIONS,
   sameFolder,
   HARNESS_TAG,
@@ -61,10 +64,11 @@ import { cachedCatalog, catalogSource, fetchCatalog, mergeModels } from "./catal
 import { vendorTotals, transcriptTotals, type TokenTotals } from "./tokens.js";
 import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
+import { copyClaudeHistory, copyMemory } from "./migrate.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
 import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
-import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
+import { branchNote, cloudCheckout, workspaceNote, workspaceRepos, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
 import { claudeAccount, listCloudSessions } from "./cloud-events.js";
@@ -2004,6 +2008,105 @@ export class SessionManager extends EventEmitter {
     return s.summary;
   }
 
+  /**
+   * Move a session, the sessions nested under it and their subagents to a new folder, and its Team's
+   * cloud threads and memory to a new repository and memory folder (see MigrateParams). Ids stay, so
+   * nesting, subagents and Team links stay. A local session in the session's folder (or inside it)
+   * moves to the same place under the new folder when its CLI's history can follow: Claude's
+   * transcripts are copied to the new folder's place, Codex finds its conversation by id. Sessions
+   * that are working, run on the vendor's cloud, have their own worktree or work elsewhere stay.
+   * Nothing is deleted: transcripts and memory files are copied, the old ones left as they were.
+   */
+  async migrate(params: MigrateParams): Promise<MigrateResult> {
+    const root = this.sessions.get(params.id);
+    if (!root || root.removed || root.ephemeral) throw new Error(`Unknown session ${params.id}`);
+    if (root.summary.kind === "subagent") throw new Error("Migrate the session it belongs to");
+    const dryRun = !!params.dryRun;
+    const to = params.cwd?.trim() ? path.resolve(params.cwd.trim()) : undefined;
+    if (to && !fs.statSync(to, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`Not a folder: ${to}`), { bare: true });
+    const repo = params.repo?.trim() || undefined;
+    if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw Object.assign(new Error(`Not a GitHub repository (owner/name): ${repo}`), { bare: true });
+    const memoryDir = params.memoryDir?.trim() ? path.resolve(params.memoryDir.trim()) : undefined;
+    if (memoryDir && !path.isAbsolute(params.memoryDir!.trim())) throw Object.assign(new Error("The memory folder must be an absolute path"), { bare: true });
+    const team = root.summary.team && this.teams ? root.summary.team : undefined;
+    if ((repo || memoryDir) && !team) throw Object.assign(new Error("Only a Team's sessions have a cloud repository and memory folder to move"), { bare: true });
+    // The session and everything nested under it, at any depth; subagents follow their parent.
+    const tops: Session[] = [root];
+    for (let i = 0; i < tops.length && tops.length < 2000; i++) {
+      for (const x of this.sessions.values()) if (!x.removed && !x.ephemeral && x.summary.nestedUnder === tops[i]!.summary.id && !tops.includes(x)) tops.push(x);
+    }
+    const fromRoot = root.summary.cwd;
+    const steps: MigrateStep[] = [];
+    const moves: { s: Session; to: string }[] = [];
+    for (const s of to ? tops : []) {
+      const sum = s.summary;
+      const step: MigrateStep = { id: sum.id, title: sum.title, agentId: sum.agentId, from: sum.cwd, history: "stays" };
+      steps.push(step);
+      const dest = within(fromRoot, sum.cwd) ? path.join(to!, path.relative(path.resolve(fromRoot), path.resolve(sum.cwd))) : undefined;
+      const agent = this.store.agent(sum.agentId);
+      const format = agent ? (agent.historyFormat ?? (agent.driver === "claude" ? "claude" : agent.driver === "codex" ? "codex" : "none")) : "none";
+      if (sum.cloud) step.reason = "It runs on the vendor's cloud, on its repository";
+      else if (sum.worktree) step.reason = "It works in its own worktree";
+      else if (!dest) step.reason = "It works in another folder";
+      else if (path.resolve(dest) === path.resolve(sum.cwd)) step.reason = "Already there";
+      else if (sum.status === "starting" || sum.status === "running" || sum.status === "awaiting") step.reason = "It is working: migrate it when its turn ends";
+      else if (!fs.statSync(dest, { throwIfNoEntry: false })?.isDirectory()) step.reason = `The new folder has no ${path.relative(to!, dest) || "."}`;
+      else if (!sum.nativeId || (s.loaded && !s.items.some((i) => i.type === "user"))) {
+        // Never asked anything: there is no conversation to carry yet.
+        step.history = "none";
+        step.to = dest;
+      } else if (format === "claude") {
+        step.history = "copied";
+        step.to = dest;
+      } else if (format === "codex") {
+        step.history = "resumes";
+        step.to = dest;
+      } else step.reason = "Its CLI keeps conversations by folder, and Somnio can't carry them to another folder";
+      if (step.to) moves.push({ s, to: step.to });
+    }
+    let memory: MigrateResult["memory"];
+    if (team && memoryDir) {
+      const from = this.teams!.dirs(team).memory;
+      const { copied, skipped } = copyMemory(from, memoryDir, dryRun);
+      memory = { team, from, to: memoryDir, copied, skipped };
+    }
+    let repos: MigrateResult["repos"];
+    if (team && repo) {
+      const cur = this.teams!.get(team).repos;
+      repos = { team, from: cur, to: [repo, ...cur.filter((r) => r.toLowerCase() !== repo.toLowerCase())] };
+    }
+    if (dryRun) return { applied: false, sessions: steps, memory, repos };
+    for (const m of moves) {
+      const sum = m.s.summary;
+      const agent = this.store.agent(sum.agentId);
+      const step = steps.find((x) => x.id === sum.id)!;
+      if (step.history === "copied" && agent && sum.nativeId) {
+        // Claude resumes a conversation from the folder's own project: the transcript goes there, in the home the CLI runs from.
+        const destRoot = agent.historyDir ? path.resolve(agent.historyDir) : path.resolve(historyRoot("claude", this.store.profile.env(agent)));
+        let copied: string | undefined;
+        try {
+          copied = copyClaudeHistory(this.historyRoots(agent, "claude"), destRoot, sum.nativeId, sum.cwd, m.to, sum.historyPath);
+        } catch (e) {
+          step.reason = `Couldn't copy its transcript: ${errorText(e)}`;
+        }
+        if (!copied) {
+          step.history = "stays";
+          step.reason ??= "Its transcript wasn't found";
+          step.to = undefined;
+          continue;
+        }
+      }
+      // A live process runs in the old folder: it stops, and the next message starts the CLI in the new one.
+      if (m.s.driver) await this.stopDriver(m.s);
+      if (!this.current(m.s)) continue;
+      this.patch(m.s, { cwd: m.to, ...(sum.live ? { live: false, status: sum.status === "history" ? "history" : "closed" } : {}) }, false);
+      for (const sub of this.descendants(m.s)) if (within(sum.cwd, sub.summary.cwd)) this.patch(sub, { cwd: path.join(m.to, path.relative(path.resolve(sum.cwd), path.resolve(sub.summary.cwd))) }, false);
+    }
+    if (memory) this.teams!.update(memory.team, { memoryDir: path.resolve(memory.to) === path.resolve(this.teams!.defaultMemoryDir(memory.team)) ? undefined : memory.to });
+    if (repos) this.teams!.update(repos.team, { repos: repos.to });
+    return { applied: true, sessions: steps, memory, repos };
+  }
+
   /** Drop a record that never became usable (a failed fork). */
   private async discard(s: Session): Promise<void> {
     if (!this.current(s)) return;
@@ -2173,7 +2276,7 @@ export class SessionManager extends EventEmitter {
     const owed = s.summary.cloud?.answering;
     if (held) s.cloudHeld = undefined;
     const body = held ? `<somnio-result>\n${held.join("\n\n")}\n</somnio-result>\n\n${extra.wire ?? text}` : (extra.wire ?? text);
-    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withBranchNote(s, body))) : this.harnessWire(s, body);
+    const wire = s.summary.cloud ? this.cloudWire(s, this.withCloudNote(s, this.withWorkspaceNote(s, this.withBranchNote(s, body)))) : this.harnessWire(s, body);
     const support = driver.media?.() ?? { image: true };
     // Answers this send carries (results, or ones held back): until it is accepted the reply they are
     // for stays owed, so an answer a refused send lost is reported as not answered.
@@ -2332,6 +2435,16 @@ export class SessionManager extends EventEmitter {
     if (s.summary.nativeId || !b) return text;
     // A reviewer or judge reads the branch: it commits and pushes nothing.
     return `${text}\n\n${branchNote(b, !!s.summary.role)}`;
+  }
+
+  /**
+   * A cloud session started on a workspace repository (its checkout's .gitmodules names other GitHub
+   * repositories) is told in its first prompt which repositories it references and where.
+   */
+  private withWorkspaceNote(s: Session, text: string): string {
+    if (s.summary.nativeId || !s.summary.cloud?.repo) return text;
+    const subs = workspaceRepos(s.summary.cwd);
+    return subs.length ? `${text}\n\n${workspaceNote(subs)}` : text;
   }
 
   /**

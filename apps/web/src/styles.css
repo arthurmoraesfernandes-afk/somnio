@@ -8244,3 +8244,39 @@ select.choice:focus {
   text-decoration: line-through;
   border-bottom: 0;
 }
+
+/* Migrate: move a session to a workspace (Sidebar menu). */
+.migrate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+.migrate-plan {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+}
+.migrate-plan li {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+}
+.migrate-plan li .grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.migrate-plan li.muted {
+  opacity: 0.55;
+}
+.migrate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

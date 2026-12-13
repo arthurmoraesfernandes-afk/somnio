@@ -1714,11 +1714,57 @@ export interface TeamConfig {
   repos: string[];
   /** The cloud environment or project cloud threads start in. */
   cloudEnv?: string;
+  /**
+   * An absolute folder holding the Team's memory instead of <dataDir>/teams/<id>/memory, such as the
+   * team/ folder of a workspace repository's checkout, so the notes are versioned with it.
+   */
+  memoryDir?: string;
   createdAt: number;
   updatedAt: number;
 }
 
 export type TeamArea = "memory" | "outputs";
+
+/**
+ * Move a session to a new place, keeping its id (so its nesting, subagents and Team links stay) and
+ * its transcript: the session named and every session nested under it (and their subagents).
+ * cwd: a new folder for its local sessions working in the session's folder or inside it (the same
+ * relative place under the new one). repo: the GitHub repository (owner/name) its Team's cloud
+ * threads start on from now on. memoryDir: a folder to keep its Team's memory in (files are copied,
+ * never overwritten; the old folder is left as it was). dryRun: only say what would happen.
+ */
+export interface MigrateParams {
+  id: string;
+  cwd?: string;
+  repo?: string;
+  memoryDir?: string;
+  dryRun?: boolean;
+}
+
+/**
+ * One session's part of a migration. history: "copied" (its CLI keeps transcripts by folder, and
+ * Somnio copied them to the new folder's place, leaving the old ones), "resumes" (its CLI finds the
+ * conversation by id from any folder), "none" (moved; it has no conversation yet), "stays" (not
+ * moved; reason says why).
+ */
+export interface MigrateStep {
+  id: string;
+  title: string;
+  agentId: string;
+  from: string;
+  to?: string;
+  history: "copied" | "resumes" | "none" | "stays";
+  reason?: string;
+}
+
+export interface MigrateResult {
+  applied: boolean;
+  sessions: MigrateStep[];
+  /** The Team memory move: files copied, and the ones left out because the new folder already has them. */
+  memory?: { team: string; from: string; to: string; copied: string[]; skipped: string[] };
+  /** The Team's repositories, the new one first. */
+  repos?: { team: string; from: string[]; to: string[] };
+}
 
 /**
  * The texts a Team member starts with (see packages/server/src/team-prompts.ts): the lead's brief,
@@ -2238,6 +2284,8 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
+  /** Move a session (and what is nested under it) to a new folder, cloud repository or Team memory folder; see MigrateParams. */
+  "sessions.migrate": { params: MigrateParams; result: MigrateResult };
   /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
   "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };

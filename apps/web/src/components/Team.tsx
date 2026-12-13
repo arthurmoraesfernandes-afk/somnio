@@ -453,6 +453,9 @@ function EnvironmentTab({ config, onSave }: { config: TeamConfig; onSave: (p: Te
       <Section title="Repositories">
         <StringList items={config.repos} label="owner/name" valid={(v) => /^[\w.-]+\/[\w.-]+$/.test(v)} onChange={(repos) => onSave({ repos })} />
       </Section>
+      <Section title="Memory folder">
+        <input className="choice mono" defaultValue={config.memoryDir ?? ""} key={config.memoryDir ?? ""} aria-label="Memory folder" onBlur={(e) => e.target.value.trim() !== (config.memoryDir ?? "") && onSave({ memoryDir: e.target.value.trim() })} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      </Section>
       <Section title="Cloud environment">
         <input className="choice mono" defaultValue={config.cloudEnv ?? ""} key={config.cloudEnv ?? ""} aria-label="Cloud environment" onBlur={(e) => e.target.value.trim() !== (config.cloudEnv ?? "") && onSave({ cloudEnv: e.target.value.trim() || undefined })} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </Section>

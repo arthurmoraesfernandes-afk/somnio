@@ -1,4 +1,4 @@
-import { Archive, Blocks, Cloud, Columns2, CornerDownRight, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
+import { Archive, Blocks, Cloud, Columns2, CornerDownRight, FolderInput, GitFork, Pencil, CalendarClock, Check, ChevronRight, CircleAlert, CircleArrowDown, CircleX, FolderOpen, ListFilter, Layers, Palette, PanelLeftClose, Pin, PinOff, RefreshCw, Search, Settings, Plus, Shapes, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { branchRoot, listedUnder, originAllowed, sessionMatches, teamThreadState, type GitPullRequest, type SessionOrigin, type SessionSummary, type TeamThreadState } from "@somnio/protocol";
@@ -12,6 +12,7 @@ import { displayTitle } from "../tools";
 import { threadSig, useTeamPrs } from "../teamPrs";
 import { isThread, threadName, withoutResolvedThreads } from "../teamThreads";
 import { ThreadWord } from "./ThreadMark";
+import { MigratePopover } from "./Migrate";
 
 const ORIGINS: SessionOrigin[] = ["somnio", "cli", "desktop", "ide", "sdk", "cloud"];
 
@@ -423,6 +424,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
   const pad = 8 + depth * INDENT;
   const rowRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);
+  const [migrating, setMigrating] = useState(false);
   const canFork = s.kind !== "subagent" && !!s.nativeId;
   const canNest = s.kind !== "subagent" && !s.role;
 
@@ -499,6 +501,7 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
           {s.origin === "somnio" && <IconButton icon={Trash2} label="Delete" size={13} onClick={() => deleteSession(s.id, displayTitle(s.title, s.cwd, home) || s.title)} />}
         </span>
       </div>
+      {migrating && <MigratePopover s={s} anchor={rowRef.current} open={migrating} onClose={() => setMigrating(false)} />}
       <Popover anchor={rowRef.current} open={menu} onClose={() => setMenu(false)} placement="bottom" width={220}>
         <div className="menu" role="menu" onClick={() => setMenu(false)}>
           {canFork && (
@@ -520,6 +523,12 @@ function Row({ node, depth, selectedId, searching }: { node: Node; depth: number
             <Columns2 size={14} />
             <span className="grow">Open beside</span>
           </button>
+          {s.kind !== "subagent" && s.origin === "somnio" && (
+            <button className="menu-item" role="menuitem" onClick={() => setMigrating(true)}>
+              <FolderInput size={14} />
+              <span className="grow">Migrate</span>
+            </button>
+          )}
           <div className="menu-sep" />
           <button className="menu-item" role="menuitem" onClick={() => setRenaming(true)}>
             <Pencil size={14} />
