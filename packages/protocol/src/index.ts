@@ -1098,6 +1098,11 @@ export type TranscriptItem =
        * Every call one label covers carries it.
        */
       summary?: string;
+      /**
+       * A cloud relay call's identity across reads (its position can change): what it asks, the words
+       * of the reply it came in, and how many identical ones came before it.
+       */
+      relayKey?: string;
       at?: number;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
