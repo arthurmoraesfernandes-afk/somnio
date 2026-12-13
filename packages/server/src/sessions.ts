@@ -63,7 +63,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, relayRecorded, relayTool } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayRecorded, relayTool } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
@@ -2375,11 +2375,26 @@ export class SessionManager extends EventEmitter {
     const ran = new Set(s.summary.cloud?.ran ?? []);
     // Positions aren't stable across reads (a restart, another source of the same conversation can put
     // more or fewer items before a reply), so cloud.handled can sit past replies Somnio never saw: a
-    // request no round took up yet runs wherever this read puts it. (Only the request itself: an item
-    // at its reply's position may be an older read's, anywhere in the transcript. Each round taken up
-    // so moves on: its requests join cloud.ran.)
+    // request no round took up yet runs wherever this read puts it, also one the cloud driver settled
+    // as not run because a later turn came after it there. New means after the last request taken up,
+    // in the order of the conversation: rounds are taken up in order, so an earlier one Somnio has no
+    // key for was settled then (or predates cloud.ran), and doesn't run now. (Only the request itself:
+    // an item at its reply's position may be an older read's, anywhere in the transcript. Each round
+    // taken up so moves on: its requests join cloud.ran.)
+    const order = s.driver?.relayRounds?.().flat() ?? [];
+    const seq = order.length ? order : s.items.filter((it) => it.type === "tool" && RELAY_ID.test(it.id)).map((it) => it.id);
+    let last = -1;
+    for (const [i, id] of seq.entries()) if (ran.has(keys.get(id) ?? "")) last = i;
     const fresh = new Set<string>();
-    if (done >= 0) for (const it of s.items) if (it.type === "tool" && it.status === "pending" && RELAY_ID.test(it.id) && cloudIndex(it.id) <= done && !ran.has(keys.get(it.id) ?? "")) fresh.add(it.id);
+    for (const [i, id] of seq.entries()) {
+      if (done < 0 || last < 0 || i <= last || cloudIndex(id) > done || ran.has(keys.get(id) ?? "")) continue;
+      const at = s.index.get(id);
+      const it = at === undefined ? undefined : s.items[at];
+      if (it?.type !== "tool") continue;
+      if (it.status === "error" && it.output === RELAY_NOT_RUN) this.upsertItem(s, { ...it, status: "pending", output: undefined });
+      else if (it.status !== "pending") continue;
+      fresh.add(id);
+    }
     const unhandled = (id: string) => cloudIndex(id) > done || fresh.has(id);
     const waiting: { turnId?: string; round?: number; items: TranscriptItem[] }[] = [];
     let open: (typeof waiting)[number] | undefined;
@@ -2439,8 +2454,11 @@ export class SessionManager extends EventEmitter {
     }
     // Nothing new in it: a round whose requests all ran or were settled before (a read that moved it
     // past cloud.handled shows it with its answer) got its answer then, and gets none again.
+    // Every request of a round taken up joins cloud.ran, run or not (one settled as not run got that answer).
+    const taken = calls.map((call) => keys.get(call.id)).filter((k): k is string => !!k && !ran.has(k));
+    const ledger = taken.length ? { ran: [...(s.summary.cloud?.ran ?? []), ...taken].slice(-RAN_KEPT) } : {};
     if (!lost && (again.some(Boolean) || calls.length) && !calls.some((call) => call.status === "pending")) {
-      this.patch(s, { cloud: { ...s.summary.cloud, handled: newest } }, false);
+      this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger } }, false);
       return more ? this.runCloudRound(s) : undefined;
     }
     // A reply that only quotes the syntax gets no answer, nor does one that only sends a Final Message
@@ -2448,8 +2466,6 @@ export class SessionManager extends EventEmitter {
     const asks = tools.some(Boolean) && !tools.every((t) => t === "final_message");
     const results: string[] = [];
     if (lost) results.push("Not answered: Somnio stopped before the results of your earlier requests went out. They may or may not have run: check before repeating them.");
-    const took = calls.filter((call) => call.status === "pending").map((call) => keys.get(call.id)).filter((k): k is string => !!k);
-    const ledger = took.length ? { ran: [...(s.summary.cloud?.ran ?? []), ...took].slice(-RAN_KEPT) } : {};
     this.patch(s, { cloud: { ...s.summary.cloud, handled: newest, ...ledger, ...(asks || lost ? { answering: newest } : {}) } }, false);
     // Recorded before anything runs, so a crash can't run them twice (and the answer is known to be owed).
     try {

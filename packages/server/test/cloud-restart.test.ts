@@ -143,4 +143,39 @@ describe("cloud requests across a restart", () => {
     expect(t.results()).toHaveLength(4);
     expect(t.results().some((r) => r.includes("(failed)"))).toBe(false);
   }, 90_000);
+
+  it("runs a new request a later turn came after, when its read places it at or below handled", async () => {
+    const t = restartable({});
+    let m = t.start();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO first", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && answeredReplies((await m.open(s.id)).items) === 1, 30_000);
+    await m.send(s.id, "ASK_SOMNIO second");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && answeredReplies((await m.open(s.id)).items) === 2, 30_000);
+    m = await t.restart(m);
+    await (m as any).ensureStarted((m as any).sessions.get(s.id));
+    await waitFor(async () => (await m.open(s.id)).summary.cloud!.handled! > 7, 20_000);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(t.ran).toHaveLength(2);
+    t.shift(0);
+    // A message reaches the cloud before Somnio takes up the request: a later turn comes after it, at a
+    // position at or below cloud.handled, so the read settles it as not run.
+    const run = (m as any).runCloudRequests;
+    (m as any).runCloudRequests = () => Promise.resolve();
+    await m.send(s.id, 'SAY:Listing the agents again.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>');
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.filter((i) => i.type === "tool").length === 3, 20_000);
+    await m.send(s.id, "SAY:Meanwhile.");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.filter((i) => i.type === "tool").at(-1)?.status === "error", 20_000);
+    (m as any).runCloudRequests = run;
+    await (m as any).runCloudRequests((m as any).sessions.get(s.id));
+    const answer = await waitFor(() => t.results()[2], 30_000);
+    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).not.toContain("Not run");
+    expect(t.ran).toHaveLength(3);
+    // And only once.
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(t.ran).toHaveLength(3);
+    expect(t.results()).toHaveLength(3);
+  }, 90_000);
 });
