@@ -172,9 +172,9 @@ export function additions(sources: string[], final: string, request = ""): Omit<
   const inSrc = norm(`${sources.join("\n\n")}\n\n${request}`);
   const got = [...referencesOf(final), ...numbersOf(final)];
   const invented = got.filter((r) => !inSrc.includes(norm(r)));
-  // The questions of the turn's last message are the ones still open when it ends.
-  const asked = questionsOf(sources[sources.length - 1] ?? "").length > 0;
-  return { invented: [...new Set(invented)], droppedQuestion: asked && questionsOf(final).length === 0 };
+  // The questions of the turn's last message are the ones still open when it ends: as many must be asked.
+  const asked = questionsOf(sources[sources.length - 1] ?? "").length;
+  return { invented: [...new Set(invented)], droppedQuestion: questionsOf(final).length < asked };
 }
 
 export const faithful = (f: Fidelity) => !f.missing.length && !f.invented.length && !f.droppedQuestion;

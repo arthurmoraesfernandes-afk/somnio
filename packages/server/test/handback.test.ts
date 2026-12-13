@@ -122,6 +122,9 @@ describe("handback pieces", () => {
     expect(ok.text).toBe("You wanted the export fixed. It is fixed in src/export.ts with PR #42 open. The docs are pending.");
     await expect(makeHandback(h(() => "Fixed it, PR #43 is open."), "fix export", LONG)).rejects.toThrow(/added/);
     await expect(makeHandback(h(() => "Fixed it."), "fix export", `${LONG} Should I merge it?`)).rejects.toThrow(/question/);
+    // Every open question survives, not only the first.
+    await expect(makeHandback(h(() => "Fixed it. Should I merge?"), "fix export", `${LONG} Should I merge? Who owns the rollout?`)).rejects.toThrow(/question/);
+    expect((await makeHandback(h(() => "Fixed it in src/export.ts, PR #42. Should I merge? Who owns the rollout?"), "fix export", `${LONG} Should I merge? Who owns the rollout?`)).text).toMatch(/rollout\?$/);
     await expect(makeHandback(h(() => filler(700)), "fix export", LONG)).rejects.toThrow(/words/);
     await expect(makeHandback(h(() => ""), "fix export", LONG)).rejects.toThrow();
   });
@@ -287,6 +290,34 @@ describe("handbacks in sessions", () => {
     // Stopped: no new call either.
     expect(await mgr.handback(s.id, turns[5]!.turn.id, turns[5]!.text)).toBeNull();
     expect(net.calls).toBe(net2.before + 2);
+    mgr = undefined;
+  });
+
+  it("does not let an ask that resumes after shutdown join the line", async () => {
+    const net = fakeRouter(() => "You wanted the export fixed. It is fixed in src/export.ts with PR #42 open. The docs are pending.", 300);
+    ({ mgr } = await setup(net));
+    const s = await mgr.create({ agentId: "fake", cwd: process.cwd() });
+    await waitFor(async () => (await mgr!.open(s.id)).summary.status === "idle");
+    const turns = [];
+    for (let i = 0; i < 3; i++) turns.push({ turn: await turnOf(mgr, s.id, [`${LONG} (${i})`]), text: `${LONG} (${i})` });
+    // Both slots busy.
+    const busy = turns.slice(0, 2).map((t) => mgr!.handback(s.id, t.turn.id, t.text));
+    await waitFor(() => net.calls === 2);
+    // A third ask parks on a Final Message being written for its turn; Somnio stops meanwhile.
+    const m = mgr as unknown as { finalizing: Map<string, Promise<void>>; handbackWaiting: unknown[] };
+    let settle!: () => void;
+    m.finalizing.set(`${s.id}:${turns[2]!.turn.id}`, new Promise<void>((r) => (settle = r)));
+    const late = mgr.handback(s.id, turns[2]!.turn.id, turns[2]!.text);
+    await new Promise((r) => setTimeout(r, 20));
+    const stopping = mgr.shutdown();
+    settle();
+    // It settles at once (the busy calls run for 300 ms more) and never sits in the line.
+    const first = await Promise.race([late, new Promise((r) => setTimeout(() => r("still waiting"), 100))]);
+    expect(first).toBeNull();
+    expect(m.handbackWaiting).toHaveLength(0);
+    await Promise.all(busy);
+    await stopping;
+    expect(net.calls).toBe(2);
     mgr = undefined;
   });
 

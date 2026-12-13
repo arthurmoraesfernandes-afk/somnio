@@ -1251,6 +1251,9 @@ export class SessionManager extends EventEmitter {
     if (this.handbackWaiting.length >= 50) throw new Error("Too many handbacks waiting; ask again later");
     const prefer = this.planOf(s.summary.agentId);
     const made = (async () => {
+      // Somnio may have stopped while this loaded the session or waited for a Final Message: once
+      // shutdown released the line, nothing may join it.
+      if (this.stopped) return null;
       // A slot is handed straight from a call that ends to the next in line, so no more than two run.
       if (this.handbackRunning >= 2) {
         if (!(await new Promise<boolean>((go) => this.handbackWaiting.push(go)))) return null;
