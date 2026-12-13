@@ -90,6 +90,33 @@ describe("cloud requests across a restart", () => {
     expect(t.ran).toHaveLength(3);
   }, 90_000);
 
+  it("runs an identical request that a later read places where an identical older one was", async () => {
+    const t = restartable();
+    let m = t.start();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "ASK_SOMNIO first", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && answeredReplies((await m.open(s.id)).items) === 1, 30_000);
+    await m.send(s.id, "ASK_SOMNIO second");
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && answeredReplies((await m.open(s.id)).items) === 2, 30_000);
+    m = await t.restart(m);
+    await (m as any).ensureStarted((m as any).sessions.get(s.id));
+    await waitFor(async () => (await m.open(s.id)).summary.cloud!.handled! > 5, 20_000);
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(t.ran).toHaveLength(2);
+    const old = (await m.open(s.id)).items.filter((i) => i.type === "tool").map((i) => i.id);
+    // Later reads put one item before the conversation: the same request, in the same words, lands
+    // where the second one was read after the restart, and Somnio's record there is that one's.
+    t.shift(1);
+    await m.send(s.id, "ASK_SOMNIO third");
+    const answer = await waitFor(() => t.results()[2], 30_000);
+    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(old).toContain((m as any).sessions.get(s.id).driver.relayRounds().flat().at(-1));
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle", 20_000);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(t.ran).toHaveLength(3);
+    expect(t.results()).toHaveLength(3);
+  }, 90_000);
+
   it("never runs again a request that was running when Somnio stopped, and says its answer was lost", async () => {
     const t = restartable();
     let m = t.start();

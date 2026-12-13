@@ -583,7 +583,8 @@ describe("cloud sessions", () => {
       { type: "user", id: "u_r1", text: (recs[2] as any).message.content, from: { sessionId: "s_1", agentId: "claude", title: "Somnio" } },
       { type: "assistant", id: "cl-3", text: "Started. The syntax is `<somnio-request>`." },
     ];
-    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4)]);
+    // (Without relay keys: Somnio works them out for such a transcript.)
+    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4).map(({ relayKey: _, ...it }: any) => it)]);
     expect(relayRecorded(mine)).toBe(mine);
     // A reply that only quotes a block that can't run stays as written.
     const quoted = await claudeCloudItems([reply("q", "Like <somnio-request>...</somnio-request>.")], []);

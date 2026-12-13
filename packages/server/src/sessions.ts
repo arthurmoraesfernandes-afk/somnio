@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -63,7 +63,7 @@ import { estimateContext, subagentReport, subagentStats } from "./context.js";
 import { historyRoot } from "./defaults.js";
 import { acpDriver } from "./drivers/acp.js";
 import { claudeDriver } from "./drivers/claude.js";
-import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayRecorded, relayTool } from "./drivers/cloud.js";
+import { cloudDriver, notRun, RELAY_ID, RELAY_IMPORTED, RELAY_MAX, RELAY_NOT_RUN, relayRecorded, relayTool, relayWhat } from "./drivers/cloud.js";
 import { branchNote, cloudCheckout, cloudEnv, relayClaude, removeCloudCheckout, sweepCloudCheckouts, validBranch } from "./cloud-setup.js";
 import { IMAGES_REF, removeCloudImages, verifiedRemote } from "./cloud-images.js";
 import { diskLimits, guardFreeSpace, within } from "./disk.js";
@@ -2560,10 +2560,16 @@ export class SessionManager extends EventEmitter {
       const at = s.index.get(id);
       const it = at === undefined ? undefined : s.items[at];
       if (it?.type !== "tool") continue;
-      // With the words of the reply it came in, when it had any.
+      // The cloud driver's, else with the words of the reply it came in, when it had any.
+      if (it.relayKey) {
+        out.set(id, it.relayKey);
+        const [what, n] = it.relayKey.split("#");
+        seen.set(what!, Math.max(seen.get(what!) ?? 0, Number(n) + 1));
+        continue;
+      }
       const replyAt = s.index.get(id.replace(/-q\d+$/, ""));
       const reply = replyAt === undefined ? undefined : s.items[replyAt];
-      const what = createHash("sha256").update(`${it.name}\n${JSON.stringify(it.input ?? null)}\n${reply?.type === "assistant" ? reply.text : ""}`).digest("hex").slice(0, 16);
+      const what = relayWhat(it, reply?.type === "assistant" ? reply.text : "");
       const n = seen.get(what) ?? 0;
       seen.set(what, n + 1);
       out.set(id, `${what}#${n}`);
