@@ -286,4 +286,51 @@ describe("review fixes", () => {
     expect(src.asOf).toBe(new Date(at).toISOString());
     expect(hub.models.find((m) => m.openrouterId === "openai/gpt-6.3-astra")?.pricing?.asOf).toBe(new Date(at).toISOString().slice(0, 10));
   });
+
+  it("keeps a third maker, a CLI-only maker and lookups by qualified id apart", () => {
+    const hub = buildHub({
+      agents: [{ agent: "opencode", models: [{ id: "maker-d/shared", label: "D" }] }],
+      openrouter: { at: AT, models: [raw("maker-a/shared", "0.000001"), raw("maker-b/shared", "0.000002"), raw("maker-c/shared", "0.000003")] },
+      curated: empty,
+      scope: "all",
+      today: "2026-12-13",
+    });
+    const of = (id: string) => hub.models.find((m) => m.openrouterId === id);
+    expect(new Set(["maker-a/shared", "maker-b/shared", "maker-c/shared"].map((id) => of(id)?.key)).size).toBe(3);
+    expect(of("maker-c/shared")?.pricing?.value.input).toBe(3);
+    const d = hub.models.find((m) => m.runners.some((r) => r.model === "maker-d/shared"))!;
+    expect(d.openrouterId).toBeUndefined();
+    expect(d.pricing).toBeUndefined();
+    expect(findModel(hub.models, "maker-b/shared")?.openrouterId).toBe("maker-b/shared");
+    expect(findModel(hub.models, "openrouter/maker-c/shared")?.openrouterId).toBe("maker-c/shared");
+    expect(findModel(hub.models, "maker-d/shared")).toBe(d);
+  });
+
+  it("opens OpenRouter's router from the hub list by its key", () => {
+    const hub = buildHub({ agents: [], openrouter: { at: AT, models: OR }, curated: empty, scope: "all", today: "2026-12-13" });
+    const router = hub.models.find((m) => m.openrouterId === "openrouter/auto")!;
+    expect(router.key).toBe("openrouter-auto");
+    expect(findModel(hub.models, router.key)).toBe(router);
+  });
+
+  it("never caches a build that started before a refresh", async () => {
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const svc = new ModelHubService({
+      openrouter: { ready: async () => undefined, all: () => ({ at: AT, models: [] }), invalidate: () => undefined },
+      agents: async () => {
+        const n = ++calls;
+        if (n === 1) await new Promise<void>((r) => (release = r));
+        return [{ agent: "opencode", models: [{ id: n === 1 ? "old-model" : "new-model", label: "m" }] }];
+      },
+      curated: empty,
+      offline: true,
+    });
+    const slow = svc.hub("all");
+    const fresh = await svc.hub("available", true);
+    release();
+    await slow;
+    expect(fresh.models.map((m) => m.key)).toEqual(["new-model"]);
+    expect((await svc.hub("all")).models.map((m) => m.key)).toEqual(["new-model"]);
+  });
 });

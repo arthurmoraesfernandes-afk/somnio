@@ -163,6 +163,14 @@ const pushUnique = (list: string[], ...items: (string | undefined)[]) => {
 /** "claude-opus-5-5-20261001" or "gpt-6-2026-11-01" -> without the date; "x-latest" -> "x". */
 const undated = (k: string): string => k.replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
 
+/** Who an id says makes the model: a known maker prefix or name, else its innermost maker segment ("b/shared" -> "b"); undefined for a bare id. */
+function idVendor(id: string, label?: string): string | undefined {
+  const v = modelVendor(id, label);
+  if (v !== "other" && v !== "openrouter") return v;
+  const parts = id.trim().toLowerCase().replace(/^~/, "").split("/").filter(Boolean);
+  return parts.length > 1 ? (PREFIX[parts[parts.length - 2]!] ?? parts[parts.length - 2]!) : v === "openrouter" ? v : undefined;
+}
+
 /** "openrouter/x-ai/grok-4" -> ["x-ai/grok-4"]: every "maker/model" pair an id carries, innermost first. */
 function qualifiedKeys(id: string): string[] {
   const parts = id.trim().toLowerCase().replace(/^~/, "").split("/").filter(Boolean);
@@ -196,6 +204,12 @@ export function buildHub(input: HubInput): ModelHub {
       byKey.set(key, e);
     }
     return e;
+  };
+  /** A bare match for a maker-qualified id only counts when that entry is the same maker's ("b/shared" is not "a/shared"). */
+  const sameMaker = (key: string | undefined, id: string): string | undefined => {
+    if (!key || !id.includes("/")) return key;
+    const v = idVendor(id);
+    return !v || byKey.get(key)?.vendor === v ? key : undefined;
   };
   const bare = (k: string): string | undefined => (ambiguous.has(k) ? undefined : index.get(k) ?? (ambiguous.has(undated(k)) ? undefined : index.get(undated(k))));
 
@@ -238,14 +252,19 @@ export function buildHub(input: HubInput): ModelHub {
     const k = modelKey(id);
     const maker = id.split("/").length > 1 ? id.split("/")[0]!.toLowerCase() : "";
     const vendor = orVendor(id);
-    let key = qualified.get(`${maker}/${k}`) ?? bare(k);
-    const other = key ? byKey.get(key) : undefined;
-    // The short name belongs to another maker's model (or a curated model from another vendor).
-    if (other && (other.openrouterId ? other.openrouterId.split("/")[0]!.toLowerCase() !== maker : other.vendor !== vendor)) {
-      ambiguous.add(k);
-      key = modelKey(`${maker}-${k}`);
+    const qualifiedKey = (): string => modelKey(`${maker}-${k}`);
+    let key = qualified.get(`${maker}/${k}`);
+    if (!key) {
+      const hit = bare(k);
+      const other = hit ? byKey.get(hit) : byKey.get(k);
+      // A setting-like short name ("openrouter/auto") or one another maker already uses keeps its maker in the key.
+      if (GENERIC.has(k)) key = qualifiedKey();
+      else if (ambiguous.has(k)) key = qualifiedKey();
+      else if (other && (other.openrouterId ? other.openrouterId.split("/")[0]!.toLowerCase() !== maker : other.vendor !== vendor)) {
+        ambiguous.add(k);
+        key = qualifiedKey();
+      } else key = hit ?? k;
     }
-    key ??= k;
     const e = entry(key, orName(m.name, id), vendor);
     if (e.openrouterId) return;
     e.openrouterId = id;
@@ -291,7 +310,7 @@ export function buildHub(input: HubInput): ModelHub {
     const alias = vendor ? aliases.get(`${vendor}:${k}`) : undefined;
     // A bare "auto" or "default" in one CLI is not OpenRouter's "openrouter/auto": only that vendor's alias counts.
     if (GENERIC.has(k) && !id.includes("/")) return alias;
-    return bare(k) ?? alias;
+    return sameMaker(bare(k), id) ?? alias;
   };
   for (const a of input.agents) {
     for (const m of a.models) {
@@ -301,8 +320,10 @@ export function buildHub(input: HubInput): ModelHub {
         const raw = m.resolved || m.id;
         const k = modelKey(raw);
         if (!k || (GENERIC.has(k) && !raw.includes("/"))) continue;
-        // A short name another entry already holds (or two makers share): this agent's own entry.
-        key = byKey.has(k) || ambiguous.has(k) ? modelKey(`${a.agent}-${k}`) : k;
+        // A short name another entry already holds (or two makers share): keyed by its maker, else by this agent.
+        const maker = raw.includes("/") ? idVendor(raw, m.label) : undefined;
+        key = byKey.has(k) || ambiguous.has(k) ? modelKey(`${maker ?? a.agent}-${k}`) : k;
+        if (byKey.has(key)) key = modelKey(`${a.agent}-${key}`);
         const vendor = modelVendor(raw, m.label);
         const e = entry(key, m.label || raw, vendor === "other" ? AGENT_VENDOR[a.agent] ?? "other" : vendor);
         if (key === k) index.set(k, key);
@@ -336,15 +357,22 @@ export function buildHub(input: HubInput): ModelHub {
  * CLI's "auto" opens what Gemini CLI runs, not OpenRouter's router), or by any id or alias.
  */
 export function findModel(models: ModelInfo[], id: string, agent?: string): ModelInfo | undefined {
+  // A hub key as the hub list sends it.
+  const exact = models.find((m) => m.key === id);
+  if (exact) return exact;
   if (agent) {
     const hit = models.find((m) => m.runners.some((r) => r.agent === agent && r.model === id));
     if (hit) return hit;
   }
   const k = modelKey(id);
-  const generic = GENERIC.has(k) && !id.includes("/");
   // A bare setting name ("auto", "default") means something else in every CLI: only its agent says what.
-  if (generic) return undefined;
-  return models.find((m) => m.key === k) ?? models.find((m) => [...m.ids, ...m.aliases].some((x) => x === id)) ?? models.find((m) => [...m.ids, ...m.aliases].some((x) => modelKey(x) === k));
+  if (GENERIC.has(k) && !id.includes("/")) return undefined;
+  const named = models.find((m) => [...m.ids, ...m.aliases].some((x) => x === id) || m.runners.some((r) => r.model === id));
+  if (named) return named;
+  // By normalized id: a maker-qualified id only finds that maker's model.
+  const v = id.includes("/") ? idVendor(id) : undefined;
+  const ok = (m: ModelInfo) => !v || m.vendor === v;
+  return models.find((m) => m.key === k && ok(m)) ?? models.find((m) => ok(m) && [...m.ids, ...m.aliases].some((x) => modelKey(x) === k));
 }
 
 /** Hugging Face's public model API (no key): license, parameter count, architecture. */
@@ -395,6 +423,8 @@ export class ModelHubService {
   private built = new Map<ModelHubScope, { at: number; hub: ModelHub }>();
   private building = new Map<ModelHubScope, Promise<ModelHub>>();
   private hf = new Map<string, { at: number; facts?: ModelFacts; error?: string }>();
+  /** Bumped by each refresh: a build started before it never caches its (older) result. */
+  private gen = 0;
 
   constructor(private deps: HubDeps) {}
 
@@ -406,7 +436,12 @@ export class ModelHubService {
       if (pending) return pending;
     }
     // A refresh makes every scope's copy stale, so a model's page (read from "all") follows it.
-    if (refresh) this.built.clear();
+    if (refresh) {
+      this.built.clear();
+      this.building.clear();
+      this.gen++;
+    }
+    const gen = this.gen;
     const job = (async () => {
       if (!this.deps.offline) {
         if (refresh) this.deps.openrouter.invalidate();
@@ -417,9 +452,11 @@ export class ModelHubService {
       // A failed refresh keeps the last good catalog with its own date, and says it failed.
       const hub = buildHub({ agents, curated: this.deps.curated, openrouter: { ...or, ...(this.deps.openrouter.error ? { error: this.deps.openrouter.error } : {}) }, scope });
       if (this.deps.offline) hub.sources = hub.sources.map((x) => (x.id === "openrouter" ? { ...x, error: "off" } : x));
-      this.built.set(scope, { at: Date.now(), hub });
+      if (gen === this.gen) this.built.set(scope, { at: Date.now(), hub });
       return hub;
-    })().finally(() => this.building.delete(scope));
+    })().finally(() => {
+      if (this.building.get(scope) === job) this.building.delete(scope);
+    });
     this.building.set(scope, job);
     return job;
   }
