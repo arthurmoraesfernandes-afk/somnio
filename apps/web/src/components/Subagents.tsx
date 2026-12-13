@@ -1,10 +1,10 @@
 import { Loader2, Circle, CircleCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionStatus, SessionSummary, SubagentInfo } from "@somnio/protocol";
+import type { SessionStatus, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { treeOrder, type SubagentRow } from "../subagentTree";
+import { isSubagentOf, treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
@@ -39,29 +39,11 @@ export function workedMs(a: Pick<SubagentInfo, "status" | "startedAt" | "lastAt"
   return (isWorking(a.status) ? Math.max(now, a.lastAt) : a.lastAt) - a.startedAt;
 }
 
-/** Hosts -> their nested sessions (side chats aside), built once per sessions map and shared by every caller. */
-const nestedIndex = new WeakMap<object, Map<string, string[]>>();
-function nestedOf(sessions: Record<string, SessionSummary>, id: string): string[] {
-  let idx = nestedIndex.get(sessions);
-  if (!idx) {
-    idx = new Map();
-    for (const v of Object.values(sessions)) {
-      if (!v.nestedUnder || v.side || v.parentId || v.role) continue;
-      const l = idx.get(v.nestedUnder);
-      if (l) l.push(v.id);
-      else idx.set(v.nestedUnder, [v.id]);
-    }
-    nestedIndex.set(sessions, idx);
-  }
-  return idx.get(id) ?? [];
-}
-
-/** The ids of a session's subagents and nested sessions, as the store knows them. */
+/** The ids of a session's own subagents and teammates, as the store knows them (nested sessions live in the session tree). */
 function useChildIds(id: string): string[] {
   const sig = useStore((s) => {
     const out: string[] = [];
-    for (const c of s.children[id] ?? []) if (s.sessions[c]?.parentId === id) out.push(c);
-    out.push(...nestedOf(s.sessions, id));
+    for (const c of s.children[id] ?? []) if (isSubagentOf(s.sessions[c], id)) out.push(c);
     return out.join("\n");
   });
   return useMemo(() => (sig ? sig.split("\n") : []), [sig]);
@@ -82,7 +64,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
       ids
         .map((c) => sessions[c])
         .filter((v): v is NonNullable<typeof v> => !!v)
-        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: v.kind === "subagent" ? "subagent" : "nested", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
+        .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: "subagent", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
     [ids, sessions],
   );
   const [infos, setInfos] = useState<{ id: string; list: SubagentInfo[] } | null>(null);
@@ -103,7 +85,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, active, connected, active ? sig : ""]);
-  // Every kind is listed: the vendor's subagents and teammates, and nested sessions of any vendor.
+  // The vendor's own subagents and teammates; nested sessions are the session tree's.
   if (!infos || infos.id !== id) return treeOrder(fallback);
   // Summaries the store has since updated keep their newer status.
   const byId = new Map(fallback.map((f) => [f.id, f]));
@@ -118,13 +100,11 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
   ]);
 }
 
-/** The words a row carries for what it is: teammate, or the agent (and "cloud") for a nested session. */
+/** The words a row carries for what it is: teammate, and cloud. */
 function KindWords({ a }: { a: SubagentInfo }) {
-  const agent = useStore((s) => s.agents.find((x) => x.id === a.agentId)?.name ?? a.agentId);
   return (
     <>
       {a.kind === "teammate" && <span className="sa-word">teammate</span>}
-      {a.kind === "nested" && <span className="sa-word">{agent}</span>}
       {a.cloud && <span className="sa-word">cloud</span>}
     </>
   );
@@ -275,7 +255,7 @@ const GROUP_OF = (s: SessionStatus): Group => (isWorking(s) ? "working" : s === 
 const GROUP_LABEL: Record<Group, string> = { working: "Running", done: "Done", failed: "Failed" };
 
 /**
- * Everything under the session in detail, beside the transcript: each row nested under the one that
+ * The session's subagents and teammates in detail, beside the transcript: each row nested under the one that
  * started it, filtered by state, each a card that opens to its brief and plan.
  */
 export function SubagentsPane({ id, onClose }: { id: string; onClose: () => void }) {

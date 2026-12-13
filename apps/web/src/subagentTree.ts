@@ -1,4 +1,8 @@
-import type { SubagentInfo } from "@somnio/protocol";
+import type { SessionSummary, SubagentInfo } from "@somnio/protocol";
+
+/** A vendor's own subagent or teammate of `id`: not a nested session, seat or side chat. */
+export const isSubagentOf = (s: Pick<SessionSummary, "kind" | "parentId" | "role" | "side"> | undefined, id: string): boolean =>
+  !!s && s.kind === "subagent" && s.parentId === id && !s.role && !s.side;
 
 const isWorking = (s: SubagentInfo["status"]) => s === "running" || s === "starting" || s === "awaiting";
 

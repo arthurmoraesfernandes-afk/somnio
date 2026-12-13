@@ -749,8 +749,8 @@ export interface SwarmStartParams {
 }
 
 /**
- * A session's subagent, agent-team teammate or nested session (Somnio's own, or a cloud child
- * session), as its Subagents button and pane show it.
+ * A session's subagent or agent-team teammate, as its Subagents button and pane show it. Nested
+ * sessions (Somnio's own, cloud child sessions) are not listed: they nest in the session tree.
  */
 export interface SubagentInfo {
   id: string;
@@ -758,10 +758,9 @@ export interface SubagentInfo {
   title: string;
   /**
    * subagent: the vendor's own subagent (a Claude Code Task, a Codex sub-thread, an ACP agent's
-   * sub-session...); teammate: a named member of the vendor's agent team; nested: a full session of
-   * any vendor started from this one (by the person, an agent, or a cloud session's child session).
+   * sub-session...); teammate: a named member of the vendor's agent team, spawned by the agent.
    */
-  kind: "subagent" | "teammate" | "nested";
+  kind: "subagent" | "teammate";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
   /** Runs on the vendor's cloud. */
@@ -2220,8 +2219,8 @@ export interface RpcMethods {
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
   /**
-   * Every subagent, teammate and nested session under the session (side chats and seats aside), each
-   * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
+   * Every subagent and teammate under the session (any vendor's; nested sessions, seats and side chats
+   * aside), each with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.
    */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };

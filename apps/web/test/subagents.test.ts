@@ -10,7 +10,7 @@ describe("subagents tree", () => {
   it("puts each row under its parent, siblings working first then newest", () => {
     const list = [
       row("old", { lastAt: 1 }),
-      row("new", { lastAt: 5, kind: "nested" }),
+      row("new", { lastAt: 5, kind: "teammate" }),
       row("busy", { lastAt: 0, status: "running" }),
       row("kid", { under: "new", lastAt: 2 }),
       row("grandkid", { under: "kid" }),
@@ -20,5 +20,18 @@ describe("subagents tree", () => {
 
   it("lists a row whose parent was capped away at the top level", () => {
     expect(treeOrder([row("orphan", { under: "gone" })]).map((r) => [r.id, r.depth])).toEqual([["orphan", 0]]);
+  });
+});
+
+describe("what the Subagents button lists", () => {
+  const s = (extra: object) => ({ kind: "subagent" as const, parentId: "p", ...extra });
+  it("takes the vendor's subagents and teammates of that session only", async () => {
+    const { isSubagentOf } = await import("../src/subagentTree");
+    expect(isSubagentOf(s({}), "p")).toBe(true);
+    expect(isSubagentOf(s({ parentId: "other" }), "p")).toBe(false);
+    expect(isSubagentOf({ kind: "top", parentId: undefined }, "p")).toBe(false);
+    expect(isSubagentOf(s({ role: "worker" }), "p")).toBe(false);
+    expect(isSubagentOf(s({ side: true }), "p")).toBe(false);
+    expect(isSubagentOf(undefined, "p")).toBe(false);
   });
 });

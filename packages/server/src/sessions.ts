@@ -2972,7 +2972,10 @@ export class SessionManager extends EventEmitter {
   /** The state the last turn ended in, kept for the classifier once a new prompt clears it. */
   private lastTurnState = new Map<string, NonNullable<SessionSummary["turnState"]>>();
 
-  /** Catalog -> each session's subagents and nested sessions (side chats and seats aside), built once per catalog. */
+  /**
+   * Catalog -> each session's own subagents and teammates, built once per catalog. Nested sessions
+   * (Somnio's, cloud child sessions, seats, side chats) belong to the session tree, not here.
+   */
   private childIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
   private childrenOf(id: string): SessionSummary[] {
     const all = this.catalog();
@@ -2980,7 +2983,7 @@ export class SessionManager extends EventEmitter {
     if (!idx) {
       idx = new Map();
       for (const c of all) {
-        const up = c.parentId ?? (c.nestedUnder && !c.side && !c.role ? c.nestedUnder : undefined);
+        const up = c.kind === "subagent" && !c.role && !c.side ? c.parentId : undefined;
         if (!up) continue;
         const l = idx.get(up);
         if (l) l.push(c);
@@ -2992,8 +2995,8 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Everything under the session: its subagents and agent-team teammates (any vendor's), and the
-   * nested sessions started from it (Somnio's own and cloud child sessions), with theirs in turn.
+   * The session's subagents and agent-team teammates (any vendor's), with theirs in turn. Nested
+   * sessions (Somnio's own and cloud child sessions) are left to the session tree.
    * Bounded: SUBAGENT_CAP rows (the newest at each level win) and SUBAGENT_DEPTH levels.
    */
   async subagents(id: string): Promise<SubagentInfo[]> {
@@ -3060,7 +3063,7 @@ export class SessionManager extends EventEmitter {
       id: c.id,
       agentId: c.agentId,
       title: c.title,
-      kind: c.kind === "subagent" ? "subagent" : "nested",
+      kind: "subagent",
       ...(c.cloud ? { cloud: true } : {}),
       status: c.status,
       model: c.model,
