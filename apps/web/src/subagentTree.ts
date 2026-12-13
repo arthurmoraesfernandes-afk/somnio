@@ -4,6 +4,49 @@ import type { SessionSummary, SubagentInfo } from "@somnio/protocol";
 export const isSubagentOf = (s: Pick<SessionSummary, "kind" | "parentId" | "role" | "side"> | undefined, id: string): boolean =>
   !!s && s.kind === "subagent" && s.parentId === id && !s.role && !s.side;
 
+/** Hosts -> their nested sessions (seats and side chats aside), built once per sessions map. */
+const nestedIndex = new WeakMap<object, Map<string, SessionSummary[]>>();
+function nestedOf(sessions: Record<string, SessionSummary>, id: string): SessionSummary[] {
+  let idx = nestedIndex.get(sessions);
+  if (!idx) {
+    idx = new Map();
+    for (const v of Object.values(sessions)) {
+      if (!v.nestedUnder || v.kind === "subagent" || v.side || v.role) continue;
+      const l = idx.get(v.nestedUnder);
+      if (l) l.push(v);
+      else idx.set(v.nestedUnder, [v]);
+    }
+    nestedIndex.set(sessions, idx);
+  }
+  return idx.get(id) ?? [];
+}
+
+/**
+ * What the store knows of the sessions nested under `id` (8 levels, 800 at most) and of their known
+ * subagents: it changes whenever one of them does, so their subagents' rows are fetched again.
+ */
+export function nestedSignature(s: { sessions: Record<string, SessionSummary>; children: Record<string, string[] | undefined> }, id: string): string {
+  const out: string[] = [];
+  const seen = new Set<string>([id]);
+  let level = [id];
+  for (let depth = 0; depth < 8 && level.length && out.length < 800; depth++) {
+    const next: string[] = [];
+    for (const p of level)
+      for (const v of nestedOf(s.sessions, p)) {
+        if (seen.has(v.id) || out.length >= 800) continue;
+        seen.add(v.id);
+        out.push(`${v.id}:${v.status}:${v.updatedAt}`);
+        for (const c of s.children[v.id] ?? []) {
+          const k = s.sessions[c];
+          if (k?.kind === "subagent") out.push(`${k.id}:${k.status}:${k.updatedAt}`);
+        }
+        next.push(v.id);
+      }
+    level = next;
+  }
+  return out.join("|");
+}
+
 /** A subagent or teammate, as opposed to a nested session's group heading. */
 export const isAgentRow = (a: Pick<SubagentInfo, "kind">): boolean => a.kind !== "nested";
 

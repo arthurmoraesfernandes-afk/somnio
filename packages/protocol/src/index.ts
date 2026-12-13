@@ -2222,7 +2222,7 @@ export interface RpcMethods {
   /**
    * Every subagent and teammate under the session (any vendor's), including those of its nested
    * sessions, which appear only as their groups (seats and side chats aside); each with what it did,
-   * deeper ones naming the row they nest under. Bounded: at most 200 rows, 8 levels.
+   * deeper ones naming the row they nest under. Bounded: at most 200 subagents (with their groups), 8 levels.
    */
   "sessions.subagents": { params: { id: string }; result: SubagentInfo[] };
   "agents.registry": { params: void; result: RegistryAgent[] };

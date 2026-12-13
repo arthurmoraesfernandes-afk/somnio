@@ -94,6 +94,25 @@ describe("everything under a session", () => {
     expect((await mgr.subagents(thread.id)).map((i) => [i.title, i.under ?? null])).toEqual([["Worker", null], ["helper", worker.id]]);
   });
 
+  it("never lets nested sessions without subagents crowd the subagents out", async () => {
+    const store = tempStore();
+    store.saveAgent({ id: "acp", name: "ACP", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    mgr = new SessionManager(store);
+    const host = await mgr.create({ agentId: "acp", cwd: process.cwd(), title: "Host" });
+    const base = { agentId: "acp", cwd: process.cwd(), origin: "somnio", status: "closed", live: false, updatedAt: 1 } as const;
+    // One old subagent, then far more than the cap of newer nested sessions with nothing under them.
+    const extra = [
+      { ...base, id: "sub-old", title: "old helper", kind: "subagent", parentId: host.id, createdAt: 1 },
+      ...Array.from({ length: 250 }, (_, i) => ({ ...base, id: `nest-${i}`, title: `n${i}`, kind: "top", nestedUnder: host.id, createdAt: 10 + i })),
+      { ...base, id: "seat", title: "seat", kind: "top", nestedUnder: host.id, role: "worker", createdAt: 5 },
+      { ...base, id: "seat-sub", title: "seat helper", kind: "subagent", parentId: "seat", createdAt: 6 },
+    ] as any[];
+    const real = (mgr as any).catalog.bind(mgr);
+    let cached: any[] | undefined;
+    (mgr as any).catalog = () => (cached ??= [...real(), ...extra]);
+    expect((await mgr.subagents(host.id)).map((i) => i.id)).toEqual(["sub-old"]);
+  });
+
   it("tells agent-team teammates from subagents, from the history the CLI wrote", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-team-"));
     const proj = path.join(root, "-proj");

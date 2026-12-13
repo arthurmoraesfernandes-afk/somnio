@@ -44,3 +44,16 @@ describe("nested session groups", () => {
     expect(treeOrder(list).map((r) => [r.id, r.depth])).toEqual([["n", 0], ["s", 1], ["t", 0]]);
   });
 });
+
+describe("nested sessions signature", () => {
+  it("changes when a nested session or a known subagent of one does, not for seats or side chats", async () => {
+    const { nestedSignature } = await import("../src/subagentTree");
+    const v = (id: string, extra: object) => ({ id, agentId: "a", title: id, cwd: "/", origin: "somnio", kind: "top", status: "idle", live: false, createdAt: 0, updatedAt: 0, ...extra }) as any;
+    const sessions = { h: v("h", {}), n: v("n", { nestedUnder: "h" }), k: v("k", { kind: "subagent", parentId: "n" }), seat: v("seat", { nestedUnder: "h", role: "worker" }) };
+    const sig = (over: Record<string, object>) => nestedSignature({ sessions: Object.fromEntries(Object.entries(sessions).map(([k, x]) => [k, { ...x, ...over[k] }])), children: { n: ["k"] } }, "h");
+    const before = sig({});
+    expect(sig({ n: { updatedAt: 5 } })).not.toBe(before);
+    expect(sig({ k: { status: "running" } })).not.toBe(before);
+    expect(sig({ seat: { updatedAt: 5 } })).toBe(before);
+  });
+});

@@ -326,6 +326,8 @@ class TrackedMap<K, V> extends Map<K, V> {
 const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 /** Most children the side pane describes (the latest ones). */
 const SUBAGENT_CAP = 200;
+/** Most nested sessions the Subagents pane looks into for subagents of theirs. */
+const SUBAGENT_VISITS = 800;
 /** How many levels of subagents and nested sessions the Subagents pane follows. */
 const SUBAGENT_DEPTH = 8;
 /** A turn at least this long gets an away recap (Claude Code recaps when the person stepped away). */
@@ -2998,7 +3000,8 @@ export class SessionManager extends EventEmitter {
    * The session's subagents and agent-team teammates (any vendor's), with theirs in turn, and those of
    * its nested sessions grouped under them: a nested session is listed only as the group of the
    * subagents found under it, never on its own.
-   * Bounded: SUBAGENT_CAP rows (the newest at each level win) and SUBAGENT_DEPTH levels.
+   * Bounded: SUBAGENT_CAP subagent rows and SUBAGENT_VISITS nested sessions (the newest at each level
+   * win), SUBAGENT_DEPTH levels.
    */
   async subagents(id: string): Promise<SubagentInfo[]> {
     const host = this.sessions.get(id) ?? (await this.load(id));
@@ -3007,19 +3010,25 @@ export class SessionManager extends EventEmitter {
     let rows: { c: SessionSummary; under?: string }[] = [];
     const seen = new Set<string>([hostId]);
     let level: { id: string; under?: string }[] = [{ id: hostId }];
-    for (let depth = 0; depth < SUBAGENT_DEPTH && level.length && rows.length < SUBAGENT_CAP; depth++) {
+    // Subagents and nested sessions have budgets of their own, so many empty nested sessions never
+    // crowd out the subagents.
+    let subs = 0;
+    let nests = 0;
+    for (let depth = 0; depth < SUBAGENT_DEPTH && level.length && subs < SUBAGENT_CAP; depth++) {
       const next: typeof level = [];
       for (const p of level) {
-        const kids = this.childrenOf(p.id)
-          .filter((c) => !seen.has(c.id))
-          .sort((a, b) => a.createdAt - b.createdAt)
-          .slice(-(SUBAGENT_CAP - rows.length));
-        for (const c of kids) {
+        const fresh = this.childrenOf(p.id).filter((c) => !seen.has(c.id));
+        const newest = (l: SessionSummary[], n: number) => (n > 0 ? l.sort((a, b) => a.createdAt - b.createdAt).slice(-n) : []);
+        const s = newest(fresh.filter((c) => c.kind === "subagent"), SUBAGENT_CAP - subs);
+        const n = newest(fresh.filter((c) => c.kind !== "subagent"), SUBAGENT_VISITS - nests);
+        subs += s.length;
+        nests += n.length;
+        for (const c of [...s, ...n]) {
           seen.add(c.id);
           rows.push({ c, under: p.id === hostId ? undefined : p.id });
           next.push({ id: c.id });
         }
-        if (rows.length >= SUBAGENT_CAP) break;
+        if (subs >= SUBAGENT_CAP) break;
       }
       level = next;
     }

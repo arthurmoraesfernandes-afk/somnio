@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionStatus, SubagentInfo } from "@somnio/protocol";
 
 import { rpc } from "../rpc";
-import { isAgentRow, isSubagentOf, treeOrder, type SubagentRow } from "../subagentTree";
+import { isAgentRow, isSubagentOf, nestedSignature, treeOrder, type SubagentRow } from "../subagentTree";
 import { loadChildren, openSession, useStore } from "../store";
 import { displayTitle } from "../tools";
 import { CouncilBranch, useCouncilOn, useCouncilRuns } from "./Council";
@@ -58,6 +58,8 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
   const connected = useStore((s) => s.connected);
   // Changes whenever a child's summary does (status, model, activity).
   const sig = useStore((s) => ids.map((c) => { const v = s.sessions[c]; return v ? `${v.id}:${v.status}:${v.updatedAt}:${v.model ?? ""}` : c; }).join("|"));
+  // Changes whenever a nested session (or a subagent of one the store knows) does: their subagents come from the server only.
+  const nest = useStore((s) => nestedSignature(s, id));
   const sessions = useStore((s) => s.sessions);
   const fallback = useMemo(
     () =>
@@ -67,15 +69,16 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
         .map((v): SubagentInfo => ({ id: v.id, agentId: v.agentId, title: v.title, kind: "subagent", ...(v.cloud ? { cloud: true } : {}), status: v.status, model: v.model, startedAt: v.createdAt, lastAt: v.updatedAt, tools: 0, context: v.context })),
     [ids, sessions],
   );
-  const [infos, setInfos] = useState<{ id: string; list: SubagentInfo[] } | null>(null);
+  const [infos, setInfos] = useState<{ id: string; nest: string; list: SubagentInfo[] } | null>(null);
   useEffect(() => {
-    // Asked once per session even while closed, so the button shows for children the list never loaded.
-    if (!connected || (!active && infos?.id === id)) return;
+    // Asked once per session even while closed, so the button shows for children the list never loaded,
+    // and again while closed when a nested session changes (the button shows for its subagents too).
+    if (!connected || (!active && infos?.id === id && infos.nest === nest)) return;
     let live = true;
     // Bursts of updates (a subagent streaming) are fetched at most every 800 ms.
     const t = setTimeout(() => {
       rpc.call("sessions.subagents", { id }).then(
-        (list) => live && setInfos({ id, list }),
+        (list) => live && setInfos({ id, nest, list }),
         () => undefined,
       );
     }, infos?.id === id ? 800 : 0);
@@ -84,7 +87,7 @@ export function useSubagents(id: string, active: boolean): SubagentRow[] {
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, active, connected, active ? sig : ""]);
+  }, [id, active, connected, active ? sig : "", nest]);
   // The vendor's own subagents and teammates, and nested sessions as groups of theirs (from the server only).
   if (!infos || infos.id !== id) return treeOrder(fallback);
   // Summaries the store has since updated keep their newer status.
@@ -240,7 +243,7 @@ function SubagentsBranch({ list, paneOpen, onPane, close }: BranchProps & { list
       <PopHead text={countText(working, agentRows.length, ["subagent", "subagents"])} paneOpen={paneOpen} onPane={onPane} />
       {list.map((s) =>
         !isAgentRow(s) ? (
-          <button key={s.id} className="sub-row sub-nest" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
+          <button key={s.id} role="listitem" className="sub-row sub-nest" style={s.depth ? { paddingLeft: 8 + s.depth * 14 } : undefined} onClick={() => (close(), void openSession(s.id))} title={s.title}>
             <span className="sub-title">{displayTitle(s.title, "", home) || "…"}</span>
             <KindWords a={s} />
           </button>
