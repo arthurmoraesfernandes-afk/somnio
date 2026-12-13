@@ -309,7 +309,11 @@ export class Reviews {
    * Review the session's change. force: even when this change was reviewed already (the user asked, or
    * the agent called ready). Resolves once the review is started or skipped, not when it ends.
    */
-  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | null | undefined>; notify?: boolean; reseat?: boolean }): Promise<{ started: boolean; why?: string }> {
+  /**
+   * gate: a last check on the review record and the change as they are when a round would start (after
+   * every git read); a reason it returns starts none and is the answer.
+   */
+  async request(id: string, opts: { force: boolean; kinds?: string[]; since?: Promise<string | null | undefined>; notify?: boolean; reseat?: boolean; gate?: (rec: SessionReview | undefined, ch: Change | null) => string | undefined }): Promise<{ started: boolean; why?: string }> {
     const s = this.need(id);
     const a = this.active.get(id);
     if (a) {
@@ -357,6 +361,11 @@ export class Reviews {
     }
     // A review that started meanwhile wins.
     if (this.active.has(id)) return this.request(id, opts);
+    // The checks above read the review record as it was before git answered: a round that ended
+    // meanwhile (it may have reviewed this very change, or failed on it) is decided on again from now.
+    if (this.sessions.summaryOf(id)?.review !== s.review) return this.request(id, opts);
+    const blocked = opts.gate?.(s.review, ch);
+    if (blocked) return { started: false, why: blocked };
     const act: Active = { stop: false, abort: new AbortController(), again: false, seats: [], notify: !!opts.notify };
     this.active.set(id, act);
     void this.run(id, ch, act, opts.kinds)
@@ -749,14 +758,18 @@ export class Reviews {
         if (seat) patch.seat = seat;
         const changedSeat = !!seat && (seat.agentId !== cur?.seat?.agentId || (seat.model ?? "") !== (cur?.seat?.model ?? "") || (seat.effort ?? "") !== (cur?.seat?.effort ?? ""));
         if (patch.on !== cur?.on || changedSeat) this.sessions.setReview(callerId, patch);
-        // Two rounds in a row that could not run on this same change: another try with the same reviewers would fail the same way.
-        const ch = await this.changeOf(s).catch(() => null);
-        if (cur?.state === "failed" && (cur.failures ?? 0) >= 2 && !changedSeat && !kinds?.length && (!ch || !cur.tried || ch.fingerprint === cur.tried)) {
-          const why = (cur.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
-          return `The last ${cur.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
-        }
-        if (!kinds?.length && !changedSeat && ch && ch.fingerprint === cur?.reviewed && cur?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
-        const res = await this.request(callerId, { force: true, kinds, notify: true, reseat: changedSeat });
+        // Decided on the record and the change as they are when the round would start (request runs this
+        // after its own git read, and again whenever a round ended meanwhile), never on an earlier read.
+        const gate = (rec: SessionReview | undefined, ch: Change | null): string | undefined => {
+          // Two rounds in a row that could not run on this same change: another try with the same reviewers would fail the same way.
+          if (rec?.state === "failed" && (rec.failures ?? 0) >= 2 && !changedSeat && !kinds?.length && (!ch || !rec.tried || ch.fingerprint === rec.tried)) {
+            const why = (rec.runs ?? []).filter((x) => x.error).map((x) => `${this.agentName(x.agentId)}: ${x.error}`).join("; ");
+            return `The last ${rec.failures} reviews could not run${why ? ` (${why})` : ""}. Name another reviewer agent, model or effort in ready to try again.`;
+          }
+          if (!kinds?.length && !changedSeat && ch && ch.fingerprint === rec?.reviewed && rec?.state === "passed") return "This change already passed review (verdict PASS): it is ready.";
+          return undefined;
+        };
+        const res = await this.request(callerId, { force: true, kinds, notify: true, reseat: changedSeat, gate });
         if (!res.started) return res.why ?? "No review started.";
         return "A review started: the reviewers run as subagents of this session. End your turn now: their verdict arrives here as a message, with findings to fix or the pass.";
       }

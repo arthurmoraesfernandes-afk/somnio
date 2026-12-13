@@ -1,3 +1,4 @@
+import type fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -78,15 +79,18 @@ function isTitleCandidate(rec: any): string | null {
   return shown;
 }
 
-async function summarize(file: string, agentId: string, parentNative?: string): Promise<HistoryEntry | null> {
-  let stat;
-  try {
-    stat = await fsp.stat(file);
-  } catch {
-    return null;
+async function summarize(file: string, agentId: string, parentNative?: string, known?: fs.Stats): Promise<HistoryEntry | null> {
+  // The scan has just stat'ed it: one stat per file, not two.
+  let stat = known;
+  if (!stat) {
+    try {
+      stat = await fsp.stat(file);
+    } catch {
+      return null;
+    }
   }
   if (stat.size === 0) return null;
-  let head = (await readHeadLines(file, 48 * 1024)).map(parseJson).filter(Boolean);
+  let head = (await readHeadLines(file, 48 * 1024, stat.size)).map(parseJson).filter(Boolean);
   // Large early records (attachments, pasted files) can push the markers past the first read.
   if (stat.size > 48 * 1024 && !head.some((r: any) => r.entrypoint) ) head = (await readHeadLines(file, 768 * 1024)).map(parseJson).filter(Boolean);
   const tail = (await readTailLines(file, stat.size, 64 * 1024)).map(parseJson).filter(Boolean);
@@ -159,8 +163,8 @@ export const claudeHistory: HistoryReader = {
     return out;
   },
 
-  summarize(file, agentId) {
-    return summarize(file.path, agentId, file.parentNative);
+  summarize(file, agentId, st) {
+    return summarize(file.path, agentId, file.parentNative, st);
   },
 
   async load(entry) {

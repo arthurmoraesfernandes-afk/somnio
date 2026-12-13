@@ -9,6 +9,7 @@ import type { AgentProfile, SessionSummary } from "@somnio/protocol";
 import { CLONE_FLAGS, cloudCheckout, cloudWorkNote, isCloudCheckout, sweepCloudCheckouts, type RemoteChange } from "../src/cloud-setup.js";
 import { cloudPolling, pushedIn } from "../src/drivers/cloud.js";
 import { diskLimits, diskProbe, freeBytes, guardFreeSpace, within } from "../src/disk.js";
+import { gitPipeGrace } from "../src/git.js";
 import { setGhToken } from "../src/pr.js";
 import { remoteToChange, Reviews, saysNoChanges } from "../src/reviews.js";
 import { SessionManager } from "../src/sessions.js";
@@ -245,6 +246,37 @@ describe("worktrees", () => {
     const started = all.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<SessionSummary>).value);
     expect(started).toHaveLength(2);
     expect(new Set(started.map((s) => s.worktree?.root)).size).toBe(2);
+  });
+
+  // On Windows an agent started from a worker thread at the same moment can inherit git's pipe ends
+  // and hold them open while it runs; a git that has exited must not wait for those pipes.
+  it.skipIf(process.platform === "win32")("start once git has exited, even while another program holds its output open", async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-leakgit-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const pidFile = path.join(bin, "holder.pid");
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nif [ "$1" = worktree ]; then sleep 30 & echo $! > ${JSON.stringify(pidFile)}; fi\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+    const { m } = setup([acp("alpha")]);
+    diskProbe.free = async () => 100 * 1024 ** 3;
+    const cwd = repo();
+    const prevPath = process.env.PATH;
+    const prevGrace = gitPipeGrace.ms;
+    process.env.PATH = `${bin}${path.delimiter}${prevPath}`;
+    gitPipeGrace.ms = 50;
+    try {
+      const t = Date.now();
+      const a = await m.create({ agentId: "alpha", cwd, worktree: true });
+      expect(Date.now() - t).toBeLessThan(10_000);
+      expect(fs.existsSync(a.worktree!.root)).toBe(true);
+      expect(fs.existsSync(pidFile)).toBe(true);
+    } finally {
+      process.env.PATH = prevPath;
+      gitPipeGrace.ms = prevGrace;
+      try {
+        process.kill(Number(fs.readFileSync(pidFile, "utf8")));
+      } catch {
+        // never started, or gone
+      }
+    }
   });
 });
 

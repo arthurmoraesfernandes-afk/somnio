@@ -56,7 +56,11 @@ describe("nested sessions and messaging", () => {
     const event = await waitFor(async () => (await m.open(a.id)).items.find((i) => i.type === "user" && i.from?.kind === "event"));
     expect(event).toMatchObject({ from: { sessionId: childId, agentId: "beta", kind: "event" } });
     expect((event as any).text).toContain(`The session "Child" (${childId}, Beta, link [Child](somnio://session/${childId})) you started finished a turn.`);
-    await waitFor(async () => lastAssistant((await m.open(a.id)).items)?.text.includes("<somnio-session-event>"));
+    // The reply streams in before the turn ends: wait for the event turn to be over, or a message is queued.
+    await waitFor(async () => {
+      const o = await m.open(a.id);
+      return o.summary.status === "idle" && lastAssistant(o.items)?.text.includes("<somnio-session-event>");
+    });
 
     // "parent" addresses the session that started it; detaching ends the nesting.
     expect(await m.mcpHost.call(childId, "send_message", { session_id: "parent", message: "done" })).toBe(`Delivered to ${a.id}.`);

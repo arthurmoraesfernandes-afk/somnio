@@ -10,7 +10,7 @@ import { SessionManager } from "../src/sessions.js";
 import { McpServer } from "../src/mcp.js";
 import { Store } from "../src/store.js";
 import { TerminalManager } from "../src/terminals.js";
-import { signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
+import { editState, signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 
 const fake = path.join(fixtures, "fake-cloud.mjs");
@@ -42,12 +42,8 @@ async function setup(opts: { store?: Store; conf?: string; signedIn?: boolean } 
   m.terminals = terms;
   const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
   m.cloudClone = async () => clone;
-  const state = path.join(conf, "fake-cloud-state.json");
-  const edit = (fn: (s: any) => void) => {
-    const s = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : { prompts: [] };
-    fn(s);
-    fs.writeFileSync(state, JSON.stringify(s));
-  };
+  // Written whole: the fake cloud and the fake events endpoint read it meanwhile.
+  const edit = (fn: (s: any) => void) => editState(conf, fn);
   const copies = () => (fs.existsSync(path.join(conf, "fake-cloud-copies")) ? Number(fs.readFileSync(path.join(conf, "fake-cloud-copies"), "utf8")) : 0);
   return { m, conf, store, edit, copies };
 }

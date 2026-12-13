@@ -239,8 +239,14 @@ async function main() {
   const tail = () => { const t = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n"); return t ? "\n" + t : ""; };
   const missing = () => name + " (" + req.command + ") is not installed in this cloud environment";
   child.on("error", (e) => finish({ error: e && e.code === "ENOENT" ? missing() : String(e && e.message) }));
-  // Through a shell (Windows) a missing program is the shell's error, not ENOENT.
-  child.on("exit", (code) => setTimeout(() => finish({ error: /not recognized as an internal or external command|command not found/i.test(stderr) ? missing() : name + " exited" + (code ? " with code " + code : "") + tail() }), 100));
+  // Through a shell (Windows) a missing program is the shell's error, not ENOENT. The agent's end is
+  // read once its output is (close): "exit" can come before the last of stdout and stderr, so a
+  // fixed wait after it can miss the shell's message or the turn's last lines on a busy machine.
+  // A program it started that keeps the pipes open doesn't hold the turn: a while after the exit,
+  // what was read stands.
+  const ended = (code) => finish({ error: /not recognized as an internal or external command|command not found/i.test(stderr) ? missing() : name + " exited" + (code ? " with code " + code : "") + tail() });
+  child.on("close", (code) => ended(code));
+  child.on("exit", (code) => setTimeout(() => ended(code), 5000));
   child.stdin.on("error", () => undefined);
 
   let nextId = 1;

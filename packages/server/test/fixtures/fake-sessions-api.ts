@@ -5,18 +5,56 @@
 // thinking display to "summarized" before the turn was taken: a display applies to the prompts that
 // came after it (the state's displays, each from a prompt index), never to turns that already ran.
 // Pages of `limit` events: no cursor gives the newest, before_id older ones, after_id newer ones.
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
 export const TOKEN = "test-token";
 
+/**
+ * Write a file whole: a temp file renamed over it, so a reader (fake-cloud.mjs in another process, this
+ * server, a test) never sees it half-written. The rename is retried while Windows reports the target busy.
+ */
+export function writeFileAtomic(file: string, data: string): void {
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, data);
+  for (let i = 0; ; i++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if (i >= 50 || !["EPERM", "EACCES", "EBUSY"].includes((e as NodeJS.ErrnoException).code ?? "")) {
+        fs.rmSync(tmp, { force: true });
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
+/** The fake cloud's state (<CLAUDE_CONFIG_DIR>/fake-cloud-state.json), or `empty` when there is none yet. */
+export function readState(conf: string, empty: any = { prompts: [] }): any {
+  const file = path.join(conf, "fake-cloud-state.json");
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : empty;
+}
+
+export function writeState(conf: string, st: unknown): void {
+  writeFileAtomic(path.join(conf, "fake-cloud-state.json"), JSON.stringify(st));
+}
+
+/** Change the fake cloud's state in place. */
+export function editState(conf: string, fn: (st: any) => void): void {
+  const st = readState(conf);
+  fn(st);
+  writeState(conf, st);
+}
+
 // Somnio's notes (where images are, that they follow) aren't what the fake agent answers to.
 const NOTES = /\s*<somnio-note>(?:Images attached|This message has images)[\s\S]*?<\/somnio-note>/g;
 
 function events(conf: string): { list: any[]; status?: number } {
-  const file = path.join(conf, "fake-cloud-state.json");
-  const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { prompts: [] };
+  const st = readState(conf);
   const out: any[] = [];
   const at = (n: number) => new Date(1_700_000_000_000 + n).toISOString();
   st.prompts.forEach((p: unknown, i: number) => {
@@ -48,15 +86,14 @@ function post(conf: string, posts: Posted[], controls: Posted[], req: http.Incom
   req.setEncoding("utf8").on("data", (d) => (raw += d));
   req.on("end", () => {
     const body = JSON.parse(raw);
-    const file = path.join(conf, "fake-cloud-state.json");
-    const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { prompts: [] };
+    const st = readState(conf);
     // A control request (listed apart from messages): set_max_thinking_tokens sets the thinking display.
     if (body.events?.every((ev: any) => ev.type === "control_request")) {
       controls.push({ url: req.url ?? "", headers: req.headers, body });
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { type: "authentication_error" } });
       if (st.controlStatus) return send(st.controlStatus, { error: { type: "invalid_request_error" } });
       for (const ev of body.events) if (ev.request?.subtype === "set_max_thinking_tokens" && "thinking_display" in ev.request) (st.displays ??= []).push({ from: st.prompts.length, display: ev.request.thinking_display });
-      fs.writeFileSync(file, JSON.stringify(st));
+      writeState(conf, st);
       return send(200, { events: body.events });
     }
     posts.push({ url: req.url ?? "", headers: req.headers, body });
@@ -70,7 +107,7 @@ function post(conf: string, posts: Posted[], controls: Posted[], req: http.Incom
       (st.blocks ??= {})[st.prompts.length - 1] = images;
       (st.images ??= {})[st.prompts.length - 1] = images.map((b) => `${b.source.media_type}=${b.source.data}`).join(",");
     }
-    fs.writeFileSync(file, JSON.stringify(st));
+    writeState(conf, st);
     send(200, { events: body.events });
   });
 }
@@ -94,8 +131,7 @@ export async function startFakeSessionsApi(conf: string): Promise<{ url: string;
     };
     // The account's sessions, newest first: the state's sessionsList, in pages of `limit` after after_id.
     if (url.pathname === "/v1/sessions") {
-      const file = path.join(conf, "fake-cloud-state.json");
-      const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const st = readState(conf, {});
       requests.push({ list: "1", ...Object.fromEntries(url.searchParams) });
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { message: "bad token" } });
       const all: any[] = st.sessionsList ?? [];
@@ -106,8 +142,7 @@ export async function startFakeSessionsApi(conf: string): Promise<{ url: string;
     }
     const one = /^\/v1\/sessions\/([A-Za-z0-9_]+)$/.exec(url.pathname);
     if (one) {
-      const file = path.join(conf, "fake-cloud-state.json");
-      const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const st = readState(conf, {});
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { message: "bad token" } });
       // repo: the repository the cloud session runs on, as its record lists it.
       const context = st.repo ? { session_context: { sources: [{ git_repository: { url: `https://github.com/${st.repo}`, revision: "main" } }] } } : {};

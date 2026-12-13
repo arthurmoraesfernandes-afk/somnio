@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { branches, commit, createWorktree, isGitLockError, switchBranch, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status, worktreeAdd } from "../src/git.js";
+import { branches, commit, createWorktree, git, gitPipeGrace, isGitLockError, switchBranch, diff, discard, removeWorktree, parseNumstat, parseStatus, push, slug, stage, status, worktreeAdd } from "../src/git.js";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 
@@ -186,5 +186,46 @@ describe("slug", () => {
     expect(slug("Add OAuth & refresh tokens: v2")).toBe("add-oauth-refresh-tokens-v2");
     expect(slug("***")).toBe("session");
     expect(slug("a".repeat(60))).toHaveLength(40);
+  });
+});
+
+// A stand-in git on PATH (a shell script, so not on Windows) to drive git()'s own limits.
+describe.skipIf(process.platform === "win32")("git() limits", () => {
+  const withGit = async (script: string, fn: () => Promise<void>) => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-fakegit-"));
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const prev = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${prev}`;
+    try {
+      await fn();
+    } finally {
+      process.env.PATH = prev;
+    }
+  };
+
+  it("limits stdout and stderr each on their own, as execFile does", async () => {
+    await withGit("printf 12345678; printf 12345678 >&2", async () => {
+      expect(await git(os.tmpdir(), ["x"], { maxBuffer: 10 })).toBe("12345678");
+      await expect(git(os.tmpdir(), ["x"], { maxBuffer: 5 })).rejects.toThrow(/12345678|maxBuffer/);
+    });
+  });
+
+  it("stops timing a git that exited, while another program keeps its output open", async () => {
+    const prevGrace = gitPipeGrace.ms;
+    gitPipeGrace.ms = 400;
+    try {
+      // The holder keeps git's stdout open past the timeout; git itself answers at once.
+      await withGit("(sleep 2) & printf done", async () => {
+        expect(await git(os.tmpdir(), ["x"], { timeout: 150 })).toBe("done");
+      });
+    } finally {
+      gitPipeGrace.ms = prevGrace;
+    }
+  });
+
+  it("takes a timeout of 0 as none, as execFile does", async () => {
+    await withGit("sleep 0.2; printf late", async () => {
+      expect(await git(os.tmpdir(), ["x"], { timeout: 0 })).toBe("late");
+    });
   });
 });

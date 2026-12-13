@@ -1,5 +1,5 @@
 import crossSpawnModule, { spawn as crossSpawn } from "cross-spawn";
-import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -245,7 +245,14 @@ export function killTree(child: ChildProcess | undefined): void {
   const pid = child.pid;
   if (!POSIX) {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => undefined);
+    // Synchronously: until this thread's loop sees the exit, the child's handle stays open, so its pid
+    // can't be freed and handed to another process (a test worker, a program of the user's) before
+    // taskkill looks it up. An async taskkill started here could end that other process's tree.
+    try {
+      execFileSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 15000 });
+    } catch {
+      /* already gone */
+    }
     return;
   }
   if (ownedGroups.get(pid) !== child) {

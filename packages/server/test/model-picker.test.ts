@@ -160,7 +160,10 @@ describe("model picker in nested sessions", () => {
     await m.setModel(child.id, "fake-large");
     await m.resume(child.id);
     await waitFor(async () => (await m.open(child.id)).summary.live);
-    await new Promise((r) => setTimeout(r, 500));
+    // Reopening follows the cloud session until the earlier turn has been read again (the session
+    // shows running and refuses a send meanwhile): checked once that read is done, however long it takes.
+    await idle(m, child.id);
+    await waitFor(() => !(m as any).sessions.get(child.id).driver.refuseSend?.());
     expect((await m.open(child.id)).summary.model).toBe("fake-large");
     // The next turn runs on it.
     await m.send(child.id, "again");

@@ -16,6 +16,7 @@ import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
 import { Helpers, type Fetch } from "../src/helper-models.js";
 import { TerminalManager } from "../src/terminals.js";
+import { editState } from "./fixtures/fake-sessions-api.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { pathToFileURL } from "node:url";
 
@@ -135,11 +136,13 @@ describe("cloud relay", () => {
 
   it("declines a permission nobody can answer, and follows the agent's mode", () => {
     const asked = turn(hook(relayPrompt(req(), "use a tool")).reason!);
+    expect(asked.error).toBeUndefined();
     const tool: any = asked.updates.find((u) => u.sessionUpdate === "tool_call");
     expect(tool).toMatchObject({ status: "failed", title: "Write hello.txt" });
     expect(String(tool.toolCallId)).toMatch(/^[0-9a-f]{8}:t1$/);
     expect(asked.updates.some((u: any) => u.sessionUpdate === "notice" && /Declined: Write hello.txt/.test(u.message))).toBe(true);
     const yolo = turn(hook(relayPrompt(req({ mode: "yolo", model: "fake-large" }), "use a tool")).reason!);
+    expect(yolo.error).toBeUndefined();
     expect(yolo.updates.find((u) => u.sessionUpdate === "tool_call")).toMatchObject({ status: "completed" });
     expect(yolo).toMatchObject({ mode: "yolo", model: "fake-large" });
   });
@@ -325,6 +328,21 @@ describe("cloud relay", () => {
     expect(missing.error).toMatch(/somnio-no-such-cli\) is not installed in this cloud environment/);
     const crash = turn(hook(relayPrompt(req({ args: [fakeAcp], env: { FAKE_ACP_HANG_INIT: "1" } }), "hi"), { SOMNIO_RELAY_SETUP_MS: "300" }).reason!);
     expect(crash.error).toMatch(/didn't answer initialize/);
+    // What the agent writes is read to its end, however long after its exit it arrives (a shell's
+    // message about a missing program, on a busy machine): here a program it started writes it later.
+    const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "somnio-relay-late-")), "late.cjs");
+    // On Windows the agent runs under cmd.exe, and a program it starts there doesn't reliably keep the
+    // relay's stderr pipe once both have exited: there the agent writes the line itself as it exits, as
+    // cmd.exe does with its own message.
+    const lateSrc =
+      process.platform === "win32"
+        ? `require("node:fs").writeSync(2, "boom at the end\\n");\nprocess.exit(1);\n`
+        : `const { spawn } = require("node:child_process");\nspawn(process.execPath, ["-e", "setTimeout(() => process.stderr.write('boom at the end\\\\n'), 300)"], { stdio: ["ignore", "ignore", "inherit"] });\nprocess.exit(1);\n`;
+    fs.writeFileSync(late, lateSrc);
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify([...fakeSpecs, { command: "node", args: [late] }]));
+    const ended = turn(hook(relayPrompt(req({ args: [late] }), "hi")).reason!);
+    expect(ended.error).toBe("Gemini CLI exited with code 1\nboom at the end");
+    fs.writeFileSync(path.join(home, ".somnio", "relay-allow.json"), JSON.stringify(fakeSpecs));
   });
 
   it("asks for credentials from the environment when the agent needs a sign-in", () => {
@@ -443,8 +461,7 @@ describe("cloud relay", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     expect((await m.open(s.id)).summary.model).toBe("fake-small");
     // The next turn's first reads fail, so the model is picked before its result (which says fake-small) is read.
-    const stateFile = path.join(conf, "fake-cloud-state.json");
-    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), teleports: 0 }));
+    editState(conf, (st) => (st.teleports = 0));
     await m.send(s.id, "again");
     await m.setModel(s.id, "fake-large");
     await waitFor(() => said("You said: again"));

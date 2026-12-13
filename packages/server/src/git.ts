@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,22 +16,84 @@ export class GitError extends Error {
   }
 }
 
-/** Run git in `cwd`. Prompts are off so a push without credentials fails instead of hanging. */
+/** How long git's output may stay open after git exited before what it wrote is taken as all of it. */
+export const gitPipeGrace = { ms: 1000 };
+
+/**
+ * Run git in `cwd`. Prompts are off so a push without credentials fails instead of hanging.
+ *
+ * Settles when git exits, not only when its output pipes close: on Windows a program another thread
+ * starts at the same moment (agents start from worker threads there) can inherit git's pipe ends and
+ * keep them open as long as it runs, so waiting for the pipes alone held a call until the timeout.
+ */
 export function git(cwd: string, args: string[], opts: { okCodes?: number[]; timeout?: number; maxBuffer?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      args,
-      { cwd, timeout: opts.timeout ?? 60_000, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
-      (err, stdout, stderr) => {
-        const code = err ? (typeof (err as any).code === "number" ? (err as any).code : null) : 0;
-        if (err && !(code !== null && opts.okCodes?.includes(code))) {
-          const msg = `${stderr}`.trim() || `${stdout}`.trim() || err.message;
-          return reject(new GitError(msg.split(/\r?\n/).slice(-6).join("\n"), code));
-        }
-        resolve(`${stdout}`);
-      },
-    );
+    const max = opts.maxBuffer ?? 16 * 1024 * 1024;
+    let child: ChildProcess;
+    try {
+      child = spawn("git", args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } });
+    } catch (e) {
+      return reject(new GitError((e as Error).message, null));
+    }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    const sizes = new Map<Buffer[], number>();
+    let failure: string | undefined;
+    let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let done = false;
+    let grace: NodeJS.Timeout | undefined;
+    const text = (b: Buffer[]) => Buffer.concat(b).toString("utf8");
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      clearTimeout(grace);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      const stdout = text(out);
+      const code = failure ? null : (exit?.code ?? null);
+      if (failure || code !== 0) {
+        if (code !== null && opts.okCodes?.includes(code)) return resolve(stdout);
+        const why = failure ?? `Command failed: git ${args.join(" ")}${exit?.signal ? ` (${exit.signal})` : ""}`;
+        const msg = text(err).trim() || stdout.trim() || why;
+        return reject(new GitError(msg.split(/\r?\n/).slice(-6).join("\n"), code));
+      }
+      resolve(stdout);
+    };
+    const stop = (why: string) => {
+      failure ??= why;
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
+      finish();
+    };
+    // Each stream has its own limit, as with execFile.
+    const take = (into: Buffer[]) => (d: Buffer) => {
+      const size = (sizes.get(into) ?? 0) + d.length;
+      sizes.set(into, size);
+      if (size > max) return stop("git output exceeded maxBuffer");
+      into.push(d);
+    };
+    child.stdout!.on("data", take(out));
+    child.stderr!.on("data", take(err));
+    // As with execFile, a timeout of 0 (or less) means none.
+    const limit = opts.timeout ?? 60_000;
+    let timer: NodeJS.Timeout | undefined = limit > 0 ? setTimeout(() => stop(`git ${args[0] ?? ""} timed out`), limit) : undefined;
+    child.on("error", (e) => stop(e.message));
+    child.on("exit", (code, signal) => {
+      exit = { code, signal };
+      // Git ran within its time: only the grace for its output is left.
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      // What git wrote is in the pipes by now; a pipe held open by another program never ends.
+      grace = setTimeout(finish, gitPipeGrace.ms);
+    });
+    child.on("close", (code, signal) => {
+      exit ??= { code, signal };
+      finish();
+    });
   });
 }
 
