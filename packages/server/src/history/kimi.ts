@@ -4,6 +4,7 @@ import path from "node:path";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, listDir, parseJson, readHeadLines, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
 
 /**
@@ -243,6 +244,15 @@ function outputText(out: unknown): string {
   }
 }
 
+/** A compaction's summary: its display text, else what the model sees, else a legacy summary message. */
+function kimiSummary(r: any): string | undefined {
+  if (str(r.summary)) return r.summary;
+  if (str(r.contextSummary)) return r.contextSummary;
+  const c = isObj(r.summary) ? r.summary.content : undefined;
+  const t = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b: any) => isObj(b) && b.type === "text" && str(b.text)).map((b: any) => b.text).join("\n") : "";
+  return t || undefined;
+}
+
 /** Transcript items from one agent's wire.jsonl, following the active branch. */
 export function kimiItems(records: any[], subagent = false): TranscriptItem[] {
   const projected = activeChain(records) ?? { chain: records.map((r, i) => ({ r, line: i + 1 })), paired: new Set<number>() };
@@ -258,6 +268,7 @@ export function kimiItems(records: any[], subagent = false): TranscriptItem[] {
       if (text) items.push({ type: "user", id: str(r.promptId) ?? str(r.messageId) ?? `turn:${line}`, text, at });
     } else if (r.type === "context.clear" || r.type === "context.apply_compaction") {
       anchors = [];
+      if (r.type === "context.apply_compaction") addCompaction(items, { id: `compact:${line}`, text: CODEX_COMPACTED, at, summary: kimiSummary(r) });
     } else if (r.type === "context.undo") {
       // A switch's paired legacy undo is already applied by the branch projection.
       if (projected.paired.has(line)) continue;

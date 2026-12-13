@@ -4,6 +4,7 @@ import path from "node:path";
 import type { TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, listDir, parseJson, type HistoryFile, type HistoryReader } from "./common.js";
 
 interface GeminiSession {
@@ -106,10 +107,18 @@ export const geminiHistory: HistoryReader = {
 
 export function geminiItems(s: GeminiSession): TranscriptItem[] {
   const items: TranscriptItem[] = [];
+  let compressed = false;
   for (const m of s.messages) {
     const at = m.timestamp ? Date.parse(m.timestamp) : undefined;
     const text = contentText(m.content);
-    if (m.type === "user") {
+    // Compression writes its snapshot as a user message and the model's acknowledgement after it.
+    const ack = compressed && (m.type === "gemini" || m.type === "model") && !m.toolCalls?.length && /^Got it\. Thanks for the additional context!?\s*$/.test(text.trim());
+    compressed = false;
+    if (ack) continue;
+    if (m.type === "user" && /^\s*<state_snapshot>/.test(text)) {
+      addCompaction(items, { id: m.id, text: CODEX_COMPACTED, at, summary: text });
+      compressed = true;
+    } else if (m.type === "user") {
       if (text && !isSeed(text)) items.push({ type: "user", id: m.id, text, at });
     } else if (m.type === "gemini" || m.type === "model") {
       const thoughts = Array.isArray(m.thoughts) ? m.thoughts.map((t: any) => (typeof t === "string" ? t : [t.subject, t.description].filter(Boolean).join(": "))).join("\n\n") : "";
