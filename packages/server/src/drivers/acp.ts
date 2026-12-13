@@ -12,6 +12,7 @@ import { remoteBridge } from "../mcp.js";
 import { killTree, spawnAgent, spawnOwned } from "../proc.js";
 import { toolOutputText } from "../toolinfo.js";
 import { errorText, type Driver, type DriverContext, type DriverSession, type Published, type Sink } from "./types.js";
+import { CODEX_COMPACTED, liveCompaction } from "../compaction.js";
 
 const PROTOCOL_VERSION = 1;
 
@@ -240,7 +241,7 @@ export class AcpMapper {
         this.ctx.upsert({ type: "notice", id: `notice-${Date.now()}-${this.seq++}`, level: update.level === "error" ? "error" : update.level === "warning" ? "warning" : "info", text: update.message ?? update.text ?? "", at: Date.now() });
         return;
       case "compaction_update":
-        this.ctx.upsert({ type: "notice", id: `compact-${Date.now()}`, level: "info", text: "Context compacted", at: Date.now() });
+        this.ctx.upsert(liveCompaction(undefined, { id: `compact-${Date.now()}`, text: CODEX_COMPACTED, at: Date.now() }));
         return;
       case "subagent_update": {
         const key = update.subagentId ?? update.toolCallId ?? "subagent";

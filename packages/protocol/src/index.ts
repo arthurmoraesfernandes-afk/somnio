@@ -1018,7 +1018,11 @@ export type TranscriptItem =
       at?: number;
     }
   | { type: "plan"; id: string; entries: PlanEntry[]; at?: number }
-  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number }
+  /**
+   * `compaction` marks a context compaction's marker; `detail` is its continuity summary (the text the
+   * CLI hands the model after compacting), shown behind the marker rather than as a message.
+   */
+  | { type: "notice"; id: string; level: "info" | "warning" | "error"; text: string; at?: number; compaction?: boolean; detail?: string }
   /** An agent's own sign-in (e.g. a device code). Its output is cleared once the attempt ends. */
   | { type: "signin"; id: string; attemptId: string; state: "active" | "done" | "failed" | "cancelled"; text: string; at?: number }
   | { type: "permission"; id: string; request: PermissionRequest; resolution?: string; at?: number }

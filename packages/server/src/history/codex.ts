@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { describeTool, toolOutputText } from "../toolinfo.js";
 import { cleanTitle, lastRecordTime, parseJson, readHeadLines, readJsonl, walkFiles, type HistoryReader } from "./common.js";
 
@@ -102,9 +103,12 @@ export async function parseCodexRollout(records: AsyncIterable<any> | Iterable<a
     if (r.type === "event_msg") {
       if (p.type === "user_message" && p.message && !isInjected(p.message)) items.push({ type: "user", id: id(), text: p.message, at });
       else if (p.type === "agent_message" && p.message) items.push({ type: "assistant", id: id(), text: p.message, at });
-      else if (p.type === "context_compacted") items.push({ type: "notice", id: id(), level: "info", text: "Context compacted", at });
+      else if (p.type === "context_compacted") addCompaction(items, { id: id(), text: CODEX_COMPACTED, at });
       else if (p.type === "turn_aborted") items.push({ type: "notice", id: id(), level: "warning", text: "Interrupted", at });
       else if (p.type === "error" && p.message) items.push({ type: "notice", id: id(), level: "error", text: p.message, at });
+    } else if (r.type === "compacted") {
+      // The continuity summary a local compaction hands the model (a remote one leaves it empty).
+      addCompaction(items, { id: id(), text: CODEX_COMPACTED, at, summary: typeof p.message === "string" ? p.message : undefined });
     } else if (r.type === "response_item") {
       if (p.type === "reasoning") {
         const text = (p.summary ?? []).map((s: any) => s.text ?? "").filter(Boolean).join("\n\n");

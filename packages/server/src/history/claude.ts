@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
+import { addCompaction, COMPACTED, isClaudeCompactSummary } from "../compaction.js";
 import { isNarrationSignature } from "../drivers/narration.js";
 import { describeTool, isCopyPlaceholder, toolOutputText } from "../toolinfo.js";
 import { cleanTitle, lastRecordTime, lastTimestamp, listDir, parseJson, pool, readHeadLines, readJsonl, readTailLines, type HistoryEntry, type HistoryFile, type HistoryReader } from "./common.js";
@@ -70,9 +71,9 @@ function displayUserText(text: string): string | null {
 }
 
 function isTitleCandidate(rec: any): string | null {
-  if (rec?.type !== "user" || rec.isMeta || rec.isCompactSummary) return null;
+  if (rec?.type !== "user" || rec.isMeta) return null;
   const t = userText(rec.message?.content);
-  if (!t) return null;
+  if (!t || isClaudeCompactSummary(rec, t)) return null;
   const shown = displayUserText(t);
   if (!shown || shown.startsWith("/")) return null;
   return shown;
@@ -200,14 +201,16 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
           }
         }
       }
-      if (r.isMeta || r.isCompactSummary) {
-        if (r.isCompactSummary) items.push({ type: "notice", id: r.uuid, level: "info", text: "Conversation compacted", at });
+      if (r.isMeta) continue;
+      const said = userText(content);
+      if (isClaudeCompactSummary(r, said)) {
+        addCompaction(items, { id: r.uuid, text: COMPACTED, at, summary: said ?? undefined });
         continue;
       }
       const images = Array.isArray(content)
         ? content.filter((c: any) => c?.type === "image" && c.source?.type === "base64").map((c: any) => ({ mediaType: c.source.media_type, data: c.source.data }))
         : [];
-      const text = userText(content);
+      const text = said;
       // A message of images alone is a message too.
       const shown = text == null ? null : displayUserText(text);
       if (!shown && !(images.length && !text?.trim())) continue;
@@ -233,7 +236,7 @@ export async function parseClaudeTranscript(records: AsyncIterable<any> | Iterab
         }
       });
     } else if (r.type === "system" && r.subtype === "compact_boundary") {
-      items.push({ type: "notice", id: r.uuid, level: "info", text: "Conversation compacted", at });
+      addCompaction(items, { id: r.uuid, text: COMPACTED, at });
     }
   }
   if (!live) for (const t of tools.values()) if (t.status === "running" && !unknown.has(t.id)) t.status = "done";
