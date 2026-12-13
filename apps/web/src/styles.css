@@ -16,6 +16,7 @@
   --ok: #2f9e6a;
   --warn: #c98a1b;
   --err: #d14b4b;
+  --unread: #2f7fe0;
   --code-bg: #f4f2ee;
   --user-bubble: #efece5;
   --shadow: 0 1px 2px rgba(20, 15, 5, 0.04), 0 8px 28px rgba(20, 15, 5, 0.07);
@@ -40,6 +41,7 @@
   --accent: #9286ff;
   --accent-2: #c2b9ff;
   --accent-soft: rgba(146, 134, 255, 0.16);
+  --unread: #5a9dff;
   --code-bg: #232220;
   --user-bubble: #302f2b;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -3618,6 +3620,13 @@ select {
 .msg-actions:focus-within {
   opacity: 1;
 }
+.msg-when {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .msg-actions .icon-btn {
   width: 26px;
   height: 26px;
@@ -4682,10 +4691,19 @@ kbd {
   }
 }
 
-/* A turn that ended while another view was showing. */
-.sb-row.unseen .sb-title {
-  font-weight: 600;
-  color: var(--text);
+/* Row dots: something waits on the person (amber), or a reply they have not opened (blue). */
+.sb-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+  border-radius: 50%;
+}
+.sb-dot.attention {
+  background: var(--warn);
+}
+.sb-dot.unread {
+  background: var(--unread);
 }
 
 /* Library: MCP servers, skills and plugins for every agent */
@@ -7790,6 +7808,24 @@ select.choice:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.team-switch {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 4px;
+  min-width: 0;
+  max-width: 70%;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.team-switch:hover,
+.team-switch:focus-visible {
+  border-color: var(--line);
 }
 .team-tabs {
   display: flex;

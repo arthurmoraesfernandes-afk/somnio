@@ -40,7 +40,7 @@ const queued = new Map<string, () => void>();
 /** Prices are only sent while their setting is on, so the setting is part of the key. */
 const modelKey = (a: AgentProfile, cwd: string, env: Record<string, string> | undefined, prices?: boolean, ranked?: boolean) => JSON.stringify([a, cwd, env ?? {}, !!prices, !!ranked]);
 
-export function NewSession({ under }: { under?: string } = {}) {
+export function NewSession({ under, team: teamIn }: { under?: string; team?: { cwd?: string; repo?: string } } = {}) {
   const host = useStore((s) => (under ? s.sessions[under] : undefined));
   const hostAgent = useStore((s) => s.agents.find((a) => a.id === host?.agentId));
   const allAgents = useStore((s) => s.agents);
@@ -54,14 +54,14 @@ export function NewSession({ under }: { under?: string } = {}) {
   // A folder the list is narrowed to is where a new session most likely belongs.
   const folderFilter = useStore((s) => s.list.query.cwd);
   const [agentId, setAgentId] = useState<string>("");
-  const [cwd, setCwd] = useState<string>("");
+  const [cwd, setCwd] = useState<string>(teamIn?.cwd ?? "");
   // Like Claude Code: a session works in the folder's own checkout unless a worktree is asked for.
   const [worktree, setWorktree] = useState(false);
   // Run on the vendor's cloud instead of this machine: on a GitHub repository, in a cloud environment or project if one is named.
-  const [cloudRepo, setCloudRepo] = useState("");
+  const [cloudRepo, setCloudRepo] = useState(teamIn?.repo ?? "");
   const [cloudEnv, setCloudEnv] = useState("");
   // Team mode: chosen only here, when a top-level session starts.
-  const [team, setTeam] = useState(false);
+  const [team, setTeam] = useState(!!teamIn && !under);
   const coding = useCodingView();
   const [repo] = useGitStatus(cwd || undefined, 0);
   const [values, setValues] = useState<ComposerValues>({});

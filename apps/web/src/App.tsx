@@ -122,7 +122,7 @@ export function App() {
     <div className={`app ${sidebarOpen ? "with-sidebar" : ""} ${browserOpen ? "with-browser" : ""}`} style={{ "--browser-w": `${browserW}px` } as CSSProperties}>
       {sidebarOpen && <Sidebar />}
       <main className={`main ${showSplit ? "split" : ""}`}>
-        {view.kind === "new" && <NewSession key={view.under ?? ""} under={view.under} />}
+        {view.kind === "new" && <NewSession key={view.under ?? (view.team ? `team:${view.team.cwd ?? ""}:${view.team.repo ?? ""}` : "")} under={view.under} team={view.team} />}
         {view.kind === "session" && <SessionView key={view.id} id={view.id} />}
         {showSplit && (
           <div className="split-pane owns-titlebar">
