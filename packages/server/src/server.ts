@@ -653,6 +653,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.respond": ({ id, requestId, response }) => manager.respond(id, requestId, response),
     "sessions.signInInput": ({ id, attemptId, text }) => manager.signInInput(id, attemptId, text),
     "sessions.update": ({ id, ...patch }) => manager.update(id, patch),
+    "sessions.read": ({ id }) => manager.markRead(id),
     "sessions.close": ({ id }) => manager.close(id),
     "sessions.delete": ({ id }) => manager.delete(id),
     "sessions.logs": ({ id }) => manager.logs(id),

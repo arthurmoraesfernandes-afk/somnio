@@ -587,6 +587,10 @@ export interface SessionSummary {
   turnState?: { state: "done" | "working" | "blocked" | "failed"; detail: string; needs?: string; at: number };
   /** Helper automations: what a running subagent or nested session is doing, in 3-5 words. */
   progress?: string;
+  /** While awaiting: the permission prompt or question waiting on the person, as text (the newest when several wait). */
+  attention?: string;
+  /** A turn ended with a reply the person has not opened yet; cleared by sessions.read. */
+  unread?: boolean;
   /** The transcript view the person picked for this session; unset uses the default (Focus for nested sessions and subagents). */
   view?: TranscriptView;
   /**
@@ -2301,6 +2305,8 @@ export interface RpcMethods {
   /** Type into a running sign-in. Rejected unless attemptId is the active attempt. */
   "sessions.signInInput": { params: { id: string; attemptId: string; text: string }; result: void };
   "sessions.update": { params: { id: string; title?: string; pinned?: boolean; archived?: boolean; view?: TranscriptView | null }; result: SessionSummary };
+  /** The person viewed the session: its reply is read (clears SessionSummary.unread). */
+  "sessions.read": { params: { id: string }; result: void };
   "sessions.close": { params: { id: string }; result: void };
   "sessions.delete": { params: { id: string }; result: void };
   "sessions.logs": { params: { id: string }; result: string[] };
