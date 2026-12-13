@@ -110,7 +110,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
     // FAKE_PING: a message from another session is answered with a message back to it.
     const from = process.env.FAKE_PING ? /<somnio-message from_session="([^"]+)"/.exec(p)?.[1] : undefined;
     const say = from ? `Pong.\n<somnio-request>${JSON.stringify({ tool: "send_message", arguments: { session_id: from, message: "ping" } })}</somnio-request>` : p.includes("SAY:") ? p.slice(p.indexOf("SAY:") + 4).split("\n\n<somnio-note>")[0] : undefined;
-    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", content: [{ type: "text", text: say !== undefined ? say : p.includes("MIXED_SOMNIO") ? 'Working.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>\n<somnio-request>{"tool":"final_message","arguments":{"text":"Mixed turn done."}}</somnio-request>' : p.includes("FINAL_SOMNIO") ? 'Done.\n<somnio-request>{"tool":"final_message","arguments":{"text":"All done in the cloud."}}</somnio-request>' : p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p.replace(NOTE, "")}${images[i] ? ` images:${images[i]}` : ""}` }], stop_reason: "end_turn" } });
+    // USAGE: the reply carries the API's usage and model, as the cloud's records do.
+    const usage = p.includes("USAGE") ? { model: "claude-fake-1", usage: { input_tokens: 10, cache_creation_input_tokens: 200, cache_read_input_tokens: 3000, output_tokens: 40 } } : {};
+    recs.push({ type: "assistant", uuid: randomUUID(), sessionId: sid, timestamp: at(i * 2 + 1), message: { role: "assistant", ...usage, content: [{ type: "text", text: say !== undefined ? say : p.includes("MIXED_SOMNIO") ? 'Working.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>\n<somnio-request>{"tool":"final_message","arguments":{"text":"Mixed turn done."}}</somnio-request>' : p.includes("FINAL_SOMNIO") ? 'Done.\n<somnio-request>{"tool":"final_message","arguments":{"text":"All done in the cloud."}}</somnio-request>' : p.includes("ASK_SOMNIO") || (process.env.FAKE_LOOP && p.includes("<somnio-result>")) ? 'On it.\n<somnio-request>{"tool":"list_agents","arguments":{}}</somnio-request>' : `reply:${p.replace(NOTE, "")}${images[i] ? ` images:${images[i]}` : ""}` }], stop_reason: "end_turn" } });
   });
   recs.push({ type: "user", isMeta: true, uuid: randomUUID(), sessionId: sid, timestamp: at(99), message: { role: "user", content: "This session is being continued from another machine." } });
   fs.writeFileSync(path.join(dir, `${sid}.jsonl`), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
@@ -119,6 +121,14 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const input = await readAll();
   const resume = args.includes("resume");
   const id = resume ? args[args.length - 2] : "th_cloud_1";
+  // As the real CLI: the cloud manages a thread's effort, so --cloud refuses the local override.
+  const override = args.find((a, i) => args[i - 1] === "-c" && /^model_reasoning_effort=/.test(a));
+  if (override) {
+    process.stderr.write("Error: --cloud cannot enforce the local config override model_reasoning_effort\n");
+    process.exit(1);
+  }
+  // Every prompt the cloud thread got, for tests to read.
+  if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(input) + "\n");
   out({ type: "thread.started", thread_id: id });
   out({ type: "turn.started" });
   if (input.includes("FAIL")) {
@@ -131,7 +141,9 @@ if (args.includes("--teleport") && args.includes("-p")) {
   const files = args.flatMap((a, i) => (args[i - 1] === "-i" ? [a] : []));
   const shown = args.map((a, i) => (args[i - 1] === "-i" ? path.basename(a) : a));
   const img = files.length ? `|img:${files.map((f) => fs.readFileSync(f).toString("base64")).join(",")}|dir:${path.dirname(files[0])}` : "";
-  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: `echo:${input.trim()}|${JSON.stringify(shown)}${img}` } });
+  // SAY:<text> replies with that text (up to Somnio's own framing after it); otherwise an echo.
+  const say = /SAY:([\s\S]*?)(?:\n\n<somnio-|$)/.exec(input)?.[1];
+  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: say !== undefined && !input.startsWith("<somnio-result>") ? say.trim() : `echo:${input.trim()}|${JSON.stringify(shown)}${img}` } });
   out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 } else if (args.includes("--cloud") && args.includes("-p")) {
   const input = await readAll();

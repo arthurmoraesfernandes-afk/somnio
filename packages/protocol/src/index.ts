@@ -447,6 +447,59 @@ export interface SessionCloud {
   effort?: string;
   /** Refs (refs/somnio/attachments/...) holding a message's images that Somnio put on the repository and hasn't taken off yet. */
   imageRefs?: string[];
+  /**
+   * Tokens the cloud session used over its life, as its own events report them (Claude: each API
+   * message's usage; Codex: each turn's running total). Input leaves out cache reads; thinking is part of output.
+   */
+  usage?: CloudTokens;
+}
+
+/** A cloud session's lifetime token counts (see SessionCloud.usage). */
+export interface CloudTokens {
+  model?: string;
+  input: number;
+  output: number;
+  thinking: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** One file a cloud session's work changes, with GitHub's patch when it has one. */
+export interface CloudFile extends GitFile {
+  patch?: string;
+}
+
+/**
+ * What a cloud session's work changes. from "github": its pushed branch (or pull request) against its
+ * base, read from GitHub. from "events": nothing pushed yet, so the files its own edits name, without patches.
+ */
+export interface CloudChanges {
+  from: "github" | "events";
+  repo?: string;
+  branch?: string;
+  base?: string;
+  head?: string;
+  pr?: number;
+  files: CloudFile[];
+}
+
+/**
+ * How a message sent while a turn runs is delivered. queue: after the turn ends, as a turn of its own.
+ * steer: into the running turn now, the CLI's own way where it has one (Claude Agent SDK priority
+ * "now", Codex turn/steer), otherwise by stopping the turn and sending it as the next one.
+ */
+export type Delivery = "queue" | "steer";
+
+/** A message of the person's waiting in a session's queue (see SessionSummary.queued). */
+export interface QueuedMessage {
+  /** Becomes the transcript item's id once it is sent. */
+  id: string;
+  text: string;
+  /** How many attachments go with it (kept on the server, not shown here). */
+  images?: number;
+  /** Steering through Stop (a CLI without its own steering): it goes as soon as the turn has stopped. */
+  steer?: boolean;
+  at: number;
 }
 
 export interface SessionSummary {
@@ -478,6 +531,12 @@ export interface SessionSummary {
   status: SessionStatus;
   model?: string;
   mode?: string;
+  /**
+   * Whether `mode` was picked (by the person, a Team default or the agent that started it) rather than
+   * read from the CLI: only a picked mode is passed when the session starts again. Unset on sessions
+   * saved before this was recorded, whose mode is passed as before.
+   */
+  modeSet?: boolean;
   effort?: string;
   /** True when a live process is attached and can take input. */
   live: boolean;
@@ -515,6 +574,13 @@ export interface SessionSummary {
   titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
   recap?: { text: string; at: number };
+  /**
+   * The person's messages waiting for the current turn to end, oldest first: delivered one turn each,
+   * editable and removable until then. After Stop they wait (held) until the person sends again.
+   */
+  queued?: QueuedMessage[];
+  /** Set by Stop: the queue is not delivered until the person sends something or sends one of them now. */
+  queueHeld?: boolean;
   /** Helper automations: what the user would likely type next. Cleared when they send. */
   suggestion?: string;
   /** Helper automations: how the last turn ended, read by a classifier. */
@@ -585,6 +651,8 @@ export interface ReviewRun {
   seatId?: string;
   agentId: string;
   model?: string;
+  /** Reasoning effort the seat was asked for, when named. */
+  effort?: string;
   state: "running" | "done" | "error";
   verdict?: Verdict;
   /** Counts by severity, from the reviewer's findings. */
@@ -608,6 +676,10 @@ export interface SessionReview {
   base?: string;
   /** Fingerprint of the change last reviewed: an unchanged tree is not reviewed again. */
   reviewed?: string;
+  /** Fingerprint of the change a round that could not run tried: it is not tried again on its own. */
+  tried?: string;
+  /** Rounds in a row that could not run: after two, ready retries only with another reviewer. */
+  failures?: number;
   /** reviewing, passed, changes (findings sent back), failed (seat error), stopped (fix rounds used up). */
   state?: "reviewing" | "passed" | "changes" | "failed" | "stopped";
   /** Overall verdict of the latest round (the worst of its reviewers). */
@@ -768,6 +840,8 @@ export interface SubagentInfo {
   kind: "subagent" | "teammate" | "nested";
   /** The row this one nests under when it is not a direct child of the session asked about. */
   under?: string;
+  /** A seat Somnio started for the session: its reviewer (the ready tool). */
+  role?: SeatRole;
   /** Runs on the vendor's cloud. */
   cloud?: boolean;
   status: SessionStatus;
@@ -2202,8 +2276,17 @@ export interface RpcMethods {
   "sessions.resume": { params: { id: string; model?: string; mode?: string; env?: Record<string, string> }; result: SessionSummary };
   /** side: a side chat, nested under the source and removed when its pane closes. */
   "sessions.fork": { params: { id: string; side?: boolean }; result: SessionSummary };
-  /** clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run. */
-  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string }; result: void };
+  /**
+   * clientId makes a retried send idempotent: a second call with the same id is acknowledged, not re-run.
+   * delivery applies while a turn runs (see Delivery); left out, the message goes to the CLI as it is.
+   */
+  "sessions.send": { params: { id: string; text: string; images?: ImageAttachment[]; clientId?: string; /** Instance id the message was queued for; another backend refuses it. */ backend?: string; delivery?: Delivery }; result: void };
+  /** Change the text of a message still waiting in the queue. */
+  "sessions.queue.edit": { params: { id: string; itemId: string; text: string }; result: void };
+  /** Take a waiting message out of the queue; it is not sent. */
+  "sessions.queue.remove": { params: { id: string; itemId: string }; result: void };
+  /** Send a waiting message now: steering a running turn, or right away when idle. */
+  "sessions.queue.send": { params: { id: string; itemId: string }; result: void };
   "sessions.interrupt": { params: { id: string }; result: void };
   "sessions.setModel": { params: { id: string; model: string }; result: void };
   "sessions.setMode": { params: { id: string; mode: string }; result: void };
@@ -2223,6 +2306,8 @@ export interface RpcMethods {
   "sessions.export": { params: { id: string }; result: { markdown: string; name: string } };
   /** What fills the session's context window: the agent's own breakdown when it gives one, else an estimate. */
   "sessions.context": { params: { id: string }; result: ContextUsage | null };
+  /** A cloud session's changes (its pushed branch on GitHub, else the files its edits name); null for a session that isn't a cloud one. */
+  "sessions.cloudChanges": { params: { id: string }; result: CloudChanges | null };
   /**
    * Every subagent, teammate and nested session under the session (side chats and seats aside), each
    * with what it did; deeper ones name the row they nest under. Bounded: at most 200 rows, 8 levels.

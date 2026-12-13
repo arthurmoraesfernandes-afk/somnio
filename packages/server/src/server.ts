@@ -269,7 +269,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   github.sessionOf = (id) => manager.summaryOf(id);
   github.base = () => (mcp.url ? mcp.url.replace(/\/mcp$/, "") : undefined);
   manager.github = github;
-  setGhToken(() => github.auth.token());
+  setGhToken(() => github.auth.token(), (repo) => github.policy(repo).access !== "none");
   mcp.addHost(new GithubTools(github));
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
@@ -634,11 +634,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
-    "sessions.send": ({ id, text, images, clientId, backend }) => {
+    "sessions.send": ({ id, text, images, clientId, backend, delivery }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
-      return manager.send(id, text, images, clientId);
+      return manager.send(id, text, images, clientId, delivery);
     },
+    "sessions.queue.edit": ({ id, itemId, text }) => manager.queueEdit(id, itemId, text),
+    "sessions.queue.remove": ({ id, itemId }) => manager.queueRemove(id, itemId),
+    "sessions.queue.send": ({ id, itemId }) => manager.queueSend(id, itemId),
     "sessions.interrupt": ({ id }) => manager.interrupt(id),
     "sessions.setModel": ({ id, model }) => manager.setModel(id, model),
     "sessions.setMode": ({ id, mode }) => manager.setMode(id, mode),
@@ -660,6 +663,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await prices.ready(1200);
       return { ...usage, tokens: tokenLines({ ...totals, model: totals.model ?? usage.model }, (m) => prices.rates(m)) };
     },
+    "sessions.cloudChanges": ({ id }) => reviews.cloudChanges(id),
     "sessions.subagents": ({ id }) => manager.subagents(id),
     "reviews.kinds": () => reviews.kinds(),
     "reviews.recommend": ({ id }) => reviews.recommendFor(id),

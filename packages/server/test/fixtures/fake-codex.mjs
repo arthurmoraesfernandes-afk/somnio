@@ -1,5 +1,5 @@
 // A tiny Codex app-server used by tests (no jsonrpc field, like the real one).
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 // `codex login status` like the real CLI: exit 0 and a line on stderr when signed in, exit 1 when not.
@@ -37,9 +37,16 @@ rl.on("line", async (line) => {
     case "thread/resume":
       threadConfig = params.config ?? {};
       instructions = { base: params.baseInstructions ?? null, developer: params.developerInstructions ?? null };
-      return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, reasoningEffort: process.env.FAKE_CODEX_EFFORT ?? null } });
+      if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ method, approvalPolicy: params.approvalPolicy, sandbox: params.sandbox }) + "\n");
+      {
+        // Without a pick, the config's (or the resumed thread's saved) policy: FAKE_CODEX_APPROVAL (JSON) and FAKE_CODEX_SANDBOX (a policy type).
+        const approval = params.approvalPolicy ?? (process.env.FAKE_CODEX_APPROVAL ? JSON.parse(process.env.FAKE_CODEX_APPROVAL) : "on-request");
+        const type = params.sandbox === "danger-full-access" ? "dangerFullAccess" : params.sandbox === "read-only" ? "readOnly" : params.sandbox ? "workspaceWrite" : process.env.FAKE_CODEX_SANDBOX ?? "workspaceWrite";
+        return send({ id, result: { thread: { id: params.threadId ?? "thread-1", parentThreadId: null }, model: params.model ?? "gpt-fake", approvalPolicy: approval, sandbox: { type }, reasoningEffort: process.env.FAKE_CODEX_EFFORT ?? null } });
+      }
     case "turn/start": {
       const tid = `turn-${++turn}`;
+      if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ method, approvalPolicy: params.approvalPolicy, sandboxPolicy: params.sandboxPolicy }) + "\n");
       if (params.input?.some((i) => i.text === "instructions")) {
         // Echoes the system prompt parts the thread was started with.
         send({ id, result: { turn: { id: tid, status: "inProgress", items: [] } } });
@@ -73,6 +80,17 @@ rl.on("line", async (line) => {
       notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "a1", delta: `${params.model ?? ""}/${params.effort ?? ""}` });
       notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: tid, tokenUsage: { total: { totalTokens: 9000 }, last: { totalTokens: 4321 }, modelContextWindow: 272000 } });
       notify("turn/completed", { threadId: params.threadId, turn: { id: tid, status: "completed" } });
+      return;
+    }
+    case "turn/steer": {
+      // Adds the input to the running turn, like the real app-server: refused when the turn id is stale.
+      const tid = params.expectedTurnId;
+      if (tid !== `turn-${turn}`) return send({ id, error: { code: -32600, message: "no active turn" } });
+      send({ id, result: { turnId: tid } });
+      const um = { type: "userMessage", id: `u-steer-${Date.now()}`, content: params.input.filter((i) => i.type === "text") };
+      notify("item/started", { threadId: params.threadId, turnId: tid, item: um });
+      notify("item/completed", { threadId: params.threadId, turnId: tid, item: um });
+      notify("item/agentMessage/delta", { threadId: params.threadId, turnId: tid, itemId: "steered", delta: `steered: ${params.input.find((i) => i.type === "text")?.text ?? ""}` });
       return;
     }
     case "turn/interrupt": return send({ id, result: {} });
