@@ -56,6 +56,11 @@ describe("compaction summaries", () => {
     items.push({ type: "user", id: "u", text: "go" });
     addCompaction(items, { id: "b3", text: "Conversation compacted" });
     expect(items).toHaveLength(4);
+    // A marker with no summary yet, then another: two compactions.
+    const bare: TranscriptItem[] = [];
+    addCompaction(bare, { id: "b1", text: "Conversation compacted" });
+    addCompaction(bare, { id: "b2", text: "Conversation compacted" });
+    expect(bare.map((i) => i.id)).toEqual(["b1", "b2"]);
   });
 
   it("Codex history: the compacted record's summary merges with context_compacted, in either order", async () => {
@@ -168,5 +173,8 @@ describe("compaction summaries", () => {
     expect(items).toEqual([expect.objectContaining({ type: "notice", id: "compact-c1", compaction: true, detail: "Part one, part two." })]);
     m.onUpdate({ sessionUpdate: "compaction_update", compactionId: "c1", status: "completed", summary: [{ type: "text", text: "Final summary" }] });
     expect(items).toEqual([expect.objectContaining({ detail: "Final summary" })]);
+    m.onUpdate({ sessionUpdate: "compaction_update", compactionId: "c2", status: "in_progress" });
+    m.onUpdate({ sessionUpdate: "compaction_update", compactionId: "c2", status: "cancelled" });
+    expect(items[1]).toEqual(expect.not.objectContaining({ compaction: true }));
   });
 });

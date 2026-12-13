@@ -244,7 +244,9 @@ export class AcpMapper {
         // A compaction keeps one row by its id; `summary` replaces what chunks streamed.
         const id = `compact-${update.compactionId ?? `${Date.now()}-${this.seq++}`}`;
         if (update.status === "failed" || update.status === "cancelled") {
+          // Over any row it already showed: a stopped compaction is no marker.
           if (update.status === "failed") this.ctx.upsert({ type: "notice", id, level: "warning", text: update.error || "Compaction failed", at: Date.now() });
+          else if (this.ctx.getItem(id)) this.ctx.upsert({ type: "notice", id, level: "info", text: "Compaction cancelled", at: Date.now() });
           return;
         }
         const cur = this.ctx.getItem(id);

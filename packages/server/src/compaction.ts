@@ -48,11 +48,12 @@ export function addCompaction(items: TranscriptItem[], part: CompactionPart): No
 
 /**
  * The same merge for a live transcript, where items are kept by id: `cur` is the compaction notice
- * the driver upserted last, if the conversation has not moved on since. A second summary is a
- * compaction of its own; a second marker adds nothing.
+ * the driver upserted last, if the conversation has not moved on since. A summary joins a marker
+ * that has none yet; a marker joins a notice that has a summary (vendors that write the summary
+ * first). A second marker or a second summary is a compaction of its own.
  */
 export function liveCompaction(cur: TranscriptItem | undefined, part: CompactionPart): Notice {
   const summary = part.summary?.trim() || undefined;
-  if (cur?.type === "notice" && cur.compaction && !(summary && cur.detail)) return { ...cur, ...(summary ? { detail: summary } : {}) };
+  if (cur?.type === "notice" && cur.compaction && (summary ? !cur.detail : !!cur.detail)) return { ...cur, ...(summary ? { detail: summary } : {}) };
   return { type: "notice", id: part.id, level: "info", text: part.text, compaction: true, at: part.at, ...(summary ? { detail: summary } : {}) };
 }
