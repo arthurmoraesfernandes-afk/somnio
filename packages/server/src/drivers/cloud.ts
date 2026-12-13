@@ -696,9 +696,23 @@ export function relayRecorded(items: TranscriptItem[], handled = Infinity): Tran
  */
 function answerRound(open: ToolItem[][], message: string, mine: (call: ToolItem) => TranscriptItem | undefined): ToolItem[][] {
   if (!open.length) return open;
-  // Several answers carried in one message (held back, then sent together): each named part answers its own round.
+  // Several answers carried in one message (held back, then sent together): each named part answers
+  // its own round. Only when every part names an open round it fits (a tool's output that quotes a
+  // mark doesn't split the message).
   const parts = cloudBody(message).split(/\n\n(?=\[answers cl-\d+-q\d+\]\n)/);
-  if (parts.length > 1) return parts.reduce((left, part) => answerRound(left, `<somnio-result>\n${part}\n</somnio-result>`, mine), open);
+  if (parts.length > 1) {
+    const wrapped = parts.map((part) => `<somnio-result>\n${part}\n</somnio-result>`);
+    const claimed = new Set<ToolItem[]>();
+    const fitsAll = wrapped.every((part, i) => {
+      const id = relayMarked(part);
+      const r = id ? open.find((x) => x.some((c) => c.id === id)) : undefined;
+      if (!r) return i === 0 && !relayMarked(part) && !/(^|\n\n)\[1\] /.test(cloudBody(part));
+      if (claimed.has(r)) return false;
+      claimed.add(r);
+      return listsExactly(part, r.map(relayTool)) || !/(^|\n\n)\[1\] /.test(cloudBody(part));
+    });
+    if (fitsAll) return wrapped.reduce((left, part) => answerRound(left, part, mine), open);
+  }
   const fits = open.filter((round) => listsExactly(message, round.map(relayTool)));
   // Ran: Somnio has the call running or answered, not settled as never run.
   const ran = (call: ToolItem) => {
@@ -731,7 +745,10 @@ export function relayMarker(callId: string): string {
 
 /** The request an answer's marker names, if it has one. */
 function relayMarked(message: string): string | undefined {
-  return /(?:^|\n)\[answers (cl-\d+-q\d+)\](?:\n|$)/.exec(cloudBody(message))?.[1];
+  // Only before the answer's first section: a tool's output can quote a mark.
+  const body = cloudBody(message);
+  const first = /(^|\n\n)\[1\] /.exec(body);
+  return /(?:^|\n)\[answers (cl-\d+-q\d+)\](?:\n|$)/.exec(first ? body.slice(0, first.index) : body)?.[1];
 }
 
 /** The sections of a result message (its text between the tags), or "". */

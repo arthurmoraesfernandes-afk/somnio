@@ -880,6 +880,12 @@ describe("cloud sessions", () => {
       ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
       ["done", "TWO"],
     ]);
+    // A tool's output that quotes a marked answer doesn't split the message.
+    const quoting = `<somnio-result>\n[answers cl-1-q0]\n\n[1] list_agents\nquoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD\n</somnio-result>`;
+    expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", quoting)], both)).items).map((t) => [t[1], t[2]])).toEqual([
+      ["done", "quoted:\n\n[answers cl-9-q0]\n\n[1] list_agents\nOLD"],
+      ["done", "TWO"],
+    ]);
     const standIn = `<somnio-result>\n[answers cl-1-q0]\n\nNot confirmed: the results of your requests ([1] list_agents) could not be posted.\n</somnio-result>`;
     expect(tools((await claudeCloudItems([...same.slice(0, 4), user("u3", standIn), user("u4", two)], both)).items).map((t) => [t[1], t[2]])).toEqual([
       ["error", "Not confirmed: the results of your requests ([1] list_agents) could not be posted."],
