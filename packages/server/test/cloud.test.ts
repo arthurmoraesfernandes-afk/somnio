@@ -4,10 +4,10 @@ import { pathToFileURL } from "node:url";
 import type { TranscriptItem } from "@somnio/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { claudeCloudApi, CloudEventsError, postCloudMessage } from "../src/cloud-events.js";
+import { claudeCloudApi, CloudEventsError, eventRecords, postCloudMessage } from "../src/cloud-events.js";
 import { cloudImagesRepo, githubSlug, pushCloudImages, removeCloudImages, verifiedRemote } from "../src/cloud-images.js";
-import { editState, signIn, startFakeSessionsApi } from "./fixtures/fake-sessions-api.js";
-import { claudeCloudItems, claudeCloudSession, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
+import { editState, signIn, startFakeSessionsApi, writeState } from "./fixtures/fake-sessions-api.js";
+import { claudeCloudItems, claudeCloudSession, COMMAND_LINE_TEXT_MAX, fitsCommandLine, MESSAGE_FOLLOWS_NOTE, imagesKey, relayRecorded, claudeTurnEnded, cloudArgs, cloudPolling, codexExecItem, screenConversationId, screenText } from "../src/drivers/cloud.js";
 import { parseClaudeTranscript } from "../src/history/claude.js";
 import { parseGhStatus } from "../src/github.js";
 import fs from "node:fs";
@@ -255,6 +255,172 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await items(s.id)).some((i) => i.type === "notice" && i.level === "error" && i.text.includes("session archived")));
   });
 
+  describe("a first message too long for a command line (Windows: 32,767 characters, cmd.exe: 8,191)", () => {
+    // Somnio's review prompts run past 44,000 characters.
+    const LONG = `${"Review the whole diff carefully. ".repeat(1400)}END-OF-TASK`;
+    const launches = (log: string): { length: number; args: string[] }[] => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const lengths = (log: string) => launches(log).map((l) => l.length);
+
+    it("weighs a message as a batch shim's quoting writes it", () => {
+      expect(fitsCommandLine("a".repeat(COMMAND_LINE_TEXT_MAX))).toBe(true);
+      expect(fitsCommandLine("a".repeat(COMMAND_LINE_TEXT_MAX + 1))).toBe(false);
+      expect(fitsCommandLine("%".repeat(COMMAND_LINE_TEXT_MAX / 10))).toBe(true);
+      expect(fitsCommandLine("%".repeat(COMMAND_LINE_TEXT_MAX / 10 + 1))).toBe(false);
+      expect(fitsCommandLine('"'.repeat(COMMAND_LINE_TEXT_MAX / 2 + 1))).toBe(false);
+    });
+
+    it("Claude Code: hides only the cloud's answer to the note, also when the message arrived mid-turn as a queued command", async () => {
+      const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+      const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+      const queued = (uuid: string, prompt: string) => ({ type: "attachment", uuid, attachment: { type: "queued_command", prompt } });
+      const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: LONG, at: 0 }];
+      const texts = (got: TranscriptItem[]) => got.map((i) => [i.type, (i as { text?: string }).text]);
+      // As its own turn.
+      const own = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), user("u2", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(own.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(own.unseen).toBe(0);
+      // Queued while the cloud answered the note: it still counts as arrived, and the answer to it shows.
+      const mid = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), queued("q1", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(mid.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(mid.unseen).toBe(0);
+      // Not recorded as arriving at all: only the first answer goes, the rest shows.
+      const lost = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), reply("a2", "Reviewed.")], mine);
+      expect(texts(lost.items)).toEqual([["assistant", "Reviewed."]]);
+      // Recorded again as a user turn once taken up: still one message.
+      const twice = await claudeCloudItems([user("u1", MESSAGE_FOLLOWS_NOTE), reply("a1", "Waiting"), queued("q1", LONG), user("u2", LONG), reply("a2", "Reviewed.")], mine);
+      expect(texts(twice.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(twice.unseen).toBe(0);
+      // The same words sent again after that turn ended are a send of their own.
+      const again: TranscriptItem[] = [{ type: "user", id: "u_1", text: "continue", at: 0 }, { type: "user", id: "u_2", text: "continue", at: 0 }];
+      const repeat = await claudeCloudItems([user("u0", "start"), queued("q1", "continue"), reply("a1", "Continued."), user("u2", "continue"), reply("a2", "Continued again.")], again);
+      expect(texts(repeat.items)).toEqual([["user", "start"], ["assistant", "Continued."], ["assistant", "Continued again."]]);
+      expect(repeat.unseen).toBe(0);
+      // The events' replies carry no stop reason: a result record ends the turn.
+      const live = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: null } });
+      const result = (uuid: string) => ({ type: "result", uuid, subtype: "success" });
+      const viaLive = await claudeCloudItems(eventRecords([user("u0", "start"), queued("q1", "continue"), live("a1", "Continued."), result("r1"), user("u2", "continue"), live("a2", "Continued again."), result("r2")]), again);
+      expect(texts(viaLive.items)).toEqual([["user", "start"], ["assistant", "Continued."], ["assistant", "Continued again."]]);
+      expect(viaLive.unseen).toBe(0);
+      // The events endpoint carries the queued command too.
+      const events = eventRecords([{ type: "user", uuid: "u1", message: { role: "user", content: MESSAGE_FOLLOWS_NOTE } }, { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "Waiting" }], stop_reason: "end_turn" } }, { type: "attachment", uuid: "q1", attachment: { type: "queued_command", prompt: LONG } }, { type: "assistant", uuid: "a2", message: { role: "assistant", content: [{ type: "text", text: "Reviewed." }], stop_reason: "end_turn" } }]);
+      const viaEvents = await claudeCloudItems(events, mine);
+      expect(texts(viaEvents.items)).toEqual([["assistant", "Reviewed."]]);
+      expect(viaEvents.unseen).toBe(0);
+    });
+
+    it("Claude Code: creates the session with a short note and sends the message through stdin", async () => {
+      expect(LONG.length).toBeGreaterThan(40_000);
+      const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+      const log = path.join(conf, "argv.log");
+      const m = setup({ ...claudeAgent(conf), env: { CLAUDE_CONFIG_DIR: conf, FAKE_ARGV_LOG: log } });
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: LONG, cloud: { repo: "octo/repo" } });
+      await waitFor(async () => (await m.open(s.id)).summary.nativeId);
+      await waitFor(async () => replied(s.id, `reply:${LONG}`));
+      await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
+      // The cloud got the whole message after the note it was created with.
+      const prompts = JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts;
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toMatch(/^<somnio-note>/);
+      expect(prompts[1]).toBe(LONG);
+      // The message shows once, and the cloud's answer to the note alone doesn't show.
+      const all = await items(s.id);
+      expect(all.filter((i) => i.type === "user").map((i) => (i as { text: string }).text)).toEqual([LONG]);
+      expect(all.filter((i) => i.type === "assistant").map((i) => (i as { text: string }).text)).toEqual([`reply:${LONG}`]);
+      expect(await errorNotice(s.id)).toBeUndefined();
+      // No command line carried it.
+      expect(Math.max(...lengths(log))).toBeLessThan(8191);
+    });
+
+    it("Claude Code: a message the cloud refused after the session was created shows the error, and the next send goes", async () => {
+      const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
+      const m = setup(claudeAgent(conf));
+      m.cloudClone = async () => fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
+      // The stand-in refuses a `-p --cloud` message holding FAIL.
+      const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `${LONG} FAIL`, cloud: { repo: "octo/repo" } }).catch(() => undefined);
+      const id = s?.id ?? (await waitFor(() => m.list().find((x) => x.agentId === "claude")))!.id;
+      await waitFor(async () => (await errorNotice(id))?.text.includes("session archived"));
+      expect((await m.open(id)).summary.nativeId).toBe("session_01TESTabcdEFGH");
+      await waitFor(async () => (await m.open(id)).summary.status === "idle");
+      await m.send(id, "SAY:retried");
+      await waitFor(async () => replied(id, "retried"));
+    });
+
+    it("Codex: sends the message through stdin", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cx-"));
+      const log = path.join(dir, "argv.log");
+      const m = setup({ id: "codex", name: "Codex", driver: "codex", command: process.execPath, args: [fake], env: { FAKE_ARGV_LOG: log }, enabled: true });
+      const s = await m.create({ agentId: "codex", cwd: process.cwd(), prompt: LONG, cloud: { env: "env_1" } });
+      const first = (await waitFor(async () => (await items(s.id)).find((i) => i.type === "assistant"))) as { text: string };
+      expect(first.text.startsWith(`echo:${LONG}|`)).toBe(true);
+      expect(Math.max(...lengths(log))).toBeLessThan(8191);
+    });
+
+    it("a CLI's own cloud screen: opens it without the message and types the message in", async () => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      // In lines, as a review prompt is: typed in as one line, as every message to the screen is (a line
+      // break would be Enter).
+      const lines = LONG.replace(/\. /g, ".\n");
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: lines, cloud: { env: "web" } });
+      const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      await waitFor(() => terms!.attach(tid).buffer.includes(`remote ready ${JSON.stringify(["--remote-agent", "--project", "web"])}`));
+      await waitFor(() => terms!.attach(tid).buffer.replace(/\s+/g, "").includes(`got${LONG.length}charsending${LONG.slice(-12).trim()}`), 15_000);
+      expect(terms!.attach(tid).buffer).not.toContain("got:");
+    });
+
+    /** A CLI's own cloud screen whose screens are counted as they are asked for, and its driver. */
+    const screenSession = async (gate?: Promise<void>) => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const asked: string[][] = [];
+      const create = terms!.create.bind(terms);
+      terms!.create = async (p) => {
+        asked.push(p.run?.args ?? []);
+        // gate: the screen takes until then to start.
+        await gate;
+        return create(p);
+      };
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      const driver = await waitFor(() => (m as any).sessions.get(s.id).driver as { send(t: string): Promise<void> } | undefined);
+      return { m, s, asked, driver };
+    };
+
+    it("a CLI's own cloud screen: closing the session while the long message waits to be typed opens no screen for the next", async () => {
+      const { m, s, asked, driver } = await screenSession();
+      await waitFor(() => asked.length === 1 && terms!.list().length === 1);
+      // Straight to the driver (Somnio's own queue would hold it and drop it at the close): it waits
+      // behind the long message.
+      const second = driver.send("second");
+      second.catch(() => undefined);
+      await m.close(s.id);
+      await expect(second).rejects.toThrow(/closed/);
+      expect(asked).toHaveLength(1);
+      expect(terms!.list()).toEqual([]);
+    });
+
+    it("a CLI's own cloud screen: closing the session while its screen starts closes that screen", async () => {
+      let open!: () => void;
+      const { m, s, asked } = await screenSession(new Promise<void>((r) => (open = r)));
+      await waitFor(() => asked.length === 1);
+      await m.close(s.id);
+      open();
+      await waitFor(() => terms!.list().length === 0);
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(terms!.list()).toEqual([]);
+    });
+
+    it("a CLI's own cloud screen: a message sent right after the long one is typed in after it", async () => {
+      const m = setup({ id: "agy", name: "Antigravity", driver: "acp", command: process.execPath, args: ["acp"], cloud: [fake, ...ANTIGRAVITY_CLOUD], env: {}, enabled: true });
+      const s = await m.create({ agentId: "agy", cwd: process.cwd(), prompt: LONG, cloud: { env: "web" } });
+      await m.send(s.id, "second");
+      const tid = await waitFor(async () => (await m.open(s.id)).summary.cloud?.terminal);
+      const screen = () => terms!.attach(tid).buffer.replace(/\s+/g, "");
+      await waitFor(() => screen().includes("got:second"), 15_000);
+      const first = screen().indexOf(`got${LONG.length}chars`);
+      expect(first).toBeGreaterThan(-1);
+      expect(first).toBeLessThan(screen().indexOf("got:second"));
+    });
+  });
+
   it("adds Passive Memory's notes to a cloud session's first prompt", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
@@ -282,7 +448,7 @@ describe("cloud sessions", () => {
 
   it("imports an existing Claude cloud session from its link", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["started on the web"] }));
+    writeState(conf, { prompts: ["started on the web"] });
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
     m.cloudClone = async () => clone;
@@ -299,7 +465,7 @@ describe("cloud sessions", () => {
 
   it("doesn't run an imported cloud session's requests, and says so on them", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["ASK_SOMNIO started on the web"] }));
+    writeState(conf, { prompts: ["ASK_SOMNIO started on the web"] });
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
     m.mcp = new McpServer(m.mcpHost, "1");
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
@@ -317,7 +483,7 @@ describe("cloud sessions", () => {
 
   it("settles an imported cloud session's requests a later turn came after", async () => {
     const conf = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-cc-"));
-    fs.writeFileSync(path.join(conf, "fake-cloud-state.json"), JSON.stringify({ prompts: ["ASK_SOMNIO started on the web", "typed on the web"] }));
+    writeState(conf, { prompts: ["ASK_SOMNIO started on the web", "typed on the web"] });
     const m = setup({ id: "claude", name: "Claude Code", driver: "claude", command: process.execPath, args: [fake], env: { CLAUDE_CONFIG_DIR: conf }, enabled: true });
     m.mcp = new McpServer(m.mcpHost, "1");
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), "somnio-clone-"));
@@ -586,11 +752,31 @@ describe("cloud sessions", () => {
       { type: "user", id: "u_r1", text: (recs[2] as any).message.content, from: { sessionId: "s_1", agentId: "claude", title: "Somnio" } },
       { type: "assistant", id: "cl-3", text: "Started. The syntax is `<somnio-request>`." },
     ];
-    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4)]);
+    // (Without relay keys: Somnio works them out for such a transcript.)
+    expect(relayRecorded(old)).toEqual([mine[0], ...got.slice(0, 4).map(({ relayKey: _, ...it }: any) => it)]);
     expect(relayRecorded(mine)).toBe(mine);
     // A reply that only quotes a block that can't run stays as written.
     const quoted = await claudeCloudItems([reply("q", "Like <somnio-request>...</somnio-request>.")], []);
     expect(quoted.items).toMatchObject([{ type: "assistant", text: "Like <somnio-request>...</somnio-request>." }]);
+  });
+
+  it("never gives a new request the result of an older one read at the same position", async () => {
+    const user = (uuid: string, content: string) => ({ type: "user", uuid, message: { role: "user", content } });
+    const reply = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "end_turn" } });
+    const req = (tool: string) => `<somnio-request>{"tool":"${tool}","arguments":{}}</somnio-request>`;
+    const mine: TranscriptItem[] = [{ type: "user", id: "u_1", text: "go", at: 0 }];
+    // An earlier read had tools/list at cl-1-q0, run and answered.
+    const first = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing.\n${req("tools/list")}`)], mine);
+    const local: TranscriptItem[] = [...mine, ...first.items.map((it) => (it.type === "tool" ? { ...it, status: "done" as const, output: "[tools]" } : it))];
+    // A later read puts a different request there: it waits for its own answer.
+    const other = await claudeCloudItems([user("u1", "go"), reply("a1", `Reviewing.\n${req("ready")}`)], local, { handled: 1 });
+    expect(other.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ name: "mcp__somnio__ready", status: "pending" });
+    // The same request in another reply is another request too.
+    const again = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing again.\n${req("tools/list")}`)], local, { handled: 1 });
+    expect(again.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ status: "pending" });
+    // The same read keeps Somnio's result.
+    const same = await claudeCloudItems([user("u1", "go"), reply("a1", `Listing.\n${req("tools/list")}`)], local, { handled: 1 });
+    expect(same.items.find((it) => it.id === "cl-1-q0")).toMatchObject({ status: "done", output: "[tools]" });
   });
 
   it("counts result messages with the same text one by one", async () => {

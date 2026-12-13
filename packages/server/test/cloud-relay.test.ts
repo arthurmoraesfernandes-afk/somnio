@@ -16,6 +16,7 @@ import { cloudPolling } from "../src/drivers/cloud.js";
 import { SessionManager } from "../src/sessions.js";
 import { Helpers, type Fetch } from "../src/helper-models.js";
 import { TerminalManager } from "../src/terminals.js";
+import { editState } from "./fixtures/fake-sessions-api.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
 import { pathToFileURL } from "node:url";
 
@@ -453,8 +454,7 @@ describe("cloud relay", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     expect((await m.open(s.id)).summary.model).toBe("fake-small");
     // The next turn's first reads fail, so the model is picked before its result (which says fake-small) is read.
-    const stateFile = path.join(conf, "fake-cloud-state.json");
-    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), teleports: 0 }));
+    editState(conf, (st) => (st.teleports = 0));
     await m.send(s.id, "again");
     await m.setModel(s.id, "fake-large");
     await waitFor(() => said("You said: again"));
