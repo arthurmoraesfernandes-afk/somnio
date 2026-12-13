@@ -361,14 +361,25 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
                   suggestion={summary.suggestion}
                   values={{ model: summary.model, mode: summary.mode, effort: summary.effort, env: summary.env }}
                   autoFocus={!secondary || !!summary.side}
-                  onSend={(text, images, clear) =>
-                    sendMessage(id, text, images, clear).catch((e) => {
+                  onSend={(text, images, clear, delivery) =>
+                    sendMessage(id, text, images, clear, delivery).catch((e) => {
                       toast(e instanceof Error ? e.message : String(e));
                       // Still queued for its own backend: handing it back too would send it twice.
                       if (!(e instanceof ElsewhereError)) throw e;
                     })
                   }
                   onStop={() => act(rpc.call("sessions.interrupt", { id }))}
+                  queue={
+                    summary.queued?.length
+                      ? {
+                          items: summary.queued,
+                          held: summary.queueHeld,
+                          onEdit: (itemId, text) => act(rpc.call("sessions.queue.edit", { id, itemId, text })),
+                          onRemove: (itemId) => act(rpc.call("sessions.queue.remove", { id, itemId })),
+                          onSend: (itemId) => act(rpc.call("sessions.queue.send", { id, itemId })),
+                        }
+                      : undefined
+                  }
                   onModel={(model) => act(rpc.call("sessions.setModel", { id, model }))}
                   onMode={(mode) => act(rpc.call("sessions.setMode", { id, mode }))}
                   onEffort={(effort) => act(rpc.call("sessions.setEffort", { id, effort }))}

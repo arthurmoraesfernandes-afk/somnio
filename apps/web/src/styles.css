@@ -8241,3 +8241,80 @@ select.choice:focus {
   text-decoration: line-through;
   border-bottom: 0;
 }
+
+/* Messages queued while a turn runs, above the prompt box. */
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 6px;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.queue-list.held .queue-row {
+  opacity: 0.6;
+}
+.queue-row.steer .queue-mark {
+  color: var(--accent);
+}
+.queue-mark {
+  flex: none;
+  color: var(--muted);
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: inherit;
+  padding: 2px 0;
+}
+.queue-row > textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.queue-images {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.queue-act {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.queue-act:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.send.queue {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+}
