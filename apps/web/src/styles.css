@@ -3805,6 +3805,20 @@ input.session-title.rename {
 .md code.file-link:hover {
   color: var(--accent);
 }
+/* #123 refs in plain text (prompts, notices, tool rows); in Markdown they are ordinary links. */
+.bubble .gh-ref,
+.notice-text .gh-ref,
+.row-target .gh-ref {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.bubble .gh-ref:hover,
+.notice-text .gh-ref:hover,
+.row-target .gh-ref:hover {
+  color: var(--accent);
+}
 .tool {
   position: relative;
 }
@@ -8276,6 +8290,28 @@ select.choice:focus {
   cursor: default;
   text-decoration: line-through;
   border-bottom: 0;
+}
+.sub-row.sub-nest {
+  align-items: center;
+  padding-top: 5px;
+  padding-bottom: 3px;
+}
+.sub-nest .sub-title {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sa-nest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+  min-width: 0;
+}
+.sa-nest-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
 /* Focus: a turn's answer shown as its handback, plain prose. */
