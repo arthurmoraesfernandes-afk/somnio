@@ -3620,6 +3620,13 @@ select {
 .msg-actions:focus-within {
   opacity: 1;
 }
+.msg-when {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .msg-actions .icon-btn {
   width: 26px;
   height: 26px;
