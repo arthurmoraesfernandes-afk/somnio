@@ -1749,10 +1749,6 @@ select {
   opacity: 0.7;
   padding: 2px 0 6px;
 }
-/* The answer's copy button floats over this line: start the time and cost after it. */
-.msg.assistant:has(> .msg-actions) + .result {
-  padding-left: 26px;
-}
 .working {
   display: flex;
   gap: 4px;
@@ -3717,26 +3713,29 @@ select {
   height: 26px;
   color: var(--muted);
 }
-/* Actions float below their message, so they take no room until hovered. */
-.msg.user,
-.msg.assistant {
-  position: relative;
-}
+/* Actions keep a row of their own under their message: shown on hover, they never cover the calls,
+   cards or messages that follow it. */
 .msg .msg-actions {
-  position: absolute;
-  /* Above the next row, which they overlap. */
-  z-index: 2;
-  bottom: -27px;
-  margin: 0;
+  position: relative;
+  z-index: 1;
   pointer-events: none;
 }
 .msg.user .msg-actions {
-  right: 0;
+  margin-top: -4px;
+}
+.msg.user:has(> .msg-actions) {
+  margin-bottom: 0;
 }
 .msg.assistant .msg-actions {
-  left: -6px;
+  margin-left: -6px;
 }
-.msg:hover .msg-actions {
+/* That row already parts an answer from the next prompt. */
+.msg.assistant:has(> .msg-actions) + .msg.user,
+.focus-turn:has(> .msg > .msg-actions) + .msg.user {
+  margin-top: 2px;
+}
+.msg:hover .msg-actions,
+.msg .msg-actions:focus-within {
   pointer-events: auto;
 }
 .to-bottom {
@@ -8281,8 +8280,6 @@ select.choice:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* Clear the final message's floating actions, so its toggle stays clickable. */
-  margin-top: 30px;
   padding: 8px 0 8px 12px;
   border-left: 2px solid var(--line-2);
   opacity: 0.85;

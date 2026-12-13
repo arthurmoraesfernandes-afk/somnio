@@ -2961,6 +2961,9 @@ export class SessionManager extends EventEmitter {
     const s = this.sessions.get(id) ?? (await this.load(id));
     const sum = s.summary;
     const agent = this.store.agent(sum.agentId);
+    // A cloud session's own events carry its usage; no transcript of it is on this machine.
+    const cloudUsage = sum.cloud?.usage;
+    if (cloudUsage && sum.kind !== "subagent") return { ...cloudUsage, model: cloudUsage.model ?? sum.model };
     const format = agent?.historyFormat ?? (agent?.driver === "claude" ? "claude" : agent?.driver === "codex" ? "codex" : undefined);
     if ((format === "claude" || format === "codex") && sum.kind !== "subagent") {
       // A resumed import writes to its copy in Somnio's home: the most recently written file holds the totals.

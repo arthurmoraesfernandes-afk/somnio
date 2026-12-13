@@ -12,7 +12,7 @@ import { displayTitle } from "../tools";
 import { repoName } from "../listView";
 import { Composer } from "./Composer";
 import { useAgentDefaults } from "../agentDefaults";
-import { Changes, useGitStatus } from "./Changes";
+import { Changes, CloudChangesPane, useCloudChanges, useGitStatus } from "./Changes";
 import { FileView } from "./FileView";
 import { FindBar } from "./FindBar";
 import { TerminalPanel } from "./TerminalPanel";
@@ -270,6 +270,7 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
         {summary.cwd && coding && (
           <DiffChip
             cwd={summary.cwd}
+            cloudId={summary.cloud ? id : undefined}
             rev={items.length}
             open={changesOpen}
             onClick={() => {
@@ -401,7 +402,8 @@ export function SessionView({ id, pane }: { id: string; pane?: "split" }) {
             {termOpen && <TerminalPanel key={termKey} owner={id} onHide={hideTerm} />}
           </div>
           {filesOpen && cwd && !changesOpen && <FilesPane cwd={cwd} selected={viewing} onOpenFile={setViewing} onClose={() => setFilesOpen(false)} />}
-          {changesOpen && coding && cwd && <Changes cwd={cwd} sessionId={id} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
+          {changesOpen && coding && summary.cloud && <CloudChangesPane sessionId={id} rev={items.length} onClose={() => setChangesOpen(false)} />}
+          {changesOpen && coding && cwd && !summary.cloud && <Changes cwd={cwd} sessionId={id} rev={items.length} onOpenFile={setViewing} onClose={() => setChangesOpen(false)} />}
           {sidePane === "subagents" && !changesOpen && !viewing && !filesOpen && <SubagentsPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "council" && !changesOpen && !viewing && !filesOpen && <CouncilPane id={id} onClose={() => setSidePane(null)} />}
           {sidePane === "swarm" && !changesOpen && !viewing && !filesOpen && <SwarmPane id={id} onClose={() => setSidePane(null)} />}
@@ -455,18 +457,21 @@ function ViewPicker({ id, view }: { id: string; view: TranscriptView }) {
 }
 
 /** The folder's live diff (+added −removed) beside its name; opens the changes pane. Hidden outside a repository. */
-function DiffChip({ cwd, rev, open, onClick }: { cwd: string; rev: number; open: boolean; onClick: () => void }) {
-  const [st] = useGitStatus(cwd, rev);
-  if (!st) return null;
+function DiffChip({ cwd, cloudId, rev, open, onClick }: { cwd: string; cloudId?: string; rev: number; open: boolean; onClick: () => void }) {
+  // A cloud session's work is in the cloud: its pushed branch, not this folder (a minimal checkout).
+  const [st] = useGitStatus(cloudId ? undefined : cwd, rev);
+  const [ch] = useCloudChanges(cloudId, rev);
+  const view = cloudId ? (ch ? { files: ch.files, branch: ch.branch } : null) : st;
+  if (!view) return null;
   let add = 0;
   let del = 0;
-  for (const f of st.files) {
+  for (const f of view.files) {
     add += f.add ?? 0;
     del += f.del ?? 0;
   }
-  const label = `${st.files.length} changed file${st.files.length === 1 ? "" : "s"} on ${st.branch ?? "HEAD"}`;
+  const label = `${view.files.length} changed file${view.files.length === 1 ? "" : "s"} on ${view.branch ?? "HEAD"}`;
   return (
-    <button className={`diff-chip ${open ? "on" : ""} ${st.files.length ? "" : "clean"}`} aria-label="Changes" title={label} onClick={onClick}>
+    <button className={`diff-chip ${open ? "on" : ""} ${view.files.length ? "" : "clean"}`} aria-label="Changes" title={label} onClick={onClick}>
       <span className="add">+{add}</span>
       <span className="del">−{del}</span>
     </button>

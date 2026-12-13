@@ -11,12 +11,14 @@ import { byteSize } from "../media.js";
 import { cloudImagesNote, IMAGES_FOLLOW_NOTE, IMAGES_REF, imageFiles, type ImagesRemote, PUBLIC_IMAGES_OPT_IN, type PushedImages, pushCloudImages, removeCloudImages, verifiedRemote } from "../cloud-images.js";
 import { killTree, resolveCommand, spawnAgent } from "../proc.js";
 import { applyRelayResult, relayPrompt, relayRequest, relayResults } from "../cloud-relay.js";
-import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudMessage } from "../cloud-events.js";
+import { claudeAccount, CloudEventsError, CloudEventsFeed, eventRecords, eventsTurnEnded, fetchCloudSession, postCloudControl, postCloudMessage } from "../cloud-events.js";
+import { claudeExtraArgs } from "./claude.js";
 import { promptTitle } from "../toolinfo.js";
 import { parseClaudeTranscript } from "../history/claude.js";
 import { isCopyPlaceholder } from "../toolinfo.js";
 import { cloudReply, cloudResults, head, withoutCloudNote } from "../inbox.js";
 import { trustClaudeFolder } from "../project-context.js";
+import { claudeCloudUsage, codexCloudUsage, sameTokens } from "../cloud-usage.js";
 import { type Driver, type DriverContext, type DriverSession, type TerminalHandle } from "./types.js";
 
 /**
@@ -860,7 +862,10 @@ class CloudSession implements DriverSession {
       if (this.kind === "codex") return this.codexTurn(t, images);
       if (this.kind === "claude") {
         // A model or effort picked since the last message goes first, so this message runs on it.
-        if (this.nativeId) await this.applyClaudeSettings();
+        if (this.nativeId) {
+          await this.applyThinkingDisplay();
+          await this.applyClaudeSettings();
+        }
         if (images.length) return this.claudeWithImages(t, images);
         return this.nativeId ? this.claudeMessage(t) : this.claudeCreate(t);
       }
@@ -1108,8 +1113,41 @@ class CloudSession implements DriverSession {
       this.ctx.patchSummary({ status: "idle" });
       throw e;
     });
+    // Not waited for: the first turn is followed at once.
+    void this.applyThinkingDisplay();
     this.follow();
   }
+
+  /**
+   * Thinking summaries for a Claude cloud session, as a local one gets them (claudeExtraArgs: summarized
+   * unless the agent's args pick a display or turn thinking off). The session's Claude Code runs with
+   * its own default display, which keeps every thinking block empty in its events, so Somnio has no
+   * thinking to show live or on reload. `--cloud` takes no display flag; the display goes to the session
+   * as the SDK control request that sets it (`set_max_thinking_tokens` with `thinking_display` alone,
+   * which leaves the thinking budget as it is), before each message, since a session that slept and
+   * resumed may have dropped it. A new session's first message is queued by `--cloud` itself, before
+   * Somnio knows the session, so the start of the first turn keeps the cloud's own display; the display
+   * applies from the next model request on. Only the display changes: whether and how much the model
+   * thinks stays the session's own. Best effort: without the events endpoint, or when it refuses (then
+   * left alone for a while) or doesn't answer, the message still goes.
+   */
+  private async applyThinkingDisplay(): Promise<void> {
+    if (this.kind !== "claude" || !this.nativeId || this.closed || Date.now() < this.displayOffUntil) return;
+    const display = claudeExtraArgs(this.ctx.profile.args)["thinking-display"];
+    const account = this.account();
+    if (!display || !account) return;
+    try {
+      await postCloudControl(account, this.nativeId, { subtype: "set_max_thinking_tokens", thinking_display: display });
+    } catch (e) {
+      const status = e instanceof CloudEventsError ? e.status : 0;
+      if (status >= 400 && status < 500) this.displayOffUntil = Date.now() + 10 * 60_000;
+      // The error holds the status and error type only, never the answer's text.
+      this.ctx.log(`cloud thinking display: ${(e as Error).message}`);
+    }
+  }
+
+  /** Until when the thinking display isn't sent again after the cloud refused it (ms). */
+  private displayOffUntil = 0;
 
   private async claudeMessage(text: string): Promise<void> {
     await this.claudeQueue(text);
@@ -1344,6 +1382,7 @@ class CloudSession implements DriverSession {
       const branch = cloudRecords(records).reverse().find((r) => typeof r.gitBranch === "string" && r.gitBranch)?.gitBranch;
       if (branch && branch !== this.cloud.branch) this.setCloud({ branch });
       this.notePush(JSON.stringify(cloudRecords(records)));
+      if (this.kind === "claude") this.noteUsage(records);
       if (this.kind === "relay") {
         finished = this.relaySync(records, waited);
         return;
@@ -1376,6 +1415,18 @@ class CloudSession implements DriverSession {
     }
     return finished;
   }
+
+  /** The window and lifetime tokens the cloud conversation's own usage fields report: the context meter shows them. */
+  private noteUsage(records: any[]): void {
+    const { context, usage } = claudeCloudUsage(records);
+    if (usage && !sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
+    if (context && (context.used !== this.reported?.used || context.max !== this.reported?.max)) {
+      this.reported = context;
+      this.ctx.patchSummary({ context });
+    }
+  }
+
+  private reported: { used: number; max?: number } | undefined;
 
   private named = false;
   private nameTries = 0;
@@ -1639,9 +1690,12 @@ class CloudSession implements DriverSession {
           if (item) this.ctx.upsert(item);
           break;
         }
-        case "turn.completed":
+        case "turn.completed": {
           ended = true;
+          const usage = codexCloudUsage(this.cloud.usage, ev.usage, this.model);
+          if (!sameTokens(usage, this.cloud.usage)) this.setCloud({ usage });
           break;
+        }
         case "turn.failed":
           ended = true;
           failure = String(ev.error?.message ?? "The cloud turn failed");
