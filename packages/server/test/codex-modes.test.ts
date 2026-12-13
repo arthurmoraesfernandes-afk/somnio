@@ -172,7 +172,7 @@ describe("Codex cloud", () => {
     expect(first).not.toContain("list_computer_folders");
     // The answer goes back to the thread as its next prompt.
     const result = await waitFor(() => prompts().find((p) => p.startsWith("<somnio-result>")), 20_000);
-    expect(result).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(result).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/);
     expect(result).toContain("codex");
     const items = (await m.open(s.id)).items;
     expect(items.find((i) => i.type === "assistant" && (i as { text: string }).text === "Asking.")).toBeTruthy();

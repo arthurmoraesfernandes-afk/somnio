@@ -170,7 +170,7 @@ describe("cloud session requests", () => {
     await m.interrupt(s.id);
     await m.send(s.id, "ASK_SOMNIO after stop");
     const answer = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 20_000);
-    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/);
     expect(answer).not.toContain("Not run");
   }, 30_000);
 
@@ -179,7 +179,7 @@ describe("cloud session requests", () => {
     (m as any).store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
     const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Starting.\n${block("start_session", { agent: "alpha", prompt: "hello thread", cwd: process.cwd() })}`, cloud: { repo: "octo/repo" } });
     const answer = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 30_000);
-    expect(answer).toMatch(/^<somnio-result>\n\[1\] start_session\n/);
+    expect(answer).toMatch(/^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] start_session\n/);
     const id = JSON.parse(answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1)).session_id as string;
     expect((await m.open(id)).summary.nestedUnder).toBe(lead.id);
     expect(m.list().find((x) => x.id === id)?.nestedUnder).toBe(lead.id);

@@ -149,7 +149,7 @@ describe("cloud request results that can't go out", () => {
     (m as any).stopCloudRequests(live);
     expect(live.cloudRetry).toHaveLength(0);
     expect(live.cloudHeld).toHaveLength(1);
-    expect(live.cloudHeld[0]).toMatch(/^Not confirmed: the results of your requests \(\[1\] tools\/list\)/);
+    expect(live.cloudHeld[0]).toMatch(/^\[answers cl-\d+-q0\]\n\nNot confirmed: the results of your requests \(\[1\] tools\/list\)/);
     expect(live.cloudHeld[0].length).toBeLessThan(1_500);
     expect(live.cloudHeldOwed).toEqual([live.summary.cloud.answering]);
   }, 30_000);

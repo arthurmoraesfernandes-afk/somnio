@@ -354,7 +354,7 @@ describe("cloud sessions read from their events", () => {
     const call = await waitFor(async () => (await m.open(s.id)).items.find((i) => i.type === "tool" && i.status === "done"), 15_000);
     expect(call).toMatchObject({ name: "mcp__somnio__list_agents" });
     const sent = () => JSON.parse(fs.readFileSync(path.join(conf, "fake-cloud-state.json"), "utf8")).prompts as string[];
-    await waitFor(() => sent().some((p) => p.startsWith("<somnio-result>\n[1] list_agents\n")), 15_000);
+    await waitFor(() => sent().some((p) => /^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/.test(p)), 15_000);
   }, 30_000);
 
   it("runs and answers the requests of two turns that started elsewhere between two reads, one answer per round, in order", async () => {
@@ -370,7 +370,7 @@ describe("cloud sessions read from their events", () => {
     await waitFor(async () => (await m.open(s.id)).items.filter((i) => i.type === "tool" && i.status === "done").length === 2, 15_000);
     const calls = (await m.open(s.id)).items.filter((i) => i.type === "tool");
     expect(calls.map((c) => (c as { status: string }).status)).toEqual(["done", "done"]);
-    expect(sent().every((p) => /^<somnio-result>\n\[1\] list_agents\n/.test(p) && !p.includes("[2]"))).toBe(true);
+    expect(sent().every((p) => /^<somnio-result>\n(?:\[answers [^\]]+\]\n\n)?\[1\] list_agents\n/.test(p) && !p.includes("[2]"))).toBe(true);
   }, 40_000);
 
   it("starts cloud sessions from an attached session on the repository its cloud record names", async () => {

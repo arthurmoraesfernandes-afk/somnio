@@ -534,7 +534,7 @@ describe("cloud sessions", () => {
     await waitFor(async () => (await m.open(s.id)).summary.status === "idle");
     await new Promise((r) => setTimeout(r, 300));
     // The cloud got the same message as before; here it is the call's result (the same after re-reading the conversation).
-    expect(state()[1]).toBe(`<somnio-result>\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
+    expect(state()[1]).toBe(`<somnio-result>\n[answers cl-1-q0]\n\n[1] list_agents\n${(call as { output: string }).output}\n</somnio-result>`);
     const all = await items(s.id);
     expect(all.map((i) => i.type)).toEqual(["user", "assistant", "tool", "assistant"]);
     expect(all[1]).toMatchObject({ text: "On it." });

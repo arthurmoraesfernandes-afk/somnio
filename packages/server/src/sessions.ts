@@ -2669,11 +2669,10 @@ export class SessionManager extends EventEmitter {
     }
     // Queued like a message from another session: it goes now, or after whatever started meanwhile.
     // The transcript already carries it, as the calls' results.
-    // While another answer is still owed (going out, waiting, or to be sent again), this one may go
-    // before it: it names its round, and the transcript gives it to that round. (A note standing in
-    // for a round's results, and an answer sent again, name theirs too.)
+    // Each answer names its round: one can go out of order (sent again after a failed post) or be
+    // replaced by a note, and the transcript gives each to its own round.
     const round = calls[0]?.id;
-    const mark = round && ((s.cloudOwed?.length ?? 0) > 1 || s.cloudRetry?.length || s.inbox?.some((m) => m.cloudAnswer !== undefined)) ? `${relayMarker(round)}\n\n` : "";
+    const mark = round ? `${relayMarker(round)}\n\n` : "";
     const text = `<somnio-result>\n${mark}${results.join("\n\n")}\n</somnio-result>`;
     (s.inbox ??= []).push({ id: `u_r${Date.now().toString(36)}${randomUUID().slice(0, 6)}`, text, wire: text, from: { ...this.sender(s), title: "Somnio" }, unseen: true, cloudAnswer: newest, cloudResults: results, round });
     this.drain(s);
@@ -2730,7 +2729,7 @@ export class SessionManager extends EventEmitter {
    * full results are saved. What a refused answer becomes before it is tried a last time or held back.
    */
   private answerNote(s: Session, msg: InboxMessage): InboxMessage {
-    if (msg.cloudResults?.length === 1 && msg.cloudResults[0]!.startsWith("Not confirmed:")) return msg;
+    if (msg.cloudResults?.length === 1 && /^(\[answers [^\]]+\]\n\n)?Not confirmed:/.test(msg.cloudResults[0]!)) return msg;
     const heads = answerSections(msg).map((r) => r.split("\n", 1)[0]!.replace(/ \(failed\)$/, "")).filter((h) => /^\[\d+\] /.test(h));
     const which = heads.length ? ` (${clip(heads.join(", "), 300)})` : "";
     let where = "";
@@ -2741,9 +2740,11 @@ export class SessionManager extends EventEmitter {
       console.warn(`[somnio] ${errorText(err)}`);
     }
     const note = `Not confirmed: the results of your requests${which} could not be posted to this session after ${msg.tries ?? 1} tries (${msg.error ?? "the send failed"}); if they did reach you, ignore this. Whether each ran is in those results, not here: check before repeating any, and ask with narrower arguments for less.${where}`;
-    // It stands in for its round's results: named, so the transcript settles that round with it.
-    const text = `<somnio-result>\n${msg.round ? `${relayMarker(msg.round)}\n\n` : ""}${note}\n</somnio-result>`;
-    return { ...msg, text, wire: text, cloudResults: [note] };
+    // It stands in for its round's results: named (in its section, so it stays named when held back),
+    // so the transcript settles that round with it.
+    const section = `${msg.round ? `${relayMarker(msg.round)}\n\n` : ""}${note}`;
+    const text = `<somnio-result>\n${section}\n</somnio-result>`;
+    return { ...msg, text, wire: text, cloudResults: [section] };
   }
 
   /** An answer that waits for the next message the session gets (the person stopped it). One whose send already failed waits as its short note. */
