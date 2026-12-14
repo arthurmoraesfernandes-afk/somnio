@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Delivery, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
+import { EMPTY_OPTIONS, isSessionId, listedUnder, sessionMatches, type AgentProfile, type AppSettings, type ArtifactMeta, type CouncilRun, type Delivery, type Draft, type ImageAttachment, type RpcResult, type SessionOptions, type SessionOrigin, type SessionQuery, type SessionSummary, type SessionTasks, type TranscriptItem } from "@somnio/protocol";
 
 import { outboxAdd, outboxList, outboxRemove, outboxScope, setOutboxScope, tooLarge, type OutboxEntry } from "./outbox";
 import { DisconnectedError, OfflineError, RpcError, rpc } from "./rpc";
@@ -26,6 +26,8 @@ export interface Transcript {
   lead?: number;
   /** Bumped by each (re)open, so an older page fetched before it is dropped. */
   gen?: number;
+  /** The task list and goal from the whole transcript when it was opened; newer items fold onto it. */
+  tasks?: SessionTasks;
 }
 
 /** Top-level rows per list page, and transcript items per load. */
@@ -687,7 +689,7 @@ export async function loadSession(id: string, force = false): Promise<void> {
   const items = res.items;
   set({
     sessions: { ...state.sessions, [id]: res.summary },
-    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead, gen: (state.transcripts[id]?.gen ?? 0) + 1 } },
+    transcripts: { ...state.transcripts, [id]: { items, index: new Map(items.map((it, i) => [it.id, i])), loading: false, more: !!res.more, lead: res.lead, gen: (state.transcripts[id]?.gen ?? 0) + 1, tasks: res.tasks } },
     options: { ...state.options, [id]: res.options ?? EMPTY_OPTIONS },
   });
   if (res.draft) restoreDraft(id, res.draft);
@@ -733,7 +735,7 @@ async function openOlder(id: string, limit: number, gen: number | undefined): Pr
   const cur = state.transcripts[id];
   if (!cur || cur.gen !== gen) return;
   if (!res) return set({ transcripts: { ...state.transcripts, [id]: { ...cur, loadingOlder: false, olderFailed: true } } });
-  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, gen: (gen ?? 0) + 1, loadingOlder: false, olderFailed: false } } });
+  set({ transcripts: { ...state.transcripts, [id]: { ...cur, items: res.items, index: new Map(res.items.map((it, i) => [it.id, i])), more: !!res.more, lead: res.lead, gen: (gen ?? 0) + 1, loadingOlder: false, olderFailed: false, tasks: res.tasks } } });
 }
 
 /** Fetch a session's subagents (direct children); live ones arrive through events afterwards. */

@@ -1635,6 +1635,96 @@ select {
   color: var(--accent);
 }
 
+/* The goal banner (recap) as a task list: the goal, then the steps. */
+.recap.task-list {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.tl-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tl-head .tl-goal {
+  flex: 1;
+  min-width: 0;
+}
+.task-list:has(.tl-rows) .tl-goal {
+  font-weight: 500;
+  color: var(--text);
+}
+.tl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.tl-goal {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tl-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tl-mark {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.tl-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tl-row.completed {
+  color: var(--muted);
+}
+.tl-row.completed .tl-text {
+  text-decoration: line-through;
+}
+.tl-row.completed .tl-mark {
+  color: var(--ok);
+}
+.tl-row.in_progress {
+  font-weight: 500;
+}
+.tl-row.in_progress .tl-mark {
+  color: var(--accent);
+}
+.tl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tl-count {
+  font-variant-numeric: tabular-nums;
+}
+.tl-more {
+  border: 0;
+  background: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tl-more:hover {
+  color: var(--text);
+  background: var(--line);
+}
+
 .notice {
   display: flex;
   align-items: flex-start;

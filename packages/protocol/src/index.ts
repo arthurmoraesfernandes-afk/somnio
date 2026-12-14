@@ -10,6 +10,8 @@
 export * from "./vendor-settings";
 export * from "./helper-automations";
 export * from "./session-link";
+export * from "./tasks";
+import type { SessionTasks } from "./tasks";
 import type { VendorSettingValue } from "./vendor-settings";
 import type { HelperAutomationId } from "./helper-automations";
 
@@ -503,6 +505,19 @@ export interface CloudChanges {
 }
 
 /**
+ * A helper's recap of a long turn: one or two sentences (text), and the same as a task list when the
+ * helper gave one: the goal, the steps done, the current one and the next.
+ */
+export interface Recap {
+  text: string;
+  at: number;
+  goal?: string;
+  done?: string[];
+  current?: string;
+  next?: string[];
+}
+
+/**
  * How a message sent while a turn runs is delivered. queue: after the turn ends, as a turn of its own.
  * steer: into the running turn now, the CLI's own way where it has one (Claude Agent SDK priority
  * "now", Codex turn/steer), otherwise by stopping the turn and sending it as the next one.
@@ -592,7 +607,7 @@ export interface SessionSummary {
   /** Who named it: a helper model (so a later topic change may rename it), or whoever started or renamed it (so the agent's own title leaves it alone). Unset: taken from the prompt. */
   titleBy?: "helper" | "given";
   /** Helper automations: a recap of a long turn, written when it ended. */
-  recap?: { text: string; at: number };
+  recap?: Recap;
   /**
    * The person's messages waiting for the current turn to end, oldest first: delivered one turn each,
    * editable and removable until then. After Stop they wait (held) until the person sends again.
@@ -2452,7 +2467,7 @@ export interface RpcMethods {
   "sessions.open": {
     /** limit: only the newest items; older ones come from sessions.items. */
     params: { id: string; limit?: number };
-    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean; /** How many leading items are waiting prompts from further back (page older items from the one after them). */ lead?: number };
+    result: { summary: SessionSummary; items: TranscriptItem[]; options: SessionOptions; draft?: Draft; /** Older items exist. */ more?: boolean; /** How many leading items are waiting prompts from further back (page older items from the one after them). */ lead?: number; /** The task list and goal from the whole transcript (foldTasks), when it has them; the client folds newer items onto it. */ tasks?: SessionTasks };
   };
   /** Items older than beforeId (newest last), at most limit of them. stale: beforeId is no longer in the transcript (it was re-read); open it again. */
   "sessions.items": { params: { id: string; beforeId: string; limit?: number }; result: { items: TranscriptItem[]; more: boolean; stale?: boolean } };

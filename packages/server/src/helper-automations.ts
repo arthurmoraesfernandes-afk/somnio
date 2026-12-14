@@ -1,4 +1,4 @@
-import type { SessionSummary, TranscriptItem } from "@somnio/protocol";
+import { RECAP_ITEMS, type Recap, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { parseJson, type Helpers } from "./helper-models.js";
 
@@ -46,10 +46,31 @@ function lastReply(items: TranscriptItem[]): string {
   return "";
 }
 
-/** Away recap (Claude Code's away_summary): goal, where it stands, the next action. */
-export async function recap(h: Helpers, items: TranscriptItem[], prefer?: Prefer): Promise<string> {
-  const { text } = await h.ask(h.prompt("recap"), conversationText(items, 10_000), 160, prefer, "recap");
-  return clip(oneLine(text), 400);
+/** Away recap (Claude Code's away_summary): goal, where it stands, the next action; also as a task list. */
+export async function recap(h: Helpers, items: TranscriptItem[], prefer?: Prefer): Promise<Omit<Recap, "at"> | null> {
+  const { text } = await h.ask(`${h.prompt("recap")}\n\n${RECAP_ITEMS}`, conversationText(items, 10_000), 400, prefer, "recap");
+  return recapOf(text);
+}
+
+/** A recap reply: the JSON RECAP_ITEMS asks for, or (a model that ignored it) the sentences alone. */
+export function recapOf(reply: string): Omit<Recap, "at"> | null {
+  const j = parseJson(reply);
+  const str = (v: unknown, n: number) => (typeof v === "string" && oneLine(v) ? clip(oneLine(v), n) : undefined);
+  const list = (v: unknown, max: number) => {
+    const l = (Array.isArray(v) ? v : []).map((x) => str(x, 160)).filter((x): x is string => !!x).slice(0, max);
+    return l.length ? l : undefined;
+  };
+  if (!j || typeof j !== "object") {
+    const t = oneLine(reply);
+    return t ? { text: clip(t, 400) } : null;
+  }
+  const goal = str(j.goal, 200);
+  const done = list(j.done, 5);
+  const current = str(j.current, 160);
+  const next = list(j.next, 3);
+  const text = str(j.recap, 400) ?? [goal, current, next?.[0]].filter(Boolean).join(". ");
+  if (!text) return null;
+  return { text, ...(goal ? { goal } : {}), ...(done ? { done } : {}), ...(current ? { current } : {}), ...(next ? { next } : {}) };
 }
 
 /** Claude Code drops suggestions that are evaluative, in the agent's voice, questions or several sentences. */
