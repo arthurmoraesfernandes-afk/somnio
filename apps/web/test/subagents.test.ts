@@ -55,6 +55,9 @@ describe("nested sessions signature", () => {
     expect(sig({ n: { updatedAt: 5 } })).not.toBe(before);
     expect(sig({ k: { status: "running" } })).not.toBe(before);
     expect(sig({ seat: { updatedAt: 5 } })).toBe(before);
+    // A batch phrase lands without touching updatedAt.
+    expect(sig({ n: { batches: { phrases: ["read the code"], calls: 3 } } })).not.toBe(before);
+    expect(sig({ k: { batches: { phrases: ["read the code"], calls: 3 } } })).not.toBe(before);
   });
 });
 

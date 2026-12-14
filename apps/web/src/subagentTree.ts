@@ -35,10 +35,10 @@ export function nestedSignature(s: { sessions: Record<string, SessionSummary>; c
       for (const v of nestedOf(s.sessions, p)) {
         if (seen.has(v.id) || out.length >= 800) continue;
         seen.add(v.id);
-        out.push(`${v.id}:${v.status}:${v.updatedAt}`);
+        out.push(`${v.id}:${v.status}:${v.updatedAt}:${v.batches?.calls ?? ""}`);
         for (const c of s.children[v.id] ?? []) {
           const k = s.sessions[c];
-          if (k?.kind === "subagent") out.push(`${k.id}:${k.status}:${k.updatedAt}`);
+          if (k?.kind === "subagent") out.push(`${k.id}:${k.status}:${k.updatedAt}:${k.batches?.calls ?? ""}`);
         }
         next.push(v.id);
       }

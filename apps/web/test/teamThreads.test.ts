@@ -93,7 +93,7 @@ describe("Team thread states", () => {
 
   it("shows the latest thing worth reading", () => {
     expect(threadLatest(thread({ status: "error", error: "boom" }))).toBe("boom");
-    expect(threadLatest(thread({ status: "running", progress: "running tests", turnState: { state: "done", detail: "old", at: NOW } }))).toBe("running tests");
+    expect(threadLatest(thread({ status: "running", batches: { phrases: ["read the relay code", "ran tests"], calls: 20 }, turnState: { state: "done", detail: "old", at: NOW } }))).toBe("ran tests");
     expect(threadLatest(thread({ turnState: { state: "blocked", detail: "awaiting go", needs: "reply go", at: NOW } }))).toBe("reply go");
     expect(threadLatest(thread({ turnState: { state: "done", detail: "fixed it", at: NOW }, recap: { text: "long", at: NOW } }))).toBe("fixed it");
     expect(threadLatest(thread({ recap: { text: "recap", at: NOW } }))).toBe("recap");

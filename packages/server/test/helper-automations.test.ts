@@ -1,9 +1,9 @@
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HELPER_AUTOMATIONS, HELPER_PROMPTS, helperAutomationOn, type TranscriptItem } from "@somnio/protocol";
+import { batchSummary, HELPER_AUTOMATIONS, HELPER_PROMPTS, helperAutomationOn, TOOL_BATCH, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
-import { conversationText, lastTurn, prTexts, safeBranch, turnState, usableSuggestion } from "../src/helper-automations.js";
+import { batchPhrase, conversationText, coveredCalls, lastTurn, nextBatch, prTexts, safeBranch, topTools, turnState, usableSuggestion } from "../src/helper-automations.js";
 import { Helpers, llmRoutes, type Fetch } from "../src/helper-models.js";
 import { SessionManager } from "../src/sessions.js";
 import { fixtures, tempStore, waitFor } from "./helpers.js";
@@ -101,6 +101,50 @@ describe("helper automation pieces", () => {
     expect(conversationText(items, 20).length).toBeLessThanOrEqual(20);
   });
 
+  it("batches tool calls by TOOL_BATCH, and the rest only once the turn ended", () => {
+    expect(TOOL_BATCH).toBe(15);
+    const items = Array.from({ length: 32 }, (_, k) => tool(`t${k}`) as Extract<TranscriptItem, { type: "tool" }>);
+    // The calls a subagent made inside a tool of the session's are not its own.
+    const tools = topTools([...items, tool("inner", { parentToolId: "t3" })]);
+    expect(tools).toHaveLength(32);
+    expect(nextBatch(tools.slice(0, 14), 0, false)).toBeNull();
+    expect(nextBatch(tools.slice(0, 15), 0, false)?.map((t) => t.id)).toEqual(items.slice(0, 15).map((t) => t.id));
+    expect(nextBatch(tools, 15, false)?.[0]!.id).toBe("t15");
+    // Two left: not due while the turn runs, summed up when it ends.
+    expect(nextBatch(tools, 30, false)).toBeNull();
+    expect(nextBatch(tools, 30, true)?.map((t) => t.id)).toEqual(["t30", "t31"]);
+    expect(nextBatch(tools, 32, true)).toBeNull();
+    // A call of the batch still running waits for it, unless the turn is over.
+    const running = [...tools.slice(0, 14), { ...tools[14]!, status: "running" as const }];
+    expect(nextBatch(running, 0, false)).toBeNull();
+    expect(nextBatch(running, 0, true)).toHaveLength(15);
+  });
+
+  it("lines the covered calls up by the last one's id, never summing a call up twice", () => {
+    const tools = topTools(Array.from({ length: 20 }, (_, k) => tool(`t${k}`)));
+    expect(coveredCalls(tools, undefined)).toBe(0);
+    expect(coveredCalls(tools, { calls: 15, last: "t14" })).toBe(15);
+    // Read again with older calls left out: the id still finds where the phrases stop.
+    expect(coveredCalls(tools.slice(5), { calls: 15, last: "t14" })).toBe(10);
+    // The last one is gone: the count, capped at the calls there are.
+    expect(coveredCalls(tools.slice(0, 8), { calls: 15, last: "x" })).toBe(8);
+    expect(coveredCalls(tools, { calls: 15 })).toBe(15);
+  });
+
+  it("writes one phrase per batch and joins them with commas", async () => {
+    const net = fakeRouter([["sum up a batch of tool calls", '"Fixed the positional ids, again."']]);
+    const h = new Helpers(() => ({ enabled: true }), () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), net.fetch);
+    const calls = [tool("relay"), tool("ids", { status: "error" })] as Extract<TranscriptItem, { type: "tool" }>[];
+    // Commas inside a phrase would break the joined summary apart.
+    expect(await batchPhrase(h, calls, "fix <the> ids", ["read the relay code"])).toBe("Fixed the positional ids; again");
+    expect(net.prompts[0]).toContain("Read relay.ts");
+    expect(net.prompts[0]).toContain("(failed)");
+    expect(net.prompts[0]).toContain("<earlier_phrases>\nread the relay code\n</earlier_phrases>");
+    expect(net.prompts[0]).toContain("fix &lt;the&gt; ids");
+    expect(batchSummary({ phrases: ["read the relay code", "fixed the positional ids", "added restart tests"], calls: 40 })).toBe("read the relay code, fixed the positional ids, added restart tests");
+    expect(batchSummary(undefined)).toBe("");
+  });
+
   it("names branches under somnio/", () => {
     expect(safeBranch("claude/Fix Mobile Login!")).toBe("somnio/fix-mobile-login");
     expect(safeBranch("somnio/update-readme")).toBe("somnio/update-readme");
@@ -183,5 +227,137 @@ describe("helper automations in sessions", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(net.prompts).toEqual([]);
     expect((await m.open(s.id)).summary.suggestion).toBeUndefined();
+  });
+
+  /** A fake router whose batch phrases count up: "phrase 1", "phrase 2"... */
+  function batchSetup() {
+    const { m, net } = setup({});
+    const batches: string[] = [];
+    const inner = net.fetch;
+    const fetch: Fetch = async (url, init) => {
+      const content: string = JSON.parse(init.body).messages[0].content;
+      if (!content.includes("sum up a batch of tool calls")) return inner(url, init);
+      batches.push(content);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: `phrase ${batches.length}` } }] }) };
+    };
+    m.helpers = new Helpers(() => (m as any).store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    return { m, batches };
+  }
+
+  it("sums up a nested session's tool calls every 15, and the shorter last batch when its turn ends", async () => {
+    const { m, batches } = batchSetup();
+    const parent = await m.create({ agentId: "fake", cwd: process.cwd(), title: "Lead" });
+    await waitFor(async () => (await m.open(parent.id)).summary.status === "idle");
+    // 18 messages: 17 calls, one batch of 15 and the 2 left when the turn ends.
+    const steps = Array.from({ length: 18 }, (_, k) => `m${k}`);
+    const out = JSON.parse(await m.mcpHost.call(parent.id, "start_session", { agent: "fake", prompt: "hello", title: "Worker" }));
+    await waitFor(async () => (await m.open(out.session_id)).summary.status === "idle");
+    await m.send(out.session_id, `steps:${JSON.stringify(steps)}`);
+    const child = await waitFor(async () => {
+      const x = await m.open(out.session_id);
+      return x.summary.status === "idle" && x.summary.batches?.calls === 17 ? x : null;
+    });
+    expect(child.summary.batches).toEqual({ phrases: ["phrase 1", "phrase 2"], calls: 17, last: "ts16" });
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toContain("Step 1\n");
+    expect(batches[0]).toContain("Step 15");
+    expect(batches[0]).not.toContain("Step 16");
+    expect(batches[1]).toContain("Step 16");
+    expect(batches[1]).toContain("Step 17");
+    expect(batches[1]).toContain("<earlier_phrases>\nphrase 1\n</earlier_phrases>");
+    // Its calls get no tool group labels: the batches stand in for them.
+    expect(child.items.filter((i) => i.type === "tool" && i.summary)).toEqual([]);
+    // A nested session shows it on its row (the Subagents tree lists nested sessions only as groups of their subagents).
+    expect(batchSummary(child.summary.batches)).toBe("phrase 1, phrase 2");
+  });
+
+  it("catches up a subagent's calls from before, and leaves top-level sessions alone", async () => {
+    const store = tempStore();
+    const now = Date.now();
+    const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
+    const items = Array.from({ length: 20 }, (_, k) => tool(`c${k}`));
+    store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items, options: {} as any }));
+    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "subagent", parentId: "p" } as SessionSummary, items, options: {} as any }));
+    store.flushSession("p");
+    store.flushSession("c");
+    store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
+    const prompts: string[] = [];
+    const fetch: Fetch = async (_url, init) => {
+      prompts.push(JSON.parse(init.body).messages[0].content);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: `phrase ${prompts.length}` } }] }) };
+    };
+    mgr = new SessionManager(store);
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    const m = mgr;
+    await m.subagents("p");
+    await waitFor(async () => (await m.open("c")).summary.batches?.calls === 20);
+    expect((await m.open("c")).summary.batches?.phrases).toEqual(["phrase 1", "phrase 2"]);
+    expect((await m.open("p")).summary.batches).toBeUndefined();
+    expect((await m.subagents("p")).find((r) => r.id === "c")?.summary).toBe("phrase 1, phrase 2");
+  });
+
+  it("sums up every subsession's last batch when more end at once than may wait", async () => {
+    const store = tempStore();
+    const now = Date.now();
+    const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
+    store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items: [], options: {} as any }));
+    store.flushSession("p");
+    const kids = Array.from({ length: 12 }, (_, k) => `c${k}`);
+    for (const id of kids) {
+      store.saveSession(id, () => ({ summary: { ...base, id, title: id, kind: "subagent", parentId: "p" } as SessionSummary, items: [tool(`${id}a`), tool(`${id}b`)], options: {} as any }));
+      store.flushSession(id);
+    }
+    store.saveAgent({ id: "fake", name: "Fake", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
+    let n = 0;
+    const fetch: Fetch = async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: `phrase ${++n}` } }] }) };
+    };
+    mgr = new SessionManager(store);
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    const m = mgr;
+    await m.subagents("p");
+    for (const id of kids) await waitFor(async () => (await m.open(id)).summary.batches?.calls === 2);
+    expect(n).toBe(12);
+  });
+
+  it("retries a failing batch a few times, waiting longer each time, then stops", async () => {
+    const store = tempStore();
+    const now = Date.now();
+    const base = { agentId: "fake", cwd: process.cwd(), origin: "somnio", status: "idle", createdAt: now, updatedAt: now } as const;
+    store.saveSession("p", () => ({ summary: { ...base, id: "p", title: "Lead", kind: "top" } as SessionSummary, items: [], options: {} as any }));
+    store.saveSession("c", () => ({ summary: { ...base, id: "c", title: "Worker", kind: "subagent", parentId: "p" } as SessionSummary, items: [tool("a")], options: {} as any }));
+    store.flushSession("p");
+    store.flushSession("c");
+    store.saveSettings({ ...store.settings(), helpers: { enabled: true } });
+    let n = 0;
+    const fetch: Fetch = async () => {
+      n++;
+      return { ok: false, status: 500, text: async () => "down" };
+    };
+    mgr = new SessionManager(store);
+    mgr.helpers = new Helpers(() => store.settings().helpers, () => ({ ...noPath, OPENROUTER_API_KEY: "o" }), fetch);
+    const m = mgr;
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      await m.subagents("p");
+      await vi.advanceTimersByTimeAsync(10);
+      const first = n;
+      expect(first).toBeGreaterThan(0);
+      // Backoffs of 1, 2 and 4 minutes, then no more timed retries.
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(n).toBe(first * 2);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(n).toBe(first * 3);
+      await vi.advanceTimersByTimeAsync(241_000);
+      expect(n).toBe(first * 4);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(n).toBe(first * 4);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await m.open("c")).summary.batches).toBeUndefined();
   });
 });

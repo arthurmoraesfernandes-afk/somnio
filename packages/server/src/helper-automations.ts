@@ -1,4 +1,4 @@
-import type { SessionSummary, TranscriptItem } from "@somnio/protocol";
+import { TOOL_BATCH, type SessionSummary, type TranscriptItem } from "@somnio/protocol";
 
 import { parseJson, type Helpers } from "./helper-models.js";
 
@@ -103,25 +103,56 @@ export async function turnState(h: Helpers, items: TranscriptItem[], prev: TurnS
   return { state, detail, ...(needs ? { needs } : {}), at: Date.now() };
 }
 
-/** Subagent progress (Claude Code's agent_summary): what it is doing, 3-5 words, -ing. */
-export async function progress(h: Helpers, items: TranscriptItem[], task: string, previous: string | undefined, prefer?: Prefer): Promise<string> {
-  const recent: string[] = [];
-  const open: string[] = [];
-  for (const it of items.slice(-40)) {
-    if (it.type === "assistant" && it.text.trim()) recent.push(`said: ${clip(oneLine(it.text), 300)}`);
-    else if (it.type === "tool") (it.status === "running" || it.status === "pending" ? open : recent).push(`${it.status === "running" || it.status === "pending" ? "" : "did: "}${it.name} - ${clip(oneLine(it.title), 160)}${it.status === "error" ? " (failed)" : ""}`);
+type ToolItem = Extract<TranscriptItem, { type: "tool" }>;
+
+/** A subsession's own tool calls, in order (not the calls its own subagents made inside a tool). */
+export function topTools(items: TranscriptItem[]): ToolItem[] {
+  return items.filter((it): it is ToolItem => it.type === "tool" && !it.parentToolId);
+}
+
+/**
+ * How many of `tools` the phrases already cover: the calls up to the last one covered, when it is
+ * still there; else the count, unless the transcript holds fewer calls than that (it is still being
+ * read, or was cut): then all of them, so nothing is summed up twice.
+ */
+export function coveredCalls(tools: ToolItem[], b: { calls: number; last?: string } | undefined): number {
+  if (!b) return 0;
+  if (b.last) {
+    const at = tools.findIndex((t) => t.id === b.last);
+    if (at >= 0) return at + 1;
   }
+  return Math.min(b.calls, tools.length);
+}
+
+/**
+ * The next batch of tool calls to sum up after the first `covered`: TOOL_BATCH finished calls, or,
+ * once the turn has ended, whatever is left (a shorter last batch). Null while it is not due.
+ */
+export function nextBatch(tools: ToolItem[], covered: number, ended: boolean): ToolItem[] | null {
+  const take = tools.slice(covered, covered + TOOL_BATCH);
+  if (!take.length) return null;
+  if (take.length < TOOL_BATCH && !ended) return null;
+  // A call still running finishes in this batch: wait for it, unless the turn is over.
+  if (!ended && take.some((t) => t.status === "running" || t.status === "pending")) return null;
+  return take;
+}
+
+/** Subagent summaries (Claude Code's agent_summary, per batch): one short past-tense phrase for a batch of tool calls. */
+export async function batchPhrase(h: Helpers, calls: ToolItem[], task: string, previous: string[], prefer?: Prefer): Promise<string> {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const lines = calls.map((t) => {
+    const input = t.input === undefined ? "" : JSON.stringify(t.input);
+    return `${t.name} - ${clip(oneLine(t.title), 160)}${t.status === "error" ? " (failed)" : ""}${input ? `: ${clip(input, 200)}` : ""}`;
+  });
   const notes = [
     task && `<task>\n${esc(clip(task, 800))}\n</task>`,
-    recent.length && `<recent_steps>\n${recent.slice(-12).map(esc).join("\n")}\n</recent_steps>`,
-    open.length && `<started_not_finished>\n${open.map(esc).join("\n")}\n</started_not_finished>`,
-    previous && `Previous: ${previous} — keep it if the agent is still doing that; otherwise say what is new.`,
+    previous.length && `<earlier_phrases>\n${esc(previous.slice(-6).join(", "))}\n</earlier_phrases>`,
+    `<tool_calls>\n${lines.map(esc).join("\n")}\n</tool_calls>`,
   ]
     .filter(Boolean)
     .join("\n");
   const { text } = await h.ask(h.prompt("progress"), notes, 30, prefer, "progress");
-  return clip(oneLine(text.split(/\r?\n/)[0]!).replace(/^["'`*\s]+|["'`*.\s]+$/g, ""), 60);
+  return clip(oneLine(text.split(/\r?\n/)[0]!).replace(/^["'`*\s]+|["'`*.\s]+$/g, "").replace(/,/g, ";"), 60);
 }
 
 /** Retitle on a new topic (Claude Code's terminal_update_title): a new 2-3 word title, or null when the topic is the same. */
