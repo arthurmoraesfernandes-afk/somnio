@@ -6,6 +6,7 @@ import readline from "node:readline";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, listDir, parseJson, readHeadLines, readTailLines, type HistoryEntry, type HistoryReader } from "./common.js";
 
 /**
@@ -267,6 +268,9 @@ export function copilotItems(records: any[], agent?: string, agentId = "copilot"
         upsert(d.toolCallId, { output: out, status: d.success === false ? "error" : "done" }, at);
         return;
       }
+      case "session.compaction_complete":
+        if (d.success !== false) addCompaction(items, { id: `compact:${line + 1}`, text: CODEX_COMPACTED, at, summary: str(d.summaryContent) });
+        return;
       case "session.error":
       case "session.warning": {
         const text = str(d.message) ?? str(d.error);

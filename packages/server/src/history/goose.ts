@@ -4,6 +4,7 @@ import path from "node:path";
 import type { SessionOrigin, TranscriptItem } from "@somnio/protocol";
 
 import { describeTool, toolOutputText } from "../toolinfo.js";
+import { addCompaction, CODEX_COMPACTED } from "../compaction.js";
 import { cleanTitle, parseJson, type HistoryEntry, type HistoryReader } from "./common.js";
 import { columns, withDb, type Db } from "./sqlite.js";
 
@@ -177,8 +178,13 @@ export function gooseItems(rows: { id?: unknown; role?: unknown; content_json?: 
   const tools = new Map<string, number>();
   rows.forEach((r, row) => {
     const meta = typeof r.metadata_json === "string" ? parseJson(r.metadata_json) : null;
-    if (isObj(meta) && (meta.userVisible === false || meta.user_visible === false)) return;
     const blocks = typeof r.content_json === "string" ? parseJson(r.content_json) : null;
+    if (isObj(meta) && (meta.compactionSummary === true || meta.compaction_summary === true)) {
+      const summary = Array.isArray(blocks) ? blocks.filter((b) => isObj(b) && b.type === "text" && typeof b.text === "string").map((b: any) => b.text).join("\n") : undefined;
+      addCompaction(items, { id: `compact:${String(r.id ?? row)}`, text: CODEX_COMPACTED, at: msgTime(typeof r.created_timestamp === "bigint" ? Number(r.created_timestamp) : r.created_timestamp), summary });
+      return;
+    }
+    if (isObj(meta) && (meta.userVisible === false || meta.user_visible === false)) return;
     if (!Array.isArray(blocks)) return;
     const at = msgTime(typeof r.created_timestamp === "bigint" ? Number(r.created_timestamp) : r.created_timestamp);
     const key = `${String(r.id ?? row)}`;

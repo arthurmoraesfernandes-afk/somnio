@@ -8404,6 +8404,17 @@ select.choice:focus {
   border: 1px solid var(--line-2);
 }
 
+/* A compaction marker, open on its continuity summary. */
+.compaction-icon {
+  flex: none;
+  color: var(--muted);
+}
+.compaction-body {
+  max-height: 420px;
+  overflow: auto;
+  font-size: 13px;
+}
+
 /* Migrate: move a session to a workspace (Sidebar menu). */
 .migrate {
   display: flex;
