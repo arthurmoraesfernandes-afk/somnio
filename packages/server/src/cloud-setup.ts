@@ -178,6 +178,42 @@ export function branchNote(branch: string, readOnly = false): string {
 }
 
 /**
+ * The GitHub repositories a workspace repository references as git submodules, read from the
+ * .gitmodules of its checkout (Somnio's cloud checkouts have the top-level files): the path each is
+ * at and its owner/name. Other hosts and malformed entries are left out.
+ */
+export function workspaceRepos(dir: string): { path: string; repo: string }[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(dir, ".gitmodules"), "utf8");
+  } catch {
+    return [];
+  }
+  const out: { path: string; repo: string }[] = [];
+  for (const block of text.split(/^\s*\[submodule\b[^\]]*\]\s*$/m).slice(1)) {
+    const at = /^\s*path\s*=\s*(.+?)\s*$/m.exec(block)?.[1];
+    const url = /^\s*url\s*=\s*(.+?)\s*$/m.exec(block)?.[1];
+    const m = url && /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url);
+    if (!at || !m || at.includes("..") || /[\0\r\n]/.test(at)) continue;
+    const repo = m[1]!;
+    if (validRepo(repo) && !out.some((x) => x.path === at)) out.push({ path: at, repo });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/**
+ * What a cloud session started on a workspace repository (one that references other repositories as
+ * git submodules) is told with its first prompt: the vendors' clouds may check out only the
+ * workspace, so it names the repositories and where they belong.
+ */
+export function workspaceNote(subs: { path: string; repo: string }[]): string {
+  const list = subs.map((x) => `${x.repo} at ${x.path}/`).join(", ");
+  const body = `This repository is a workspace: it references ${list} as git submodules. If a submodule folder is empty, run \`git submodule update --init\`; where that can't fetch it, add or clone that repository yourself. Work on each repository's code in its own repository (its own branches and pull requests).`;
+  return ["<somnio-note>", body, "</somnio-note>"].join("\n");
+}
+
+/**
  * branch: an existing branch to check out instead of the default one. The CLIs start their cloud
  * session at the folder's current branch, so the session works on it rather than on a new one.
  */

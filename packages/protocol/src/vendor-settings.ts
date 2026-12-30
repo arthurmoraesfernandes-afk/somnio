@@ -141,6 +141,10 @@ const CLAUDE: VendorSettingsSpec = {
       { key: "autoUpdatesChannel", label: "Update channel", help: "Latest gets every release; Stable gets a version about a week old that skips releases with major regressions.", options: pick("latest", "stable"), default: "Latest" },
       { key: "cleanupPeriodDays", label: "Keep sessions for", help: "How long old transcripts, worktrees and backups are kept before cleanup.", options: nums([7, 14, 30, 60, 90, 180, 365], "days"), default: "30 days" },
     ]),
+    ...group("Notifications", false, [
+      { key: "preferredNotifChannel", label: "Local notifications", help: "How Claude Code alerts you when a task completes or a permission prompt waits: a terminal bell, a terminal's desktop notification, or nothing. Notification hooks run either way.", options: pick(["auto", "Auto"], ["terminal_bell", "Terminal bell"], ["iterm2", "iTerm2"], ["iterm2_with_bell", "iTerm2 with bell"], ["kitty", "Kitty"], ["ghostty", "Ghostty"], ["notifications_disabled", "Off"]), default: "Auto" },
+      { key: "CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS", env: true, label: "Permission prompt hooks", help: "Turn off the Notification hooks that run when a permission prompt has waited a few seconds.", options: [{ value: "1", label: "Off" }], default: "On" },
+    ]),
     ...group("Tools and features", true, [
       { key: "askUserQuestionTimeout", label: "Question timeout", help: "How long an unanswered multiple-choice question waits before Claude carries on with what was selected.", options: pick(["60s", "1 min"], ["5m", "5 min"], ["10m", "10 min"], ["never", "Never"]), default: "Never" },
       { key: "showThinkingSummaries", label: "Thinking summaries", help: "Generate summaries of Claude's thinking so they can be shown in the transcript.", options: ON_OFF, default: "Off" },
@@ -413,6 +417,7 @@ const GEMINI: VendorSettingsSpec = {
       { key: "security.disableAlwaysAllow", label: "No \"always allow\"", help: "Remove the always-allow choices from approval prompts, so every action is approved one at a time.", options: ON_OFF, default: "Off" },
     ]),
     ...group("Features", false, [
+      { key: "general.enableNotifications", label: "Notifications", help: "Desktop notifications when Gemini needs you or finishes.", options: ON_OFF, default: "Off" },
       { key: "general.checkpointing.enabled", label: "Checkpoints", help: "Save a restore point before each file change.", options: ON_OFF, default: "Off" },
       { key: "experimental.enableAgents", label: "Subagents", help: "Let Gemini delegate to local and remote subagents.", options: ON_OFF, default: "On" },
       { key: "skills.enabled", label: "Skills", help: "Load Agent Skills.", options: ON_OFF, default: "On" },

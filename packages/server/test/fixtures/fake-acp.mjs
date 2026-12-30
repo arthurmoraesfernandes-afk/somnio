@@ -75,6 +75,8 @@ rl.on("line", async (line) => {
       if (process.env.FAKE_ACP_SLOW_PROMPT) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ACP_SLOW_PROMPT)));
       // Names the session from the start of its first prompt, as some agents do.
       if (process.env.FAKE_ACP_TITLE) update(sid, { sessionUpdate: "session_info_update", title: text.slice(0, 60) });
+      // A turn the vendor refuses (a rate limit, say): the prompt request fails, the agent stays up.
+      if (cmd === "fail turn") return send({ id, error: { code: -32000, message: "rate limited" } });
       if (cmd === "crash") {
         void request("session/request_permission", { sessionId: sid, toolCall: { toolCallId: "t9", title: "Doomed", kind: "edit" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
         setTimeout(() => process.exit(4), 100);

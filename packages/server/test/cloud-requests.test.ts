@@ -163,6 +163,28 @@ describe("cloud session requests", () => {
     await waitFor(async () => (await m.open(s.id)).summary.cloud?.answering === undefined, 10_000);
   }, 60_000);
 
+  it("runs requests again once the person sends a message after Stop", async () => {
+    const m = cloudManager();
+    const s = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: "SAY:ready", cloud: { repo: "octo/repo" } });
+    await waitFor(async () => (await m.open(s.id)).summary.status === "idle" && (await m.open(s.id)).items.some((i) => i.type === "assistant"), 20_000);
+    await m.interrupt(s.id);
+    await m.send(s.id, "ASK_SOMNIO after stop");
+    const answer = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 20_000);
+    expect(answer).toMatch(/^<somnio-result>\n\[1\] list_agents\n/);
+    expect(answer).not.toContain("Not run");
+  }, 30_000);
+
+  it("nests a session a cloud session starts with a request under that cloud session", async () => {
+    const m = cloudManager();
+    (m as any).store.saveAgent({ id: "alpha", name: "Alpha", driver: "acp", command: process.execPath, args: [path.join(fixtures, "fake-acp.mjs")], env: {}, enabled: true });
+    const lead = await m.create({ agentId: "claude", cwd: process.cwd(), prompt: `SAY:Starting.\n${block("start_session", { agent: "alpha", prompt: "hello thread", cwd: process.cwd() })}`, cloud: { repo: "octo/repo" } });
+    const answer = await waitFor(() => m.sentToCloud().find((p) => p.startsWith("<somnio-result>")), 30_000);
+    expect(answer).toMatch(/^<somnio-result>\n\[1\] start_session\n/);
+    const id = JSON.parse(answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1)).session_id as string;
+    expect((await m.open(id)).summary.nestedUnder).toBe(lead.id);
+    expect(m.list().find((x) => x.id === id)?.nestedUnder).toBe(lead.id);
+  }, 40_000);
+
   it("keeps two cloud sessions messaging each other going until the person stops one", async () => {
     const m = cloudManager({ FAKE_PING: "1" });
     // A second Claude Code with a cloud of its own (the fake keeps one conversation per config folder).

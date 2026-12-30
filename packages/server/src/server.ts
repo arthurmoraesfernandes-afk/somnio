@@ -8,7 +8,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import type { AgentProbe, AgentProfile, AgentReadiness, ClientFrame, HarnessEntry, PromptFeature, RegistryAgent, RpcMethod, RpcMethods, ServerEvent, ServerEvents } from "@somnio/protocol";
-import { cloudKind, sameFolder, vendorSettingsFor } from "@somnio/protocol";
+import { cloudKind, mergeNotify, sameFolder, vendorSettingsFor } from "@somnio/protocol";
 
 import { ArtManager, ART_MIME } from "./art.js";
 import { Council, CouncilModels, councilTools, sessionSeats } from "./council.js";
@@ -40,6 +40,7 @@ import { buildEnv, probeVersion, resolveCommand } from "./proc.js";
 import { GH_LOGIN, githubStatus } from "./github.js";
 import type { SecretProtector } from "./github-auth.js";
 import { GIT_PATH } from "./github-git.js";
+import { GithubRefs } from "./github-refs.js";
 import { GithubService } from "./github-service.js";
 import { GithubTools } from "./github-tools.js";
 import { setGhToken } from "./pr.js";
@@ -272,6 +273,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   manager.github = github;
   setGhToken(() => github.auth.token(), (repo) => github.policy(repo).access !== "none");
   mcp.addHost(new GithubTools(github));
+  const githubRefs = new GithubRefs(github);
   const teams = new TeamStore(dataDir, (id) => broadcast("team.changed", { id }));
   manager.teams = teams;
   // Two folders of one checkout (/repo and /repo/src) answer with the same pull request.
@@ -629,6 +631,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         }
         p = { ...p, review };
       }
+      // Notification settings merge per event, so toggling one channel never resets another.
+      if (p.notify && typeof p.notify === "object") p = { ...p, notify: mergeNotify(store.settings().notify, p.notify) };
       const s = store.saveSettings(p);
       broadcast("settings.changed", s);
       if (p.scanHistory === false) manager.hideHistory();
@@ -650,6 +654,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "sessions.page": (q) => manager.page(q ?? {}),
     "sessions.resume": ({ id, ...rest }) => manager.resume(id, rest),
     "sessions.fork": ({ id, side }) => manager.fork(id, !!side),
+    "sessions.migrate": (params) => manager.migrate(params),
     "sessions.send": ({ id, text, images, clientId, backend, delivery }) => {
       // A queued message replayed against another backend is refused untouched, so it stays queued for its own.
       if (backend && backend !== store.instanceId) throw Object.assign(new Error("This message belongs to another Somnio"), { code: "wrong_backend" });
@@ -701,13 +706,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     "team.threads": ({ id }) => manager.teamThreads(id),
     "team.prs": ({ id }) => manager.teamPrs(id),
     "team.read": ({ id, area, path: rel }) => teams.read(manager.teamOf(id), area, rel),
-    "team.write": ({ id, area, path: rel, text }) => {
+    "team.write": ({ id, area, path: rel, text, dir }) => {
       const team = manager.teamOf(id);
+      teams.sameDir(team, area, dir);
       teams.write(team, area, rel, text);
       return teams.view(team);
     },
-    "team.remove": ({ id, area, path: rel }) => {
+    "team.remove": ({ id, area, path: rel, dir }) => {
       const team = manager.teamOf(id);
+      teams.sameDir(team, area, dir);
       teams.remove(team, area, rel);
       return teams.view(team);
     },
@@ -791,6 +798,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
     "github.audit": ({ limit, sessionId } = {}) => github.auditLog(Math.min(Math.max(Number(limit) || 200, 1), 2000), typeof sessionId === "string" && sessionId ? sessionId : undefined),
     "github.repos": () => githubRepos(buildEnv(store.settings().env)),
+    "github.repoOf": ({ cwd }) => githubRefs.repoOf(typeof cwd === "string" ? cwd : ""),
+    "github.refs": ({ refs }) => githubRefs.lookup(Array.isArray(refs) ? refs : []),
     "cloud.need": async ({ agentId, repo }) => {
       const agent = store.agent(String(agentId ?? ""));
       if (!agent) throw new Error("Unknown agent");
