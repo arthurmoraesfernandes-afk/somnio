@@ -1,7 +1,7 @@
 import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, FolderPlus, Loader2, Plus, Trash2, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { TEAM_PROMPT_IDS, teamThreadState, type GitPullRequest, type SessionSummary, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPromptView, type TeamSummary, type TeamThreadState, type TeamView } from "@somnio/protocol";
+import { TEAM_PROMPT_IDS, teamSessionPick, teamThreadState, type GitPullRequest, type SessionSummary, type TeamAgentModel, type TeamArea, type TeamConfig, type TeamFile, type TeamPatch, type TeamPromptId, type TeamPromptView, type TeamSummary, type TeamThreadState, type TeamView } from "@somnio/protocol";
 
 import { desktop } from "../desktop";
 import { rpc } from "../rpc";
@@ -355,6 +355,8 @@ function NewThread({ team, config }: { team: string; config: TeamConfig }) {
   const [effort, setEffort] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const agent = agents.find((a) => a.id === (agentId ?? config.threads.agentId));
+  // What the thread will start with, as the server picks it (see teamSessionPick).
+  const shown = teamSessionPick(config, agent?.id, { model, effort });
   const send = async () => {
     const prompt = text.trim();
     if (!prompt || busy) return;
@@ -382,8 +384,8 @@ function NewThread({ team, config }: { team: string; config: TeamConfig }) {
       />
       <div className="team-new-row">
         <AgentSelect value={agentId} onChange={(v) => (setAgentId(v), setModel(undefined), setEffort(undefined))} empty={config.threads.agentId ? `${agents.find((a) => a.id === config.threads.agentId)?.name ?? config.threads.agentId}` : "Agent"} />
-        <ModelSelect agentId={agent?.id} value={model ?? (!agentId ? config.threads.model : undefined)} onChange={setModel} />
-        <EffortSelect driver={agent?.driver} value={effort ?? (!agentId ? config.threads.effort : undefined)} onChange={setEffort} />
+        <ModelSelect agentId={agent?.id} value={shown.model} onChange={setModel} />
+        <EffortSelect driver={agent?.driver} value={shown.effort} onChange={setEffort} />
         <div className="grow" />
         <button className="send" aria-label="Start thread" title="Start thread" disabled={!text.trim() || busy || !agent} onClick={() => void send()}>
           {busy ? <Loader2 size={15} className="spin" /> : <ArrowUp size={15} />}
@@ -476,6 +478,11 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
   const t = config.threads;
   const agent = agents.find((a) => a.id === t.agentId);
   const setThreads = (patch: Partial<TeamConfig["threads"]>) => onSave({ threads: { ...t, ...patch } });
+  const setModel = (agentId: string, patch: TeamAgentModel) => {
+    const next = { ...config.models, [agentId]: { ...config.models?.[agentId], ...patch } };
+    if (!next[agentId].model && !next[agentId].effort) delete next[agentId];
+    onSave({ models: next });
+  };
   return (
     <div className="team-form">
       <Section title="Team">
@@ -499,6 +506,18 @@ function SettingsTab({ config, leadTitle, onSave }: { config: TeamConfig; leadTi
         <Field label="Cloud" hint="New threads run on the vendor's cloud, on the Team's first repository">
           <Toggle on={!!t.cloud} label="Cloud" onChange={(cloud) => setThreads({ cloud: cloud || undefined })} />
         </Field>
+      </Section>
+      <Section title="Models">
+        {agents
+          .filter((a) => a.enabled || config.models?.[a.id])
+          .map((a) => (
+            <Field key={a.id} label={a.name}>
+              <div className="team-agent-model">
+                <ModelSelect agentId={a.id} value={config.models?.[a.id]?.model} label={`${a.name} model`} onChange={(model) => setModel(a.id, { model })} />
+                <EffortChoice driver={a.driver} value={config.models?.[a.id]?.effort} onChange={(effort) => setModel(a.id, { effort })} />
+              </div>
+            </Field>
+          ))}
       </Section>
     </div>
   );
